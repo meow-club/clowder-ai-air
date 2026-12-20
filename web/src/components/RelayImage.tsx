@@ -7,13 +7,13 @@ import { relayClient } from "../lib/relayClient";
  * Resolves a daemon media URL so it works identically in local mode (direct src)
  * and E2EE mobile relay mode (fetched & decrypted via relayClient.fetchBlobUrl).
  */
-export function useRelayMediaUrl(src: string | undefined | null): {
+export function useRelayMediaUrl(src: string | undefined | null, hostId?: string, retry = 0): {
   resolvedUrl: string;
   loading: boolean;
   failed: boolean;
 } {
   const needsRelay = relayClient.isRemoteMode() && isRelayTunneledMediaPath(src);
-  const activeHostId = needsRelay ? relayClient.getActiveHostId() : "";
+  const activeHostId = needsRelay ? hostId || relayClient.getActiveHostId() : "";
   const [result, setResult] = useState<{ src: string; host: string; url: string } | null>(null);
   const current = result?.src === src && result?.host === activeHostId ? result : null;
 
@@ -34,7 +34,7 @@ export function useRelayMediaUrl(src: string | undefined | null): {
     return () => {
       cancelled = true;
     };
-  }, [needsRelay, src, activeHostId]);
+  }, [needsRelay, src, activeHostId, retry]);
 
   if (!needsRelay) {
     return { resolvedUrl: src ?? "", loading: false, failed: false };

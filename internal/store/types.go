@@ -473,13 +473,14 @@ const (
 
 // WorkCardRef is a compact work publication pointer embedded on a topic message.
 type WorkCardRef struct {
-	WorkID   string   `json:"workId"`
-	Slug     string   `json:"slug"`
-	Title    string   `json:"title"`
-	Kind     WorkKind `json:"kind"`
-	Version  int      `json:"version"`
-	FileName string   `json:"fileName"`
-	Note     string   `json:"note,omitempty"`
+	AgentName string   `json:"agentName,omitempty"`
+	WorkID    string   `json:"workId"`
+	Slug      string   `json:"slug"`
+	Title     string   `json:"title"`
+	Kind      WorkKind `json:"kind"`
+	Version   int      `json:"version"`
+	FileName  string   `json:"fileName"`
+	Note      string   `json:"note,omitempty"`
 }
 
 // WorkVersion represents an immutable snapshot version of a published work.

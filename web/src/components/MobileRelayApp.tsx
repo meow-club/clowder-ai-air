@@ -1,3 +1,4 @@
+import { ApprovalHistoryWorks } from "./ApprovalWorks";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import {
   Archive,
@@ -2494,7 +2495,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                       </span>
                     </button>
                     {pending ? (
-                      <InlineApprovalCard
+                      <InlineApprovalCard hostId={entry.hostId} hostName={entry.hostName}
                         approval={apr}
                         agents={entry.hostId === activeHost?.deviceId ? agents : []}
                         onResolve={(_, body) => handleResolveInboxApproval(entry, body)}
@@ -2513,7 +2514,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           ) : (
             <div className="m-bs-group">
               {handledApprovals.map((apr, idx) => (
-                <div key={apr.id}>
+                <div className="approval-history-row" key={apr.id}>
                   {idx > 0 && <div className="m-bs-div" />}
                   <button
                     type="button"
@@ -2537,6 +2538,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                         })()}
                     </span>
                   </button>
+                  <ApprovalHistoryWorks approval={apr} agents={agents} hostId={activeHost?.deviceId} />
                 </div>
               ))}
             </div>

@@ -156,7 +156,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
   const workPreview = preview && (
     <LightboxShell title={preview.title} onClose={() => setPreview(null)}>
       <WorkPreviewSurface
-        embedded
+        embedded allowWindowFullscreen={false}
         key={preview.id}
         agents={agents}
         workId={preview.id}
@@ -388,9 +388,9 @@ export const MobileMessageItem = memo(function MobileMessageItem({
     return (
       <div className="m-msg-sys-wrap" id={`msg-${msg.id}`}>
         {msg.content && <div className="m-msg-system">{msg.content}</div>}
+        {workPreview}
         {sysWorks.length > 0 && (
           <div className="msg-work-list">
-            {workPreview}
             {sysWorks.map((wr) => (
               <MessageWorkCard
                 key={`${wr.workId}-${wr.version}`}
@@ -403,7 +403,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
           </div>
         )}
         {approval && (
-          <InlineApprovalCard
+          <InlineApprovalCard onFillComposer={onFillComposer}
             approval={approval}
             agents={agents}
             onResolve={onResolveApproval}
@@ -644,7 +644,7 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       )}
 
       {approval && (
-        <InlineApprovalCard
+        <InlineApprovalCard onFillComposer={onFillComposer}
           approval={approval}
           agents={agents}
           onResolve={onResolveApproval}

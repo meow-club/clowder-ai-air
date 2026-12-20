@@ -1,3 +1,5 @@
+import { hasPinnedWork } from "../lib/approvalCard";
+import type { WorkCardRef } from "../lib/api";
 import {
   AlertCircle,
   Check,
@@ -123,24 +125,29 @@ interface WorkPreviewSurfaceProps {
   onVersionChange?: (version: number) => void;
   onBack?: () => void;
   onJumpToTopic?: (topicId: string, messageId?: string) => void;
-  onQuoteWork: (work: Work, version: WorkVersion) => void;
+  hostId?: string;
+  allowWindowFullscreen?: boolean;
+  fallbackRef?: WorkCardRef;
+  onReturn?: () => void;
+  onFeedback?: () => void;
+  onQuoteWork?: (work: Work, version: WorkVersion) => void;
   onWorkUpdated?: (work: Work) => void;
   onWorkDeleted?: (workId: string) => void;
   onOpenWork?: (workId: string, version?: number) => void;
 }
 
-function workDetailCacheKey(workId: string): string {
-  return `${VIEW_CACHE_KEYS.workDetailPrefix}${workId}`;
+function workDetailCacheKey(workId: string, hostId?: string): string {
+  return `${VIEW_CACHE_KEYS.workDetailPrefix}${hostId ? hostId + ":" : ""}${workId}`;
 }
 
-function workTextCacheKey(workId: string, version: number): string {
-  return `${VIEW_CACHE_KEYS.workTextPrefix}${workId}:v${version}`;
+function workTextCacheKey(workId: string, version: number, hostId?: string): string {
+  return `${VIEW_CACHE_KEYS.workTextPrefix}${hostId ? hostId + ":" : ""}${workId}:v${version}`;
 }
 
 export function WorkPreviewSurface({
   workId,
   initialWork = null,
-  initialVersion,
+  initialVersion, hostId, fallbackRef, onReturn, onFeedback, allowWindowFullscreen = true,
   agents,
   embedded,
   onOpenPreviewPlugins,
@@ -155,7 +162,7 @@ export function WorkPreviewSurface({
   onOpenWork,
 }: WorkPreviewSurfaceProps) {
   const { L, resolvedLocale } = useI18n();
-  const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
+  const seedWork = fallbackRef ? null : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWork ?? null;
   const [work, setWork] = useState<Work | null>(seedWork);
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -238,7 +245,7 @@ export function WorkPreviewSurface({
 
   useEffect(() => {
     let cancelled = false;
-    const cached = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
+    const cached = fallbackRef ? null : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWork ?? null;
     if (cached) {
       setWork(cached);
       setTitleDraft(cached.title);
@@ -256,12 +263,18 @@ export function WorkPreviewSurface({
     setDetectedWideWidth(null);
     setMeasuredHeight(0);
     setFitHintDismissed(false);
-    void fetchCached(workDetailCacheKey(workId), () => api.getWork(workId), {
+    void fetchCached(workDetailCacheKey(workId, hostId), () => api.getWork(workId, hostId), {
+      force: Boolean(fallbackRef || retry),
       bucketPrefix: VIEW_CACHE_KEYS.workDetailPrefix,
       maxBucketEntries: 24,
     })
       .then((res) => {
         if (cancelled) return;
+        if (fallbackRef && !hasPinnedWork(res, fallbackRef)) {
+          setWork(null);
+          setError(tr("原版本已失效", "Pinned version unavailable"));
+          return;
+        }
         setWork(res);
         setTitleDraft(res.title);
         if (
@@ -282,9 +295,11 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, initialWork, retry]);
+  }, [workId, initialVersion, initialWork, retry, hostId, fallbackRef]);
 
-  const versions = work?.versions ?? (work?.latest ? [work.latest] : []);
+  const versions = fallbackRef
+    ? work?.versions?.filter(v => v.version === initialVersion) ?? []
+    : work?.versions ?? (work?.latest ? [work.latest] : []);
   const activeVer: WorkVersion | null = useMemo(() => {
     if (!versions.length) return null;
     if (selectedVersion != null) {
@@ -303,7 +318,7 @@ export function WorkPreviewSurface({
     ? work.kind === "html" && htmlMode === "preview"
       ? workHTMLPreviewUrl(work.id, activeVer.version)
       : workVersionRawUrl(work.id, activeVer.version)
-    : null);
+    : null, hostId, retry);
   const activeWorkId = work?.id ?? "";
   const activeVersionNum = activeVer?.version ?? 0;
   const downloadScopeKey =
@@ -470,7 +485,7 @@ export function WorkPreviewSurface({
       return;
     }
     let cancelled = false;
-    const textKey = workTextCacheKey(work.id, activeVer.version);
+    const textKey = workTextCacheKey(work.id, activeVer.version, hostId);
     const cachedText = getCached<string>(textKey);
     if (cachedText !== undefined) {
       setTextContent(cachedText);
@@ -493,6 +508,7 @@ export function WorkPreviewSurface({
       })
       .catch((e) => {
         if (!cancelled) {
+          if (fallbackRef) { setError(e instanceof Error ? e.message : String(e)); return; }
           const msg = e instanceof Error ? e.message : String(e);
           setTextContent(
             work.kind === "html" && htmlMode === "preview"
@@ -507,7 +523,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl]);
+  }, [work?.id, activeVer?.version, needsTextFetch, media.resolvedUrl, hostId, retry, fallbackRef]);
 
   const commitTitle = async () => {
     if (!work) return;
@@ -562,16 +578,13 @@ export function WorkPreviewSurface({
             <>
               <h3>{L("无法打开作品", "Unable to open work")}</h3>
               <p>
-                {error ||
+                {(fallbackRef && error && /not found/i.test(error) ? null : error) ||
                   (media.failed
                     ? L("文件加载失败", "Failed to load file")
                     : L("作品不存在或已被删除", "This work does not exist or has been deleted"))}
               </p>
-              {error && (
-                <button type="button" className="work-act-btn" onClick={() => setRetry(n => n + 1)}>
-                  {L("重试", "Retry")}
-                </button>
-              )}
+              <WorkRecovery fallbackRef={fallbackRef} onReturn={onReturn} onFeedback={onFeedback}
+                onRetry={() => setRetry(n => n + 1)} />
             </>
           )}
         </div>
@@ -785,7 +798,7 @@ export function WorkPreviewSurface({
             </button>
           )}
 
-          <button
+          {onQuoteWork && <button
             type="button"
             className="work-act-btn is-primary"
             aria-label={L("引用续聊", "Quote in chat")}
@@ -801,9 +814,9 @@ export function WorkPreviewSurface({
           >
             <MessageSquareQuote size={13} />
             <span>{L("引用续聊", "Quote")}</span>
-          </button>
+          </button>}
 
-          <button
+          {allowWindowFullscreen && <button
             type="button"
             className={`icon-btn${windowExpanded ? " is-active" : ""}`}
             onClick={toggleWindowExpanded}
@@ -812,9 +825,9 @@ export function WorkPreviewSurface({
             aria-pressed={windowExpanded}
           >
             {windowExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
+          </button>}
 
-          {canOpenDetached && (
+          {!fallbackRef && canOpenDetached && (
             <button
               type="button"
               className="icon-btn"
@@ -1031,6 +1044,7 @@ export function WorkPreviewSurface({
           <div className="work-detail-image-wrap">
             <img
               src={rawUrl}
+              onError={fallbackRef ? () => setError(L("图片加载失败", "Image failed to load")) : undefined}
               alt={work.title}
               title={L("点击放大查看", "Click to zoom")}
               onClick={() => setImageZoomOpen(true)}
@@ -1150,7 +1164,7 @@ export function WorkPreviewSurface({
           )}
         </div>
 
-        {isHtmlPreview && htmlFit.showQuietHint && !fitHintDismissed && (
+        {allowWindowFullscreen && isHtmlPreview && htmlFit.showQuietHint && !fitHintDismissed && (
           <div className="work-fit-hint" role="status" aria-live="polite">
             <span className="work-fit-hint-text">
               {htmlFit.showQuietHint === "auto-scaled"
@@ -1257,4 +1271,25 @@ export function WorkPreviewSurface({
 
 export function WorkMediaIcon({ mimeType }: { mimeType?: string }) {
   return mimeType?.startsWith("video/") ? <Film size={20} /> : <Music size={20} />;
+}
+
+export function WorkRecovery({ fallbackRef, onReturn, onFeedback, onRetry }: {
+  fallbackRef?: WorkCardRef;
+  onReturn?: () => void;
+  onFeedback?: () => void;
+  onRetry: () => void;
+}) {
+  const { L, resolvedLocale } = useI18n();
+  return <>
+    {fallbackRef && <p>{fallbackRef.title} · {getWorkKindLabel(fallbackRef.kind, resolvedLocale)}{fallbackRef.agentName && " · " + fallbackRef.agentName} · v{fallbackRef.version}</p>}
+    {fallbackRef && <p>{L("已锁定发卡时的版本，不会自动打开最新版。", "This card is pinned to the original version and won’t open the latest version automatically.")}</p>}
+    <div className={fallbackRef ? "approval-recovery" : undefined}>
+      <button type="button" className="work-act-btn" onClick={onRetry}>
+        {L("重试", "Retry")}
+      </button>
+      {onReturn && <button type="button" className={onFeedback ? "work-act-btn is-primary" : "work-act-btn"} onClick={onFeedback ?? onReturn}>
+        {onFeedback ? L("返回原卡反馈补稿", "Request a replacement") : L("返回原卡", "Back to card")}
+      </button>}
+    </div>
+  </>;
 }

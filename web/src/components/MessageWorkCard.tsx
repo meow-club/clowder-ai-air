@@ -14,7 +14,7 @@ interface MessageWorkCardProps {
   onOpenWork: OpenWork;
 }
 
-function workFormat({ fileName, kind }: WorkCardRef, locale: Locale) {
+export function workFormat({ fileName = "", kind }: WorkCardRef, locale: Locale) {
   const ext = fileName.split(".").pop()?.toLowerCase();
   switch (ext) {
     case "doc": case "docx": return ["Word", FileText, "blue"] as const;

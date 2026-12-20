@@ -374,6 +374,7 @@ export interface DecisionCard {
 export type WorkKind = "html" | "image" | "doc" | "media";
 
 export interface WorkCardRef {
+  agentName?: string;
   workId: string;
   slug: string;
   title: string;
@@ -1192,7 +1193,7 @@ export function formatUIStyleSaveError(err: unknown): string {
   return tr("切换未保存，已保留当前风格", "Switch not saved; kept current style");
 }
 
-async function req<T>(path: string, init?: ReqOptions): Promise<T> {
+async function req<T>(path: string, init?: ReqOptions, hostId?: string): Promise<T> {
   const { timeoutMs, signal: callerSignal, ...fetchInit } = init ?? {};
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1230,7 +1231,7 @@ async function req<T>(path: string, init?: ReqOptions): Promise<T> {
           "Content-Type": "application/json",
           ...(fetchInit.headers ?? {}),
         },
-      });
+      }, hostId);
     } else {
       res = await fetch(path, {
         ...fetchInit,
@@ -2586,8 +2587,8 @@ export const api = {
     const tail = qs.toString() ? `?${qs.toString()}` : "";
     return req<{ works: Work[] }>(`/api/v1/works${tail}`);
   },
-  getWork: (idOrSlug: string) =>
-    req<Work>(`/api/v1/works/${encodeURIComponent(idOrSlug)}`),
+  getWork: (idOrSlug: string, hostId?: string) =>
+    req<Work>(`/api/v1/works/${encodeURIComponent(idOrSlug)}`, undefined, hostId),
   updateWorkTitle: (id: string, title: string) =>
     req<Work>(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: "PATCH",

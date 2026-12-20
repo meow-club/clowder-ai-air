@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,6 +154,199 @@ func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
 	}
 	if !foundReceipt || !foundReply {
 		t.Fatalf("expected both receipt and agent wakeup reply (receipt=%v, reply=%v)", foundReceipt, foundReply)
+	}
+}
+
+func TestDecisionApprovalWorkRefsHTTPFlow(t *testing.T) {
+	st, eng, ts, tp := setupApprovalServerTest(t)
+	eng.SetCLIEnv(ts.URL, "clowder", filepath.Join(t.TempDir(), "clowder.db"))
+
+	uploadWork := func(slug, title, note, fileName, content string) store.Work {
+		t.Helper()
+		resp := uploadMultipartWork(t, ts.URL, map[string]string{
+			"slug":    slug,
+			"title":   title,
+			"note":    note,
+			"topicId": tp.ID,
+			"agentId": "mock-cat",
+		}, fileName, []byte(content))
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("publish %s status=%d body=%s", slug, resp.StatusCode, string(b))
+		}
+		var pub struct {
+			Work    store.Work        `json:"work"`
+			Version store.WorkVersion `json:"version"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+			t.Fatalf("decode publish %s: %v", slug, err)
+		}
+		return pub.Work
+	}
+
+	uxV1 := uploadWork("approval-works-ux", "交互稿 v1", "初版", "ux.html", "<!doctype html><h1>v1</h1>")
+	spec := uploadWork("approval-works-spec", "技术方案", "规格", "spec.md", "# 技术方案\n\n方案正文。\n")
+
+	payloadWorkRefs := func(a store.Approval) map[string]json.RawMessage {
+		t.Helper()
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(a.PayloadJSON), &obj); err != nil {
+			t.Fatalf("decode payloadJson %q: %v", a.PayloadJSON, err)
+		}
+		return obj
+	}
+	decodeRefs := func(a store.Approval) []store.WorkCardRef {
+		t.Helper()
+		obj := payloadWorkRefs(a)
+		raw, ok := obj["workRefs"]
+		if !ok {
+			t.Fatalf("expected workRefs in payloadJson %s", a.PayloadJSON)
+		}
+		var refs []store.WorkCardRef
+		if err := json.Unmarshal(raw, &refs); err != nil {
+			t.Fatalf("decode workRefs: %v", err)
+		}
+		return refs
+	}
+
+	// 1. Create decision card through HTTP with work slugs, a forged workRefs field
+	// and an unrelated field that must survive normalization.
+	createBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"title":       "方案拍板：资料集中挂载",
+		"summary":     "交互稿与方案紧贴拍板卡",
+		"options": []map[string]any{
+			{"id": "opt-1", "label": "按方案推进（推荐）", "recommended": true},
+			{"id": "opt-2", "label": "调整方案"},
+		},
+		"payload": map[string]any{
+			"works":    []string{"approval-works-ux", spec.ID},
+			"workRefs": []map[string]any{{"workId": "wk_forged", "version": 99}},
+			"meta":     map[string]any{"source": "http-test"},
+		},
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create approval status=%d body=%s", resp.StatusCode, string(b))
+	}
+	var created store.Approval
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	refs := decodeRefs(created)
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 workRefs, got %+v", refs)
+	}
+	if refs[0].WorkID != uxV1.ID || refs[0].Slug != "approval-works-ux" || refs[0].Title != "交互稿 v1" ||
+		refs[0].Version != 1 || refs[0].FileName != "ux.html" || refs[0].Note != "初版" {
+		t.Fatalf("unexpected first workRef: %+v", refs[0])
+	}
+	if refs[1].WorkID != spec.ID || refs[1].Version != 1 || refs[1].Kind != store.WorkKindDoc {
+		t.Fatalf("unexpected second workRef: %+v", refs[1])
+	}
+	obj := payloadWorkRefs(created)
+	if _, ok := obj["works"]; ok {
+		t.Fatalf("works field must not persist: %s", created.PayloadJSON)
+	}
+	if string(obj["meta"]) != `{"source":"http-test"}` {
+		t.Fatalf("expected unrelated meta preserved, got %s", created.PayloadJSON)
+	}
+
+	// 2. Inbox surfaces the same pinned payloadJson.
+	inboxResp, err := http.Get(ts.URL + "/api/v1/inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inboxResp.Body.Close()
+	var inbox struct {
+		PendingApprovals []store.Approval `json:"pendingApprovals"`
+	}
+	if err := json.NewDecoder(inboxResp.Body).Decode(&inbox); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range inbox.PendingApprovals {
+		if a.ID == created.ID {
+			found = true
+			inboxRefs := decodeRefs(a)
+			if len(inboxRefs) != 2 || inboxRefs[0].Version != 1 || inboxRefs[0].WorkID != uxV1.ID {
+				t.Fatalf("inbox approval refs mismatch: %+v", inboxRefs)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("created approval %s missing from inbox: %+v", created.ID, inbox.PendingApprovals)
+	}
+
+	// 3. Publishing v2 after card creation must not drift the stored reference.
+	uxV2 := uploadWork("approval-works-ux", "交互稿 v2", "定稿", "ux-v2.html", "<!doctype html><h1>v2</h1>")
+	if uxV2.ID != uxV1.ID || uxV2.LatestVersion != 2 {
+		t.Fatalf("expected same work bumped to v2, got %+v", uxV2)
+	}
+	listResp, err := http.Get(ts.URL + "/api/v1/approvals?topicId=" + url.QueryEscape(tp.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp.Body.Close()
+	var listed struct {
+		Approvals []store.Approval `json:"approvals"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&listed); err != nil {
+		t.Fatal(err)
+	}
+	foundListed := false
+	for _, a := range listed.Approvals {
+		if a.ID != created.ID {
+			continue
+		}
+		foundListed = true
+		storedRefs := decodeRefs(a)
+		if len(storedRefs) != 2 || storedRefs[0].Version != 1 || storedRefs[0].Title != "交互稿 v1" {
+			t.Fatalf("stored approval drifted after v2 publish: %+v", storedRefs)
+		}
+	}
+	if !foundListed {
+		t.Fatalf("created approval %s missing from topic approval list", created.ID)
+	}
+
+	// 4. Unknown work slug rejects the request without persisting an approval.
+	beforeCount, err := st.ListApprovals(context.Background(), store.ApprovalFilter{TopicID: tp.ID, Status: "pending", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"title":       "无效作品拍板",
+		"payload":     map[string]any{"works": []string{"missing-slug-http"}},
+	})
+	badResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(badBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer badResp.Body.Close()
+	badRaw, _ := io.ReadAll(badResp.Body)
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing work, got %d body=%s", badResp.StatusCode, string(badRaw))
+	}
+	if !strings.Contains(string(badRaw), "missing-slug-http") {
+		t.Fatalf("expected error to cite missing slug, got %s", string(badRaw))
+	}
+	afterCount, err := st.ListApprovals(context.Background(), store.ApprovalFilter{TopicID: tp.ID, Status: "pending", Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterCount) != len(beforeCount) {
+		t.Fatalf("invalid work request must not persist: before=%d after=%d", len(beforeCount), len(afterCount))
 	}
 }
 

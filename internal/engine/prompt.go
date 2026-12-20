@@ -297,7 +297,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			b.WriteString("\n# 结构化拍板、审批与主动 @ 人类（仅在需要人类介入时调用）\n")
 			b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用以下命令；直接回复即可，人类会作为未读消息查看。\n")
 			fmt.Fprintf(&b, "- **有明确选项要人类拍板时**，优先发结构化拍板卡（进入常驻「收件箱」并在本话题流原位展示，点完自动回执）%s：\n", winShellNote)
-			fmt.Fprintf(&b, "  `%s ask \"简短问题标题\" --option \"选项一（推荐）\" --option \"选项二\" [--summary \"补充说明\"]`\n", cliCmd)
+			fmt.Fprintf(&b, "  `%s ask \"简短问题标题\" --option \"选项一（推荐）\" --option \"选项二\" [--summary \"补充说明\"] [--work <slug|id>]...`\n", cliCmd)
 			fmt.Fprintf(&b, "- **要新建/修改/删除定时任务或提交带副作用的结构化提案**时，一律走服务端门禁提案（人类批准后才生效）：\n")
 			fmt.Fprintf(&b, "  `%s schedule propose --name \"名称\" --cron \"0 9 * * *\" --prompt \"指令\" [--check \"条件脚本\"]` 或 `%s approve propose --action \"<类型>\" --title \"标题\" --payload '{...}'`\n", cliCmd, cliCmd)
 			fmt.Fprintf(&b, "- **需要人类自由回复或补充关键信息**时，再调用主动 @ 人类（进入「收件箱」）：\n")

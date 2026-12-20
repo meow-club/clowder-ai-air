@@ -1,4 +1,4 @@
-import type { Approval, ApprovalOption } from "./api";
+import type { Approval, ApprovalOption, WorkCardRef } from "./api";
 
 export type ApprovalSettledState =
   | "pending"
@@ -65,4 +65,25 @@ export function buildDecisionSkipSubmission(): DecisionSubmission {
     decision: "reject",
     reason: "",
   };
+}
+
+export function approvalWorks(approval: Approval): WorkCardRef[] {
+  if (approval.kind !== "decision" || !approval.payloadJson) return [];
+  try {
+    const refs = JSON.parse(approval.payloadJson)?.workRefs;
+    return Array.isArray(refs) ? refs.filter(r =>
+      typeof r?.workId === "string" && r.workId && typeof r.title === "string" &&
+      typeof r.kind === "string" && (r.agentName == null || typeof r.agentName === "string") && Number.isSafeInteger(r.version) && r.version > 0
+    ) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hasPinnedWork(work: { id: string; versions?: { version: number }[] }, ref: Pick<WorkCardRef, "workId" | "version">) {
+  return work.id === ref.workId && !!work.versions?.some(v => v.version === ref.version);
+}
+
+export function appendReplacementRequest(draft: string, line: string) {
+  return draft.endsWith(line) ? draft : [draft, line].filter(Boolean).join("\n");
 }
