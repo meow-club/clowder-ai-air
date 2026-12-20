@@ -27,6 +27,7 @@ export * from "./api/friends.ts";
 export * from "./api/system.ts";
 export * from "./api/sse.ts";
 
+import { fetchAttachment } from "./api/client.ts";
 import { accountsApi } from "./api/accounts.ts";
 import { friendsApi } from "./api/friends.ts";
 import { libraryApi } from "./api/library.ts";
@@ -37,6 +38,7 @@ import { worksApi } from "./api/works.ts";
 import { workspaceApi } from "./api/workspace.ts";
 
 export const api = {
+  fetchAttachment,
   ...systemApi,
   ...topicsApi,
   ...workspaceApi,

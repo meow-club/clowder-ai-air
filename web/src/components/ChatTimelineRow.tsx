@@ -18,7 +18,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
+import { api, STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
 import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
 import { openWebLink } from "../lib/openRouter";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
@@ -28,6 +28,7 @@ import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
   getUserPrimaryCopyMode,
+  rememberCopiedUserMessage,
   writeTextToClipboard,
 } from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
@@ -441,13 +442,17 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       let copied = false;
       if (att.url) {
         try {
-          copied = await copyImageUrlToClipboard(att.url);
+          copied = await copyImageUrlToClipboard(att.url, api.fetchAttachment);
         } catch {
           copied = false;
         }
       }
       if (!copied) {
-        copied = await writeTextToClipboard(getAttachmentCopyText(att));
+        const fallbackText = getAttachmentCopyText(att);
+        copied = await writeTextToClipboard(fallbackText);
+        if (copied) {
+          rememberCopiedUserMessage(fallbackText, "", [att]);
+        }
       }
       if (copied) {
         flashAttachmentCopied(att.id);
@@ -476,7 +481,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
       copyMode === "single-image"
         ? L("复制图片", "Copy image")
         : copyMode === "composite"
-          ? L("复制文字与附件路径", "Copy text and attachment paths")
+          ? L("复制消息（含附件）", "Copy message & attachments")
           : L("复制消息", "Copy message");
     return (
       <div

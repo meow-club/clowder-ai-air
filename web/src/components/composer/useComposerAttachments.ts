@@ -12,6 +12,7 @@ import {
 } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
 import { extractPastedLoopLinks } from "../../lib/loopLink";
+import { fetchAttachmentsAsFiles, resolvePastedUserMessage } from "../../lib/messageCopy";
 import { extractPastedTopicLinks } from "../../lib/topicLink";
 import type { RichComposerHandle } from "../RichComposerInput";
 import {
@@ -373,6 +374,32 @@ export function useComposerAttachments({
     }
 
     if (plain) {
+      const pastedMessage = resolvePastedUserMessage(plain);
+      if (pastedMessage) {
+        e.preventDefault();
+        const savedSel = editorRef.current?.getSelection();
+        if (pastedMessage.content) {
+          if (editorRef.current) {
+            editorRef.current.insertTextAtSelection(pastedMessage.content, savedSel);
+          } else {
+            onDraftChange((prev) => ({
+              ...prev,
+              text: prev.text ? `${prev.text}${pastedMessage.content}` : pastedMessage.content,
+            }));
+          }
+        }
+        void fetchAttachmentsAsFiles(pastedMessage.attachments, api.fetchAttachment).then(
+          ({ files, fallbackPaths }) => {
+            if (files.length > 0) {
+              enqueueFiles(files);
+            }
+            if (fallbackPaths.length > 0) {
+              insertLocalPathsAtRange(fallbackPaths);
+            }
+          },
+        );
+        return true;
+      }
       const pastedTopicLinks = extractPastedTopicLinks(plain);
       if (pastedTopicLinks && pastedTopicLinks.length > 0) {
         e.preventDefault();

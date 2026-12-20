@@ -14,11 +14,15 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
-import type { ActiveAgentState, Agent, Approval, Attachment, Message, Work } from "../lib/api";
+import { api, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Work } from "../lib/api";
 import { formatLocaleTag, useI18n } from "../lib/i18n";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
-import { formatUserMessageCopyText, writeTextToClipboard } from "../lib/messageCopy";
+import {
+  copyUserMessageToClipboard,
+  getUserPrimaryCopyMode,
+  writeTextToClipboard,
+} from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
 import { collectMessageWorkRefs, workQuote } from "../lib/works";
@@ -188,7 +192,19 @@ export const MobileMessageItem = memo(function MobileMessageItem({
     const atts: Attachment[] = msg.attachments ?? [];
     const imageAtts = atts.filter((a) => a.isImage && a.url);
     const fileAtts = atts.filter((a) => !a.isImage || !a.url);
-    const copyPayload = formatUserMessageCopyText(msg.content, atts);
+    const canCopyUserMessage = getUserPrimaryCopyMode(msg.content, atts) !== "none";
+    const handleCopyUserMsg = async () => {
+      const ok = await copyUserMessageToClipboard(msg.content, atts, {
+        fetcher: api.fetchAttachment,
+      });
+      if (ok) {
+        setCopied(true);
+        onToast(L("已复制", "Copied"));
+        window.setTimeout(() => setCopied(false), 1400);
+      } else {
+        onToast(L("复制失败", "Copy failed"));
+      }
+    };
 
     return (
       <div className="m-msg-user-wrap" id={`msg-${msg.id}`}>
@@ -268,13 +284,13 @@ export const MobileMessageItem = memo(function MobileMessageItem({
               <CornerUpLeft size={12} />
             </button>
           )}
-          {copyPayload && (
+          {canCopyUserMessage && (
             <button
               type="button"
               className={`m-msg-foot-btn${copied ? " is-copied" : ""}`}
               title={L("复制", "Copy")}
               aria-label={L("复制", "Copy")}
-              onClick={() => void handleCopyText(copyPayload)}
+              onClick={() => void handleCopyUserMsg()}
             >
               {copied ? <Check size={12} /> : <Copy size={12} />}
             </button>

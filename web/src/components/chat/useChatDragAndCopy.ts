@@ -7,15 +7,13 @@ import {
   type MutableRefObject,
   type RefObject,
 } from "react";
-import type { Message } from "../../lib/api";
+import { api, type Message } from "../../lib/api";
 import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../../lib/desktopBridge";
 import { insertDraftInlineTokens, updateTopicDraft } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
 import {
-  copyImageUrlToClipboard,
+  copyUserMessageToClipboard,
   fetchAttachmentsAsFiles,
-  formatUserMessageCopyText,
-  getUserPrimaryCopyMode,
   writeTextToClipboard,
 } from "../../lib/messageCopy";
 import { CLOWDER_FILE_REF_MIME, extractDroppedFiles, type ComposerHandle } from "../Composer";
@@ -116,23 +114,11 @@ export function useChatDragAndCopy({
 
   const handleCopyUserMessage = useCallback(
     (m: Message) => {
-      const mode = getUserPrimaryCopyMode(m.content, m.attachments);
-      if (mode === "none") return;
-      void (async () => {
-        let ok = false;
-        if (mode === "single-image" && m.attachments?.[0]?.url) {
-          try {
-            ok = await copyImageUrlToClipboard(m.attachments[0].url);
-          } catch {
-            ok = false;
-          }
-        }
-        if (!ok) {
-          const text = formatUserMessageCopyText(m.content, m.attachments);
-          ok = await writeTextToClipboard(text);
-        }
+      void copyUserMessageToClipboard(m.content, m.attachments, {
+        fetcher: api.fetchAttachment,
+      }).then((ok) => {
         if (ok) flashCopiedMsg(m.id);
-      })();
+      });
     },
     [flashCopiedMsg],
   );
@@ -144,7 +130,7 @@ export function useChatDragAndCopy({
       }
       const atts = m.attachments ?? [];
       if (atts.length > 0) {
-        void fetchAttachmentsAsFiles(atts).then(({ files, fallbackPaths }) => {
+        void fetchAttachmentsAsFiles(atts, api.fetchAttachment).then(({ files, fallbackPaths }) => {
           if (files.length > 0) {
             composerRef.current?.addFiles(files);
           }

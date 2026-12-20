@@ -2,6 +2,7 @@ import { useCallback, type ChangeEvent, type ClipboardEvent, type MutableRefObje
 import { api, type Agent, type DetectedHarness } from "../../lib/api";
 import type { DraftAttachment, TopicDraft } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
+import { fetchAttachmentsAsFiles, resolvePastedUserMessage } from "../../lib/messageCopy";
 import { resolveAgentEffortMeta } from "../../lib/topicEffort";
 
 const MAX_ATTACHMENTS_PER_MSG = 16;
@@ -148,7 +149,46 @@ export function useMobileComposerAttachments({
     if (files.length > 0) {
       e.preventDefault();
       uploadFiles(files);
+      return;
     }
+
+    const plain = dt.getData("text/plain");
+    if (!plain) return;
+    const pastedMessage = resolvePastedUserMessage(plain);
+    if (!pastedMessage) return;
+
+    e.preventDefault();
+    const ta = e.currentTarget;
+    if (pastedMessage.content) {
+      const start = ta.selectionStart ?? draftRef.current.text.length;
+      const end = ta.selectionEnd ?? start;
+      const inserted = pastedMessage.content;
+      onDraftChange((prev) => ({
+        ...prev,
+        text: `${prev.text.slice(0, start)}${inserted}${prev.text.slice(end)}`,
+      }));
+      const nextCaret = start + inserted.length;
+      window.setTimeout(() => {
+        ta.focus();
+        ta.setSelectionRange(nextCaret, nextCaret);
+      }, 0);
+    }
+
+    void fetchAttachmentsAsFiles(pastedMessage.attachments, api.fetchAttachment).then(
+      ({ files: restoredFiles, fallbackPaths }) => {
+        if (restoredFiles.length > 0) {
+          uploadFiles(restoredFiles);
+        }
+        if (fallbackPaths.length > 0) {
+          onToast(
+            L(
+              "部分原附件已不存在，未能还原",
+              "Some original attachments are no longer available",
+            ),
+          );
+        }
+      },
+    );
   };
 
   const removeDraftAttachment = (att: DraftAttachment) => {

@@ -187,3 +187,26 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+export async function fetchAttachment(
+  url: string,
+): Promise<{ ok: boolean; blob: () => Promise<Blob> }> {
+  if (!relayClient.isRemoteMode()) {
+    return fetch(url);
+  }
+  const res = await relayClient.request(url, { method: "GET" });
+  return {
+    ok: res.ok,
+    blob: async () => {
+      const mime =
+        res.headers["Content-Type"] ||
+        res.headers["content-type"] ||
+        "application/octet-stream";
+      const ab = res.bytes.buffer.slice(
+        res.bytes.byteOffset,
+        res.bytes.byteOffset + res.bytes.byteLength,
+      ) as ArrayBuffer;
+      return new Blob([ab], { type: mime });
+    },
+  };
+}
