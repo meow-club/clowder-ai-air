@@ -58,7 +58,7 @@ export function getTopicAgentIds(topic: Topic): string[] {
 export function matchesTopicQuery(topic: Topic, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
-  if (topic.title.toLowerCase().includes(q)) return true;
+  if (topic.groupName?.toLowerCase().includes(q) || topic.title.toLowerCase().includes(q)) return true;
   if ((topic.statusNote ?? "").toLowerCase().includes(q)) return true;
   if ((topic.needsReplyNote ?? "").toLowerCase().includes(q)) return true;
   const tagNeedle = q.startsWith("#") ? q.slice(1) : q;

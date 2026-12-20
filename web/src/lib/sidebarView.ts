@@ -178,12 +178,16 @@ export interface SidebarProjectGroup {
   latestActivity: string;
   latestCreatedAt: string;
   collapsed: boolean;
+  project?: Topic["projects"][number];
+  sections: {name: string; topics: Topic[]}[];
   tree: BuiltSidebarTree;
 }
 
 export interface BuildProjectGroupsOptions {
   sortBy: TopicSortBy;
   projectOrder: string[];
+  projects?: Topic["projects"];
+  hideEmpty?: boolean;
   collapsedProjectIds: Record<string, boolean>;
   collapsedTagPaths: Record<string, boolean>;
   activeTopicId?: string | null;
@@ -216,6 +220,11 @@ export function buildSidebarProjectGroups(
     }
   }
 
+  if (!opts.hideEmpty) {
+    for (const p of opts.projects ?? []) {
+      if (p.topicGroups?.length && !buckets.has(p.id)) buckets.set(p.id, {name:p.name,topics:[]});
+    }
+  }
   const orderRank = new Map<string, number>();
   opts.projectOrder.forEach((id, idx) => {
     if (!orderRank.has(id)) orderRank.set(id, idx);
@@ -247,8 +256,13 @@ export function buildSidebarProjectGroups(
       }
     }
 
+    const project = opts.projects?.find(p=>p.id===id) ?? bucket.topics[0]?.projects[0];
+    const names = project?.topicGroups ?? [];
+    const sections = names.map(name => ({
+      name, topics: bucket.topics.filter(t => t.groupName === name),
+    })).filter(section => !opts.hideEmpty || section.topics.length);
     const tree = buildSidebarTreeRows(
-      bucket.topics,
+      bucket.topics.filter(t => !t.groupName || !names.includes(t.groupName)),
       opts.collapsedTagPaths,
       opts.activeTopicId,
       {
@@ -260,6 +274,7 @@ export function buildSidebarProjectGroups(
     groups.push({
       id,
       name: bucket.name,
+      project, sections,
       count: bucket.topics.length,
       hasWorking,
       hasUrgent,

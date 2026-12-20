@@ -1205,6 +1205,7 @@ export function App() {
       onFriendsUpdated: (snap) => {
         setFriendsSnapshot(snap);
       },
+      onGroupsChanged: () => { void refreshProjects(); void refreshTopics(); },
       onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) {
           setAgents(nextAgents);
@@ -2451,6 +2452,7 @@ export function App() {
       />
 
       <Sidebar
+        projects={projects}
         width={effectiveSidebarWidth}
         topics={topics}
         archivedTopics={archivedTopics}

@@ -389,3 +389,14 @@ test("computeSidebarViewMenuPosition clamps vertical bounds and flips submenu on
   assert.equal(rightEdgePos.flipSubLeft, true);
   assert.equal(rightEdgePos.subBelow, false);
 });
+
+test("manual groups keep empty and single-topic sections without duplicating rows", () => {
+  const project = {...P_A, topicGroups: ["Empty", "One"]};
+  const topic = {...makeTopic({id:"t", projects:[project]}), groupName:"One"};
+  const opts = {sortBy:"activity" as const, projectOrder:[], collapsedProjectIds:{}, collapsedTagPaths:{}};
+  const [group] = buildSidebarProjectGroups([topic], opts);
+  assert.deepEqual(group.sections.map(g=>[g.name,g.topics.length]), [["Empty",0],["One",1]]);
+  assert.equal(group.tree.units.length,0);
+  assert.equal(group.count,1);
+  assert.equal(buildSidebarProjectGroups([topic], {...opts,hideEmpty:true})[0].sections.length,1);
+});

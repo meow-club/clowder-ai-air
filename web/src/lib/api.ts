@@ -90,7 +90,19 @@ export function isAgentReady(a: Pick<Agent, "available" | "runtimeUnavailable">)
   return Boolean(a.available) && !a.runtimeUnavailable;
 }
 
+export type GroupChanges = {
+  addGroups?: string[];
+  removeGroups?: string[];
+  assignments?: {topicId:string; groupName:string; expectedGroupName?:string}[];
+};
+export interface GroupResult {
+  project: Project;
+  updatedTopics: {topicId:string; groupName:string}[];
+  previous: GroupChanges;
+}
+
 export interface Project {
+  topicGroups?: string[];
   id: string;
   name: string;
   path: string;
@@ -100,6 +112,7 @@ export interface Project {
 export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 
 export interface Topic {
+  groupName?: string;
   id: string;
   title: string;
   scheduleId?: string;
@@ -1768,6 +1781,10 @@ export const api = {
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Projects
+  changeGroups: (id:string, method:string, body:unknown) =>
+    req<GroupResult | Project>("/api/v1/projects/"+encodeURIComponent(id)+"/topic-groups"+(method==="apply"?"/apply":""), {
+      method: method==="apply"?"POST":method, body: JSON.stringify(body)
+    }),
   listProjects: () => req<{ projects: Project[] }>("/api/v1/projects").then((r) => r.projects),
   createProject: (p: { name?: string; path: string }) =>
     req<Project>("/api/v1/projects", { method: "POST", body: JSON.stringify(p) }),
@@ -3760,6 +3777,7 @@ export interface GlobalSSEHandlers {
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
   onCompanionUpdated?: (snap: CompanionSnapshot) => void;
   onApprovalUpdated?: (a: Approval) => void;
+  onGroupsChanged?: (d: GroupResult) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: UIStyleSnapshot) => void;
   onAutoCheck?: (enabled: boolean) => void;
@@ -3860,6 +3878,9 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
     case "approval_updated":
       dispatchGlobal((s, d) => s.onApprovalUpdated?.(d), val as Approval);
       break;
+    case "topic_groups_changed":
+      dispatchGlobal((s,d)=>s.onGroupsChanged?.(d), val as GroupResult);
+      break;
     case "agents_changed":
       dispatchGlobal((s, d) => s.onAgentsChanged?.(d), val as { agents?: Agent[] });
       break;
@@ -3954,6 +3975,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "schedules_changed",
     "companion_updated",
     "approval_updated",
+    "topic_groups_changed",
     "agents_changed",
     "ui_style_changed",
     "update_auto_check",
