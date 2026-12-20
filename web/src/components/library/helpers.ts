@@ -94,3 +94,65 @@ export function firstContentLine(text: string): string {
   return "";
 }
 
+export const PROBLEM_CODE_SKILL_UNMANAGED = "skill_unmanaged";
+export const ERR_CODE_SKILL_EXISTS = "skill_exists";
+
+const DISMISSED_PROBLEMS_KEY = "clowder:library:dismissedProblems";
+let dismissedProblemsMemory: Set<string> | null = null;
+
+export function libraryProblemKey(p: LibraryProblem): string {
+  const base = `${p.code ?? ""}|${p.kind}|${p.scope}|${p.item ?? ""}|${p.path ?? ""}`;
+  if (p.code === PROBLEM_CODE_SKILL_UNMANAGED) {
+    return base;
+  }
+  return `${base}|${p.error}`;
+}
+
+export function loadDismissedProblemKeys(): Set<string> {
+  if (dismissedProblemsMemory) {
+    return new Set(dismissedProblemsMemory);
+  }
+  const out = new Set<string>();
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(DISMISSED_PROBLEMS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string") out.add(item);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  dismissedProblemsMemory = new Set(out);
+  return out;
+}
+
+export function saveDismissedProblemKeys(keys: Set<string>): void {
+  dismissedProblemsMemory = new Set(keys);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(DISMISSED_PROBLEMS_KEY, JSON.stringify([...keys]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function libraryProblemTargetAgents(p: LibraryProblem): string[] {
+  if (p.agents && p.agents.length > 0) {
+    return [...new Set(p.agents)];
+  }
+  return p.scope ? [p.scope] : [];
+}
+
+export function libraryBackupHint(dir?: string): string {
+  if (!dir) return "~/.clowder-l/library/backups/";
+  const normalized = dir.replace(/\\/g, "/").replace(/\/+$/, "");
+  return `${normalized}/backups/`;
+}
+

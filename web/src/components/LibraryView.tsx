@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   subscribeGlobalEvents,
@@ -21,11 +21,19 @@ import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { groupTwinTargets } from "./LibraryAgentIcons";
 import { InstructionsTab } from "./library/InstructionsTab";
+import { LibrarySyncBanner } from "./library/LibrarySyncBanner";
 import { MagpieImportModal, type MagpieModalState } from "./library/MagpieImportModal";
 import { McpTab } from "./library/McpTab";
 import { ProjectsTab } from "./library/ProjectsTab";
 import { SkillsTab } from "./library/SkillsTab";
-import type { LibraryNotice, LibraryTab } from "./library/helpers";
+import {
+  PROBLEM_CODE_SKILL_UNMANAGED,
+  libraryProblemKey,
+  loadDismissedProblemKeys,
+  saveDismissedProblemKeys,
+  type LibraryNotice,
+  type LibraryTab,
+} from "./library/helpers";
 import "./LibraryView.css";
 import "./LibraryRouter.css";
 import "./LibraryModals.css";
@@ -58,6 +66,8 @@ export function LibraryView({
   const [notice, setNotice] = useState<LibraryNotice | null>(null);
   const [draftResetSeq, setDraftResetSeq] = useState(0);
   const [magpieModal, setMagpieModal] = useState<MagpieModalState | null>(null);
+  const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => loadDismissedProblemKeys());
+  const bannerRef = useRef<HTMLElement | null>(null);
 
   const applyView = useCallback(
     (v: LibraryViewData, resetDrafts = false) => {
@@ -143,12 +153,7 @@ export function LibraryView({
         const problems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
         applyView({ ...res.view, problems }, opts?.resetDrafts);
         const probCount = problems?.length ?? 0;
-        if (probCount > 0) {
-          setNotice({
-            kind: "warn",
-            text: L(`已保存，但有 ${probCount} 项同步提示（详见下方）`, `Saved with ${probCount} sync warning(s) (see below)`),
-          });
-        } else if (okText) {
+        if (probCount === 0 && okText) {
           setNotice({ kind: "ok", text: okText });
         }
         return res;
@@ -184,19 +189,65 @@ export function LibraryView({
     try {
       const res = await api.importMagpieLibrary({ dryRun: false, takeover });
       applyView(res.view, true);
-      setNotice({
-        kind: (res.view.problems?.length ?? 0) > 0 ? "warn" : "ok",
-        text: L(
-          `已从 Magpie 导入：${res.result.setsImported} 套指令、${res.result.mcpImported} 个 MCP、${res.result.skillsImported} 个技能${takeover ? "，并完成接管同步" : ""}`,
-          `Imported from Magpie: ${res.result.setsImported} instruction set(s), ${res.result.mcpImported} MCP(s), ${res.result.skillsImported} skill(s)${takeover ? " and took over sync" : ""}`,
-        ),
-      });
+      if ((res.view.problems?.length ?? 0) === 0) {
+        setNotice({
+          kind: "ok",
+          text: L(
+            `已从 Magpie 导入：${res.result.setsImported} 套指令、${res.result.mcpImported} 个 MCP、${res.result.skillsImported} 个技能${takeover ? "，并完成接管同步" : ""}`,
+            `Imported from Magpie: ${res.result.setsImported} instruction set(s), ${res.result.mcpImported} MCP(s), ${res.result.skillsImported} skill(s)${takeover ? " and took over sync" : ""}`,
+          ),
+        });
+      }
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
   };
+
+  const problems = data?.problems ?? [];
+  const problemCount = problems.length;
+  const visibleProblems = useMemo(
+    () => problems.filter((p) => !dismissedKeys.has(libraryProblemKey(p))),
+    [problems, dismissedKeys],
+  );
+  const hasSkillConflict = useMemo(
+    () => problems.some((p) => p.code === PROBLEM_CODE_SKILL_UNMANAGED),
+    [problems],
+  );
+  const hasVisibleNonConflict = useMemo(
+    () => visibleProblems.some((p) => p.code !== PROBLEM_CODE_SKILL_UNMANAGED),
+    [visibleProblems],
+  );
+  const bannerShowingHere =
+    visibleProblems.length > 0 && (tab === "skills" || hasVisibleNonConflict);
+  const showReopenButton =
+    problemCount > 0 && (!bannerShowingHere || (hasSkillConflict && tab !== "skills"));
+
+  const handleDismissProblems = useCallback(() => {
+    const next = new Set(dismissedKeys);
+    for (const p of problems) {
+      next.add(libraryProblemKey(p));
+    }
+    saveDismissedProblemKeys(next);
+    setDismissedKeys(next);
+  }, [dismissedKeys, problems]);
+
+  const handleReopenProblems = useCallback(() => {
+    const next = new Set(dismissedKeys);
+    for (const p of problems) {
+      next.delete(libraryProblemKey(p));
+    }
+    saveDismissedProblemKeys(next);
+    setDismissedKeys(next);
+    if (hasSkillConflict) {
+      setTab("skills");
+    }
+    window.requestAnimationFrame(() => {
+      bannerRef.current?.focus();
+      bannerRef.current?.scrollIntoView({ block: "nearest" });
+    });
+  }, [dismissedKeys, hasSkillConflict, problems]);
 
   return (
     <div className="lib-island">
@@ -252,6 +303,16 @@ export function LibraryView({
         </div>
 
         <div className="lib-topbar-right">
+          {showReopenButton && (
+            <button
+              type="button"
+              className="btn ghost btn-sm lib-warn-pill"
+              onClick={handleReopenProblems}
+            >
+              <AlertTriangle size={13} />
+              <span>{L(`同步提醒 (${problemCount})`, `Sync alerts (${problemCount})`)}</span>
+            </button>
+          )}
           {data?.magpieDetected && (
             <button
               type="button"
@@ -294,20 +355,19 @@ export function LibraryView({
             </div>
           )}
 
-          {data?.problems && data.problems.length > 0 && (
-            <div className="lib-banner is-warn is-stack">
-              <div className="lib-banner-head">
-                <AlertTriangle size={14} />
-                <span>{L(`同步提醒（${data.problems.length}）`, `Sync warnings (${data.problems.length})`)}</span>
-                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void runMutation(() => api.syncLibrary())}>{L("重试", "Retry")}</button>
-              </div>
-              {data.problems.map((p, idx) => (
-                <div key={idx} className="lib-mono">
-                  [{p.scope}/{p.kind}] {p.item ? `${p.item}: ` : ""}
-                  {p.error}
-                </div>
-              ))}
-            </div>
+          {data && visibleProblems.length > 0 && (
+            <LibrarySyncBanner
+              data={data}
+              problems={visibleProblems}
+              busy={busy}
+              isSkillsTab={tab === "skills"}
+              bannerRef={bannerRef}
+              onDismiss={handleDismissProblems}
+              setBusy={setBusy}
+              setNotice={setNotice}
+              applyView={applyView}
+              runMutation={runMutation}
+            />
           )}
 
           {loading && !data ? (
@@ -331,7 +391,9 @@ export function LibraryView({
                 <SkillsTab
                   data={data}
                   busy={busy}
+                  setBusy={setBusy}
                   setNotice={setNotice}
+                  applyView={applyView}
                   runMutation={runMutation}
                 />
               )}

@@ -123,12 +123,7 @@ export function InstructionsTab({
       if (lastView) {
         applyView(lastView, true);
       }
-      if (probCount > 0) {
-        setNotice({
-          kind: "warn",
-          text: L(`已保存，但有 ${probCount} 项同步提示`, `Saved with ${probCount} sync warning(s)`),
-        });
-      } else {
+      if (probCount === 0) {
         setNotice({ kind: "ok", text: L("指令集已保存并同步", "Instruction sets saved and synced") });
       }
     } catch (e) {

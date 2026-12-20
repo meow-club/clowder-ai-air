@@ -7,30 +7,98 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, type LibraryViewData } from "../../lib/api";
-import { isImeComposing } from "../../lib/ime";
+import { ApiError, api, type LibraryViewData } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AgentHandChips } from "../LibraryAgentIcons";
 import { SearchField } from "../SearchField";
 import { SelectField } from "../SelectField";
-import type { LibraryNotice, RunLibraryMutation } from "./helpers";
+import {
+  ERR_CODE_SKILL_EXISTS,
+  libraryBackupHint,
+  type LibraryNotice,
+  type RunLibraryMutation,
+} from "./helpers";
 
 interface SkillsTabProps {
   data: LibraryViewData;
   busy: boolean;
+  setBusy: (busy: boolean) => void;
   setNotice: (notice: LibraryNotice | null) => void;
+  applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
   runMutation: RunLibraryMutation;
 }
 
-export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps) {
+export function SkillsTab({
+  data,
+  busy,
+  setBusy,
+  setNotice,
+  applyView,
+  runMutation,
+}: SkillsTabProps) {
   const { L } = useI18n();
   const [skillQuery, setSkillQuery] = useState("");
   const [skillAgentFilter, setSkillAgentFilter] = useState<string>("all");
   const [addingSkill, setAddingSkill] = useState(false);
   const [skillSource, setSkillSource] = useState("");
+  const [pendingReplace, setPendingReplace] = useState<{ source: string; existing: string[] } | null>(null);
   const [skillPreview, setSkillPreview] = useState<{ name: string; content: string } | null>(null);
 
   const skillTargets = useMemo(() => data.targets.filter((t) => t.canSkills), [data]);
+  const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
+  const backupPath = libraryBackupHint(data.dir);
+
+  const handleImportSkills = async (source: string, replaceNames?: string[]) => {
+    const trimmed = source.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.importLibrarySkills(trimmed, [], true, replaceNames);
+      const problems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
+      applyView({ ...res.view, problems });
+      setPendingReplace(null);
+      setSkillSource("");
+      setAddingSkill(false);
+      if ((problems?.length ?? 0) === 0) {
+        setNotice({
+          kind: "ok",
+          text:
+            replaceNames && replaceNames.length > 0
+              ? L(
+                  `库内 ${replaceNames.join("、")} 已备份并更新，分发范围未变。`,
+                  `Backed up and updated ${replaceNames.join(", ")}. Distribution scope unchanged.`,
+                )
+              : L("技能导入并同步完成", "Skill imported and synced"),
+        });
+      }
+    } catch (e) {
+      if (
+        e instanceof ApiError &&
+        e.status === 409 &&
+        e.code === ERR_CODE_SKILL_EXISTS &&
+        e.existing &&
+        e.existing.length > 0
+      ) {
+        setPendingReplace({ source: trimmed, existing: e.existing });
+      } else {
+        setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const describeExistingScope = (names: string[]) => {
+    const parts = names.map((name) => {
+      const sk = data.skills.find((s) => s.name === name);
+      if (!sk) return L("默认", "default");
+      if (sk.allAgents) return L("全部", "All");
+      if (!sk.agents?.length) return L("无", "None");
+      return sk.agents.map((id) => targetById.get(id)?.name ?? id).join("、");
+    });
+    return [...new Set(parts)].join("；");
+  };
 
   const filteredSkills = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
@@ -102,7 +170,10 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() => setAddingSkill((v) => !v)}
+          onClick={() => {
+            setAddingSkill((v) => !v);
+            setPendingReplace(null);
+          }}
         >
           <Plus size={13} />
           <span>{L("导入技能", "Import skill")}</span>
@@ -111,13 +182,16 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
     </div>
 
     {addingSkill && (
-      <div className="lib-card">
+      <div className="lib-card lib-import-card">
         <div className="lib-find-row">
           <input
             className="lib-find-input"
             autoFocus
             value={skillSource}
-            onChange={(e) => setSkillSource(e.target.value)}
+            onChange={(e) => {
+              setSkillSource(e.target.value);
+              if (pendingReplace) setPendingReplace(null);
+            }}
             placeholder={L("输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）...", "Enter a local skill directory or GitHub repo (e.g. owner/repo)...")}
           />
           <button
@@ -126,7 +200,10 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
             onClick={async () => {
               try {
                 const r = await api.pickFolder();
-                if (r.path) setSkillSource(r.path);
+                if (r.path) {
+                  setSkillSource(r.path);
+                  setPendingReplace(null);
+                }
               } catch {
                 // user cancelled
               }
@@ -138,22 +215,61 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
           <button
             type="button"
             className="btn primary btn-sm"
-            disabled={busy || !skillSource.trim()}
-            onClick={async () => {
-              const res = await runMutation(
-                () =>
-                  api.importLibrarySkills(skillSource.trim(), [], true),
-                L("技能导入并同步完成", "Skill imported and synced"),
-              );
-              if (res) {
-                setSkillSource("");
-                setAddingSkill(false);
-              }
-            }}
+            disabled={busy || !skillSource.trim() || Boolean(pendingReplace)}
+            onClick={() => void handleImportSkills(skillSource)}
           >
             {L("导入", "Import")}
           </button>
+          <button
+            type="button"
+            className="btn ghost btn-sm"
+            onClick={() => {
+              setPendingReplace(null);
+              setAddingSkill(false);
+            }}
+          >
+            {L("取消", "Cancel")}
+          </button>
         </div>
+
+        {pendingReplace && (
+          <div className="lib-banner is-warn is-stack lib-import-confirm">
+            <b>
+              {L(
+                `库内已有 ${pendingReplace.existing.join("、")}，本批尚未导入`,
+                `${pendingReplace.existing.join(", ")} already exist in the library; nothing was imported`,
+              )}
+            </b>
+            <div className="lib-conflict-desc">
+              {L("旧版将备份到 ", "Existing version will be backed up to ")}
+              <code>{backupPath}</code>
+              {L(
+                `，保留原分发范围（${describeExistingScope(pendingReplace.existing)}）。只替换库内版本，不接管 CLI 里的同名目录。`,
+                `, keeping its distribution scope (${describeExistingScope(pendingReplace.existing)}). Only replaces the library copy — CLI unmanaged folders stay untouched.`,
+              )}
+            </div>
+            <div className="lib-banner-line lib-conflict-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={() =>
+                  void handleImportSkills(pendingReplace.source, pendingReplace.existing)
+                }
+              >
+                {L("备份并覆盖", "Back up & overwrite")}
+              </button>
+              <button
+                type="button"
+                className="btn ghost btn-sm"
+                disabled={busy}
+                onClick={() => setPendingReplace(null)}
+              >
+                {L("取消", "Cancel")}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     )}
 

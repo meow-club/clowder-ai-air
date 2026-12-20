@@ -149,3 +149,99 @@ func TestLibraryDetectionBeforeInjection(t *testing.T) {
 		t.Fatal("detection created a default library")
 	}
 }
+
+func TestLibrarySkillConflictAndReplaceHTTP(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	unmanaged := filepath.Join(home, ".claude", "skills", "dup-http")
+	_ = os.MkdirAll(unmanaged, 0o755)
+	_ = os.WriteFile(filepath.Join(unmanaged, "SKILL.md"), []byte("---\nname: dup-http\ndescription: user\n---\n"), 0o644)
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	src := filepath.Join(t.TempDir(), "dup-http")
+	_ = os.MkdirAll(src, 0o755)
+	_ = os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: dup-http\ndescription: v1\n---\n"), 0o644)
+
+	// 1. Initial import hits unmanaged conflict in claude -> returns structured problem.
+	rec := doReq(http.MethodPost, "/api/v1/library/skills/import", map[string]any{
+		"source": src,
+		"agents": []string{"claude"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST import: %d %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":"skill_unmanaged"`)) {
+		t.Fatalf("expected skill_unmanaged problem code, got %s", rec.Body.String())
+	}
+
+	// 2. Duplicate import returns 409 skill_exists with existing list.
+	rec = doReq(http.MethodPost, "/api/v1/library/skills/import", map[string]any{
+		"source":    src,
+		"allAgents": true,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate import, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":"skill_exists"`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"dup-http"`)) {
+		t.Fatalf("unexpected 409 payload: %s", rec.Body.String())
+	}
+
+	// 3. Authorized replace returns 201 and keeps claude-only scope.
+	rec = doReq(http.MethodPost, "/api/v1/library/skills/import", map[string]any{
+		"source":       src,
+		"allAgents":    true,
+		"replaceNames": []string{"dup-http"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for authorized replace, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Takeover resolves the claude unmanaged conflict and returns backups.
+	rec = doReq(http.MethodPost, "/api/v1/library/skills/dup-http/takeover", map[string]any{
+		"agents": []string{"claude"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST takeover: %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Backups []library.SkillBackup `json:"backups"`
+		View    library.View          `json:"view"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Backups) != 1 || payload.Backups[0].Agent != "claude" {
+		t.Fatalf("unexpected backups: %+v", payload.Backups)
+	}
+	if len(payload.View.Problems) != 0 {
+		t.Fatalf("expected problems cleared after takeover, got %+v", payload.View.Problems)
+	}
+}

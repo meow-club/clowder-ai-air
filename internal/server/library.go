@@ -371,16 +371,26 @@ func (s *Server) handleMCPRouter(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Source    string   `json:"source"`
-		Agents    []string `json:"agents"`
-		AllAgents bool     `json:"allAgents"`
+		Source       string   `json:"source"`
+		Agents       []string `json:"agents"`
+		AllAgents    bool     `json:"allAgents"`
+		ReplaceNames []string `json:"replaceNames"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeLibError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	imported, res, err := s.libMgr().ImportSkills(r.Context(), body.Source, body.Agents, body.AllAgents)
+	imported, res, err := s.libMgr().ImportSkillsWithReplace(r.Context(), body.Source, body.Agents, body.AllAgents, body.ReplaceNames)
 	if err != nil {
+		var existsErr *library.SkillExistsError
+		if errors.As(err, &existsErr) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    existsErr.Error(),
+				"code":     library.ErrCodeSkillExists,
+				"existing": existsErr.Existing,
+			})
+			return
+		}
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -394,6 +404,33 @@ func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Reques
 		"imported": imported,
 		"sync":     res,
 		"view":     view,
+	})
+}
+
+func (s *Server) handleTakeoverLibrarySkill(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	backups, res, err := s.libMgr().TakeoverSkill(name, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backups": backups,
+		"sync":    res,
+		"view":    view,
 	})
 }
 

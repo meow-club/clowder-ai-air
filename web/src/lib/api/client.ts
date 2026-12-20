@@ -5,13 +5,15 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly path?: string;
+  readonly existing?: string[];
 
-  constructor(status: number, message: string, code?: string, path?: string) {
+  constructor(status: number, message: string, code?: string, path?: string, existing?: string[]) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.path = path;
+    this.existing = existing;
   }
 }
 
@@ -174,15 +176,24 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
     let msg = `${res.status} ${res.statusText}`;
     let code: string | undefined;
     let errPath: string | undefined;
+    let existing: string[] | undefined;
     try {
-      const data = (await res.json()) as { error?: string; code?: string; path?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        code?: string;
+        path?: string;
+        existing?: string[];
+      };
       if (data.error) msg = data.error;
       if (data.code) code = data.code;
       if (data.path) errPath = data.path;
+      if (Array.isArray(data.existing)) {
+        existing = data.existing.filter((x): x is string => typeof x === "string");
+      }
     } catch {
       // ignore non-JSON
     }
-    throw new ApiError(res.status, msg, code, errPath);
+    throw new ApiError(res.status, msg, code, errPath, existing);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

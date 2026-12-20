@@ -12,6 +12,9 @@ const (
 	RouteModeRouter = "router"
 	RouteModeDirect = "direct"
 
+	ProblemCodeSkillUnmanaged = "skill_unmanaged"
+	ErrCodeSkillExists        = "skill_exists"
+
 	AgentRouterModeOnDemand    = "ondemand"
 	AgentRouterModePassthrough = "passthrough"
 	AgentRouterModeDirect      = "direct"
@@ -122,10 +125,49 @@ type Applied struct {
 
 // Problem reports a non-fatal sync warning or error for one agent/project item.
 type Problem struct {
-	Scope string `json:"scope"` // agent ID or project dir
-	Kind  string `json:"kind"`  // instructions | mcp | skill | project
-	Item  string `json:"item,omitempty"`
-	Error string `json:"error"`
+	Scope  string   `json:"scope"` // agent ID or project dir
+	Kind   string   `json:"kind"`  // instructions | mcp | skill | project
+	Item   string   `json:"item,omitempty"`
+	Code   string   `json:"code,omitempty"`
+	Path   string   `json:"path,omitempty"`
+	Agents []string `json:"agents,omitempty"`
+	Error  string   `json:"error"`
+}
+
+// SkillBackup records one backup created during skill takeover or replacement.
+type SkillBackup struct {
+	Agent  string   `json:"agent"`
+	Agents []string `json:"agents,omitempty"`
+	Path   string   `json:"path"`
+}
+
+// SkillExistsError is returned when importing skills that already exist in the library
+// without explicit replacement authorization.
+type SkillExistsError struct {
+	Existing []string
+}
+
+func (e *SkillExistsError) Error() string {
+	return "skill(s) already exist in library: " + joinStrings(e.Existing, ", ")
+}
+
+func joinStrings(xs []string, sep string) string {
+	if len(xs) == 0 {
+		return ""
+	}
+	out := xs[0]
+	for _, x := range xs[1:] {
+		out += sep + x
+	}
+	return out
+}
+
+type unmanagedSkillError struct {
+	Path string
+}
+
+func (e *unmanagedSkillError) Error() string {
+	return "existing unmanaged skill at " + e.Path + " (left untouched)"
 }
 
 // SyncResult summarizes one sync pass.

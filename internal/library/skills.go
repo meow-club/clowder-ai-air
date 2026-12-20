@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -137,6 +138,14 @@ func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 	}
 }
 
+func (g *skillDirGroup) memberIDs() []string {
+	ids := make([]string, 0, len(g.members))
+	for _, member := range g.members {
+		ids = append(ids, member.ID)
+	}
+	return uniqueSortedStrings(ids)
+}
+
 func groupSkillTargets(targets []*Target) []*skillDirGroup {
 	// Group installed targets by canonical skills directory so twins (agy + antigravity) sync once.
 	var groups []*skillDirGroup
@@ -145,7 +154,7 @@ func groupSkillTargets(targets []*Target) []*skillDirGroup {
 		if !t.Installed || t.SkillsDir == "" {
 			continue
 		}
-		key := filepath.Clean(t.SkillsDir)
+		key := procutil.PathKey(t.SkillsDir)
 		g, ok := byDir[key]
 		if !ok {
 			g = &skillDirGroup{primary: t}
@@ -196,7 +205,7 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 			}
 		}
 	}
-	placed := m.placeDesiredSkills(t, desired, copyMode, res)
+	placed := m.placeDesiredSkills(g, desired, copyMode, res)
 	for _, member := range g.members {
 		ap := lib.Applied[member.ID]
 		ap.Skills = append([]string(nil), placed...)
@@ -204,7 +213,9 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 	}
 }
 
-func (m *Manager) placeDesiredSkills(t *Target, desired map[string]bool, copyMode bool, res *SyncResult) []string {
+func (m *Manager) placeDesiredSkills(g *skillDirGroup, desired map[string]bool, copyMode bool, res *SyncResult) []string {
+	t := g.primary
+	agents := g.memberIDs()
 	names := make([]string, 0, len(desired))
 	for name := range desired {
 		names = append(names, name)
@@ -219,7 +230,14 @@ func (m *Manager) placeDesiredSkills(t *Target, desired map[string]bool, copyMod
 		}
 		changed, err := m.placeSkill(src, filepath.Join(t.SkillsDir, name), name, copyMode)
 		if err != nil {
-			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
+			prob := Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()}
+			var uerr *unmanagedSkillError
+			if errors.As(err, &uerr) {
+				prob.Code = ProblemCodeSkillUnmanaged
+				prob.Path = uerr.Path
+				prob.Agents = nonNilStrings(agents)
+			}
+			res.Problems = append(res.Problems, prob)
 			continue
 		}
 		if changed {
@@ -244,14 +262,14 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 			target = filepath.Join(filepath.Dir(dst), target)
 		}
 		clean := filepath.Clean(target)
-		if clean == filepath.Clean(m.skillPath(name)) {
+		if procutil.SamePath(target, m.skillPath(name)) {
 			return true
 		}
 		// Seamless takeover of legacy .clowder-v2 and Magpie skill symlinks
 		if strings.Contains(clean, filepath.Join(".clowder-v2", "library", "skills", name)) {
 			return true
 		}
-		if m.magpieDir != "" && clean == filepath.Clean(filepath.Join(m.magpieDir, "library", "skills", name)) {
+		if m.magpieDir != "" && procutil.SamePath(target, filepath.Join(m.magpieDir, "library", "skills", name)) {
 			return true
 		}
 		if strings.Contains(clean, filepath.Join("magpie", "library", "skills", name)) {
@@ -282,10 +300,10 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 
 	if exists {
 		if !m.isManagedSkillEntry(dst, name) {
-			return false, fmt.Errorf("existing unmanaged skill at %s (left untouched)", dst)
+			return false, &unmanagedSkillError{Path: dst}
 		}
 		if !asCopy && fi.Mode()&os.ModeSymlink != 0 {
-			if cur, rerr := os.Readlink(dst); rerr == nil && filepath.Clean(cur) == filepath.Clean(src) {
+			if cur, rerr := os.Readlink(dst); rerr == nil && procutil.SamePath(cur, src) {
 				return false, nil
 			}
 			_ = os.Remove(dst)
@@ -476,29 +494,202 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	return out.Close()
 }
 
-// importSkillFromSource imports one or more skills from a local directory or git/GitHub repo.
-func (m *Manager) importSkillFromSource(ctx context.Context, source string, agents []string) ([]Skill, error) {
+const (
+	skillBackupLinksFile = ".clowder-backup-links.json"
+	skillBackupLinkFile  = "link-target.txt"
+)
+
+type backupLinkRecord struct {
+	Rel    string `json:"rel"`
+	Target string `json:"target"`
+}
+
+func (m *Manager) backupRootDir() string {
+	ts := time.Now().Format("2006-01-02_15-04-05")
+	return filepath.Join(m.dir, "backups", ts+"-"+generateShortID())
+}
+
+// writeBackupLinkTarget records a top-level symlink or junction target without following it.
+func writeBackupLinkTarget(dst, target string) error {
+	tmp := dst + ".tmp-" + generateShortID()
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return err
+	}
+	content := target + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, skillBackupLinkFile), []byte(content), 0o600); err != nil {
+		_ = removeAllForce(tmp)
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		_ = removeAllForce(tmp)
+		return err
+	}
+	if err := procutil.RenameWithRetry(tmp, dst); err != nil {
+		_ = removeAllForce(tmp)
+		return err
+	}
+	return nil
+}
+
+// backupTreeRaw creates a lossless backup of a directory without filtering .git,
+// hidden files, or marker files, and without following symlinks or junctions.
+// Writes to a temporary sibling directory first and atomically renames into place.
+func backupTreeRaw(src, dst string) error {
+	if target, isLink := readDirLink(src); isLink {
+		return writeBackupLinkTarget(dst, target)
+	}
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("backup source is not a directory: %s", src)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".tmp-" + generateShortID()
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return err
+	}
+	var links []backupLinkRecord
+	if err := copyTreeRawRecursive(src, src, tmp, &links); err != nil {
+		_ = removeAllForce(tmp)
+		return err
+	}
+	if len(links) > 0 {
+		b, err := json.MarshalIndent(links, "", "  ")
+		if err != nil {
+			_ = removeAllForce(tmp)
+			return err
+		}
+		b = append(b, '\n')
+		if err := os.WriteFile(filepath.Join(tmp, skillBackupLinksFile), b, 0o600); err != nil {
+			_ = removeAllForce(tmp)
+			return err
+		}
+	}
+	if err := procutil.RenameWithRetry(tmp, dst); err != nil {
+		_ = removeAllForce(tmp)
+		return err
+	}
+	return nil
+}
+
+func copyTreeRawRecursive(root, src, dst string, links *[]backupLinkRecord) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(src, entry.Name())
+		dstPath := filepath.Join(dst, entry.Name())
+		rel, _ := filepath.Rel(root, srcPath)
+
+		if target, isLink := readDirLink(srcPath); isLink {
+			if err := os.Symlink(target, dstPath); err != nil {
+				*links = append(*links, backupLinkRecord{Rel: filepath.ToSlash(rel), Target: target})
+			}
+			continue
+		}
+		fi, err := os.Lstat(srcPath)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			if err := os.MkdirAll(dstPath, 0o755); err != nil {
+				return err
+			}
+			if err := copyTreeRawRecursive(root, srcPath, dstPath, links); err != nil {
+				return err
+			}
+			continue
+		}
+		if fi.Mode().IsRegular() {
+			if err := copyFile(srcPath, dstPath, fi.Mode().Perm()); err != nil {
+				return err
+			}
+			continue
+		}
+		// Preserve non-regular metadata record without hanging on special files.
+		*links = append(*links, backupLinkRecord{Rel: filepath.ToSlash(rel), Target: "mode:" + fi.Mode().String()})
+	}
+	return nil
+}
+
+// removeAllForce removes a directory tree, clearing read-only bits on Windows if needed
+// (for example, .git/objects/* pack/object files).
+func removeAllForce(path string) error {
+	err := os.RemoveAll(path)
+	if err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if target, isLink := readDirLink(p); isLink && target != "" {
+			return nil
+		}
+		if fi, statErr := os.Lstat(p); statErr == nil {
+			_ = os.Chmod(p, fi.Mode()|0o200)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
+}
+
+// stageSkillEntry prepares a managed skill symlink or copy in a sibling path next to dst.
+func stageSkillEntry(src, staged string, asCopy bool) error {
+	if !asCopy {
+		if err := os.Symlink(src, staged); err == nil {
+			return nil
+		}
+		// Fall back to copy if symlink creation fails (e.g. restricted Windows privilege).
+	}
+	if err := copyDirContents(src, staged); err != nil {
+		_ = removeAllForce(staged)
+		return err
+	}
+	h, _ := hashDir(src)
+	marker := fmt.Sprintf("copied from %s\nhash %s\n", src, h)
+	if err := os.WriteFile(filepath.Join(staged, skillCopyMarker), []byte(marker), 0o644); err != nil {
+		_ = removeAllForce(staged)
+		return err
+	}
+	return nil
+}
+
+type stagedSkillCandidate struct {
+	Name        string
+	Description string
+	Source      string
+	Subpath     string
+	SrcDir      string
+}
+
+// prepareSkillImport fetches/scans the source outside m.mu and returns discovered skills.
+func (m *Manager) prepareSkillImport(ctx context.Context, source string) ([]stagedSkillCandidate, func(), error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
-		return nil, errors.New("skill source is required")
+		return nil, nil, errors.New("skill source is required")
 	}
 
 	scanRoot, resolvedSource, cleanup, err := m.resolveSkillImportRoot(ctx, source)
 	if err != nil {
-		return nil, err
-	}
-	if cleanup != nil {
-		defer cleanup()
+		return nil, nil, err
 	}
 
 	foundDirs := discoverSkillDirs(scanRoot)
 	if len(foundDirs) == 0 {
-		return nil, fmt.Errorf("no SKILL.md found in %s", source)
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, fmt.Errorf("no SKILL.md found in %s", source)
 	}
 	sort.Strings(foundDirs)
 
-	var imported []Skill
-	now := time.Now().UTC().Format(time.RFC3339)
+	var candidates []stagedSkillCandidate
 	for _, dir := range foundDirs {
 		metaName, desc, _ := readSkillMeta(dir)
 		skillName := filepath.Base(dir)
@@ -509,26 +700,25 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		if err := validateSkillName(skillName); err != nil {
 			continue
 		}
-		dst := m.skillPath(skillName)
-		if _, err := os.Stat(dst); err == nil {
-			_ = os.RemoveAll(dst)
-		}
-		if err := copyDirContents(dir, dst); err != nil {
-			return imported, fmt.Errorf("copy skill %s: %w", skillName, err)
-		}
 		rel, _ := filepath.Rel(scanRoot, dir)
 		if rel == "." {
 			rel = ""
 		}
-		imported = append(imported, Skill{
-			Name: skillName, Description: desc, Agents: append([]string(nil), agents...),
-			Source: resolvedSource, Subpath: rel, UpdatedAt: now,
+		candidates = append(candidates, stagedSkillCandidate{
+			Name:        skillName,
+			Description: desc,
+			Source:      resolvedSource,
+			Subpath:     rel,
+			SrcDir:      dir,
 		})
 	}
-	if len(imported) == 0 {
-		return nil, fmt.Errorf("no valid skills could be imported from %s", source)
+	if len(candidates) == 0 {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, fmt.Errorf("no valid skills could be imported from %s", source)
 	}
-	return imported, nil
+	return candidates, cleanup, nil
 }
 
 func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (scanRoot, resolvedSource string, cleanup func(), err error) {

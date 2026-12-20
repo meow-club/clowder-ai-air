@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -239,6 +240,14 @@ func printSyncResult(out io.Writer, res library.SyncResult, asJSON bool) error {
 	}
 	fmt.Fprintf(out, "已同步（变更 %d 处，异常 %d 项）\n", res.Changed, len(res.Problems))
 	for _, p := range res.Problems {
+		if p.Code == library.ProblemCodeSkillUnmanaged {
+			target := p.Path
+			if target == "" {
+				target = p.Item
+			}
+			fmt.Fprintf(out, "  ! [%s/%s] %s: 已有未托管同名技能（原文件已保留：%s）。可在资源库界面选择「备份并覆盖」或「停止分发」。\n", p.Scope, p.Kind, p.Item, target)
+			continue
+		}
 		fmt.Fprintf(out, "  ! [%s/%s] %s: %s\n", p.Scope, p.Kind, p.Item, p.Error)
 	}
 	return nil
@@ -758,16 +767,29 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 	case "add", "install", "import":
 		fs := flag.NewFlagSet("library skill add", flag.ContinueOnError)
 		agentsFlag := fs.String("agents", "all", "Comma-separated agents, all, or none")
-		reordered := reorderFlagsFirst(rest, map[string]bool{"--agents": true, "-agents": true}, nil)
+		replaceFlag := fs.String("replace", "", "Comma-separated existing skill names to back up and replace")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"--agents": true, "-agents": true,
+			"--replace": true, "-replace": true,
+		}, nil)
 		if err := fs.Parse(reordered); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
-			return fmt.Errorf("usage: clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all]")
+			return fmt.Errorf("usage: clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all] [--replace name1,name2]")
 		}
 		agents, all := resourceSelection(*agentsFlag)
-		imported, res, err := mgr.ImportSkills(context.Background(), fs.Arg(0), agents, all)
+		var replaceNames []string
+		if strings.TrimSpace(*replaceFlag) != "" {
+			replaceNames = explicitAgentIDs(*replaceFlag)
+		}
+		imported, res, err := mgr.ImportSkillsWithReplace(context.Background(), fs.Arg(0), agents, all, replaceNames)
 		if err != nil {
+			var existsErr *library.SkillExistsError
+			if errors.As(err, &existsErr) {
+				joined := strings.Join(existsErr.Existing, ",")
+				return fmt.Errorf("库内已存在同名技能: %s（本批尚未导入）。如需先备份再覆盖并保留原分发范围，请加参数 --replace %s", joined, joined)
+			}
 			return err
 		}
 		var names []string
