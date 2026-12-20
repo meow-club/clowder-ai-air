@@ -500,15 +500,16 @@ export function APIProviderWorkspace({
 
                   {k.probe?.windows?.map((w) => {
                     const fill = remaining ? 100 - w.usedPercent : w.usedPercent;
+                    const tone = quotaTone(w.usedPercent);
                     const pace = computeQuotaPace(w, remaining);
                     const pct = (remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")) + Math.round(fill * 10) / 10 + "%";
                     return (
                       <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
                         <div className="acct-q-head">
                           <span className="acct-q-name">{w.name}</span>
-                          <span className="acct-q-pct">{quotaNotStarted(w) ? L("尚未开始", "Not started") : pct}</span>
+                          <span className={`acct-q-pct${quotaNotStarted(w) ? "" : ` is-${tone}`}`}>{quotaNotStarted(w) ? L("尚未开始", "Not started") : pct}</span>
                         </div>
-                        <QuotaBar fillPct={fill} tone={quotaTone(w.usedPercent)} pace={pace} />
+                        <QuotaBar fillPct={fill} tone={tone} pace={pace} haloColor="var(--card)" />
                       </div>
                     );
                   })}

@@ -952,3 +952,42 @@ test("TSX/CSS guard: disallow bare flex:1 text spans and narrow fixed-width cust
     assert.doesNotMatch(rule[1], /(?<![a-z-])width\s*:\s*\d+px/, `${cls} must not lock width to a fixed px value`);
   }
 });
+
+test("account quota window uses pure white card surface with hairline split (no nested subtle slab)", () => {
+  const css = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/AccountsSettingsTab.css"), "utf8"),
+  );
+  const groupRule = css.match(/(?:^|\n)\.acct-q-group\s*\{([\s\S]*?)\}/);
+  assert.ok(groupRule, "AccountsSettingsTab.css must define .acct-q-group");
+  assert.doesNotMatch(
+    groupRule[1],
+    /\bbackground(?:-color)?\s*:/,
+    ".acct-q-group must sit directly on --card without a solid nested background slab",
+  );
+
+  const cardMainRule = css.match(/(?:^|\n)\.acct-card-main\s*\{([\s\S]*?)\}/);
+  assert.ok(cardMainRule, "AccountsSettingsTab.css must define .acct-card-main");
+  assert.match(
+    cardMainRule[1],
+    /\bcontainer(?:-type)?\s*:[^;]*inline-size/,
+    ".acct-card-main must establish an inline-size container so @container collapses narrow 2-col quota grids",
+  );
+
+  const headRule = css.match(/(?:^|\n)\.acct-q-head\s*\{([\s\S]*?)\}/);
+  const resetRule = css.match(/(?:^|\n)\.acct-q-reset\s*\{([\s\S]*?)\}/);
+  assert.ok(headRule && resetRule, "AccountsSettingsTab.css must define .acct-q-head and .acct-q-reset");
+  const headRem = parseFloat(headRule[1].match(/font-size\s*:\s*([\d.]+)rem/)?.[1] ?? "0");
+  const resetRem = parseFloat(resetRule[1].match(/font-size\s*:\s*([\d.]+)rem/)?.[1] ?? "99");
+  assert.ok(
+    resetRem < headRem,
+    `.acct-q-reset (${resetRem}rem) must be smaller than .acct-q-head (${headRem}rem)`,
+  );
+
+  const tsx = fs.readFileSync(path.join(SRC_DIR, "components/AccountsSettingsTab.tsx"), "utf8");
+  assert.doesNotMatch(
+    tsx,
+    /haloColor="var\(--subtle\)"/,
+    "AccountsSettingsTab QuotaBar must use --card halo instead of --subtle",
+  );
+  assert.match(tsx, /haloColor="var\(--card\)"/);
+});

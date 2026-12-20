@@ -203,12 +203,13 @@ function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindo
   const remaining = useQuotaDisplay();
   const groups = groupWindows(windows);
   return (
-    <div className="acct-quota-list">
+    <div className="acct-quota-list" data-cols={groups.size >= 2 ? "2" : "1"}>
       {Array.from(groups, ([key, items]) => (
         <div key={key} className="acct-q-group">
           {items[0].group && <div className="acct-q-group-label">{key}</div>}
           {items.map((w) => {
             const textOnly = w.display && w.usedPercent === 0;
+            const tone = quotaTone(w.usedPercent);
             const pace = computeQuotaPace(w, remaining);
             const pct = (remaining ? L("剩余 ", "Remaining ") : L("已用 ", "Used ")) + Math.round((remaining ? 100 - w.usedPercent : w.usedPercent) * 10) / 10 + "%";
             return (
@@ -216,11 +217,11 @@ function QuotaDetails({ windows, compact = false }: { windows: AccountQuotaWindo
                 <div className="acct-q-head">
                   <span className="acct-q-name">{w.name}</span>
                   {w.resetsAt && <span className="acct-q-reset" title={fmtResetShort(w.resetsAt, false)}>· {fmtResetShort(w.resetsAt, compact)}</span>}
-                  <span className="acct-q-pct" title={textOnly ? undefined : pct}>
+                  <span className={`acct-q-pct${textOnly ? "" : ` is-${tone}`}`} title={textOnly ? undefined : pct}>
                     {textOnly ? w.display : pct}
                   </span>
                 </div>
-                {!textOnly && <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={quotaTone(w.usedPercent)} pace={pace} haloColor="var(--subtle)" />}
+                {!textOnly && <QuotaBar fillPct={remaining ? 100 - w.usedPercent : w.usedPercent} tone={tone} pace={pace} haloColor="var(--card)" />}
               </div>
             );
           })}
