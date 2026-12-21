@@ -1,6 +1,7 @@
 import { KeyRound, Plus, Settings, Terminal } from "lucide-react";
 import type { DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import { canLaunchHarnessLogin } from "../../lib/onboardingState";
 import { HarnessGlyph, getHarnessInfo } from "../AgentAvatar";
 import type { HarnessLoginRequest } from "../HarnessLoginModal";
 import { RefreshSpinner } from "../WorkingIndicator";
@@ -108,7 +109,7 @@ export function MemberEmptyState({
                 type="button"
                 className="btn primary"
                 onClick={() => {
-                  if (firstUnauth.canLogin !== false && onRequestHarnessLogin) {
+                  if (canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin) {
                     onRequestHarnessLogin({
                       adapter: firstUnauth.id,
                       reason: firstUnauth.authDetail || undefined,
@@ -120,12 +121,12 @@ export function MemberEmptyState({
               >
                 <KeyRound size={14} />
                 <span>
-                  {firstUnauth.canLogin !== false && onRequestHarnessLogin
+                  {canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin
                     ? L(`登录 ${getHarnessInfo(firstUnauth.id).label}`, `Sign in to ${getHarnessInfo(firstUnauth.id).label}`)
                     : L(`配置 ${getHarnessInfo(firstUnauth.id).label} 账号`, `Configure ${getHarnessInfo(firstUnauth.id).label}`)}
                 </span>
               </button>
-              {firstUnauth.canLogin !== false && onRequestHarnessLogin && onOpenAccounts && (
+              {canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin && onOpenAccounts && (
                 <button
                   type="button"
                   className="btn"

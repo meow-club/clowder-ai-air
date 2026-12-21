@@ -16,6 +16,16 @@ export interface OnboardingSnapshot {
   unauthInstalledHarnesses: DetectedHarness[];
 }
 
+/**
+ * True only when the backend explicitly advertises interactive login methods.
+ * Go serializes `CanLogin` with `json:"canLogin,omitempty"`, so an omitted field means `false`.
+ */
+export function canLaunchHarnessLogin(
+  harness: Pick<DetectedHarness, "canLogin"> | null | undefined,
+): boolean {
+  return harness?.canLogin === true;
+}
+
 export function classifyOnboardingState(
   agents: readonly Agent[],
   harnesses: readonly DetectedHarness[],

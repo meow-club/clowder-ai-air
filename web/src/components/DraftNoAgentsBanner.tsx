@@ -7,7 +7,11 @@ import {
   type DetectedHarness,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { classifyOnboardingState, type OnboardingSnapshot } from "../lib/onboardingState";
+import {
+  canLaunchHarnessLogin,
+  classifyOnboardingState,
+  type OnboardingSnapshot,
+} from "../lib/onboardingState";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { RefreshSpinner } from "./WorkingIndicator";
@@ -191,7 +195,8 @@ function DraftOnboardingActions({
   }
 
   if (onboarding.state === "installed_unauth" && firstUnauth) {
-    const supportsInteractiveLogin = firstUnauth.canLogin !== false && Boolean(onRequestHarnessLogin);
+    const supportsInteractiveLogin =
+      canLaunchHarnessLogin(firstUnauth) && Boolean(onRequestHarnessLogin);
     const label = getHarnessInfo(firstUnauth.id).label;
     return (
       <>

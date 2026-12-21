@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent, DetectedHarness } from "../src/lib/api.ts";
-import { classifyOnboardingState } from "../src/lib/onboardingState.ts";
+import {
+  canLaunchHarnessLogin,
+  classifyOnboardingState,
+} from "../src/lib/onboardingState.ts";
 
 function makeAgent(overrides: Partial<Agent>): Agent {
   return {
@@ -30,6 +33,7 @@ function makeHarness(overrides: Partial<DetectedHarness>): DetectedHarness {
     version: overrides.version ?? "",
     authStatus: overrides.authStatus ?? "unknown",
     authDetail: overrides.authDetail ?? "",
+    canLogin: overrides.canLogin,
     models: [],
     modelOptions: [],
     defaultModel: "",
@@ -96,4 +100,13 @@ test("classifyOnboardingState: returns ready when at least one member is ready",
   );
   assert.equal(res.state, "ready");
   assert.deepEqual(res.readyAgents.map((a) => a.id), ["a2"]);
+});
+
+test("canLaunchHarnessLogin: treats omitted Go omitempty canLogin field as false", () => {
+  // Real Go JSON output for DeepSeek / Pi omits `canLogin` when false.
+  const omitted = JSON.parse('{"id":"deepseek","installed":true,"authStatus":"logged_out"}') as DetectedHarness;
+  assert.equal(canLaunchHarnessLogin(omitted), false);
+  assert.equal(canLaunchHarnessLogin(makeHarness({ id: "pi", canLogin: false })), false);
+  assert.equal(canLaunchHarnessLogin(makeHarness({ id: "claude", canLogin: true })), true);
+  assert.equal(canLaunchHarnessLogin(undefined), false);
 });
