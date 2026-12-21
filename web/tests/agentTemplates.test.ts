@@ -9,8 +9,9 @@ import {
   isOnboardingStarterBlank,
   pickUniqueTemplateName,
   planTeamPreset,
-  resolveA2ACollabScopeLabels,
+  resolveA2ACollabScope,
   resolveReadyTemplateCLIs,
+  shouldUnlockTeamPlan,
 } from "../src/lib/agentTemplates.ts";
 import type { Agent, RoleTemplate, TeamPreset } from "../src/lib/api.ts";
 
@@ -153,26 +154,95 @@ test("executeTeamPresetStepwise retries only remaining members and playbook step
   assert.equal(playbookCalls, 2);
 });
 
-test("resolveA2ACollabScopeLabels reflects real library targets rather than preset CLIs", () => {
-  const labels = resolveA2ACollabScopeLabels({
-    instrSets: [{ id: "a2a-collab", on: false, picked: true, agents: ["codex", "deepseek"] }],
-    targets: [
-      { id: "codex", name: "Codex", installed: true, canInstructions: true },
-      { id: "deepseek", name: "DeepSeek", installed: true, canInstructions: true },
-      { id: "claude", name: "Claude Code", installed: true, canInstructions: true },
-    ],
-  });
-  assert.deepEqual(labels, ["Codex", "DeepSeek"]);
+test("resolveA2ACollabScope distinguishes none, picked, and all with external sync", () => {
+  const targets = [
+    { id: "codex", name: "Codex", installed: true, canInstructions: true },
+    { id: "claude", name: "Claude Code", installed: true, canInstructions: true },
+  ];
 
-  const fallback = resolveA2ACollabScopeLabels({
-    instrSets: [],
-    targets: [
-      { id: "codex", name: "Codex", installed: true, canInstructions: true },
-      { id: "claude", name: "Claude Code", installed: true, canInstructions: true },
-    ],
-    globalInstrAgents: ["claude"],
+  // 1) Explicit empty pick: must NOT fall back to global list.
+  assert.deepEqual(
+    resolveA2ACollabScope({
+      instrSets: [{ id: "a2a-collab", on: false, picked: true, agents: [] }],
+      targets,
+      globalInstrAgents: ["codex"],
+    }),
+    { mode: "none", targetLabels: [], externalSyncLabels: [] },
+  );
+
+  // 2) Explicit target pick: report picked targets and intersection with external sync.
+  assert.deepEqual(
+    resolveA2ACollabScope({
+      instrSets: [{ id: "a2a-collab", on: false, picked: true, agents: ["codex"] }],
+      targets,
+      globalInstrAgents: ["codex", "claude"],
+    }),
+    { mode: "picked", targetLabels: ["Codex"], externalSyncLabels: ["Codex"] },
+  );
+
+  // 3) Unpicked with external sync enabled on Codex: runtime applies to all, sync only to Codex.
+  assert.deepEqual(
+    resolveA2ACollabScope({
+      instrSets: [{ id: "a2a-collab", on: false, picked: false, agents: [] }],
+      targets,
+      globalInstrAgents: ["codex"],
+    }),
+    { mode: "all", targetLabels: [], externalSyncLabels: ["Codex"] },
+  );
+
+  // 4) Unpicked with no external sync targets.
+  assert.deepEqual(
+    resolveA2ACollabScope({
+      instrSets: [],
+      targets,
+      globalInstrAgents: [],
+    }),
+    { mode: "all", targetLabels: [], externalSyncLabels: [] },
+  );
+});
+
+test("zero-progress failure unlocks plan so switching presets runs the new plan", async () => {
+  const pairPlan = planTeamPreset({
+    preset: PAIR,
+    roles: ROLES,
+    readyHarnesses: [{ id: "codex", label: "Codex" }],
+    existingAgents: [],
   });
-  assert.deepEqual(fallback, ["Claude Code"]);
+  let lockedPlan: typeof pairPlan | null = pairPlan;
+
+  const r1 = await executeTeamPresetStepwise({
+    plan: lockedPlan,
+    state: createEmptyTeamExecutionState(),
+    enablePlaybook: false,
+    playbookAlreadyOn: false,
+    createMember: async () => { throw new Error("409 conflict"); },
+    enablePlaybookFn: async () => "enabled",
+  });
+  assert.equal(shouldUnlockTeamPlan(r1.state), true);
+  if (shouldUnlockTeamPlan(r1.state)) lockedPlan = null;
+  assert.equal(lockedPlan, null);
+
+  // Switching to squad after zero-progress failure executes the new squad plan.
+  const squadPlan = planTeamPreset({
+    preset: SQUAD,
+    roles: ROLES,
+    readyHarnesses: [{ id: "codex", label: "Codex" }],
+    existingAgents: [],
+  });
+  const created: string[] = [];
+  const r2 = await executeTeamPresetStepwise({
+    plan: squadPlan,
+    state: r1.state,
+    enablePlaybook: false,
+    playbookAlreadyOn: false,
+    createMember: async (item) => {
+      created.push(item.role.id);
+      return { displayName: item.displayName };
+    },
+    enablePlaybookFn: async () => "enabled",
+  });
+  assert.equal(r2.error, undefined);
+  assert.deepEqual(created, ["pm", "se", "ux", "rd"]);
 });
 
 test("hasTemplateTargetFields ignores personality and moments", () => {

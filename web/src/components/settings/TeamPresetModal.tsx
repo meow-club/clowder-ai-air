@@ -6,8 +6,10 @@ import {
   enableA2ACollabPlaybook,
   executeTeamPresetStepwise,
   planTeamPreset,
-  resolveA2ACollabScopeLabels,
+  resolveA2ACollabScope,
   resolveReadyTemplateCLIs,
+  shouldUnlockTeamPlan,
+  type A2ACollabScope,
   type PlannedTeamMember,
   type TeamExecutionState,
 } from "../../lib/agentTemplates";
@@ -38,7 +40,7 @@ interface TeamPresetModalProps {
 function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
   const [catalog, setCatalog] = useState<AgentTemplatesCatalog | null>(null);
   const [playbookAlreadyOn, setPlaybookAlreadyOn] = useState(false);
-  const [scopeLabels, setScopeLabels] = useState<string[]>([]);
+  const [scope, setScope] = useState<A2ACollabScope>({ mode: "all", targetLabels: [], externalSyncLabels: [] });
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
 
@@ -55,14 +57,14 @@ function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
           setPresetId(cat.presets[0].id);
         }
         setPlaybookAlreadyOn(Boolean(lib?.instrSets?.find((s) => s.id === "a2a-collab")?.on));
-        setScopeLabels(
+        setScope(
           lib
-            ? resolveA2ACollabScopeLabels({
+            ? resolveA2ACollabScope({
                 instrSets: lib.instrSets,
                 targets: lib.targets,
                 globalInstrAgents: lib.instrAgents,
               })
-            : [],
+            : { mode: "all", targetLabels: [], externalSyncLabels: [] },
         );
       })
       .catch((e) => {
@@ -76,7 +78,7 @@ function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
     };
   }, [open, setPresetId]);
 
-  return { catalog, playbookAlreadyOn, scopeLabels, loading, loadError };
+  return { catalog, playbookAlreadyOn, scope, loading, loadError };
 }
 
 function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]; completedKeys: Set<string> }) {
@@ -111,17 +113,46 @@ function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]
 function TeamPresetPlaybookToggle({
   playbookAlreadyOn,
   enablePlaybook,
-  scopeLabels,
+  scope,
   disabled,
   onChange,
 }: {
   playbookAlreadyOn: boolean;
   enablePlaybook: boolean;
-  scopeLabels: string[];
+  scope: A2ACollabScope;
   disabled: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const { L } = useI18n();
+  const noteText = (() => {
+    if (scope.mode === "none") {
+      return L(
+        "当前未选择生效目标（请在资源库中勾选目标成员后生效）。",
+        "No target CLIs selected in Library yet (pick targets in Library for it to take effect).",
+      );
+    }
+    if (scope.mode === "picked") {
+      const targetText = scope.targetLabels.join(" / ");
+      return scope.externalSyncLabels.length > 0
+        ? L(
+            `仅对资源库中已勾选的目标（${targetText}）生效；外部文件同步至 ${scope.externalSyncLabels.join(" / ")}。仅在猫咖多成员协作话题中执行。`,
+            `Applies only to selected Library targets (${targetText}); external files sync to ${scope.externalSyncLabels.join(" / ")}. Multi-member Clowder chats only.`,
+          )
+        : L(
+            `仅对资源库中已勾选的目标（${targetText}）生效（不写入外部 CLI 全局文件）。仅在猫咖多成员协作话题中执行。`,
+            `Applies only to selected Library targets (${targetText}) without writing external global CLI files. Multi-member Clowder chats only.`,
+          );
+    }
+    return scope.externalSyncLabels.length > 0
+      ? L(
+          `适用于猫咖多成员协作；并同步写入已开启外部同步的 CLI（${scope.externalSyncLabels.join(" / ")}）。单人对话或离开猫咖时忽略。`,
+          `Applies to multi-member Clowder collaboration, and syncs to externally enabled CLIs (${scope.externalSyncLabels.join(" / ")}). Ignored in solo chats.`,
+        )
+      : L(
+          "适用于猫咖多成员协作（不写入外部 CLI 全局文件）。单人对话或离开猫咖时忽略。",
+          "Applies to multi-member Clowder collaboration (without writing external global CLI files). Ignored in solo chats.",
+        );
+  })();
   return (
     <div className="tpl-playbook-box">
       <label className="tpl-confirm-check">
@@ -137,17 +168,7 @@ function TeamPresetPlaybookToggle({
             : L("同时启用团队协作剧本（a2a-collab，默认关闭）", "Also enable the team playbook (a2a-collab, off by default)")}
         </span>
       </label>
-      <p className="tpl-note">
-        {scopeLabels.length > 0
-          ? L(
-              `沿用资源库现有作用域（${scopeLabels.join(" / ")}），仅在猫咖多成员协作话题中执行；单人对话或离开猫咖时忽略。`,
-              `Uses existing library scope (${scopeLabels.join(" / ")}) in multi-member Clowder chats; ignored in solo chats.`,
-            )
-          : L(
-              "沿用资源库现有指令集作用域，仅在猫咖多成员协作话题中执行；单人对话或离开猫咖时忽略。",
-              "Uses existing library instruction scope in multi-member Clowder chats; ignored in solo chats.",
-            )}
-      </p>
+      <p className="tpl-note">{noteText}</p>
     </div>
   );
 }
@@ -169,7 +190,7 @@ export function TeamPresetModal({
   const [submitError, setSubmitError] = useState("");
   const [execState, setExecState] = useState<TeamExecutionState>(createEmptyTeamExecutionState);
   const lockedPlanRef = useRef<PlannedTeamMember[] | null>(null);
-  const { catalog, playbookAlreadyOn, scopeLabels, loading, loadError } = useTeamPresetData(open, setPresetId);
+  const { catalog, playbookAlreadyOn, scope, loading, loadError } = useTeamPresetData(open, setPresetId);
 
   useEffect(() => {
     if (open) {
@@ -206,6 +227,7 @@ export function TeamPresetModal({
 
   const handleSelectPreset = (nextId: string) => {
     if (submitting || hasPartialProgress) return;
+    lockedPlanRef.current = null;
     setPresetId(nextId);
     setSubmitError("");
   };
@@ -246,6 +268,9 @@ export function TeamPresetModal({
     setExecState(result.state);
     setSubmitting(false);
     if (result.error) {
+      if (shouldUnlockTeamPlan(result.state)) {
+        lockedPlanRef.current = null;
+      }
       const doneNote = result.state.createdNames.length > 0
         ? L(`已创建 ${result.state.createdNames.join("、")}，重试将仅补跑未完成步骤。`, `Created ${result.state.createdNames.join(", ")}. Retry will finish only remaining steps.`)
         : "";
@@ -310,7 +335,7 @@ export function TeamPresetModal({
               )}
               <TeamPresetPlaybookToggle
                 playbookAlreadyOn={playbookAlreadyOn} enablePlaybook={enablePlaybook}
-                scopeLabels={scopeLabels} disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
+                scope={scope} disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
               />
             </>
           )}

@@ -182,32 +182,62 @@ export interface LibraryTargetLike {
   canInstructions?: boolean;
 }
 
+export interface A2ACollabScope {
+  mode: "none" | "picked" | "all";
+  targetLabels: string[];
+  externalSyncLabels: string[];
+}
+
 /**
- * Returns the real effective target labels for the a2a-collab instruction set
- * from the library snapshot (never guessing from the team preset CLI list).
+ * Resolves the effective scope of a2a-collab across three distinct states:
+ * - "none": explicitly picked=true with zero target CLIs (backend injects nowhere).
+ * - "picked": explicitly picked=true with specific target CLIs (+ intersection with external sync).
+ * - "all": !picked (including not-yet-restored); applies in Clowder multi-member runtime,
+ *   plus external CLI global file sync only for globalInstrAgents.
  */
-export function resolveA2ACollabScopeLabels(params: {
+export function resolveA2ACollabScope(params: {
   instrSets?: readonly LibraryInstrSetLike[];
   targets?: readonly LibraryTargetLike[];
   globalInstrAgents?: readonly string[];
-}): string[] {
+}): A2ACollabScope {
   const { instrSets = [], targets = [], globalInstrAgents = [] } = params;
   const targetName = new Map(targets.map((t) => [t.id.toLowerCase(), t.name || t.id]));
+  const mapLabels = (ids: readonly string[]) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of ids) {
+      const k = id.trim().toLowerCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(targetName.get(k) || id);
+    }
+    return out;
+  };
+
   const existing = instrSets.find((s) => s.id === A2A_COLLAB_ID);
-  const rawIDs = existing?.picked && existing.agents?.length
-    ? existing.agents
-    : globalInstrAgents.length > 0
-      ? globalInstrAgents
-      : targets.filter((t) => t.canInstructions !== false && t.installed !== false).map((t) => t.id);
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const id of rawIDs) {
-    const k = id.trim().toLowerCase();
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    out.push(targetName.get(k) || id);
+  const globalSet = new Set(globalInstrAgents.map((id) => id.trim().toLowerCase()).filter(Boolean));
+
+  if (existing?.picked) {
+    const pickedIDs = (existing.agents ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean);
+    if (pickedIDs.length === 0) {
+      return { mode: "none", targetLabels: [], externalSyncLabels: [] };
+    }
+    return {
+      mode: "picked",
+      targetLabels: mapLabels(pickedIDs),
+      externalSyncLabels: mapLabels(pickedIDs.filter((id) => globalSet.has(id))),
+    };
   }
-  return out;
+
+  return {
+    mode: "all",
+    targetLabels: [],
+    externalSyncLabels: mapLabels(globalInstrAgents),
+  };
+}
+
+export function shouldUnlockTeamPlan(state: TeamExecutionState): boolean {
+  return state.completedKeys.size === 0 && !state.membersDone;
 }
 
 /**
