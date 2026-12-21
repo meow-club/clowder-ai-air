@@ -553,13 +553,11 @@ func TestWorktreeDirtySnapshotAndDisconnect(t *testing.T) {
 			m := &Manager{last: v, current: v, notify: func(Snapshot) {}}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			entered, release := make(chan struct{}), make(chan struct{})
+			entered, release := make(chan context.Context, 1), make(chan struct{})
+			var active context.Context
 			s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(run context.Context, _ Entry, _ *BranchResult) error {
-				close(entered)
+				entered <- run
 				<-release
-				if run.Err() != nil {
-					t.Error(run.Err())
-				}
 				return &WorktreeError{WorktreeResult: WorktreeResult{Reason: reason}, Err: ErrUnsafe}
 			}}
 			done := make(chan BatchResult, 1)
@@ -571,13 +569,21 @@ func TestWorktreeDirtySnapshotAndDisconnect(t *testing.T) {
 				done <- r
 			}()
 			select {
-			case <-entered:
+			case active = <-entered:
 			case <-done:
 				t.Fatal("removal did not start")
 			}
 			cancel()
+			if active.Err() != nil {
+				t.Error("request interrupted removal")
+			}
 			closed := make(chan struct{})
 			go func() { m.Close(); close(closed) }()
+			select {
+			case <-active.Done():
+			case <-time.After(5 * time.Second):
+				t.Error("shutdown did not cancel removal")
+			}
 			select {
 			case <-closed:
 				t.Error("closed during removal")

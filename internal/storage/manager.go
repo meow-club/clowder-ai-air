@@ -14,13 +14,14 @@ import (
 )
 
 type Manager struct {
-	mu               sync.Mutex
-	scan             func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
-	notify           func(Snapshot)
-	last, current    Snapshot
-	cancel           context.CancelFunc
-	closed, cleaning bool
-	wg               sync.WaitGroup
+	mu            sync.Mutex
+	scan          func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
+	notify        func(Snapshot)
+	last, current Snapshot
+	cancel        context.CancelFunc
+	stopCancel    context.CancelFunc
+	closed        bool
+	wg            sync.WaitGroup
 }
 
 func New(scan func(context.Context, string, bool, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
@@ -36,7 +37,7 @@ func (m *Manager) Snapshot() Snapshot {
 func (m *Manager) StartScan(priority string, local bool) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cancel != nil || m.closed || m.cleaning {
+	if m.cancel != nil || m.closed || m.stopCancel != nil {
 		return m.current
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -87,6 +88,9 @@ func (m *Manager) CancelScan() {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
+	if m.stopCancel != nil {
+		m.stopCancel()
+	}
 	m.mu.Unlock()
 	m.CancelScan()
 	m.wg.Wait()
@@ -151,21 +155,28 @@ var ErrBusy = errors.New("cleaning_busy")
 var ErrScanning = errors.New("scanning_busy")
 
 // BeginRemoval serializes both cleanup entry points and joins shutdown.
-func (m *Manager) BeginRemoval() (func(), error) {
+func (m *Manager) BeginRemoval() (context.Context, func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, ErrUnsafe
+		return nil, nil, ErrUnsafe
 	}
 	if m.cancel != nil {
-		return nil, ErrScanning
+		return nil, nil, ErrScanning
 	}
-	if m.cleaning {
-		return nil, ErrBusy
+	if m.stopCancel != nil {
+		return nil, nil, ErrBusy
 	}
-	m.cleaning = true
+	runCtx, cancel := context.WithCancel(context.Background())
+	m.stopCancel = cancel
 	m.wg.Add(1)
-	return func() { m.mu.Lock(); m.cleaning = false; m.mu.Unlock(); m.wg.Done() }, nil
+	return runCtx, func() {
+		cancel()
+		m.mu.Lock()
+		m.stopCancel = nil
+		m.mu.Unlock()
+		m.wg.Done()
+	}, nil
 }
 
 var ErrInvalidTargets = errors.New("expected distinct merged worktree targets")
@@ -191,7 +202,7 @@ func (m *Manager) CleanWorktrees(ctx context.Context, s Sources, targets []Targe
 
 func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target, batch bool) (BatchResult, error) {
 	var result BatchResult
-	end, err := m.BeginRemoval()
+	runCtx, end, err := m.BeginRemoval()
 	if err != nil {
 		return result, err
 	}
@@ -218,7 +229,11 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	}
 	if len(keys) > 0 && s.Verify != nil {
 		start := time.Now()
-		verified := s.Verify(ctx, keys)
+		verifyCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(runCtx, cancel)
+		verified := s.Verify(verifyCtx, keys)
+		stop()
+		cancel()
 		log.Printf("storage verify targets=%d elapsed=%s", len(keys), time.Since(start))
 		for _, t := range targets {
 			if e := entries[t]; e != nil && e.PRNumber > 0 {
@@ -231,10 +246,8 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	var singleErr error
 	changed := false
 	for _, t := range targets {
-		m.mu.Lock()
-		closed := m.closed
-		m.mu.Unlock()
-		if closed {
+		if runCtx.Err() != nil {
+			singleErr = runCtx.Err()
 			break
 		}
 		if ctx.Err() != nil {
@@ -245,7 +258,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		var branch BranchResult
 		err := ErrUnsafe
 		if ok {
-			err = s.cleanWithResult(context.WithoutCancel(ctx), *e, &branch)
+			err = s.cleanWithResult(runCtx, *e, &branch)
 		}
 		if err != nil {
 			if !batch {

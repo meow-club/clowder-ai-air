@@ -66,7 +66,8 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 		_, err := runGit(ctx, main, "worktree", "prune")
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
+	runCtx := ctx
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	root, err := os.Lstat(wt.Path)
 	if err != nil {
@@ -102,11 +103,16 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 		err = validate()
 	}
 	if err != nil {
-		if changed && ctx.Err() != nil {
-			return removalFailure("remove_timeout", "", errors.Join(err, ctx.Err()))
-		}
 		if changed {
-			return removalFailure("remove_failed", "", err)
+			file := ""
+			var failure *storage.WorktreeError
+			if errors.As(err, &failure) {
+				file = failure.File
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return removalFailure("remove_timeout", file, errors.Join(err, ctx.Err()))
+			}
+			return removalFailure("remove_failed", file, err)
 		}
 		return err
 	}
@@ -119,7 +125,7 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 		err = errors.Join(ctx.Err(), err)
 	}
 	log.Printf("worktree remove elapsed=%s err=%v", time.Since(start), err)
-	return confirmRemoval(context.WithoutCancel(ctx), main, base, wt, branch, err)
+	return confirmRemoval(runCtx, main, base, wt, branch, err)
 }
 
 func confirmRemoval(ctx context.Context, main, base string, wt worktreeEntryView, branch *storage.BranchResult, cause error) error {
@@ -132,12 +138,12 @@ func confirmRemoval(ctx context.Context, main, base string, wt worktreeEntryView
 			break
 		}
 	}
-	if errors.Is(cause, context.DeadlineExceeded) {
-		return removalFailure("remove_timeout", "", cause)
-	}
 	if err == nil && !registered && os.IsNotExist(diskErr) {
 		finishBranch(ctx, main, base, wt, branch)
 		return nil
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return removalFailure("remove_timeout", "", cause)
 	}
 	cause = fmt.Errorf("git worktree remove: %w", errors.Join(cause, err, diskErr, storage.ErrUnsafe))
 	if err == nil && !registered && diskErr == nil {

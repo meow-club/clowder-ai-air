@@ -36,7 +36,11 @@ func localMount(data []byte) bool {
 			return false
 		}
 	}
-	path := strings.Replace(windows.UTF16ToString(name), `\??\Global\`, `\??\`, 1)
+	path := windows.UTF16ToString(name)
+	const global = `\??\Global\`
+	if len(path) >= len(global) && strings.EqualFold(path[:len(global)], global) {
+		path = `\??\` + path[len(global):]
+	}
 	return strings.HasPrefix(path, "\\??\\") && len(path) >= 7 && path[5:7] == ":\\" && ((path[4] >= 'A' && path[4] <= 'Z') || (path[4] >= 'a' && path[4] <= 'z'))
 }
 
@@ -205,10 +209,10 @@ func unlinkJunctions(ctx context.Context, root string, validate func() error) (b
 		if err := ctx.Err(); err != nil {
 			return i > 0, err
 		}
-		flag := uint32(windows.FILE_DISPOSITION_DELETE)
-		err := windows.SetFileInformationByHandle(j.handle, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&flag)), 4)
+		del := byte(1)
+		err := windows.SetFileInformationByHandle(j.handle, windows.FileDispositionInfo, &del, 1)
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			flag |= windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE | windows.FILE_DISPOSITION_POSIX_SEMANTICS
+			flag := uint32(windows.FILE_DISPOSITION_DELETE) | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE | windows.FILE_DISPOSITION_POSIX_SEMANTICS
 			err = windows.SetFileInformationByHandle(j.handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flag)), 4)
 		}
 		if err != nil {

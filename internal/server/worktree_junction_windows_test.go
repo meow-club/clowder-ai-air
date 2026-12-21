@@ -110,11 +110,16 @@ func TestWorktreeJunctionTags(t *testing.T) {
 	for _, tc := range []struct {
 		tag    uint32
 		target string
+		want   bool
 	}{
-		{windows.IO_REPARSE_TAG_SYMLINK, "\\??\\C:\\shared"},
-		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Volume{12345678-1234-1234-1234-123456789012}\\"},
-		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\UNC\\server\\share"},
-		{0x9000001a, "\\??\\C:\\cloud"},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Global\\E:\\shared", true},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\GLOBAL\\E:\\shared", true},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Global\\Volume{12345678-1234-1234-1234-123456789012}\\", false},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Global\\UNC\\server\\share", false},
+		{windows.IO_REPARSE_TAG_SYMLINK, "\\??\\C:\\shared", false},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Volume{12345678-1234-1234-1234-123456789012}\\", false},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\UNC\\server\\share", false},
+		{0x9000001a, "\\??\\C:\\cloud", false},
 	} {
 		name, err := windows.UTF16FromString(tc.target)
 		if err != nil {
@@ -127,7 +132,7 @@ func TestWorktreeJunctionTags(t *testing.T) {
 		for i, u := range name {
 			binary.LittleEndian.PutUint16(data[16+i*2:], u)
 		}
-		if localMount(data) {
+		if localMount(data) != tc.want {
 			t.Fatal(tc)
 		}
 	}
@@ -149,5 +154,14 @@ func TestWorktreePartialRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustRunGit(t, repo, "show-ref", "--verify", "refs/heads/feature")
+	}
+}
+
+func TestWorktreeRemovedAtDeadline(t *testing.T) {
+	repo, tree, w := junctionFixture(t)
+	mustRunGit(t, repo, "worktree", "remove", tree)
+	var b storage.BranchResult
+	if err := confirmRemoval(t.Context(), repo, "main", w, &b, context.DeadlineExceeded); err != nil || b.BranchStatus != "deleted" {
+		t.Fatal(err, b)
 	}
 }

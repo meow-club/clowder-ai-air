@@ -142,7 +142,7 @@ func TestWorktreeMixedRemovalRechecksActivity(t *testing.T) {
 			heads[w.Path] = w.Head
 		}
 	}
-	removed, failed, results := ins.removeTopicWorktreeBatch(ctx, v, paths, heads, func(_ context.Context, keys []storage.PRKey) storage.Verification {
+	removed, failed, results := ins.removeTopicWorktreeBatch(ctx, ctx, v, paths, heads, func(_ context.Context, keys []storage.PRKey) storage.Verification {
 		if len(keys) == 0 {
 			t.Fatal("missing PR candidate")
 		}
