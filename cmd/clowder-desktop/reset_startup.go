@@ -109,10 +109,10 @@ func showResetFailure(db, nonce string, cause error) {
 			app.Quit()
 		}
 	}})
-	page := fmt.Sprintf(`<!doctype html><meta charset="utf-8"><style>body{font:15px/1.6 system-ui;margin:32px;overflow-wrap:anywhere;color-scheme:light dark}h2{color:#c54840}button{font:inherit;padding:6px 12px;margin:4px;border-radius:8px;border:1px solid #8886}button:last-of-type{background:#2863ca;color:white}</style>
- <h2>%s</h2><p>%s</p><code>%s</code><p>%s</p>
- <button onclick="send('open')">%s</button><button onclick="send('exit')">%s</button><button id="retry" %s onclick="send('retry')">%s</button>
- <p id="expired" hidden>%s</p><script>const retry=document.getElementById("retry");if(!retry.disabled)setTimeout(()=>{retry.disabled=true;document.querySelector("code+p").hidden=true;document.getElementById("expired").hidden=false},%d);function send(action){const msg='%s'+action;if(window.chrome?.webview)window.chrome.webview.postMessage(msg);else window.webkit.messageHandlers.external.postMessage(msg)}</script>`,
+	page := fmt.Sprintf(`<!doctype html><meta charset="utf-8"><style>body{font:15px/1.6 system-ui;margin:32px;overflow-wrap:anywhere;color-scheme:light dark}h2{color:#c54840}button{font:inherit;padding:6px 12px;margin:4px;border-radius:8px;border:1px solid #8886}code{display:block}.hint{display:grid;margin:1em 0}.hint p{grid-area:1/1;margin:0}.hint p[hidden]{display:block;visibility:hidden}.actions{display:flex;flex-wrap:wrap}button:disabled{background:#8882;color:GrayText;cursor:not-allowed}#retry:enabled{background:#2863ca;color:white}</style>
+ <h2>%s</h2><p>%s</p><code>%s</code><div class="hint"><p id="hint">%s</p><p id="expired" hidden>%[9]s</p></div>
+ <div class="actions"><button onclick="send('open')">%[5]s</button><button onclick="send('exit')">%s</button><button id="retry" %s onclick="send('retry')">%s</button></div>
+ <script>const retry=document.getElementById("retry");if(!retry.disabled)setTimeout(()=>{retry.disabled=true;document.getElementById("hint").hidden=true;document.getElementById("expired").hidden=false},%[10]d);function send(action){const msg='%s'+action;if(window.chrome?.webview)window.chrome.webview.postMessage(msg);else window.webkit.messageHandlers.external.postMessage(msg)}</script>`,
 		dt("清理未完成", "Reset incomplete"), html.EscapeString(dir), html.EscapeString(cause.Error()), hint, dt("打开数据目录", "Open data folder"), dt("退出", "Exit"), disabled, dt("重新尝试清理", "Retry reset"), expired, max(0, time.Until(deadline).Milliseconds()), token)
 	app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "Clowder AI", Width: 620, Height: 450, HTML: page})
 	if err := app.Run(); err != nil {
