@@ -163,6 +163,7 @@ export function MobileComposerInlineMentions({
 }
 
 interface MobileComposerToolbarProps {
+  jumpBottomSlot?: React.ReactNode;
   hasExplicitMention: boolean;
   mentionedAll: boolean;
   stackAgents: Agent[];
@@ -394,7 +395,7 @@ function MobileComposerRightActions({
 
 export function MobileComposerToolbar(props: MobileComposerToolbarProps) {
   return (
-    <div className="m-composer-bar">
+    <div className={props.queueAwareBusy && props.hasContent ? "m-composer-bar is-busy" : "m-composer-bar"}>
       <MobileComposerLeftControls
         hasExplicitMention={props.hasExplicitMention}
         mentionedAll={props.mentionedAll}
@@ -406,6 +407,7 @@ export function MobileComposerToolbar(props: MobileComposerToolbarProps) {
         onOpenEffortSheet={props.onOpenEffortSheet}
         onPickFiles={props.onPickFiles}
       />
+      {props.jumpBottomSlot}
       <MobileComposerRightActions
         queueAwareBusy={props.queueAwareBusy}
         hasContent={props.hasContent}

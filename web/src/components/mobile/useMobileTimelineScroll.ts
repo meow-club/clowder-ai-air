@@ -1,6 +1,50 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Message } from "../../lib/api";
-import { BOTTOM_PIN_THRESHOLD, JUMP_BTN_THRESHOLD } from "./mobileTypes";
+
+const BOTTOM_PIN_THRESHOLD = 56;
+const JUMP_BTN_THRESHOLD = 140;
+
+type Viewport = Pick<HTMLElement, "clientWidth" | "clientHeight" | "scrollTop">;
+
+function snapshot({ clientWidth, clientHeight, scrollTop }: Viewport): Viewport {
+  return { clientWidth, clientHeight, scrollTop };
+}
+
+export function timelinePosition(
+  prev: Viewport | null, el: Viewport & { scrollHeight: number }, pinned: boolean, observing: boolean,
+) {
+  const { clientHeight: height, clientWidth: width, scrollHeight } = el;
+  if (!height || !width) return null;
+  const max = Math.max(0, scrollHeight - height);
+  const resized = prev && prev.clientHeight > 0 && prev.clientWidth === width && prev.clientHeight !== height;
+  let top = el.scrollTop;
+  if (pinned && (observing || resized)) top = max;
+  else if (resized) {
+    // Blink may already have clamped scrollTop before delivering either event.
+    top = Math.min(max, Math.max(0, prev.scrollTop + prev.clientHeight - height));
+  }
+  const distance = max - top;
+  return { top, pinned: distance <= BOTTOM_PIN_THRESHOLD, showJump: distance > JUMP_BTN_THRESHOLD };
+}
+
+type Anchor = Pick<HTMLElement, "scrollHeight" | "scrollTop">;
+
+export function historyPosition(anchor: Anchor | null, scrollHeight: number, newTopic: boolean) {
+  if (newTopic) return scrollHeight;
+  if (anchor && scrollHeight > anchor.scrollHeight) return anchor.scrollTop + scrollHeight - anchor.scrollHeight;
+  return null;
+}
+
+export function hasNewTimelineMessage(previousId: string, tail: Pick<Message, "id" | "channel"> | undefined, pinned: boolean) {
+  return !pinned && !!tail?.id && tail.id !== previousId && tail.channel !== "dm";
+}
+
+export function observeTimeline(el: HTMLElement, inner: HTMLElement | null, onResize: () => void) {
+  const ro = new ResizeObserver(onResize);
+  ro.observe(el);
+  if (inner) ro.observe(inner);
+  return () => ro.disconnect();
+}
 
 export interface UseMobileTimelineScrollOptions {
   activeTopicId: string;
@@ -13,20 +57,20 @@ export interface UseMobileTimelineScrollOptions {
 
 function useTimelineViewportObservers({
   timelineRef,
-  timelineInnerRef,
+  inner,
   topSentinelRef,
   scrolledTopicRef,
-  isPinnedBottomRef,
+  applyContainerResize,
   activeTopicId,
   hasMoreMessages,
   loadingOlder,
   onLoadOlder,
 }: {
   timelineRef: React.MutableRefObject<HTMLElement | null>;
-  timelineInnerRef: React.MutableRefObject<HTMLDivElement | null>;
+  inner: HTMLDivElement | null;
   topSentinelRef: React.MutableRefObject<HTMLDivElement | null>;
   scrolledTopicRef: React.MutableRefObject<string>;
-  isPinnedBottomRef: React.MutableRefObject<boolean>;
+  applyContainerResize: (el: HTMLElement, observing: boolean) => void;
   activeTopicId: string;
   hasMoreMessages: boolean;
   loadingOlder: boolean;
@@ -47,27 +91,22 @@ function useTimelineViewportObservers({
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [timelineRef, topSentinelRef, scrolledTopicRef, hasMoreMessages, loadingOlder, activeTopicId, onLoadOlder]);
+  }, [inner, timelineRef, topSentinelRef, scrolledTopicRef, hasMoreMessages, loadingOlder, activeTopicId, onLoadOlder]);
 
   useEffect(() => {
-    const inner = timelineInnerRef.current;
-    if (!inner || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      const el = timelineRef.current;
-      if (!el || scrolledTopicRef.current !== activeTopicId) return;
-      if (isPinnedBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
-      }
+    const el = timelineRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    return observeTimeline(el, inner, () => {
+      if (scrolledTopicRef.current === activeTopicId) applyContainerResize(el, true);
     });
-    ro.observe(inner);
-    return () => ro.disconnect();
-  }, [timelineRef, timelineInnerRef, scrolledTopicRef, isPinnedBottomRef, activeTopicId]);
+  }, [timelineRef, inner, scrolledTopicRef, applyContainerResize, activeTopicId]);
 }
 
 function useTimelineLayoutScrollSync({
   timelineRef,
   scrolledTopicRef,
   lastTailIdRef,
+  prevViewportRef,
   isPinnedBottomRef,
   prependAnchorRef,
   activeTopicId,
@@ -78,6 +117,7 @@ function useTimelineLayoutScrollSync({
 }: {
   timelineRef: React.MutableRefObject<HTMLElement | null>;
   scrolledTopicRef: React.MutableRefObject<string>;
+  prevViewportRef: React.MutableRefObject<Viewport | null>;
   lastTailIdRef: React.MutableRefObject<string>;
   isPinnedBottomRef: React.MutableRefObject<boolean>;
   prependAnchorRef: React.MutableRefObject<{ scrollHeight: number; scrollTop: number } | null>;
@@ -90,40 +130,44 @@ function useTimelineLayoutScrollSync({
   useLayoutEffect(() => {
     const el = timelineRef.current;
     if (!el) return;
-    const anchor = prependAnchorRef.current;
-    if (anchor) {
-      prependAnchorRef.current = null;
-      const delta = el.scrollHeight - anchor.scrollHeight;
-      if (delta > 0) el.scrollTop = anchor.scrollTop + delta;
-      return;
-    }
     if (!activeTopicId || messagesTopicId !== activeTopicId || messages.length === 0) return;
+    const newTopic = scrolledTopicRef.current !== activeTopicId;
+    const anchor = prependAnchorRef.current;
+    prependAnchorRef.current = null;
+    const top = anchor || newTopic ? historyPosition(anchor, el.scrollHeight, newTopic) : null;
+    if (top !== null) {
+      el.scrollTop = top;
+      prevViewportRef.current = snapshot(el);
+    }
+    if (anchor && !newTopic) return;
     const tailMsg = messages[messages.length - 1];
     const tailId = tailMsg?.id ?? "";
-    if (scrolledTopicRef.current !== activeTopicId) {
+    if (newTopic) {
       scrolledTopicRef.current = activeTopicId;
       lastTailIdRef.current = tailId;
       isPinnedBottomRef.current = true;
       setShowJumpToBottom(false);
       setHasUnreadBelow(false);
-      el.scrollTop = el.scrollHeight;
       const raf = window.requestAnimationFrame(() => {
         if (timelineRef.current && scrolledTopicRef.current === activeTopicId) {
           timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+          prevViewportRef.current = snapshot(timelineRef.current);
         }
       });
       return () => window.cancelAnimationFrame(raf);
     }
     if (tailId && lastTailIdRef.current !== tailId) {
+      if (hasNewTimelineMessage(lastTailIdRef.current, tailMsg, isPinnedBottomRef.current)) {
+        setHasUnreadBelow(true);
+      }
       lastTailIdRef.current = tailId;
       if (isPinnedBottomRef.current) {
         el.scrollTop = el.scrollHeight;
-      } else if (tailMsg && tailMsg.channel !== "dm") {
-        setHasUnreadBelow(true);
+        prevViewportRef.current = snapshot(el);
       }
     }
   }, [
-    timelineRef, scrolledTopicRef, lastTailIdRef, isPinnedBottomRef, prependAnchorRef,
+    timelineRef, scrolledTopicRef, lastTailIdRef, prevViewportRef, isPinnedBottomRef, prependAnchorRef,
     activeTopicId, messagesTopicId, messages, setShowJumpToBottom, setHasUnreadBelow,
   ]);
 }
@@ -137,7 +181,8 @@ export function useMobileTimelineScroll({
   onLoadOlder,
 }: UseMobileTimelineScrollOptions) {
   const timelineRef = useRef<HTMLElement | null>(null);
-  const timelineInnerRef = useRef<HTMLDivElement | null>(null);
+  const [inner, timelineInnerRef] = useState<HTMLDivElement | null>(null);
+  const prevViewportRef = useRef<Viewport | null>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrolledTopicRef = useRef("");
   const lastTailIdRef = useRef("");
@@ -162,6 +207,8 @@ export function useMobileTimelineScroll({
   }, []);
 
   const resetScrollForTopic = useCallback(() => {
+    prevViewportRef.current = null;
+    prependAnchorRef.current = null;
     scrolledTopicRef.current = "";
     lastTailIdRef.current = "";
     isPinnedBottomRef.current = true;
@@ -169,19 +216,22 @@ export function useMobileTimelineScroll({
     setHasUnreadBelow(false);
   }, []);
 
-  const handleTimelineScroll = useCallback(() => {
-    const el = timelineRef.current;
-    if (!el) return;
-    const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-    const pinned = dist <= BOTTOM_PIN_THRESHOLD;
-    isPinnedBottomRef.current = pinned;
-    if (pinned) {
-      setShowJumpToBottom(false);
-      setHasUnreadBelow(false);
-    } else {
-      setShowJumpToBottom(dist > JUMP_BTN_THRESHOLD);
+  const applyContainerResize = useCallback((el: HTMLElement, observing: boolean) => {
+    const next = timelinePosition(prevViewportRef.current, el, isPinnedBottomRef.current, observing);
+    if (!next) {
+      prevViewportRef.current = null;
+      return;
     }
+    if (next.top !== el.scrollTop) el.scrollTop = next.top;
+    prevViewportRef.current = snapshot(el);
+    isPinnedBottomRef.current = next.pinned;
+    setShowJumpToBottom(next.showJump);
+    if (next.pinned) setHasUnreadBelow(false);
   }, []);
+
+  const handleTimelineScroll = useCallback(() => {
+    if (timelineRef.current) applyContainerResize(timelineRef.current, false);
+  }, [applyContainerResize]);
 
   const jumpToBottom = useCallback((smooth = true) => {
     const el = timelineRef.current;
@@ -190,15 +240,16 @@ export function useMobileTimelineScroll({
     setShowJumpToBottom(false);
     setHasUnreadBelow(false);
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    prevViewportRef.current = snapshot(el);
   }, []);
 
   useTimelineViewportObservers({
-    timelineRef, timelineInnerRef, topSentinelRef, scrolledTopicRef, isPinnedBottomRef,
+    timelineRef, inner, topSentinelRef, scrolledTopicRef, applyContainerResize,
     activeTopicId, hasMoreMessages, loadingOlder, onLoadOlder,
   });
 
   useTimelineLayoutScrollSync({
-    timelineRef, scrolledTopicRef, lastTailIdRef, isPinnedBottomRef, prependAnchorRef,
+    timelineRef, scrolledTopicRef, lastTailIdRef, prevViewportRef, isPinnedBottomRef, prependAnchorRef,
     activeTopicId, messagesTopicId, messages, setShowJumpToBottom, setHasUnreadBelow,
   });
 

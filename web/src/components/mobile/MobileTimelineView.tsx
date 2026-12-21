@@ -60,7 +60,7 @@ export interface MobileTimelineViewProps {
   topicQueue: TopicQueueSnapshot | null;
   externalFillRequest: { id: number; text: string } | null;
   timelineRef: React.RefObject<HTMLElement | null>;
-  timelineInnerRef: React.RefObject<HTMLDivElement | null>;
+  timelineInnerRef: React.RefCallback<HTMLDivElement>;
   topSentinelRef: React.RefObject<HTMLDivElement | null>;
   L: (zh: string, en: string) => string;
   onScroll: () => void;
@@ -208,7 +208,7 @@ interface MobileTimelineMessagesProps {
   timelineItems: MobileTimelineEntry[];
   hasMoreMessages: boolean;
   loadingOlder: boolean;
-  timelineInnerRef: React.RefObject<HTMLDivElement | null>;
+  timelineInnerRef: React.RefCallback<HTMLDivElement>;
   topSentinelRef: React.RefObject<HTMLDivElement | null>;
   L: (zh: string, en: string) => string;
   onLoadOlder: () => void;
@@ -336,7 +336,7 @@ type MobileTimelineFooterProps = Pick<
   | "onComposerFocusChange"
   | "onToast"
   | "onOpenLightbox"
->;
+> & { jumpBottomSlot?: React.ReactNode };
 
 function MobileTimelineFooter(props: MobileTimelineFooterProps) {
   const { activeHost, activeTopic, topics, composerFocused, totalPendingCount, L } = props;
@@ -368,6 +368,7 @@ function MobileTimelineFooter(props: MobileTimelineFooterProps) {
 
       {activeHost.online && activeTopic && (
         <MobileComposer
+          jumpBottomSlot={props.jumpBottomSlot}
           draftKey={`mobile:${activeHost.deviceId}:${activeTopic.id}`}
           topicId={activeTopic.id}
           leadAgentId={activeTopic.leadAgentId}
@@ -406,6 +407,8 @@ function MobileJumpToBottomButton({
     <button
       type="button"
       className={`m-jump-bottom${hasUnreadBelow ? " has-new" : ""}`}
+      onPointerDown={(event) => event.preventDefault()}
+      onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
       aria-label={
         hasUnreadBelow
@@ -421,6 +424,12 @@ function MobileJumpToBottomButton({
 }
 
 export function MobileTimelineView(props: MobileTimelineViewProps) {
+  const docked = props.composerFocused && props.activeHost?.online && props.activeTopic;
+  const jump = (props.showJumpToBottom || props.hasUnreadBelow) && (
+    <MobileJumpToBottomButton
+      hasUnreadBelow={props.hasUnreadBelow} L={props.L} onClick={props.onJumpToBottom}
+    />
+  );
   const showEmpty =
     !props.activeHost ||
     (!props.hasLoadedContent &&
@@ -457,16 +466,11 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
           )}
         </main>
 
-        {(props.showJumpToBottom || props.hasUnreadBelow) && (
-          <MobileJumpToBottomButton
-            hasUnreadBelow={props.hasUnreadBelow}
-            L={props.L}
-            onClick={props.onJumpToBottom}
-          />
-        )}
+        {!docked && jump}
       </div>
 
       <MobileTimelineFooter
+        jumpBottomSlot={docked && jump}
         activeHost={props.activeHost} activeTopic={props.activeTopic} topics={props.topics}
         agents={props.agents} harnesses={props.harnesses} composerFocused={props.composerFocused}
         totalPendingCount={props.totalPendingCount}

@@ -324,6 +324,38 @@
   background: #ffffff;
 }
 
+.m-composer-bar .m-jump-bottom {
+  position: relative;
+  inset: auto;
+  flex: none;
+  margin-left: auto;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+}
+
+.m-composer-bar.is-busy { --jump-label: none; }
+
+@media (max-width: 360px) {
+  .m-composer-bar { --jump-label: none; }
+}
+
+.m-composer-bar .m-jump-bottom.has-new {
+  background: var(--elevated);
+  color: var(--blue);
+}
+
+.m-composer-bar .m-jump-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  background: var(--blue);
+}
+
+.m-composer-bar .m-jump-bottom span:last-child {
+  display: var(--jump-label, inline);
+}
+
 /* Empty Center State */
 .m-empty-center {
   height: 100%;

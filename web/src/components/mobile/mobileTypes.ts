@@ -43,8 +43,6 @@ export interface CachedTopicView {
 
 export const MOBILE_PAGE_LIMIT = 15;
 export const TOPIC_CACHE_MAX = 15;
-export const BOTTOM_PIN_THRESHOLD = 56;
-export const JUMP_BTN_THRESHOLD = 140;
 export const THEME_KEY = "clowder.mobile.theme";
 
 export function readThemeChoice(): ThemeChoice {

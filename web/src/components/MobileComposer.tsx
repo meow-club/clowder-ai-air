@@ -36,6 +36,7 @@ import { useMobileComposerRouting } from "./mobile/useMobileComposerRouting";
 import "./MobileComposer.css";
 
 export interface MobileComposerProps {
+  jumpBottomSlot?: React.ReactNode;
   draftKey: string;
   topicId: string;
   leadAgentId?: string;
@@ -657,6 +658,7 @@ export function MobileComposer(props: MobileComposerProps) {
           accept="image/*,application/pdf,text/*,.md,.json,.ts,.tsx,.js,.py,.go,.csv,.log"
         />
         <MobileComposerToolbar
+          jumpBottomSlot={props.jumpBottomSlot}
           hasExplicitMention={c.routing.hasExplicitMention} mentionedAll={c.routing.mentionedAll}
           stackAgents={c.routing.stackAgents} stackOverflow={c.routing.stackOverflow}
           routingShortLabel={c.routing.routingShortLabel}
