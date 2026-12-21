@@ -362,6 +362,10 @@
   min-width: 0;
 }
 
+.lib-set > .lib-row-main {
+  width: 100%;
+}
+
 .lib-row-main > .lib-glyph {
   margin-top: 1px;
 }

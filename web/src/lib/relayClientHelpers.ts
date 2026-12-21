@@ -97,6 +97,8 @@ export interface LiveSession {
   cipher: BrowserSessionCipher;
   pendingHttp: Map<string, PendingHTTP>;
   sseStreams: Map<string, ActiveSSE>;
+  sendChain: Promise<void>;
+  recvChain: Promise<void>;
 }
 
 export interface PendingHandshake {
@@ -328,6 +330,7 @@ export async function verifyHandshakeRespAndDerive(
   return {
     deviceId: hs.deviceId, sessionId: hs.sessionId, cipher,
     pendingHttp: new Map(), sseStreams: new Map(),
+    sendChain: Promise.resolve(), recvChain: Promise.resolve(),
   };
 }
 
@@ -335,6 +338,56 @@ export function formatRelayHandshakeError(code?: string): string {
   if (code === "device_offline") return tr("目标电脑当前离线", "Target computer is currently offline");
   if (code === "client not paired") return tr("配对已失效，请重新扫码配对", "Pairing expired — please scan QR code again");
   return code || tr("连接失败", "Connection failed");
+}
+
+export function buildRelaySnapshot(params: {
+  remoteMode: boolean;
+  hosts: Iterable<RelayHostState>;
+  activeHostId: string;
+  sockets: Iterable<WebSocket>;
+  hasEverConnected: boolean;
+}): RelayClientSnapshot {
+  const hosts = Array.from(params.hosts, (h) => ({ ...h }));
+  let relayConnected = false;
+  const openState = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
+  for (const ws of params.sockets) {
+    if (ws.readyState === openState) {
+      relayConnected = true;
+      break;
+    }
+  }
+  let relayState: RelayClientSnapshot["relayState"] = "idle";
+  if (relayConnected) {
+    relayState = "connected";
+  } else if (hosts.length > 0) {
+    relayState = params.hasEverConnected ? "reconnecting" : "connecting";
+  }
+  return {
+    remoteMode: params.remoteMode,
+    hosts,
+    activeHostId: params.activeHostId,
+    relayConnected,
+    relayState,
+  };
+}
+
+export function formatRelayDropReason(reason?: string): string {
+  switch (reason) {
+    case "device_offline":
+      return tr("目标电脑当前离线", "Target computer is currently offline");
+    case "relay_disconnected":
+      return tr("中继连接已断开", "Relay connection closed");
+    case "session_closed":
+      return tr("远程会话已断开，正在重连", "Remote session closed — reconnecting");
+    case "decryption_failed":
+      return tr("远程加密会话异常，正在重连", "Encrypted session interrupted — reconnecting");
+    case "client_revoked":
+      return tr("该设备配对已被撤销，请重新扫码配对", "This device pairing was revoked — please scan QR code again");
+    case "removed":
+      return tr("已移除目标电脑", "Target computer removed");
+    default:
+      return reason || tr("远程连接已断开", "Remote connection closed");
+  }
 }
 
 export function toPairedHostRecord(host: RelayHostState): PairedHost {

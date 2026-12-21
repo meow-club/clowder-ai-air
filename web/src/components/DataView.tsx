@@ -80,8 +80,8 @@ function DataScopeTabs({ tab, onChange }: { tab: DataScope; onChange: (tab: Data
             title={
               item.id === "memory"
                 ? L(
-                    "主猫日常的固定主题默认注入上下文，长尾记忆通过 MCP 或 CLI 按需检索，平时不占上下文。",
-                    "Daily topics load by default. Long-tail memories use context only when retrieved via MCP or CLI.",
+                    "伙伴固定主题记忆默认注入上下文，长尾记忆通过 MCP 或 CLI 按需检索，平时不占上下文。",
+                    "Companion living memories load by default. Long-tail memories use context only when retrieved via MCP or CLI.",
                   )
                 : undefined
             }

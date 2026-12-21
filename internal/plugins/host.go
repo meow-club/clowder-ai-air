@@ -21,6 +21,25 @@ import (
 type HostSpec struct {
 	Feedback      *HostFeedbackSpec      `json:"feedback,omitempty"`
 	PluginSources []HostPluginSourceSpec `json:"pluginSources,omitempty"`
+	AppUpdate     *HostAppUpdateSpec     `json:"appUpdate,omitempty"`
+}
+
+// HostAppUpdateSpec declares a custom application release/update source provided by a host extension plugin.
+type HostAppUpdateSpec struct {
+	Provider   string                 `json:"provider"`
+	SourceName string                 `json:"sourceName,omitempty"`
+	ReleaseURL string                 `json:"releaseUrl,omitempty"`
+	Auth       *HostAppUpdateAuthSpec `json:"auth,omitempty"`
+}
+
+// HostAppUpdateAuthSpec configures optional interactive desktop browser authentication for an app update source.
+type HostAppUpdateAuthSpec struct {
+	LoginURL        string   `json:"loginUrl"`
+	CookieURL       string   `json:"cookieUrl,omitempty"`
+	StorageKeys     []string `json:"storageKeys,omitempty"`
+	ReadyStorageKey string   `json:"readyStorageKey,omitempty"`
+	ReadyCookieName string   `json:"readyCookieName,omitempty"`
+	Label           string   `json:"label,omitempty"`
 }
 
 // HostFeedbackSpec describes an external issue tracker channel for Clowder feedback & prompts.
@@ -356,6 +375,41 @@ func validateHostSpec(pluginID string, host *HostSpec) error {
 			s.Priority = 100
 		}
 	}
+	if au := host.AppUpdate; au != nil {
+		au.Provider = strings.TrimSpace(au.Provider)
+		au.SourceName = strings.TrimSpace(au.SourceName)
+		au.ReleaseURL = strings.TrimSpace(au.ReleaseURL)
+		if au.Provider == "" {
+			return fmt.Errorf("插件 %q 的 host.appUpdate 缺少 provider", pluginID)
+		}
+		if au.ReleaseURL != "" && !isValidHTTPURL(au.ReleaseURL) {
+			return fmt.Errorf("插件 %q 的 host.appUpdate.releaseUrl 无效", pluginID)
+		}
+		if au.Auth != nil {
+			au.Auth.LoginURL = strings.TrimSpace(au.Auth.LoginURL)
+			au.Auth.CookieURL = strings.TrimSpace(au.Auth.CookieURL)
+			au.Auth.ReadyStorageKey = strings.TrimSpace(au.Auth.ReadyStorageKey)
+			au.Auth.ReadyCookieName = strings.TrimSpace(au.Auth.ReadyCookieName)
+			au.Auth.Label = strings.TrimSpace(au.Auth.Label)
+			if !isValidHTTPURL(au.Auth.LoginURL) {
+				return fmt.Errorf("插件 %q 的 host.appUpdate.auth.loginUrl 无效", pluginID)
+			}
+			if au.Auth.CookieURL != "" && !isValidHTTPURL(au.Auth.CookieURL) {
+				return fmt.Errorf("插件 %q 的 host.appUpdate.auth.cookieUrl 无效", pluginID)
+			}
+			cleanKeys := make([]string, 0, len(au.Auth.StorageKeys))
+			seenKeys := map[string]bool{}
+			for _, k := range au.Auth.StorageKeys {
+				k = strings.TrimSpace(k)
+				if k == "" || len(k) > 128 || seenKeys[k] {
+					continue
+				}
+				seenKeys[k] = true
+				cleanKeys = append(cleanKeys, k)
+			}
+			au.Auth.StorageKeys = cleanKeys
+		}
+	}
 	return nil
 }
 
@@ -419,6 +473,9 @@ func hostCapabilities(h *HostSpec) []string {
 	}
 	if len(h.PluginSources) > 0 {
 		caps = append(caps, "插件发现源")
+	}
+	if h.AppUpdate != nil {
+		caps = append(caps, "应用更新源")
 	}
 	return caps
 }

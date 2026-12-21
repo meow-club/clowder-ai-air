@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -184,21 +186,26 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a realistic main-cat daily companion topic (untagged, no projects, lead=claude, preferred=[claude]).
+	// Explicitly test zh-CN labels first, then verify English locale below.
+	if err := st.SetLocalePref(ctx, i18n.PrefZhCN); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a realistic main-cat companion topic (untagged, no projects, lead=claude, preferred=[claude]).
 	daily, err := st.CreateTopic(ctx, store.Topic{
-		Title:             "斑斑 · 日常",
-		TitleSource:       store.TitleSourceManual,
+		Title:             "伙伴",
+		TitleSource:       "user",
 		Status:            store.TopicIdle,
 		LeadAgentID:       "claude",
 		PreferredAgentIDs: []string{"claude"},
 		ExternalKey:       store.CompanionTopicExternalKey,
 	}, nil)
 	if err != nil {
-		t.Fatalf("create daily topic: %v", err)
+		t.Fatalf("create companion topic: %v", err)
 	}
 
-	// 1. Spawn from daily topic to project by name (case-insensitive) for a teammate:
-	// must NOT auto-tag daily topic or invent parent/child tag, must NOT force daily lead/preferred.
+	// 1. Spawn from companion topic to project by name (case-insensitive) for a teammate:
+	// must NOT auto-tag companion topic or invent parent/child tag, must NOT force companion lead/preferred.
 	res1, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
 		SourceTopicID: daily.ID,
 		Title:         "修复 Issue #39",
@@ -209,23 +216,65 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 		FromAgentID:   "claude",
 	})
 	if err != nil {
-		t.Fatalf("daily cross-project spawn failed: %v", err)
+		t.Fatalf("companion cross-project spawn failed: %v", err)
 	}
 	if len(res1.Topic.Projects) != 1 || res1.Topic.Projects[0].ID != projA.ID {
 		t.Fatalf("expected project %s attached, got %#v", projA.ID, res1.Topic.Projects)
 	}
 	if res1.Topic.LeadAgentID != "" || len(res1.Topic.PreferredAgentIDs) != 0 || res1.Topic.SpawnDepth != 0 {
-		t.Fatalf("daily-spawned topic should not inherit daily lead/preferred/depth: %+v", res1.Topic)
+		t.Fatalf("companion-spawned topic should not inherit companion lead/preferred/depth: %+v", res1.Topic)
 	}
 	if res1.Topic.SourceTopicID != daily.ID {
-		t.Fatalf("expected lightweight provenance to daily topic, got %q", res1.Topic.SourceTopicID)
+		t.Fatalf("expected lightweight provenance to companion topic, got %q", res1.Topic.SourceTopicID)
 	}
 	if len(res1.WokeTargets) != 1 || res1.WokeTargets[0] != "codex" {
 		t.Fatalf("expected codex woken, got %#v", res1.WokeTargets)
 	}
+	waitRoutingNote := func(topicID, want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			msgs, _ := st.ListMessages(ctx, topicID, 0)
+			for _, m := range msgs {
+				if m.RoutingNote == want {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		msgs, _ := st.ListMessages(ctx, topicID, 0)
+		t.Fatalf("expected routingNote %q on topic %s, got %+v", want, topicID, msgs)
+	}
+
 	msgs1, _ := st.ListMessages(ctx, res1.Topic.ID, 0)
-	if len(msgs1) == 0 || !strings.Contains(msgs1[0].SenderName, "日常转派") {
-		t.Fatalf("expected daily transfer sender label, got %+v", msgs1)
+	if len(msgs1) == 0 || !strings.Contains(msgs1[0].SenderName, "伙伴转派") {
+		t.Fatalf("expected zh companion transfer sender label, got %+v", msgs1)
+	}
+	waitRoutingNote(res1.Topic.ID, "由伙伴对话转派")
+
+	// 1b. Under English locale, companion spawn labels switch to English.
+	if err := st.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+		t.Fatal(err)
+	}
+	resEn, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: daily.ID,
+		Title:         "Fix Issue #39",
+		ProjectIDs:    []string{"CLOWDER-AI-AIR"},
+		Targets:       []string{"codex"},
+		Prompt:        "Check auto-update hint",
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	})
+	if err != nil {
+		t.Fatalf("english companion spawn failed: %v", err)
+	}
+	msgsEn, _ := st.ListMessages(ctx, resEn.Topic.ID, 0)
+	if len(msgsEn) == 0 || !strings.Contains(msgsEn[0].SenderName, "(Companion handoff)") {
+		t.Fatalf("expected en companion transfer sender label, got %+v", msgsEn)
+	}
+	waitRoutingNote(resEn.Topic.ID, "Delegated from Companion")
+	if err := st.SetLocalePref(ctx, i18n.PrefZhCN); err != nil {
+		t.Fatal(err)
 	}
 
 	// 2. Spawn from daily topic without explicit --to falls back to calling agent (FromAgentID),

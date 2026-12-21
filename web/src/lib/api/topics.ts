@@ -5,6 +5,7 @@ import type {
   ActiveAgentState,
   Agent,
   AgentProfilePatch,
+  AgentTemplatesCatalog,
   Approval,
   ArchiveSubtreeResult,
   Attachment,
@@ -18,6 +19,7 @@ import type {
   GroupResult,
   InboxSnapshot,
   IngressSource,
+  Locale,
   LocalePref,
   LoginFlowSnapshot,
   Message,
@@ -65,6 +67,13 @@ export const topicsApi = {
 
   // Agents
   listAgents: () => req<{ agents: Agent[] }>("/api/v1/agents").then((r) => r.agents),
+  getAgentTemplates: (opts?: { style?: UIStyle; locale?: Locale }) => {
+    const qs = new URLSearchParams();
+    if (opts?.style) qs.set("style", opts.style);
+    if (opts?.locale) qs.set("locale", opts.locale);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<AgentTemplatesCatalog>(`/api/v1/agent-templates${suffix}`);
+  },
   createAgent: (a: Partial<Agent>) =>
     req<Agent>("/api/v1/agents", { method: "POST", body: JSON.stringify(a) }),
   syncDetectedAgents: (adapters?: string[]) =>

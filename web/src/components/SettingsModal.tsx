@@ -79,9 +79,11 @@ interface SettingsModalProps {
   onOpenTrend?: (id: string) => void;
   initialProvider?: ProviderFocus;
   initialTab?: SettingsTab;
+  initialFocusAdapter?: string;
   initialPluginId?: string;
   initialMemberId?: string;
   initialFocusMemberAdd?: boolean;
+  initialOpenRoleTemplates?: boolean;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -97,6 +99,7 @@ interface SettingsModalProps {
   onOpenCompanionSettings?: () => void;
   onRegisterProject: (path: string) => Promise<unknown>;
   onOpenWorks: () => void;
+  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;
@@ -353,6 +356,7 @@ function SettingsFramedTabContent(c: SettingsTabContentProps) {
           uiStyle={props.uiStyle}
           resolvedLocale={props.resolvedLocale}
           initialMemberId={props.initialMemberId}
+          initialOpenRoleTemplates={props.initialOpenRoleTemplates}
           scanning={scanning}
           memberAddRef={c.memberAddRef}
           emptyMembersLabel={styleCopy.emptyMembersLabel}
@@ -361,6 +365,7 @@ function SettingsFramedTabContent(c: SettingsTabContentProps) {
           loadHarnesses={c.loadHarnesses}
           onAgentsChanged={() => c.onAgentsChangedRef.current()}
           onSelectTab={c.handleSelectTab}
+          onOpenLibrary={props.onOpenLibrary}
           onRequestHarnessLogin={props.onRequestHarnessLogin}
           onOrganizeCompanion={props.onOrganizeCompanion}
           onEnableCompanionAutoOrganize={props.onEnableCompanionAutoOrganize}
@@ -464,17 +469,31 @@ function SettingsTabContent(c: SettingsTabContentProps) {
 
 function useSettingsModalNavigation({
   initialTab,
+  initialFocusAdapter,
   members,
   onClose,
 }: {
   initialTab: SettingsTab;
+  initialFocusAdapter?: string;
   members: ReturnType<typeof useMembersDraft>;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
-  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
+  const [cliFocusAdapter, setCliFocusAdapter] = useState<string | undefined>(() =>
+    initialTab === "cli" ? initialFocusAdapter : undefined,
+  );
+  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>(() =>
+    initialTab === "accounts" ? initialFocusAdapter ?? "" : "",
+  );
   const { flushPendingMemberSave, openPop, setOpenPop } = members;
+
+  useEffect(() => {
+    if (initialTab === "cli") {
+      setCliFocusAdapter(initialFocusAdapter);
+    } else if (initialTab === "accounts") {
+      setAccountsFocusAdapter(initialFocusAdapter ?? "");
+    }
+  }, [initialTab, initialFocusAdapter]);
 
   const handleCloseModal = useCallback(() => {
     flushPendingMemberSave();
@@ -525,6 +544,7 @@ function useSettingsModalNavigation({
 function useSettingsModalController(props: SettingsModalProps) {
   const {
     agents, uiStyle, localePref, resolvedLocale, initialTab = "general",
+    initialFocusAdapter,
     initialMemberId, initialFocusMemberAdd = false, harnessesRefreshTick = 0,
     onChangeUIStyle, onChangeLocale, onAgentsChanged, onHarnessesLoaded, onClose,
   } = props;
@@ -559,7 +579,7 @@ function useSettingsModalController(props: SettingsModalProps) {
     uiStyle, localePref, onChangeUIStyle, onChangeLocale, members,
   });
 
-  const nav = useSettingsModalNavigation({ initialTab, members, onClose });
+  const nav = useSettingsModalNavigation({ initialTab, initialFocusAdapter, members, onClose });
 
   return {
     presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,

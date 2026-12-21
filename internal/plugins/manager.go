@@ -406,6 +406,26 @@ func (m *Manager) ActivePluginSources() []ActivePluginSource {
 	return out
 }
 
+// ActiveAppUpdateProvider returns the first enabled, healthy extension plugin that declares host.appUpdate.
+func (m *Manager) ActiveAppUpdateProvider() (ActiveAppUpdateProvider, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, id := range m.order {
+		lp := m.loaded[id]
+		if lp == nil || lp.Err != "" || !lp.Enabled || lp.Manifest.Host == nil || lp.Manifest.Host.AppUpdate == nil {
+			continue
+		}
+		return ActiveAppUpdateProvider{
+			PluginID:   lp.ID,
+			PluginDir:  lp.Dir,
+			PluginsDir: m.dir,
+			Spec:       *lp.Manifest.Host.AppUpdate,
+			Hook:       lp.Manifest.Hook,
+		}, true
+	}
+	return ActiveAppUpdateProvider{}, false
+}
+
 // ResolveAssetPath safely resolves a plugin static asset URL relative path to a local file.
 func (m *Manager) ResolveAssetPath(id, relPath string) (string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))

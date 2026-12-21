@@ -16,13 +16,13 @@ import (
 )
 
 type stubWindowController struct {
-	mu          sync.Mutex
-	state       desktopWindowState
-	minimised   int
-	toggledMax  int
-	closed      int
-	lastAppear  desktopWindowAppearance
-	appearErr   error
+	mu         sync.Mutex
+	state      desktopWindowState
+	minimised  int
+	toggledMax int
+	closed     int
+	lastAppear desktopWindowAppearance
+	appearErr  error
 }
 
 func (s *stubWindowController) State() desktopWindowState {

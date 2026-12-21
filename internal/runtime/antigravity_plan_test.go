@@ -74,8 +74,8 @@ func TestNormalizeAntigravityPlan(t *testing.T) {
 			want:    "Team Standard",
 		},
 		{
-			name:  "empty tiers",
-			want:  "",
+			name: "empty tiers",
+			want: "",
 		},
 	}
 	for _, tc := range cases {

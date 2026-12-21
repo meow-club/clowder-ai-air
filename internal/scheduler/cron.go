@@ -10,14 +10,14 @@ import (
 // CronExpr represents a parsed standard 5-field cron expression
 // (minute, hour, day-of-month, month, day-of-week).
 type CronExpr struct {
-	Raw       string
-	min       fieldMask
-	hour      fieldMask
-	dom       fieldMask
-	month     fieldMask
-	dow       fieldMask
-	domWild   bool
-	dowWild   bool
+	Raw     string
+	min     fieldMask
+	hour    fieldMask
+	dom     fieldMask
+	month   fieldMask
+	dow     fieldMask
+	domWild bool
+	dowWild bool
 }
 
 type fieldMask uint64

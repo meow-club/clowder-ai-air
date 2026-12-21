@@ -24,7 +24,7 @@ func TestKeychainCommandCallsAreGated(t *testing.T) {
 	}
 
 	allowed := map[string]bool{
-		"internal/accounts/keyring.go:runDarwinSecurity":                 true,
+		"internal/accounts/keyring.go:runDarwinSecurity":                     true,
 		"internal/updater/codesign_darwin.go:listLocalMacCodesignIdentities": true, // read-only find-identity; gated off under testing.Testing()
 	}
 

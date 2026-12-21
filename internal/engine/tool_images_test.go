@@ -86,89 +86,89 @@ func TestToolImagesEndToEndReadScreenshotOverwriteAndServe(t *testing.T) {
 		}
 
 		// 2. Overwrite shot.png on disk and read again -> must snapshot a distinct immutable URL!
-			_ = os.WriteFile(localImgPath, pngBlue, 0o644)
-			emit(runtime.Event{
-				Kind:      runtime.EventToolUse,
-				ToolUseID: "t-read-v2",
-				ToolName:  "Read",
-				ToolInput: `{"file_path":"shot.png"}`,
-			})
-			emit(runtime.Event{
-				Kind:       runtime.EventToolResult,
-				ToolUseID:  "t-read-v2",
-				ToolName:   "Read",
-				ToolStatus: "ok",
-				ToolImages: []runtime.ToolImage{{
-					MimeType: "image/png",
-					Data:     base64.StdEncoding.EncodeToString(pngBlue),
-				}},
-			})
+		_ = os.WriteFile(localImgPath, pngBlue, 0o644)
+		emit(runtime.Event{
+			Kind:      runtime.EventToolUse,
+			ToolUseID: "t-read-v2",
+			ToolName:  "Read",
+			ToolInput: `{"file_path":"shot.png"}`,
+		})
+		emit(runtime.Event{
+			Kind:       runtime.EventToolResult,
+			ToolUseID:  "t-read-v2",
+			ToolName:   "Read",
+			ToolStatus: "ok",
+			ToolImages: []runtime.ToolImage{{
+				MimeType: "image/png",
+				Data:     base64.StdEncoding.EncodeToString(pngBlue),
+			}},
+		})
 
-			// 3. Browser MCP screenshot returning inline base64 only
-			emit(runtime.Event{
-				Kind:      runtime.EventToolUse,
-				ToolUseID: "t-shot",
-				ToolName:  "mcp__clowder-browser__browser_screenshot",
-				ToolInput: `{"fullPage":false}`,
-			})
-			emit(runtime.Event{
-				Kind:       runtime.EventToolResult,
-				ToolUseID:  "t-shot",
-				ToolName:   "mcp__clowder-browser__browser_screenshot",
-				ToolOutput: "Captured https://example.com",
-				ToolStatus: "ok",
-				ToolImages: []runtime.ToolImage{{
-					MimeType: "image/png",
-					Data:     base64.StdEncoding.EncodeToString(pngGreen),
-				}},
-			})
+		// 3. Browser MCP screenshot returning inline base64 only
+		emit(runtime.Event{
+			Kind:      runtime.EventToolUse,
+			ToolUseID: "t-shot",
+			ToolName:  "mcp__clowder-browser__browser_screenshot",
+			ToolInput: `{"fullPage":false}`,
+		})
+		emit(runtime.Event{
+			Kind:       runtime.EventToolResult,
+			ToolUseID:  "t-shot",
+			ToolName:   "mcp__clowder-browser__browser_screenshot",
+			ToolOutput: "Captured https://example.com",
+			ToolStatus: "ok",
+			ToolImages: []runtime.ToolImage{{
+				MimeType: "image/png",
+				Data:     base64.StdEncoding.EncodeToString(pngGreen),
+			}},
+		})
 
-			// 4. Fake PNG file (plain text) -> must be rejected by magic-byte sniffing
-			emit(runtime.Event{
-				Kind:      runtime.EventToolUse,
-				ToolUseID: "t-fake",
-				ToolName:  "Read",
-				ToolInput: `{"file_path":"fake.png"}`,
-			})
-			emit(runtime.Event{
-				Kind:       runtime.EventToolResult,
-				ToolUseID:  "t-fake",
-				ToolName:   "Read",
-				ToolStatus: "ok",
-			})
+		// 4. Fake PNG file (plain text) -> must be rejected by magic-byte sniffing
+		emit(runtime.Event{
+			Kind:      runtime.EventToolUse,
+			ToolUseID: "t-fake",
+			ToolName:  "Read",
+			ToolInput: `{"file_path":"fake.png"}`,
+		})
+		emit(runtime.Event{
+			Kind:       runtime.EventToolResult,
+			ToolUseID:  "t-fake",
+			ToolName:   "Read",
+			ToolStatus: "ok",
+		})
 
-			// 5. Errored Read -> must not persist image
-			emit(runtime.Event{
-				Kind:      runtime.EventToolUse,
-				ToolUseID: "t-err",
-				ToolName:  "Read",
-				ToolInput: `{"file_path":"shot.png"}`,
-			})
-			emit(runtime.Event{
-				Kind:       runtime.EventToolResult,
-				ToolUseID:  "t-err",
-				ToolName:   "Read",
-				ToolOutput: "permission denied",
-				ToolStatus: "error",
-			})
+		// 5. Errored Read -> must not persist image
+		emit(runtime.Event{
+			Kind:      runtime.EventToolUse,
+			ToolUseID: "t-err",
+			ToolName:  "Read",
+			ToolInput: `{"file_path":"shot.png"}`,
+		})
+		emit(runtime.Event{
+			Kind:       runtime.EventToolResult,
+			ToolUseID:  "t-err",
+			ToolName:   "Read",
+			ToolOutput: "permission denied",
+			ToolStatus: "error",
+		})
 
-			// 6. Shell command mentioning shot.png -> must NOT treat as image view
-			emit(runtime.Event{
-				Kind:      runtime.EventToolUse,
-				ToolUseID: "t-bash",
-				ToolName:  "Bash",
-				ToolInput: `{"command":"ls shot.png"}`,
-			})
-			emit(runtime.Event{
-				Kind:       runtime.EventToolResult,
-				ToolUseID:  "t-bash",
-				ToolName:   "Bash",
-				ToolOutput: "shot.png",
-				ToolStatus: "ok",
-			})
+		// 6. Shell command mentioning shot.png -> must NOT treat as image view
+		emit(runtime.Event{
+			Kind:      runtime.EventToolUse,
+			ToolUseID: "t-bash",
+			ToolName:  "Bash",
+			ToolInput: `{"command":"ls shot.png"}`,
+		})
+		emit(runtime.Event{
+			Kind:       runtime.EventToolResult,
+			ToolUseID:  "t-bash",
+			ToolName:   "Bash",
+			ToolOutput: "shot.png",
+			ToolStatus: "ok",
+		})
 
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成检查。"})
-		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成检查。"})
+	}
 
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)

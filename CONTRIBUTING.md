@@ -24,8 +24,7 @@ Clowder-L 是**本机纯 Go + SQLite（WAL）单进程多 Agent 工作台**，�
 ## 本地验证
 
 ```bash
-make test                                  # 健康门禁 + Windows 交叉编译 + go vet + go test -race ./...
-cd web && pnpm typecheck && pnpm test      # 前端有改动时额外执行
+make test    # 唯一全量代码门禁：健康棘轮 + gofmt + 前端 typecheck/test/首屏体积预算 + Windows 交叉编译 + go vet + go test -race ./...
 ```
 
 完整开发红线与架构决策见 [AGENTS.md](AGENTS.md) 与 [docs/ADR.md](docs/ADR.md)。

@@ -75,3 +75,187 @@ test("relayClient.getSnapshot returns a referentially stable snapshot for useSyn
   assert.equal(Object.is(snap1, snap2), true);
   assert.equal(snap1.hosts, snap2.hosts);
 });
+
+test("relayClient serializes concurrent outbound frames and inbound burst + session_close", async () => {
+  const { relayClient } = await import("../src/lib/relayClient.ts");
+  const mgr = relayClient as unknown as {
+    hosts: Map<string, Record<string, unknown>>;
+    sockets: Map<string, unknown>;
+    sessions: Map<string, Record<string, unknown>>;
+    sessionById: Map<string, Record<string, unknown>>;
+    sendEncrypted: (sess: Record<string, unknown>, frame: Record<string, unknown>) => Promise<void>;
+    handleEnvelope: (env: Record<string, unknown>) => Promise<void>;
+  };
+
+  const sentSeqs: number[] = [];
+  const fakeWS = {
+    readyState: 1,
+    send(raw: string) {
+      const parsed = JSON.parse(raw) as { seq?: number };
+      if (typeof parsed.seq === "number") sentSeqs.push(parsed.seq);
+    },
+  };
+
+  let sendCounter = 0;
+  let recvSeq = 0;
+  const fakeCipher = {
+    async sealJson(obj: { id?: string }) {
+      const seq = ++sendCounter;
+      // Earlier frames intentionally finish slower than later frames to force a race if unserialized.
+      const delayMs = obj.id === "slow-1" ? 25 : obj.id === "slow-2" ? 15 : 1;
+      await new Promise((r) => setTimeout(r, delayMs));
+      return { seq, ctB64: JSON.stringify(obj) };
+    },
+    async openJson(seq: number, ctB64: string) {
+      if (seq <= recvSeq) throw new Error("replayed or out-of-order frame");
+      const delayMs = seq === 1 ? 25 : 2;
+      await new Promise((r) => setTimeout(r, delayMs));
+      recvSeq = seq;
+      return JSON.parse(ctB64);
+    },
+  };
+
+  const deviceId = "dev-order-test";
+  const sessionId = "sess-order-test";
+  const relayUrl = "https://relay.example.com";
+  const sockKey = `${relayUrl}|`;
+
+  const sseEvents: string[] = [];
+  let httpResolved: { status: number } | null = null;
+  let httpRejected: Error | null = null;
+  const httpPromise = new Promise<void>((resolve) => {
+    const sess = {
+      deviceId,
+      sessionId,
+      cipher: fakeCipher,
+      pendingHttp: new Map([
+        [
+          "req-1",
+          {
+            resolve: (res: { status: number }) => {
+              httpResolved = res;
+              resolve();
+            },
+            reject: (err: Error) => {
+              httpRejected = err;
+              resolve();
+            },
+            timer: setTimeout(() => {}, 10_000),
+          },
+        ],
+      ]),
+      sseStreams: new Map([
+        [
+          "sse-1",
+          {
+            id: "sse-1",
+            path: "/api/v1/topics/t1/events",
+            buffer: "",
+            onEvent: (name: string, data: string) => sseEvents.push(`${name}:${data}`),
+          },
+        ],
+      ]),
+      sendChain: Promise.resolve(),
+      recvChain: Promise.resolve(),
+    };
+
+    mgr.hosts.set(deviceId, {
+      deviceId,
+      deviceName: "Test Host",
+      relayUrl,
+      signPubB64: "",
+      fingerprint: "",
+      pairedAt: "",
+      online: true,
+      statusKnown: true,
+      sessionReady: true,
+    });
+    mgr.sockets.set(sockKey, fakeWS);
+    mgr.sessions.set(deviceId, sess);
+    mgr.sessionById.set(sessionId, sess);
+
+    // 1. Fire concurrent outbound sends with inverted encryption latency.
+    void Promise.all([
+      mgr.sendEncrypted(sess, { t: "http_req", id: "slow-1" }),
+      mgr.sendEncrypted(sess, { t: "http_req", id: "slow-2" }),
+      mgr.sendEncrypted(sess, { t: "ping", id: "fast-3" }),
+      mgr.sendEncrypted(sess, { t: "ping", id: "fast-4" }),
+    ]).then(async () => {
+      // 2. Deliver burst of inbound frames (slow SSE chunk #1, fast SSE chunk #2, http_res #3)
+      //    immediately followed by session_close.
+      await mgr.handleEnvelope({
+        op: "frame",
+        sessionId,
+        seq: 1,
+        ct: JSON.stringify({ t: "sse_chunk", id: "sse-1", chunk: "event: message_created\ndata: 1\n\n" }),
+      });
+      await mgr.handleEnvelope({
+        op: "frame",
+        sessionId,
+        seq: 2,
+        ct: JSON.stringify({ t: "sse_chunk", id: "sse-1", chunk: "event: message_done\ndata: 2\n\n" }),
+      });
+      await mgr.handleEnvelope({
+        op: "frame",
+        sessionId,
+        seq: 3,
+        ct: JSON.stringify({ t: "http_res", id: "req-1", status: 201, headers: {}, bodyB64: btoa("{}") }),
+      });
+      await mgr.handleEnvelope({
+        op: "session_close",
+        sessionId,
+        error: "session_closed",
+      });
+    });
+  });
+
+  try {
+    await httpPromise;
+    assert.deepEqual(sentSeqs, [1, 2, 3, 4]);
+    assert.deepEqual(sseEvents, ["message_created:1", "message_done:2"]);
+    assert.equal(httpRejected, null);
+    assert.equal(httpResolved?.status, 201);
+  } finally {
+    mgr.hosts.delete(deviceId);
+    mgr.sockets.delete(sockKey);
+    mgr.sessions.delete(deviceId);
+    mgr.sessionById.delete(sessionId);
+  }
+});
+
+test("req() in remote mode preserves relay error message instead of desktop local-service wording", async () => {
+  const { relayClient } = await import("../src/lib/relayClient.ts");
+  const { req, ApiError } = await import("../src/lib/api/client.ts");
+  const origIsRemote = relayClient.isRemoteMode.bind(relayClient);
+  const origRequest = relayClient.request.bind(relayClient);
+  (relayClient as unknown as Record<string, unknown>).isRemoteMode = () => true;
+  (relayClient as unknown as Record<string, unknown>).request = async () => {
+    throw new Error("远程请求超时");
+  };
+  try {
+    await assert.rejects(
+      () => req("/api/v1/topics/t1/messages", { method: "POST", body: "{}" }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.code, "timeout");
+        assert.equal(err.message, "远程请求超时");
+        return true;
+      },
+    );
+    (relayClient as unknown as Record<string, unknown>).request = async () => {
+      throw new Error("目标电脑当前离线");
+    };
+    await assert.rejects(
+      () => req("/api/v1/topics/t1/messages", { method: "POST", body: "{}" }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.code, "network_error");
+        assert.equal(err.message, "目标电脑当前离线");
+        return true;
+      },
+    );
+  } finally {
+    (relayClient as unknown as Record<string, unknown>).isRemoteMode = origIsRemote;
+    (relayClient as unknown as Record<string, unknown>).request = origRequest;
+  }
+});

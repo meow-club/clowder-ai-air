@@ -185,7 +185,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 	}
 
 	daily, err := st.CreateTopic(ctx, store.Topic{
-		Title:             "斑斑 · 日常",
+		Title:             "日常",
 		TitleSource:       store.TitleSourceManual,
 		LeadAgentID:       "claude",
 		PreferredAgentIDs: []string{"claude"},

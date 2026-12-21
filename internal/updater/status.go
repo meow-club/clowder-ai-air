@@ -6,15 +6,16 @@ import "strings"
 type UpdateState string
 
 const (
-	UpdateStateIdle        UpdateState = "idle"
-	UpdateStateChecking    UpdateState = "checking"
-	UpdateStateUpToDate    UpdateState = "up_to_date"
-	UpdateStateAvailable   UpdateState = "available"
-	UpdateStateDownloading UpdateState = "downloading"
-	UpdateStateInstalling  UpdateState = "installing"
-	UpdateStateRestarting  UpdateState = "restarting"
-	UpdateStateWaitingIdle UpdateState = "waiting_idle"
-	UpdateStateError       UpdateState = "error"
+	UpdateStateIdle         UpdateState = "idle"
+	UpdateStateChecking     UpdateState = "checking"
+	UpdateStateAuthRequired UpdateState = "auth_required"
+	UpdateStateUpToDate     UpdateState = "up_to_date"
+	UpdateStateAvailable    UpdateState = "available"
+	UpdateStateDownloading  UpdateState = "downloading"
+	UpdateStateInstalling   UpdateState = "installing"
+	UpdateStateRestarting   UpdateState = "restarting"
+	UpdateStateWaitingIdle  UpdateState = "waiting_idle"
+	UpdateStateError        UpdateState = "error"
 )
 
 // UpdateReleaseNote captures one release's changelog metadata for the UI modal.
@@ -33,9 +34,13 @@ type UpdateStatus struct {
 	Managed             bool                `json:"managed"`
 	RuntimeKind         string              `json:"runtimeKind"` // "desktop" | "server"
 	SupportsHotHandover bool                `json:"supportsHotHandover"`
+	SourceName          string              `json:"sourceName,omitempty"`
 	CurrentVersion      string              `json:"currentVersion"`
 	Channel             ReleaseChannel      `json:"channel,omitempty"`
 	State               UpdateState         `json:"state"`
+	AuthRequired        bool                `json:"authRequired,omitempty"`
+	AuthLabel           string              `json:"authLabel,omitempty"`
+	AuthHint            string              `json:"authHint,omitempty"`
 	Available           bool                `json:"available"`
 	LatestVersion       string              `json:"latestVersion,omitempty"`
 	LatestPrerelease    bool                `json:"latestPrerelease,omitempty"`

@@ -576,6 +576,6 @@ func runCompanionSayCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintf(out, "已按门禁静默：%s\n", res.GateReason)
 		return nil
 	}
-	fmt.Fprintf(out, "已主动发送至日常对话（topic=%s, msg=%s）\n", res.TopicID, res.MessageID)
+	fmt.Fprintf(out, "已主动发送至伙伴对话（topic=%s, msg=%s）\n", res.TopicID, res.MessageID)
 	return nil
 }

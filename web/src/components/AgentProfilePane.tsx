@@ -15,12 +15,14 @@ import {
   normalizeAgentProfile,
   resolveCompanionMainAgentName,
 } from "../lib/agentProfile";
+import { buildProfileFromTemplate } from "../lib/agentTemplates";
 import {
   AgentProfileEditorCard,
   AgentProfileEmptyCard,
   AgentProfileSyncCard,
   AgentProfileToolbar,
 } from "./AgentProfileParts";
+import { RoleTemplatePicker } from "./settings/RoleTemplatePicker";
 import "./AgentProfilePane.css";
 
 export { formatAgentProfilePromptPreview, hasAgentProfileContent, normalizeAgentProfile };
@@ -37,6 +39,7 @@ interface AgentProfilePaneProps {
   agent: Agent;
   agents?: Agent[];
   companion?: CompanionSnapshot | null;
+  initialOpenRoleTemplates?: boolean;
   onProfileSaved: (updated: Agent) => Promise<void> | void;
   onFeedback?: (fb: AgentProfileSaveFeedback) => void;
   onOrganizeNow?: () => Promise<void> | void;
@@ -345,9 +348,10 @@ function useAgentProfileDraftHandlers({
 }
 
 function useAgentProfileDraft({
-  agent, onProfileSaved, onFeedback,
+  agent, initialOpenRoleTemplates = false, onProfileSaved, onFeedback,
 }: {
   agent: Agent;
+  initialOpenRoleTemplates?: boolean;
   onProfileSaved: (updated: Agent) => Promise<void> | void;
   onFeedback?: (fb: AgentProfileSaveFeedback) => void;
 }) {
@@ -363,6 +367,8 @@ function useAgentProfileDraft({
   const [editingEmpty, setEditingEmpty] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(initialOpenRoleTemplates);
+  const [applyingTemplate, setApplyingTemplate] = useState(false);
 
   const summaryInputRef = useRef<HTMLInputElement | null>(null);
   const strengthsRef = useRef<HTMLTextAreaElement | null>(null);
@@ -384,7 +390,7 @@ function useAgentProfileDraft({
   }, []);
 
   const resetViewFlags = useCallback(() => {
-    setEditingEmpty(false); setPreviewOpen(false); setConfirmClear(false);
+    setEditingEmpty(false); setPreviewOpen(false); setConfirmClear(false); setTemplateOpen(false);
   }, []);
 
   const persist = useAgentProfilePersist({
@@ -409,17 +415,18 @@ function useAgentProfileDraft({
   return {
     summary, strengths, cautions, personality, moments, autoUpdate, sources, updatedAt,
     editingEmpty, setEditingEmpty, previewOpen, setPreviewOpen, confirmClear,
+    templateOpen, setTemplateOpen, applyingTemplate, setApplyingTemplate,
     summaryInputRef, strengthsRef, cautionsRef, personalityRef, momentsRef, isComposingRef,
     persist, ...handlers,
   };
 }
 
 export function AgentProfilePane({
-  agent, agents, companion, onProfileSaved, onFeedback,
+  agent, agents, companion, initialOpenRoleTemplates, onProfileSaved, onFeedback,
   onOrganizeNow, onEnableAutoOrganize, onOpenCompanionSettings,
 }: AgentProfilePaneProps) {
   const { L, resolvedLocale } = useI18n();
-  const d = useAgentProfileDraft({ agent, onProfileSaved, onFeedback });
+  const d = useAgentProfileDraft({ agent, initialOpenRoleTemplates, onProfileSaved, onFeedback });
   const currentProfile: AgentProfile = {
     summary: d.summary, strengths: d.strengths, cautions: d.cautions,
     personality: d.personality, moments: d.moments,
@@ -437,6 +444,22 @@ export function AgentProfilePane({
   const cadenceLabel = formatCompanionCadence(companion?.config.intervalHours, resolvedLocale);
   const lastOrgLabel = formatCompanionLastOrganized(companion?.config.lastOrganizedAt, resolvedLocale);
 
+  const handleApplyRoleTemplate = async (role: Parameters<typeof buildProfileFromTemplate>[0]) => {
+    d.persist.flushTextChanges();
+    d.setApplyingTemplate(true);
+    try {
+      const fields = buildProfileFromTemplate(role);
+      await d.persist.persistPatch(
+        agent.id,
+        fields,
+        L(`已套用「${role.label}」模板`, `Applied "${role.label}" template`),
+      );
+      d.setTemplateOpen(false);
+    } finally {
+      d.setApplyingTemplate(false);
+    }
+  };
+
   return (
     <div className="agent-profile-pane">
       <AgentProfileSyncCard
@@ -449,6 +472,30 @@ export function AgentProfilePane({
         onOrganizeNow={onOrganizeNow ? () => void org.handleOrganizeNow() : undefined}
         onEnableAutoOrganize={onEnableAutoOrganize ? () => void org.handleEnableAutoOrganize() : undefined}
       />
+
+      <div className="tpl-profile-bar">
+        <button
+          type="button"
+          className="agent-profile-pill"
+          onClick={() => d.setTemplateOpen((v) => !v)}
+        >
+          {d.templateOpen
+            ? L("收起角色模板", "Hide role templates")
+            : L("套用角色模板", "Apply role template")}
+        </button>
+      </div>
+
+      {d.templateOpen && (
+        <div className="tpl-inline-panel">
+          <RoleTemplatePicker
+            currentProfile={currentProfile}
+            submitLabel={L("应用模板", "Apply role")}
+            submitting={d.applyingTemplate}
+            onApply={handleApplyRoleTemplate}
+            onCancel={() => d.setTemplateOpen(false)}
+          />
+        </div>
+      )}
 
       {showEditor && (
         <AgentProfileToolbar

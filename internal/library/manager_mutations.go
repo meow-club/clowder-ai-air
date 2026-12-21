@@ -133,26 +133,29 @@ func (m *Manager) RestoreBuiltinInstructionSet(id string) (InstrSet, SyncResult,
 	if !ok {
 		return InstrSet{}, SyncResult{}, fmt.Errorf("unknown built-in instruction template %q", id)
 	}
+	localized := tpl.ForLocale(m.resolvedLocale())
 	var restored InstrSet
 	res, err := m.mutateAndSync(func(lib *Library) error {
 		_ = m.backupFile(m.setFilePath(tpl.ID))
-		if err := m.writeSetText(tpl.ID, tpl.DefaultText); err != nil {
+		if err := m.writeSetText(tpl.ID, localized.DefaultText); err != nil {
 			return err
 		}
 		for i := range lib.Instructions.Sets {
 			if lib.Instructions.Sets[i].ID == tpl.ID {
 				if strings.TrimSpace(lib.Instructions.Sets[i].Name) == "" {
-					lib.Instructions.Sets[i].Name = tpl.Name
+					lib.Instructions.Sets[i].Name = localized.Name
 				}
-				lib.Instructions.Sets[i].On = true
+				// Restoring text should not silently enable an optional playbook that was off,
+				// while preserving the historical "restore enables core built-ins" behavior.
+				lib.Instructions.Sets[i].On = lib.Instructions.Sets[i].On || localized.DefaultOn
 				restored = lib.Instructions.Sets[i]
 				return nil
 			}
 		}
 		restored = InstrSet{
 			ID:   tpl.ID,
-			Name: tpl.Name,
-			On:   true,
+			Name: localized.Name,
+			On:   localized.DefaultOn,
 		}
 		lib.Instructions.Sets = append(lib.Instructions.Sets, restored)
 		return nil

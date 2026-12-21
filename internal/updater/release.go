@@ -57,8 +57,9 @@ var (
 	ghTokenUntil time.Time
 )
 
-// Release describes a GitHub Release payload.
+// Release describes a release payload (GitHub Releases or a plugin update source).
 type Release struct {
+	ID          string  `json:"id,omitempty"`
 	TagName     string  `json:"tag_name"`
 	Name        string  `json:"name"`
 	HTMLURL     string  `json:"html_url"`
@@ -187,11 +188,17 @@ func CollectIntermediateReleasesForChannel(currentVersion, targetTag string, lat
 	return out
 }
 
-// Asset describes a single downloadable file in a GitHub Release.
+// Asset describes a single downloadable file in a release.
 type Asset struct {
+	ID                 string `json:"id,omitempty"`
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	SHA256             string `json:"sha256,omitempty"`
 }
+
+// AssetDownloadFunc downloads an asset from a custom release provider into destPath,
+// optionally returning an authoritative SHA-256 hex checksum for the downloaded file.
+type AssetDownloadFunc func(rel *Release, asset *Asset, destPath string) (sha256Hex string, err error)
 
 // FindAsset returns the release asset matching name (exact match).
 func (r *Release) FindAsset(name string) *Asset {

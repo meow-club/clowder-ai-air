@@ -247,13 +247,14 @@ func TestClickEventFromUserInfoAndSafeServiceWithoutStartup(t *testing.T) {
 }
 
 type fakeDesktopUpdateHandler struct {
-	mu             sync.Mutex
-	status         updater.UpdateStatus
-	checkCount     int
-	autoCheckCount int
-	applyCount     int
-	restartCount   int
-	openedPage     bool
+	mu              sync.Mutex
+	status          updater.UpdateStatus
+	checkCount      int
+	autoCheckCount  int
+	applyCount      int
+	restartCount    int
+	openedPage      bool
+	lastInteractive bool
 }
 
 func (f *fakeDesktopUpdateHandler) Status() updater.UpdateStatus {
@@ -262,10 +263,11 @@ func (f *fakeDesktopUpdateHandler) Status() updater.UpdateStatus {
 	return f.status
 }
 
-func (f *fakeDesktopUpdateHandler) CheckSync(_ bool) updater.UpdateStatus {
+func (f *fakeDesktopUpdateHandler) CheckSync(interactive bool) updater.UpdateStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checkCount++
+	f.lastInteractive = interactive
 	f.status.State = updater.UpdateStateAvailable
 	f.status.Available = true
 	f.status.LatestVersion = "v0.16.0"
@@ -347,8 +349,8 @@ func TestDesktopBridgeUpdateEndpointsAndSSE(t *testing.T) {
 	}
 
 	code, st = doReq(http.MethodPost, "/update/check")
-	if code != http.StatusOK || !st.Available || st.LatestVersion != "v0.16.0" {
-		t.Fatalf("POST /update/check code=%d st=%+v", code, st)
+	if code != http.StatusOK || !st.Available || st.LatestVersion != "v0.16.0" || !uh.lastInteractive {
+		t.Fatalf("POST /update/check code=%d interactive=%v st=%+v", code, uh.lastInteractive, st)
 	}
 
 	code, st = doReq(http.MethodPost, "/update/apply")

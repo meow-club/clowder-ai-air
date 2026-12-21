@@ -117,6 +117,9 @@ func invokeStreamingHook(
 
 	cmd := procutil.CommandContextTree(tctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = pluginDir
+	if os.Getenv("MISE_AUTO_INSTALL") == "" {
+		cmd.Env = append(os.Environ(), "MISE_AUTO_INSTALL=0")
+	}
 	cmd.Stdin = bytes.NewReader(inputBytes)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

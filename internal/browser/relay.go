@@ -55,9 +55,9 @@ type StatusSnapshot struct {
 }
 
 type managedTabInfo struct {
-	TabID      int   `json:"tabId"`
+	TabID      int    `json:"tabId"`
 	SessionID  string `json:"sessionId"`
-	LastUsedAt int64 `json:"lastUsedAt"`
+	LastUsedAt int64  `json:"lastUsedAt"`
 }
 
 type wsInbound struct {

@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/mcprouter"
 )
@@ -19,6 +21,7 @@ func (s *Server) SetLibraryManager(mgr *library.Manager) {
 	if mgr != nil {
 		s.closeMCPRouter()
 		s.library = mgr
+		s.wireLibraryLocale(mgr)
 		mgr.SetClowderBin(s.browserBinPath())
 		if s.engine != nil {
 			s.engine.SetFallbackInstructionsResolver(mgr.FallbackInstructionsForRuntime)
@@ -34,9 +37,20 @@ func (s *Server) SetLibraryManager(mgr *library.Manager) {
 func (s *Server) libMgr() *library.Manager {
 	if s.library == nil {
 		s.library = library.NewManager(library.DefaultDirForDB(""))
+		s.wireLibraryLocale(s.library)
 		s.library.SetClowderBin(s.browserBinPath())
 	}
 	return s.library
+}
+
+// wireLibraryLocale makes fresh/restored built-in templates follow the instance locale.
+func (s *Server) wireLibraryLocale(mgr *library.Manager) {
+	mgr.SetLocaleResolver(func() i18n.Locale {
+		if s.store != nil {
+			return s.store.GetResolvedLocale(context.Background())
+		}
+		return i18n.HostLocale()
+	})
 }
 
 func (s *Server) routerSvc() *mcprouter.Service {

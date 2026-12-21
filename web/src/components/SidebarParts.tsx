@@ -201,6 +201,7 @@ export function SidebarMainSection({
   rowCtx: SidebarRowContext;
 }) {
   const { resolvedLocale, L } = useI18n();
+  const sortLabel = getSortLabel(state.viewPrefs.sortBy, resolvedLocale);
   const mainSectionTitle = state.archivedOnly
     ? L("已归档话题", "Archived topics")
     : state.filterActive
@@ -216,15 +217,19 @@ export function SidebarMainSection({
     <div className="sb-section">
       <div className="sb-section-head">
         <span className="sb-section-head-left">
-          <span>{mainSectionTitle}</span>
+          <span className="sb-section-head-primary">
+            <span className="sb-section-head-title" title={mainSectionTitle}>
+              {mainSectionTitle}
+            </span>
+            <span className="sb-count">{mainSectionCount}</span>
+          </span>
           {state.viewPrefs.sortBy !== "activity" && (
-            <span className="sb-sort-hint">
-              {getSortLabel(state.viewPrefs.sortBy, resolvedLocale)}
+            <span className="sb-sort-hint" title={sortLabel}>
+              {sortLabel}
             </span>
           )}
         </span>
         <span className="sb-section-head-right">
-          <span className="sb-count">{mainSectionCount}</span>
           <button
             ref={filterBtnRef}
             type="button"

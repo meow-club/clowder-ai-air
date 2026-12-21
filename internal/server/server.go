@@ -95,18 +95,19 @@ type Server struct {
 	harnessesMu         sync.Mutex
 	harnessesCache      []runtime.DetectedHarness
 	harnessesInFlight   chan struct{}
+	autoProvisionMu     sync.Mutex
 	loginMgr            *runtime.LoginManager
 	authFailureMu       sync.RWMutex
 	runtimeAuthFailures map[agentAuthFailureKey]string
 
-	draining         atomic.Bool
-	lifeMu           sync.Mutex
-	lifeCtx          context.Context
-	lifeCancel       context.CancelFunc
-	lifeClosed       bool
-	bgWG             sync.WaitGroup
-	sseStopOnce      sync.Once
-	sseStopCh        chan struct{}
+	draining           atomic.Bool
+	lifeMu             sync.Mutex
+	lifeCtx            context.Context
+	lifeCancel         context.CancelFunc
+	lifeClosed         bool
+	bgWG               sync.WaitGroup
+	sseStopOnce        sync.Once
+	sseStopCh          chan struct{}
 	handoverMu         sync.RWMutex
 	handoverFn         func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
 	plannedRestartFn   func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
@@ -230,6 +231,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
+		if s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adapter) > 0 {
+			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
+		}
 		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 	s.loadBrowserConfig()

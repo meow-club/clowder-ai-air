@@ -235,6 +235,7 @@ func TestAccountsAPIProvidersHTTP(t *testing.T) {
 
 	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
 	srv := New(st, nil, runtime.NewDefaultRegistry())
+	defer srv.Close()
 	srv.SetAccountsManager(mgr)
 
 	// 1. Create API provider via POST /api/v1/accounts/providers

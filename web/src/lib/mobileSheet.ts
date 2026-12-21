@@ -134,7 +134,7 @@ export function isStalePostSendEcho(
 }
 
 const UNCERTAIN_SEND_ERROR_RE =
-  /超时|timeout|timed out|session_closed|relay_disconnected|remote_closed|disconnected|中继|relay|离线|offline|无法连接|cannot connect|unable to connect|handshake|网络|network|failed to fetch|load failed|abort|socket|解压|decompress|HTTP\s*50[234]/i;
+  /超时|timeout|timed out|session_closed|relay_disconnected|remote_closed|disconnected|中继|relay|离线|offline|断开|重连|reconnecting|远程加密会话|远程连接异常|remote session|remote connection|无法连接|cannot connect|unable to connect|handshake|网络|network|failed to fetch|load failed|abort|socket|解压|decompress|HTTP\s*50[234]/i;
 
 /**
  * Returns true when a send error comes from a transport/relay/timeout blip where the

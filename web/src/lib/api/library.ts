@@ -138,8 +138,12 @@ export interface LibraryInstrSet {
 export interface LibraryBuiltinInstrTemplate {
   id: string;
   name: string;
+  nameEn?: string;
   summary: string;
+  summaryEn?: string;
   defaultText: string;
+  defaultTextEn?: string;
+  defaultOn?: boolean;
 }
 
 export interface LibraryMCPServer {

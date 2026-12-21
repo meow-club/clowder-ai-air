@@ -616,7 +616,7 @@ export function CompanionPanel(props: CompanionPanelProps) {
       ref={st.panelRef}
       className="comp-col"
       style={width ? { width: `${width}px` } : undefined}
-      aria-label={L("主猫记忆与挂念", "Main Cat Living Memory & Follow-ups")}
+      aria-label={L("伙伴记忆与挂念", "Companion Living Memory & Follow-ups")}
     >
       {resizer}
       {d.editingMem ? (

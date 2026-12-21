@@ -25,10 +25,10 @@ const (
 	// CompactInvitePrefix is the v2 offline compact invite scheme (~130 chars vs ~720 chars in v1).
 	CompactInvitePrefix = "clowder-f2://"
 
-	shortInviteIDDomain   = "clowder-friend-invite-id-v1|"
-	shortInviteSalt       = "clowder-friend-invite-salt-v1"
-	shortInviteInfo       = "clowder-friend-invite-box-v1"
-	shortInviteAADPrefix  = "clowder-friend-invite-aad-v1|"
+	shortInviteIDDomain  = "clowder-friend-invite-id-v1|"
+	shortInviteSalt      = "clowder-friend-invite-salt-v1"
+	shortInviteInfo      = "clowder-friend-invite-box-v1"
+	shortInviteAADPrefix = "clowder-friend-invite-aad-v1|"
 )
 
 // InviteInputKind identifies the format detected from user-pasted text.

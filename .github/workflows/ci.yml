@@ -41,9 +41,10 @@ jobs:
       - name: Run Go tests (Linux with race detector)
         if: matrix.os == 'ubuntu-latest'
         run: |
+          make test-fmt
           go vet ./cmd/clowder ./internal/...
           go test -race ./cmd/clowder ./internal/...
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
+          make test-windows-compile
 
       - name: Run Go tests (Windows native)
         if: matrix.os == 'windows-latest'
@@ -79,11 +80,8 @@ jobs:
 
       - name: Typecheck, test, and verify entry bundle budget
         run: |
-          cd web
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm typecheck
-          pnpm test
-          pnpm build
+          (cd web && (pnpm install --frozen-lockfile || pnpm install))
+          make test-web
 
   arch-guard:
     if: github.event_name == 'pull_request'
@@ -94,22 +92,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Anti-rot complexity ratchet gate
-        run: |
-          node --test scripts/health/check.test.mjs
-          node scripts/health/check.mjs --github-summary
-
-      - name: Check formatting, PR quality and architecture boundaries
+      - name: Check PR quality and architecture boundaries
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -120,22 +103,7 @@ jobs:
           CHANGED_FILES="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
           FAILED=0
 
-          # 1. Incremental gofmt gate on added/modified Go files in this PR only.
-          UNFORMATTED=""
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            [ -f "$f" ] || continue
-            if [ -n "$(gofmt -l "$f")" ]; then
-              UNFORMATTED="${UNFORMATTED}${f}"$'\n'
-            fi
-          done < <(git diff --name-only --diff-filter=ACM "$BASE_SHA" "$HEAD_SHA" -- '*.go')
-
-          if [ -n "$UNFORMATTED" ]; then
-            echo "::error title=Go 格式门禁失败::以下改动文件未通过 gofmt 检查，请运行 gofmt -w 后重推：$(echo "$UNFORMATTED" | paste -sd ', ' -)"
-            FAILED=1
-          fi
-
-          # 2. Require substantive PR description (reject empty / comment-only template submissions).
+          # 1. Require substantive PR description (reject empty / comment-only template submissions).
           STRIPPED_BODY="$(python3 - <<'PY'
           import os, re
           body = os.environ.get("PR_BODY", "")
@@ -155,7 +123,7 @@ jobs:
             FAILED=1
           fi
 
-          # 3. Schema table, guard-test and core engine scope checks.
+          # 2. Schema table, guard-test and core engine scope checks.
           SCHEMA_FLAG=0
           if printf '%s\n' "$CHANGED_FILES" | grep -qx "internal/store/schema_guard_test.go"; then
             SCHEMA_FLAG=1
@@ -170,7 +138,6 @@ jobs:
           {
             echo "## Architecture Guardrail Summary"
             echo ""
-            echo "- Incremental \`gofmt\` clean: \`$([ -z "$UNFORMATTED" ] && echo yes || echo no)\`"
             echo "- Substantive PR body length: \`$BODY_LEN\`"
             echo "- Schema table change detected: \`$SCHEMA_FLAG\`"
             echo "- \`internal/engine\` non-test lines added: \`$ENGINE_ADDED\`"

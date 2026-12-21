@@ -35,6 +35,8 @@ import "./LibraryModals.css";
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
+  focusInstrSetId?: string | null;
+  onConsumeFocusInstrSet?: () => void;
   agents: Agent[];
   onOpenMemorySettings: () => void;
   onOpenMemory?: () => void;
@@ -323,6 +325,8 @@ interface LibraryTabContentProps {
   draftResetSeq: number;
   agents: Agent[];
   workspaceProjects: Project[];
+  focusInstrSetId?: string | null;
+  onConsumeFocusInstrSet?: () => void;
   setBusy: (busy: boolean) => void;
   setNotice: (notice: LibraryNotice | null) => void;
   applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
@@ -335,6 +339,7 @@ interface LibraryTabContentProps {
 
 function LibraryTabContent({
   tab, data, loading, busy, draftResetSeq, agents, workspaceProjects,
+  focusInstrSetId, onConsumeFocusInstrSet,
   setBusy, setNotice, applyView, runMutation,
   onOpenMemorySettings, onOpenMemory, onOpenWorks, onOpenCLITools,
 }: LibraryTabContentProps) {
@@ -352,6 +357,8 @@ function LibraryTabContent({
           data={data}
           busy={busy}
           draftResetSeq={draftResetSeq}
+          focusInstrSetId={focusInstrSetId}
+          onConsumeFocusInstrSet={onConsumeFocusInstrSet}
           setBusy={setBusy}
           setNotice={setNotice}
           applyView={applyView}
@@ -401,6 +408,8 @@ export function LibraryView({
   onOpenMemorySettings,
   workspaceProjects,
   onSummaryChange,
+  focusInstrSetId,
+  onConsumeFocusInstrSet,
   onOpenMemory,
   onOpenWorks,
   onOpenCLITools,
@@ -433,6 +442,12 @@ export function LibraryView({
 
   const { magpieModal, setMagpieModal, handleOpenMagpieImport, handleConfirmMagpieImport } =
     useMagpieImport(applyView, setBusy, setNotice);
+
+  useEffect(() => {
+    if (focusInstrSetId) {
+      setTab("instructions");
+    }
+  }, [focusInstrSetId]);
 
   return (
     <div className="lib-island">
@@ -490,6 +505,8 @@ export function LibraryView({
             draftResetSeq={draftResetSeq}
             agents={agents}
             workspaceProjects={workspaceProjects}
+            focusInstrSetId={focusInstrSetId}
+            onConsumeFocusInstrSet={onConsumeFocusInstrSet}
             setBusy={setBusy}
             setNotice={setNotice}
             applyView={applyView}

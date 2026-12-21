@@ -23,8 +23,9 @@ type CLIReleaseOptions struct {
 	TargetBin      string
 	CurrentVersion string
 	TargetVersion  string
-	Channel        ReleaseChannel // stable (default) | beta
-	Release        *Release       // optional pre-fetched release payload
+	Channel        ReleaseChannel    // stable (default) | beta
+	Release        *Release          // optional pre-fetched release payload
+	DownloadAsset  AssetDownloadFunc // optional custom asset downloader (plugin update source)
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -219,35 +220,74 @@ func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos,
 	assetName := ReleaseAssetName(tag, goos, goarch)
 	archiveAsset := rel.FindAsset(assetName)
 	checksumAsset := rel.FindAsset("checksums.txt")
+	if checksumAsset == nil {
+		checksumAsset = rel.FindAsset(assetName + ".sha256")
+	}
 	if archiveAsset == nil {
 		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
 	}
-	if checksumAsset == nil {
+	if opts.DownloadAsset == nil && checksumAsset == nil {
 		return "", fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
 	}
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在下载 %s (%s/%s)...\n", tag, goos, goarch)
 	}
 	archivePath := filepath.Join(tmpDir, assetName)
-	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
-	if err := DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
-	}
-	if err := DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
-	}
+	expectedSum := strings.TrimSpace(archiveAsset.SHA256)
 
-	csBytes, err := os.ReadFile(checksumsPath)
-	if err != nil {
-		return "", err
+	if opts.DownloadAsset != nil {
+		dlSum, err := opts.DownloadAsset(rel, archiveAsset, archivePath)
+		if err != nil {
+			return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+		}
+		if strings.TrimSpace(dlSum) != "" {
+			expectedSum = strings.TrimSpace(dlSum)
+		}
+		if expectedSum == "" && checksumAsset != nil {
+			checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
+			if _, err := opts.DownloadAsset(rel, checksumAsset, checksumsPath); err != nil {
+				return "", fmt.Errorf("下载校验文件失败: %w", err)
+			}
+			csBytes, err := os.ReadFile(checksumsPath)
+			if err != nil {
+				return "", err
+			}
+			checksums := ParseChecksums(string(csBytes))
+			var ok bool
+			expectedSum, ok = checksums[assetName]
+			if !ok {
+				expectedSum, ok = checksums[""]
+			}
+			if !ok || expectedSum == "" {
+				return "", fmt.Errorf("校验文件中缺少 %s 的 SHA-256 校验值", assetName)
+			}
+		}
+	} else {
+		checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
+		if err := DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion); err != nil {
+			return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
+		}
+		if err := DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion); err != nil {
+			return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+		}
+		csBytes, err := os.ReadFile(checksumsPath)
+		if err != nil {
+			return "", err
+		}
+		checksums := ParseChecksums(string(csBytes))
+		var ok bool
+		expectedSum, ok = checksums[assetName]
+		if !ok {
+			expectedSum, ok = checksums[""]
+		}
+		if !ok || expectedSum == "" {
+			return "", fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
+		}
 	}
-	checksums := ParseChecksums(string(csBytes))
-	expectedSum, ok := checksums[assetName]
-	if !ok {
-		return "", fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
-	}
-	if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
-		return "", err
+	if expectedSum != "" {
+		if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
+			return "", err
+		}
 	}
 
 	newBinPath := filepath.Join(tmpDir, BinaryFilename(goos))
@@ -279,6 +319,8 @@ func updateDesktopAlongsideCLI(opts CLIReleaseOptions, rel *Release, tag, repo, 
 		Install:        opts.DesktopInstall,
 		CurrentVersion: opts.CurrentVersion,
 		TargetVersion:  tag,
+		Release:        rel,
+		DownloadAsset:  opts.DownloadAsset,
 		Repo:           repo,
 		APIBase:        apiBase,
 		GOOS:           goos,
