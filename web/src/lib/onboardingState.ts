@@ -24,9 +24,17 @@ export function classifyOnboardingState(
   const unavailableAgents = agents.filter((a) => !isAgentReady(a));
   const installedHarnesses = harnesses.filter((h) => h.installed);
   const existingAdapters = new Set(agents.map((a) => a.adapter));
-  const readyUnaddedHarnesses = installedHarnesses.filter(
-    (h) => h.authStatus !== "logged_out" && !existingAdapters.has(h.id),
-  );
+  const loggedInUnadded: DetectedHarness[] = [];
+  const unknownUnadded: DetectedHarness[] = [];
+  for (const h of installedHarnesses) {
+    if (h.authStatus === "logged_out" || existingAdapters.has(h.id)) continue;
+    if (h.authStatus === "logged_in") {
+      loggedInUnadded.push(h);
+    } else {
+      unknownUnadded.push(h);
+    }
+  }
+  const readyUnaddedHarnesses = [...loggedInUnadded, ...unknownUnadded];
   const unauthInstalledHarnesses = installedHarnesses.filter(
     (h) => h.authStatus === "logged_out",
   );

@@ -1,7 +1,6 @@
-import { ChevronDown, ChevronRight, Folder, KeyRound, MessageSquare, Plus, Settings, Terminal, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
-  api,
   isAgentReady,
   type Agent,
   type DetectedHarness,
@@ -12,7 +11,6 @@ import {
 import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../lib/desktopBridge";
 import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
 import { useI18n } from "../lib/i18n";
-import { classifyOnboardingState } from "../lib/onboardingState";
 import {
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
@@ -22,14 +20,13 @@ import {
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
-import { AgentAvatar, HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import { Composer, extractDroppedFiles, type ComposerHandle } from "./Composer";
+import { DraftNoAgentsBanner } from "./DraftNoAgentsBanner";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
 import { LegacyMigration } from "./LegacyMigration";
 import { WorkCard } from "./WorkCard";
-import { RefreshSpinner } from "./WorkingIndicator";
 import "./NewTopicDraft.css";
 
 interface NewTopicDraftProps {
@@ -60,271 +57,6 @@ interface NewTopicDraftProps {
     firstMessage: string;
     attachmentIds: string[];
   }) => Promise<void>;
-}
-
-function DraftNoAgentsBanner({
-  agents,
-  harnesses,
-  onAgentsChanged,
-  onOpenMemberSettings,
-  onOpenSettingsTab,
-  onRequestHarnessLogin,
-}: {
-  agents: Agent[];
-  harnesses: DetectedHarness[];
-  onAgentsChanged?: () => Promise<void>;
-  onOpenMemberSettings?: () => void;
-  onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
-  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
-}) {
-  const { L } = useI18n();
-  const [scanningCLIs, setScanningCLIs] = useState(false);
-  const [cliScanNote, setCliScanNote] = useState("");
-  const [cliScanIsError, setCliScanIsError] = useState(false);
-
-  const onboarding = useMemo(
-    () => classifyOnboardingState(agents, harnesses),
-    [agents, harnesses],
-  );
-
-  const openTab = (tab: "cli" | "accounts" | "members", focusAdapter?: string) => {
-    if (onOpenSettingsTab) {
-      onOpenSettingsTab(tab, focusAdapter);
-      return;
-    }
-    onOpenMemberSettings?.();
-  };
-
-  const handleRescanCLIs = async () => {
-    if (scanningCLIs) return;
-    setScanningCLIs(true);
-    setCliScanNote("");
-    setCliScanIsError(false);
-    try {
-      const res = await api.syncDetectedAgents();
-      if (onAgentsChanged) await onAgentsChanged();
-      if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
-        const skipped = res.skippedUnauthenticated ?? [];
-        if (skipped.length > 0) {
-          setCliScanNote(
-            L(
-              `检测到 ${skipped.length} 个本机 CLI 待登录或缺少有效凭证，点右侧即可直接配置`,
-              `Found ${skipped.length} local ${skipped.length === 1 ? "CLI" : "CLIs"} awaiting sign-in or credentials. Use the action to configure.`,
-            ),
-          );
-        } else if (res.installedAdapters.length === 0) {
-          setCliScanNote(
-            L(
-              "暂未检测到本机 CLI，点右侧前往安装 Claude Code / Codex / DeepSeek (dsh) 等",
-              "No local CLIs detected yet. Open CLI Tools to install Claude Code, Codex, DeepSeek (dsh), etc.",
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      setCliScanIsError(true);
-      setCliScanNote(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanningCLIs(false);
-    }
-  };
-
-  const harnessById = useMemo(
-    () => new Map(harnesses.map((h) => [h.id, h])),
-    [harnesses],
-  );
-
-  if (onboarding.state === "ready") return null;
-
-  const firstUnauth = onboarding.unauthInstalledHarnesses[0];
-  const firstUnavailable = onboarding.unavailableAgents[0];
-  const firstUnavailableHarness = firstUnavailable ? harnessById.get(firstUnavailable.adapter) : undefined;
-  const firstUnavailableMissingCLI = firstUnavailableHarness?.installed === false;
-
-  const title =
-    onboarding.state === "members_unavailable"
-      ? L(
-          `当前 ${onboarding.unavailableAgents.length} 位成员暂不可用`,
-          `${onboarding.unavailableAgents.length} member(s) are currently unavailable`,
-        )
-      : onboarding.state === "ready_no_members"
-        ? L(
-            `已检测到 ${onboarding.readyUnaddedHarnesses.length} 个可用 CLI，尚未加入成员`,
-            `Found ${onboarding.readyUnaddedHarnesses.length} ready CLI(s), not yet added as members`,
-          )
-        : onboarding.state === "installed_unauth"
-          ? L(
-              `已检测到 ${onboarding.unauthInstalledHarnesses.length} 个 CLI，待登录或配置凭证`,
-              `Found ${onboarding.unauthInstalledHarnesses.length} CLI(s) awaiting sign-in or credentials`,
-            )
-          : L("尚未检测到本机 AI CLI", "No local AI CLIs detected");
-
-  const defaultSub =
-    onboarding.state === "members_unavailable"
-      ? L(
-          "完成安装、登录或修复绑定账号后即可恢复对话，当前草稿会保留",
-          "Finish installing, signing in, or fixing bound accounts to continue. Your draft is preserved.",
-        )
-      : onboarding.state === "ready_no_members"
-        ? L(
-            "点击右侧一键添加到当前团队，配置与模型默认跟随各 CLI 自身设置",
-            "Click to add them to your team. Models and defaults follow each CLI's own settings.",
-          )
-        : onboarding.state === "installed_unauth"
-          ? L(
-              "选择下面任意 CLI 登录或配置 API Key，完成后会自动加入团队并保留当前草稿",
-              "Sign in or configure an API key for any CLI below. It will join your team automatically and preserve your draft.",
-            )
-          : L(
-              "先安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI，完成后会自动同步到团队",
-              "Install Claude Code, Codex, DeepSeek (dsh), or another supported CLI first. It will sync to your team automatically.",
-            );
-
-  return (
-    <div className="draft-no-agents-bar" role="status">
-      <div className="draft-no-agents-copy">
-        <div className="draft-no-agents-title">{title}</div>
-        <div className={`draft-no-agents-sub${cliScanIsError ? " is-error" : ""}`}>
-          {cliScanNote || defaultSub}
-        </div>
-        {onboarding.state === "installed_unauth" && (
-          <div className="draft-no-agents-chips">
-            {onboarding.unauthInstalledHarnesses.map((h) => (
-              <button
-                key={h.id}
-                type="button"
-                className="draft-onboarding-chip"
-                onClick={() => openTab("accounts", h.id)}
-              >
-                <HarnessGlyph adapter={h.id} size={13} />
-                <span>{h.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {onboarding.state === "members_unavailable" && (
-          <div className="draft-no-agents-chips">
-            {onboarding.unavailableAgents.map((a) => {
-              const h = harnessById.get(a.adapter);
-              const missingCLI = h?.installed === false;
-              const reason =
-                a.runtimeUnavailableReason ||
-                (missingCLI
-                  ? L("CLI 未安装", "CLI not installed")
-                  : L("未登录或缺少凭证", "Not signed in or missing credentials"));
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="draft-onboarding-chip"
-                  onClick={() => openTab(missingCLI ? "cli" : "accounts", a.adapter)}
-                >
-                  <AgentAvatar agent={a} size={15} />
-                  <span>{a.displayName}</span>
-                  <span className="draft-onboarding-chip-meta">{reason}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-      <div className="draft-no-agents-actions">
-        {onboarding.state === "no_cli" && (
-          <>
-            <button type="button" className="btn primary" onClick={() => openTab("cli")}>
-              <Terminal size={13} />
-              <span>{L("安装 CLI", "Install CLI")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={scanningCLIs}
-              onClick={() => void handleRescanCLIs()}
-            >
-              <RefreshSpinner active={scanningCLIs} size={13} />
-              <span>{scanningCLIs ? L("扫描中...", "Scanning…") : L("重新扫描", "Rescan")}</span>
-            </button>
-          </>
-        )}
-        {onboarding.state === "installed_unauth" && firstUnauth && (
-          <>
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => {
-                if (onRequestHarnessLogin) {
-                  onRequestHarnessLogin({
-                    adapter: firstUnauth.id,
-                    reason: firstUnauth.authDetail || undefined,
-                  });
-                } else {
-                  openTab("accounts", firstUnauth.id);
-                }
-              }}
-            >
-              <KeyRound size={13} />
-              <span>
-                {onRequestHarnessLogin
-                  ? L(`登录 ${getHarnessInfo(firstUnauth.id).label}`, `Sign in to ${getHarnessInfo(firstUnauth.id).label}`)
-                  : L("配置账号", "Configure accounts")}
-              </span>
-            </button>
-            <button type="button" className="btn" onClick={() => openTab("accounts", firstUnauth.id)}>
-              <Settings size={13} />
-              <span>{L("账号设置", "Accounts")}</span>
-            </button>
-          </>
-        )}
-        {onboarding.state === "ready_no_members" && (
-          <>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={scanningCLIs}
-              onClick={() => void handleRescanCLIs()}
-            >
-              {scanningCLIs ? <RefreshSpinner active size={13} /> : <Plus size={13} />}
-              <span>
-                {scanningCLIs
-                  ? L("添加中...", "Adding…")
-                  : L("添加检测到的成员", "Add detected members")}
-              </span>
-            </button>
-            {(onOpenSettingsTab || onOpenMemberSettings) && (
-              <button type="button" className="btn" onClick={() => openTab("members")}>
-                <Settings size={13} />
-                <span>{L("成员设置", "Members")}</span>
-              </button>
-            )}
-          </>
-        )}
-        {onboarding.state === "members_unavailable" && firstUnavailable && (
-          <>
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => openTab(firstUnavailableMissingCLI ? "cli" : "accounts", firstUnavailable.adapter)}
-            >
-              {firstUnavailableMissingCLI ? <Terminal size={13} /> : <KeyRound size={13} />}
-              <span>
-                {firstUnavailableMissingCLI
-                  ? L("去安装", "Install CLI")
-                  : firstUnavailable.accountId
-                    ? L("修复绑定账号", "Fix account")
-                    : L("修复配置", "Fix config")}
-              </span>
-            </button>
-            {(onOpenSettingsTab || onOpenMemberSettings) && (
-              <button type="button" className="btn" onClick={() => openTab("members")}>
-                <Settings size={13} />
-                <span>{L("成员设置", "Members")}</span>
-              </button>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function DraftRecentWorksSection({

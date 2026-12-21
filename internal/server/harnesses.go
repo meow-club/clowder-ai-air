@@ -185,13 +185,19 @@ func (s *Server) lifeCtxOrBg() context.Context {
 }
 
 func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
-	ready := make([]string, 0, len(detected))
+	loggedIn := make([]string, 0, len(detected))
+	unknown := make([]string, 0, len(detected))
 	for _, h := range detected {
-		if h.Installed && h.AuthStatus != runtime.AuthStateLoggedOut {
-			ready = append(ready, h.ID)
+		if !h.Installed || h.AuthStatus == runtime.AuthStateLoggedOut {
+			continue
+		}
+		if h.AuthStatus == runtime.AuthStateLoggedIn {
+			loggedIn = append(loggedIn, h.ID)
+		} else {
+			unknown = append(unknown, h.ID)
 		}
 	}
-	return ready
+	return append(loggedIn, unknown...)
 }
 
 func (s *Server) isAdapterInstalledForProvision(adapter string) bool {

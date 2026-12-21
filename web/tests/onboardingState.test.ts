@@ -58,16 +58,22 @@ test("classifyOnboardingState: returns installed_unauth when installed CLIs are 
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["claude"]);
 });
 
-test("classifyOnboardingState: returns ready_no_members for logged_in or unknown installed CLIs", () => {
+test("classifyOnboardingState: returns ready_no_members and prioritizes logged_in before unknown", () => {
   const res = classifyOnboardingState(
     [],
     [
       makeHarness({ id: "codex", installed: true, authStatus: "unknown" }),
       makeHarness({ id: "deepseek", installed: true, authStatus: "logged_out" }),
+      makeHarness({ id: "claude", installed: true, authStatus: "logged_in" }),
+      makeHarness({ id: "pi", installed: true, authStatus: "unknown" }),
+      makeHarness({ id: "gemini", installed: true, authStatus: "logged_in" }),
     ],
   );
   assert.equal(res.state, "ready_no_members");
-  assert.deepEqual(res.readyUnaddedHarnesses.map((h) => h.id), ["codex"]);
+  assert.deepEqual(
+    res.readyUnaddedHarnesses.map((h) => h.id),
+    ["claude", "gemini", "codex", "pi"],
+  );
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["deepseek"]);
 });
 

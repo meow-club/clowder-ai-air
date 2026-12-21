@@ -17,14 +17,22 @@ import (
 
 func TestReadyAdaptersFromHarnesses(t *testing.T) {
 	detected := []runtime.DetectedHarness{
-		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 		{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
+		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		{ID: "grok", Installed: false, AuthStatus: runtime.AuthStateLoggedIn},
+		{ID: "gemini", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
+		{ID: "pi", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 	}
 	got := readyAdaptersFromHarnesses(detected)
-	if len(got) != 2 || got[0] != "claude" || got[1] != "codex" {
-		t.Fatalf("expected [claude codex], got %v", got)
+	want := []string{"claude", "gemini", "codex", "pi"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("expected %v, got %v", want, got)
+		}
 	}
 }
 
