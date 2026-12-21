@@ -1664,6 +1664,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "2bec5d2",
+      "fullHash": "2bec5d24a6386a5f0856921a4d7b3c5e1111a213",
+      "tag": "",
+      "ts": 1797835049,
+      "msg": "feat(onboarding): 静态角色模板与方案 B 一键建队预设 (PR 2) (#144)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 15702297,
+          "bytes": 5165425,
+          "allocs": 5796,
+          "mbps": 177.8
+        },
+        "ClaudeParserLongReply": {
+          "ns": 8844987,
+          "bytes": 4327137,
+          "allocs": 5581,
+          "mbps": 290.18
+        },
+        "CodexParserLongReply": {
+          "ns": 13615333,
+          "bytes": 3359702,
+          "allocs": 4070,
+          "mbps": 187.95
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1461102,
+          "bytes": 2501558,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 940322,
+          "bytes": 368641,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 59158,
+          "bytes": 113919,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 161214,
+          "bytes": 297067,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 3762041,
+          "bytes": 1077634,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 202388,
+          "bytes": 27246,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9060104,
+          "bytes": 11082039,
+          "allocs": 1788
+        },
+        "SearchFTS3000Messages": {
+          "ns": 2943585,
+          "bytes": 190594,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 52987,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 200687,
+          "bytes": 287024,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 22701722,
+          "bytes": 9171356,
+          "allocs": 73475
+        },
+        "HTTPListTopics300": {
+          "ns": 3960910,
+          "bytes": 1795170,
+          "allocs": 13706
+        },
+        "HTTPInbox300": {
+          "ns": 334866,
+          "bytes": 44766,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 9657668,
+          "bytes": 13958169,
+          "allocs": 971
+        },
+        "SSEStream200Deltas": {
+          "ns": 498772,
+          "bytes": 269235,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
