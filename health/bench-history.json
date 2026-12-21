@@ -4368,6 +4368,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "d8ba0be",
+      "fullHash": "d8ba0bebe54186c0f2e1deb477bacb8fb5a7a01a",
+      "tag": "",
+      "ts": 1797869375,
+      "msg": "ci: 发布后匿名下载隔离真装冒烟验收闭环 (#156)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 17704806,
+          "bytes": 5164940,
+          "allocs": 5795,
+          "mbps": 157.69
+        },
+        "ClaudeParserLongReply": {
+          "ns": 9885586,
+          "bytes": 4326879,
+          "allocs": 5580,
+          "mbps": 259.63
+        },
+        "CodexParserLongReply": {
+          "ns": 15218715,
+          "bytes": 3359996,
+          "allocs": 4071,
+          "mbps": 168.15
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1668386,
+          "bytes": 2501548,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 1017931,
+          "bytes": 368745,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 79878,
+          "bytes": 113929,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 181264,
+          "bytes": 296683,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 4270723,
+          "bytes": 1077642,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 231089,
+          "bytes": 27247,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 10912056,
+          "bytes": 11082952,
+          "allocs": 1790
+        },
+        "SearchFTS3000Messages": {
+          "ns": 3338042,
+          "bytes": 190602,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 81206,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 240312,
+          "bytes": 284995,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 26046211,
+          "bytes": 9166510,
+          "allocs": 73472
+        },
+        "HTTPListTopics300": {
+          "ns": 4485278,
+          "bytes": 1798881,
+          "allocs": 13706
+        },
+        "HTTPInbox300": {
+          "ns": 380440,
+          "bytes": 44802,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 11329368,
+          "bytes": 15453736,
+          "allocs": 976
+        },
+        "SSEStream200Deltas": {
+          "ns": 590533,
+          "bytes": 269294,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
