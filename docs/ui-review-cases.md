@@ -32,14 +32,14 @@
 
 ## 3. 拍板稿锁定版本与浮层遮挡
 
-- **复现条件**：拍板卡挂载作品 v1 后作品又发布了 v2，用户从桌面收件箱点击该拍板项进入预览。
+- **复现条件**：拍板卡挂载作品 v1 后作品又发布了 v2，用户先从桌面收件箱点击该拍板项跳转定位原卡，再点击卡内挂载的作品进入预览。
 - **反例与正例**：
   - 反例：收件箱抽屉内再叠一层预览浮层，或预览错误打开最新 v2 而非拍板时锁定的 v1 快照。
-  - 正例：点击后收起收件箱浮层并定位原话题原卡，右侧工作台打开锁定版本快照，返回时保留固定标签页。
+  - 正例：点击桌面收件箱条目后收起浮层并定位原话题原卡，再点击卡内作品，在右侧工作台打开拍板时锁定的 v1 快照，返回时保留固定标签页。
 - **同屏对照**：对比收件箱抽屉、原位拍板卡与右侧工作台标签栏的层级、遮挡关系与关闭/返回路径。
 - **自动守卫与人工复验**：
   - 源码：[../web/src/components/InboxDrawer.tsx](../web/src/components/InboxDrawer.tsx)、[../web/src/components/InlineApprovalCard.tsx](../web/src/components/InlineApprovalCard.tsx)、[../web/src/lib/workbenchTabs.ts](../web/src/lib/workbenchTabs.ts)
-  - 测试：[../web/tests/inlineApprovalCard.test.ts](../web/tests/inlineApprovalCard.test.ts) → `missing pins never select a newer or republished work`；[../web/tests/workbenchTabs.test.ts](../web/tests/workbenchTabs.test.ts) → `approval snapshot survives resolution and storage until ordinary reopen`、`inbox navigation hides overlays and returning from a failed preview respects fixed tabs`
+  - 测试：[../web/tests/inboxDrawer.test.ts](../web/tests/inboxDrawer.test.ts) → `InboxDrawer renders as floating portal popover and App closes it on navigation`；[../web/tests/inlineApprovalCard.test.ts](../web/tests/inlineApprovalCard.test.ts) → `missing pins never select a newer or republished work`；[../web/tests/workbenchTabs.test.ts](../web/tests/workbenchTabs.test.ts) → `approval snapshot survives resolution and storage until ordinary reopen`、`inbox navigation hides overlays and returning from a failed preview respects fixed tabs`
   - 边界：**仍需人工复验**收件箱跳转、浮层遮挡解除与锁定版本预览的真实交互链路。
 - **来源**：PR [`#114`](https://github.com/meow-club/clowder-ai-air/pull/114)（[`30c6cfbf`](https://github.com/meow-club/clowder-ai-air/commit/30c6cfbf)）、PR [`#125`](https://github.com/meow-club/clowder-ai-air/pull/125)（[`54d5d5cb`](https://github.com/meow-club/clowder-ai-air/commit/54d5d5cb)）
 

@@ -110,7 +110,7 @@ export function scanDocLinks(rootDir, files) {
         if (!parsed) continue;
         const resolved = path.resolve(rootDir, path.dirname(normRel), parsed.clean);
         const relFromRoot = path.relative(rootDir, resolved);
-        const escapesRoot = relFromRoot.startsWith("..") || path.isAbsolute(relFromRoot);
+        const escapesRoot = relFromRoot === ".." || relFromRoot.startsWith(".." + path.sep) || path.isAbsolute(relFromRoot);
         if (escapesRoot || !fs.existsSync(resolved)) {
           issues.push({ file: normRel, line: i + 1, target: parsed.raw });
         }
