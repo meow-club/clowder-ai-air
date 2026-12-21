@@ -25,6 +25,31 @@ export interface UIStyleSnapshot {
   agents?: Agent[];
 }
 
+export interface RoleTemplate {
+  id: string;
+  label: string;
+  shortLabel: string;
+  summary: string;
+  strengths: string;
+  cautions: string;
+  personality: string;
+}
+
+export interface TeamPreset {
+  id: string;
+  label: string;
+  description: string;
+  roleIds: string[];
+}
+
+export interface AgentTemplatesCatalog {
+  locale: Locale;
+  style: UIStyle;
+  roles: RoleTemplate[];
+  presets: TeamPreset[];
+  adapters: string[];
+}
+
 export interface AgentProfile {
   summary: string;
   strengths: string;

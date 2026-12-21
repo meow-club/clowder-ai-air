@@ -45,6 +45,8 @@ export interface MemberListSidebarProps {
   onSyncDetected: (adapters?: string[]) => void;
   onAddFromHarness: (h: DetectedHarness) => void;
   onRescanHarnesses: () => void;
+  onOpenRoleTemplateModal?: () => void;
+  onOpenTeamPresetModal?: () => void;
 }
 
 function computeRowTranslateY(
@@ -149,6 +151,7 @@ function MemberListRow({
 function MemberAddPopover({
   readyInstalledHarnesses, unauthInstalledHarnesses, missingHarnesses,
   scanning, onAddFromHarness, onRescanHarnesses,
+  onOpenRoleTemplateModal, onOpenTeamPresetModal,
 }: {
   readyInstalledHarnesses: DetectedHarness[];
   unauthInstalledHarnesses: DetectedHarness[];
@@ -156,10 +159,30 @@ function MemberAddPopover({
   scanning: boolean;
   onAddFromHarness: (h: DetectedHarness) => void;
   onRescanHarnesses: () => void;
+  onOpenRoleTemplateModal?: () => void;
+  onOpenTeamPresetModal?: () => void;
 }) {
   const { L } = useI18n();
   return (
     <div className="custom-pop member-add-pop">
+      {(onOpenRoleTemplateModal || onOpenTeamPresetModal) && (
+        <>
+          <div className="custom-pop-sec">{L("模板与预设", "Templates & presets")}</div>
+          {onOpenRoleTemplateModal && (
+            <button type="button" className="custom-pop-item" onClick={onOpenRoleTemplateModal}>
+              <Plus size={13} />
+              <span className="custom-pop-label">{L("按角色模板新建…", "New from role template…")}</span>
+            </button>
+          )}
+          {onOpenTeamPresetModal && (
+            <button type="button" className="custom-pop-item" onClick={onOpenTeamPresetModal}>
+              <Plus size={13} />
+              <span className="custom-pop-label">{L("快速建队预设…", "Build team preset…")}</span>
+            </button>
+          )}
+          <div className="custom-pop-div" />
+        </>
+      )}
       <div className="custom-pop-sec">{L("已就绪的本机 CLI", "Ready local CLIs")}</div>
       {readyInstalledHarnesses.length > 0 ? (
         readyInstalledHarnesses.map((h) => (
@@ -227,6 +250,7 @@ export function MemberListSidebar({
   memberAddRef, suppressClickRef, emptyMembersLabel, addMemberLabel,
   onPointerDownMember, onSelectMember, onCommitOrder, onSyncDetected,
   onAddFromHarness, onRescanHarnesses,
+  onOpenRoleTemplateModal, onOpenTeamPresetModal,
 }: MemberListSidebarProps) {
   const { L } = useI18n();
 
@@ -293,6 +317,8 @@ export function MemberListSidebar({
             scanning={scanning}
             onAddFromHarness={onAddFromHarness}
             onRescanHarnesses={onRescanHarnesses}
+            onOpenRoleTemplateModal={onOpenRoleTemplateModal}
+            onOpenTeamPresetModal={onOpenTeamPresetModal}
           />
         )}
       </div>

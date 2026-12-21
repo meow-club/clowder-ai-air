@@ -1,5 +1,6 @@
-import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { isOnboardingStarterBlank } from "../lib/agentTemplates";
 import {
   isAgentReady,
   type Agent,
@@ -26,6 +27,7 @@ import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
 import { LegacyMigration } from "./LegacyMigration";
+import { TeamPresetModal } from "./settings/TeamPresetModal";
 import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 
@@ -405,6 +407,49 @@ function DraftDropOverlay() {
   );
 }
 
+function DraftStarterTemplatesBar({
+  onPickRole,
+  onBuildTeam,
+  onDismiss,
+}: {
+  onPickRole?: () => void;
+  onBuildTeam: () => void;
+  onDismiss: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="draft-no-agents-bar" role="status">
+      <div className="draft-no-agents-copy">
+        <div className="draft-no-agents-title">{L("已经可以聊天了", "Ready to chat")}</div>
+        <div className="draft-no-agents-sub">
+          {L(
+            "可直接开始对话；也可以给成员选一个角色，或按方案一键快速建队。",
+            "Start chatting anytime, or optionally assign a role or build a team.",
+          )}
+        </div>
+      </div>
+      <div className="draft-no-agents-actions">
+        {onPickRole && (
+          <button type="button" className="btn" onClick={onPickRole}>
+            {L("选角色", "Pick role")}
+          </button>
+        )}
+        <button type="button" className="btn" onClick={onBuildTeam}>
+          {L("快速建队", "Build team")}
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={L("关闭提示", "Dismiss")}
+          onClick={onDismiss}
+        >
+          <X size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DraftStageContent({
   heading,
   agents,
@@ -412,11 +457,14 @@ function DraftStageContent({
   harnessesError,
   onRefreshHarnesses,
   readyAgentsCount,
+  showStarterTemplates,
   works,
   recentWorks,
   agentMap,
   onMigrationStarted,
   onOpenMemberSettings,
+  onOpenTeamModal,
+  onDismissStarterTemplates,
   onOpenSettingsTab,
   onRequestHarnessLogin,
   onAgentsChanged,
@@ -429,11 +477,14 @@ function DraftStageContent({
   harnessesError?: string;
   onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   readyAgentsCount: number;
+  showStarterTemplates: boolean;
   works: Work[];
   recentWorks: Work[];
   agentMap: Map<string, Agent>;
   onMigrationStarted: (topic: Topic) => void;
   onOpenMemberSettings?: () => void;
+  onOpenTeamModal: () => void;
+  onDismissStarterTemplates: () => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onAgentsChanged?: () => Promise<void>;
@@ -461,6 +512,13 @@ function DraftStageContent({
             onOpenMemberSettings={onOpenMemberSettings}
             onOpenSettingsTab={onOpenSettingsTab}
             onRequestHarnessLogin={onRequestHarnessLogin}
+          />
+        )}
+        {readyAgentsCount > 0 && showStarterTemplates && (
+          <DraftStarterTemplatesBar
+            onPickRole={onOpenMemberSettings}
+            onBuildTeam={onOpenTeamModal}
+            onDismiss={onDismissStarterTemplates}
           />
         )}
         <DraftRecentWorksSection
@@ -507,6 +565,12 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
+  const [starterDismissed, setStarterDismissed] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const showStarterTemplates = useMemo(
+    () => !starterDismissed && isOnboardingStarterBlank(agents),
+    [starterDismissed, agents],
+  );
 
   const handleSend = async (content: string, attachmentIds: string[]) => {
     writeLastNewTopicProjectId(sel.selectedProjectId);
@@ -529,16 +593,30 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         harnessesError={props.harnessesError}
         onRefreshHarnesses={props.onRefreshHarnesses}
         readyAgentsCount={readyAgents.length}
+        showStarterTemplates={showStarterTemplates}
         works={works}
         recentWorks={recentWorks}
         agentMap={agentMap}
         onMigrationStarted={props.onMigrationStarted}
         onOpenMemberSettings={props.onOpenMemberSettings}
+        onOpenTeamModal={() => setTeamModalOpen(true)}
+        onDismissStarterTemplates={() => setStarterDismissed(true)}
         onOpenSettingsTab={props.onOpenSettingsTab}
         onRequestHarnessLogin={props.onRequestHarnessLogin}
         onAgentsChanged={props.onAgentsChanged}
         onOpenWork={props.onOpenWork}
         onOpenWorks={props.onOpenWorks}
+      />
+      <TeamPresetModal
+        open={teamModalOpen}
+        agents={agents}
+        harnesses={harnesses}
+        uiStyle={uiStyle}
+        onClose={() => setTeamModalOpen(false)}
+        onCompleted={async () => {
+          setStarterDismissed(true);
+          await props.onAgentsChanged?.();
+        }}
       />
       <DraftBottomDock
         composerRef={composerRef}
