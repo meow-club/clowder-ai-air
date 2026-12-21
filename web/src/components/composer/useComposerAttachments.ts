@@ -6,6 +6,7 @@ import {
   type LocalPathInsertInput,
 } from "../../lib/composerHighlight";
 import {
+  mergeRestoredDraft,
   registerDraftInlineInserter,
   type DraftAttachment,
   type TopicDraft,
@@ -358,7 +359,7 @@ function useComposerAttachmentMutations({
         ...prev,
         attachments: prev.attachments.filter((x) => x.localId !== att.localId),
       }));
-      if (att.server?.id) {
+      if (att.server?.id && !att.preserveOnRemove) {
         void api.deleteAttachment(att.server.id, topicId).catch(() => {});
       }
     },
@@ -376,7 +377,7 @@ function useComposerAttachmentMutations({
           attachments: prev.attachments.filter((x) => x.localId !== att.localId),
         };
       });
-      if (att.server?.id) {
+      if (att.server?.id && !att.preserveOnRemove) {
         void api.deleteAttachment(att.server.id, topicId).catch(() => {});
       }
       editorRef.current?.focus();
@@ -398,10 +399,7 @@ function useComposerAttachmentMutations({
         previewUrl: att.isImage ? att.url : undefined,
         server: att,
       }));
-      onDraftChange((prev) => ({
-        text: prev.text ? `${prev.text}\n${recalled.content}` : recalled.content,
-        attachments: [...prev.attachments, ...restoredAtts],
-      }));
+      onDraftChange((prev) => mergeRestoredDraft(prev, { text: recalled.content, attachments: restoredAtts }));
       window.setTimeout(() => editorRef.current?.focus(), 0);
     },
     [onDraftChange, editorRef],

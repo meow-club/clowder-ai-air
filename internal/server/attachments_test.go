@@ -380,3 +380,60 @@ func TestToolImageSnapshotAction(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestQueuedAttachmentAndRejectedPost(t *testing.T) {
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	ctx := context.Background()
+	topic, err := st.CreateTopic(ctx, store.Topic{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	rec := uploadMultipartFile(t, h, topic.ID, "draft.txt", []byte("draft"))
+	var att store.Attachment
+	if err := json.Unmarshal(rec.Body.Bytes(), &att); err != nil || att.ID == "" {
+		t.Fatal(rec.Body.String())
+	}
+	_, _, err = st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID: topic.ID, PendingTargets: []string{"agent"}, Attachments: []store.Attachment{att},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/topics/" + topic.ID
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/attachments/"+att.ID+"?topicId="+topic.ID, nil))
+	if rec.Code >= 400 {
+		t.Fatal(rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/attachments/"+att.ID, nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "draft" {
+		t.Fatalf("queued file unavailable: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, base+"/messages", bytes.NewBufferString("{}")))
+	var body map[string]any
+	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || rec.Code != 400 || body["messageSaved"] != false {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+func TestPostFailureAfterSaveReportsMessageID(t *testing.T) {
+	srv, st, eng, _, _ := newAttachmentTestServer(t)
+	ctx := context.Background()
+	topic, err := st.CreateTopic(ctx, store.Topic{LeadAgentID: "coder"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.CancelAll()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+topic.ID+"/messages", bytes.NewBufferString(`{"content":"hello"}`))
+	srv.Handler().ServeHTTP(rec, req)
+	var body map[string]any
+	msgs, err := st.ListMessages(ctx, topic.ID, 0)
+	if err != nil || len(msgs) != 1 || rec.Code != 400 || json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
+		body["messageSaved"] != true || body["messageId"] != msgs[0].ID {
+		t.Fatalf("messages=%d err=%v status=%d body=%s", len(msgs), err, rec.Code, rec.Body.String())
+	}
+}

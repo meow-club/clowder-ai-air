@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -775,7 +776,12 @@ func TestHotHandoverLegacyPredecessorWithoutStreamRevDeduplicatesReplayedDelta(t
 		t.Fatalf("create streaming message: %v", err)
 	}
 
-	sockDir, err := os.MkdirTemp("/tmp", "clowder-legacy-br-*")
+	// Keep the socket path short: t.TempDir includes the full test name.
+	sockBase := "/tmp"
+	if goruntime.GOOS == "windows" {
+		sockBase = ""
+	}
+	sockDir, err := os.MkdirTemp(sockBase, "clowder-legacy-br-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

@@ -1,6 +1,8 @@
+import { ApiError } from "../src/lib/api/client.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  draftForCreatedTopic, getDraftSend, mergeRestoredDraft, recoverFailedSend, reportTopicRefreshFailure, sendDraft,
   DRAFTS_STORAGE_KEY,
   EMPTY_DRAFT,
   NEW_TOPIC_DRAFT_KEY,
@@ -356,4 +358,112 @@ test("insertDraftInlineTokens routes through mounted Composer inserter and falls
   } finally {
     resetDraftStoreForTest();
   }
+});
+
+const image = { id: "a/b", name: "photo.png", mimeType: "image/png", size: 123, url: "/staging" };
+const photo = { ...image, localId: "l", isImage: true, isText: false, status: "ready" as const,
+  server: image, previewUrl: image.url };
+const original = { text: "  first  ", attachments: [photo] };
+const next = { text: "next", attachments: [] };
+const denied = new ApiError(400, "invalid", undefined, undefined, undefined, { messageSaved: false });
+
+test("pending send clears immediately and completion leaves subsequent edits alone", async () => {
+  resetDraftStoreForTest();
+  updateTopicDraft("a", original);
+  const gate = Promise.withResolvers<void>();
+  const pending = sendDraft("a", original, () => gate.promise);
+  assert.equal(getTopicDraft("a"), EMPTY_DRAFT);
+  assert.equal(getDraftSend("a").sending, true);
+  assert.equal(getDraftSend("b").sending, false);
+  updateTopicDraft("a", next);
+  gate.resolve();
+  await pending;
+  assert.deepEqual(getTopicDraft("a"), next);
+  assert.equal(getDraftSend("a").sending, false);
+});
+
+test("rejected drafts restore only into empty input and merge without duplicate files", async () => {
+  resetDraftStoreForTest();
+  await sendDraft("a", original, async () => { throw denied; });
+  assert.deepEqual(getTopicDraft("a"), original);
+  await sendDraft("a", original, async () => {
+    updateTopicDraft("a", next);
+    throw denied;
+  });
+  updateTopicDraft("a", { text: "edited", attachments: [{ ...photo, localId: "other" }] });
+  const saved = getDraftSend("a").recovery!.draft!;
+  const merged = mergeRestoredDraft(getTopicDraft("a"), saved);
+  assert.equal(merged.text, "edited\n  first  ");
+  assert.equal(merged.attachments.length, 1);
+  assert.equal(getDraftSend("b").recovery, null);
+  await sendDraft("a", next, async () => { throw denied; });
+  assert.deepEqual(getTopicDraft("a"), next);
+  assert.deepEqual(getDraftSend("a").recovery?.draft, original);
+  deleteTopicDraft("a");
+  assert.equal(getDraftSend("a").recovery, null);
+});
+
+test("uncertain sends keep a protected manual copy while saved messages never restore", async () => {
+  for (const err of [new ApiError(429, "busy"), new ApiError(500, "oops"), new Error("Failed to fetch")]) {
+    resetDraftStoreForTest();
+    const files = { text: "", attachments: [{ ...photo, pastedText: "长".repeat(5000) }] };
+    await sendDraft("a", files, async () => { throw err; });
+    assert.equal(getTopicDraft("a"), EMPTY_DRAFT);
+    assert.deepEqual(getDraftSend("a").recovery?.draft?.attachments[0], { ...files.attachments[0], preserveOnRemove: true });
+  }
+  resetDraftStoreForTest();
+  recoverFailedSend("a", original, new ApiError(429, "busy", undefined, undefined, undefined, { messageSaved: true }));
+  assert.equal(getTopicDraft("a"), EMPTY_DRAFT);
+  assert.equal(getDraftSend("a").recovery?.draft, undefined);
+});
+
+test("first post failure belongs to the created topic and retains its moved preview", async () => {
+  resetDraftStoreForTest();
+  await sendDraft(NEW_TOPIC_DRAFT_KEY, original, async () => {
+    updateTopicDraft(NEW_TOPIC_DRAFT_KEY, next);
+    recoverFailedSend("id x", draftForCreatedTopic("id x", original), denied);
+  });
+  const file = getTopicDraft("id x").attachments[0];
+  assert.equal(file.previewUrl, "/api/v1/topics/id%20x/attachments/a%2Fb");
+  assert.equal(file.server?.url, file.previewUrl);
+  assert.deepEqual(getTopicDraft(NEW_TOPIC_DRAFT_KEY), next);
+});
+
+test("list refresh errors do not recover sent content or replace first-post recovery", () => {
+  resetDraftStoreForTest();
+  reportTopicRefreshFailure("created", new Error("offline"));
+  assert.equal(getTopicDraft("created"), EMPTY_DRAFT);
+  assert.equal(getDraftSend("created").recovery?.draft, undefined);
+  recoverFailedSend("created", original, new Error("offline"));
+  reportTopicRefreshFailure("created", new Error("offline"));
+  assert.equal(getDraftSend("created").recovery?.draft?.text, original.text);
+});
+
+test("saved delivery failure leaves the earlier two-image draft available for manual recovery", async () => {
+  resetDraftStoreForTest();
+  const secondPhoto = { ...photo, localId: "other", server: { ...image, id: "other" } };
+  const first = { ...original, attachments: [photo, secondPhoto] };
+  updateTopicDraft("a", first);
+  await sendDraft("a", first, async () => {
+    updateTopicDraft("a", next);
+    throw denied;
+  });
+  await sendDraft("a", next, async () => {
+    throw new ApiError(429, "busy", undefined, undefined, undefined, { messageSaved: true });
+  });
+  assert.equal(getTopicDraft("a"), EMPTY_DRAFT);
+  const recovery = getDraftSend("a").recovery!;
+  assert.deepEqual(recovery.draft, first);
+  assert.deepEqual(mergeRestoredDraft(getTopicDraft("a"), recovery.draft!), first);
+  assert.ok(recovery.message.includes("busy"));
+});
+
+test("automatic restoration reports recovery and keeps the rejection reason", async () => {
+  resetDraftStoreForTest();
+  await sendDraft("a", original, async () => { throw denied; });
+  assert.deepEqual(getTopicDraft("a"), original);
+  const feedback = getDraftSend("a").recovery!;
+  assert.equal(feedback.draft, undefined);
+  assert.match(feedback.message, /恢复|restored/i);
+  assert.ok(feedback.message.includes(denied.message));
 });

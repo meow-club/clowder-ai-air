@@ -316,7 +316,7 @@ export function useWorkspaceData({
     setProjects(await api.listProjects());
   }, []);
 
-  const refreshTopics = useCallback(async () => {
+  const refreshTopics = useCallback(async (onFailure?: (error: unknown) => void) => {
     try {
       const [list, archivedList] = await Promise.all([
         api.listTopics(),
@@ -328,7 +328,8 @@ export function useWorkspaceData({
       setArchivedTopics(archivedList);
       setActiveTopicId((prev) => (prev || creatingNewTopicRef.current ? prev : (list[0]?.id ?? null)));
       setTopicsLoaded(true);
-    } catch {
+    } catch (error) {
+      onFailure?.(error);
       // Keep topicsLoaded unchanged on transient startup/restart errors.
     }
   }, [creatingNewTopicRef, setActiveTopicId]);

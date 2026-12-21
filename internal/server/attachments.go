@@ -264,6 +264,17 @@ func (s *Server) isAttachmentReferencedInTopic(r *http.Request, topicID, attID s
 			}
 		}
 	}
+	qs, err := s.store.GetTopicQueueState(r.Context(), topicID)
+	if err != nil {
+		return true
+	}
+	for _, item := range qs.Items {
+		for _, a := range item.Attachments {
+			if a.ID == attID {
+				return true
+			}
+		}
+	}
 	return false
 }
 

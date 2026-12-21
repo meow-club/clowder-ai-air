@@ -1,4 +1,4 @@
-import type React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { DataView } from "../DataView";
 import { FriendsView } from "../FriendsView";
 import { LibraryView } from "../LibraryView";
@@ -22,7 +22,7 @@ import type { useTopicWorkbench } from "../../hooks/useTopicWorkbench";
 import type { useTopicWorktrees } from "../../hooks/useTopicWorktrees";
 import type { useWorkspaceData } from "../../hooks/useWorkspaceData";
 import { api, type Approval, type Topic, type Work } from "../../lib/api";
-import { NEW_TOPIC_DRAFT_KEY, insertDraftInlineTokens } from "../../lib/draftStore";
+import { NEW_TOPIC_DRAFT_KEY, insertDraftInlineTokens, draftForCreatedTopic, recoverFailedSend, reportTopicRefreshFailure } from "../../lib/draftStore";
 import { SIDEBAR_WIDTH_SPEC, writeSavedPaneWidth } from "../../lib/paneWidth";
 import { buildTopicDeepLink } from "../../lib/topicLink";
 
@@ -401,6 +401,11 @@ function AppNewTopicDraftSlot({
   AppWorkspaceShellProps,
   "nav" | "onMigrationStarted" | "workspace" | "modals" | "extras" | "actions"
 >) {
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   return (
     <NewTopicDraft
       onMigrationStarted={onMigrationStarted}
@@ -428,17 +433,23 @@ function AppNewTopicDraftSlot({
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}
       onOpenWorks={() => nav.openWorkLibrary(null, null)}
       onCreateAndSend={async ({
-        title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds,
+        title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds, snapshot,
       }) => {
         const created = await api.createTopic({
           title: title || "", leadAgentId, endlessMode,
           projectIds: projectId ? [projectId] : [], agentEfforts,
         });
-        await api.postMessage(created.id, firstMessage, { attachmentIds });
+        try {
+          await api.postMessage(created.id, firstMessage, { attachmentIds });
+        } catch (error) {
+          recoverFailedSend(created.id, draftForCreatedTopic(created.id, snapshot), error);
+        }
         workspace.updateKnownTopic(created);
-        nav.setCreatingNewTopic(false);
-        nav.setActiveTopicId(created.id);
-        await workspace.refreshTopics();
+        if (mounted.current) {
+          nav.setCreatingNewTopic(false);
+          nav.setActiveTopicId(created.id);
+        }
+        void workspace.refreshTopics(error => reportTopicRefreshFailure(created.id, error));
       }}
     />
   );

@@ -292,12 +292,12 @@ func (e *Engine) deliverUserMessageToTargets(
 		}
 	}
 
+	res := PostResult{Message: userMsg, Routing: routing, QueuedEntry: queuedEntry}
 	if len(plan.immediateTargets) > 0 {
 		if err := e.dispatchTargetsWithPriority(in.TopicID, plan.immediateTargets, routing.Mode, userMsg, routing.Critique, "", "", 0, "", plan.prioritizeTargets); err != nil {
-			return PostResult{}, err
+			return res, err
 		}
 	}
-	res := PostResult{Message: userMsg, Routing: routing, QueuedEntry: queuedEntry}
 	if queuedEntry != nil {
 		if snap, err := e.buildQueueSnapshot(ctx, in.TopicID); err == nil {
 			res.Queue = &snap
