@@ -458,6 +458,7 @@ export function useDraftSend(key: string) {
 }
 
 function setSend(key: string, state: SendState) {
+  if (!key) return;
   if (state.sending || state.recovery) sends.set(key, state);
   else sends.delete(key);
   notifyKey(key);
@@ -491,8 +492,16 @@ export function recoverFailedSend(key: string, draft: TopicDraft, error: unknown
   const message = error instanceof Error ? error.message : String(error);
   const apiError = error instanceof ApiError ? error : undefined;
   const saved = apiError?.data?.messageSaved;
+  // A status-only result must not displace an earlier draft awaiting manual recovery.
+  function showNotice(notice: string) {
+    const previous = state.recovery?.draft;
+    const hint = previous
+      ? tr("（可恢复的是此前的草稿，请先核对消息和队列。）", " Check messages and the queue before restoring the earlier draft.")
+      : "";
+    setSend(key, { ...state, recovery: { draft: previous, message: notice + hint } });
+  }
   if (saved === true) {
-    setSend(key, { ...state, recovery: { message: tr("消息已发出，但成员未能接单。", "Message saved, but delivery failed. ") + message } });
+    showNotice(tr("本次消息已发出，但成员未能接单。", "Message saved, but delivery failed. ") + message);
     return;
   }
   if (saved !== false && (isBackendReachabilityError(error) || isUncertainSendError(message) ||
@@ -503,7 +512,7 @@ export function recoverFailedSend(key: string, draft: TopicDraft, error: unknown
     } });
   } else if (getTopicDraft(key) === EMPTY_DRAFT) {
     updateTopicDraft(key, draft);
-    if (!state.recovery?.draft) setSend(key, { ...state, recovery: { message } });
+    showNotice(tr("发送失败，已恢复草稿：", "Send failed. Draft restored: ") + message);
   } else {
     setSend(key, { ...state, recovery: { message, draft } });
   }

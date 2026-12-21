@@ -438,3 +438,32 @@ test("list refresh errors do not recover sent content or replace first-post reco
   reportTopicRefreshFailure("created", new Error("offline"));
   assert.equal(getDraftSend("created").recovery?.draft?.text, original.text);
 });
+
+test("saved delivery failure leaves the earlier two-image draft available for manual recovery", async () => {
+  resetDraftStoreForTest();
+  const secondPhoto = { ...photo, localId: "other", server: { ...image, id: "other" } };
+  const first = { ...original, attachments: [photo, secondPhoto] };
+  updateTopicDraft("a", first);
+  await sendDraft("a", first, async () => {
+    updateTopicDraft("a", next);
+    throw denied;
+  });
+  await sendDraft("a", next, async () => {
+    throw new ApiError(429, "busy", undefined, undefined, undefined, { messageSaved: true });
+  });
+  assert.equal(getTopicDraft("a"), EMPTY_DRAFT);
+  const recovery = getDraftSend("a").recovery!;
+  assert.deepEqual(recovery.draft, first);
+  assert.deepEqual(mergeRestoredDraft(getTopicDraft("a"), recovery.draft!), first);
+  assert.ok(recovery.message.includes("busy"));
+});
+
+test("automatic restoration reports recovery and keeps the rejection reason", async () => {
+  resetDraftStoreForTest();
+  await sendDraft("a", original, async () => { throw denied; });
+  assert.deepEqual(getTopicDraft("a"), original);
+  const feedback = getDraftSend("a").recovery!;
+  assert.equal(feedback.draft, undefined);
+  assert.match(feedback.message, /恢复|restored/i);
+  assert.ok(feedback.message.includes(denied.message));
+});
