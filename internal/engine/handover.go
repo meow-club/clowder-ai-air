@@ -137,6 +137,21 @@ func sortActiveSlots(slots []handoff.ActiveSlot) {
 func (e *Engine) ActiveTopicIDs() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.activeTopicIDsLocked()
+}
+
+// PauseForReset checks local and predecessor turns under the same lock as enqueue.
+func (e *Engine) PauseForReset() ([]string, func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if ids := e.activeTopicIDsLocked(); len(ids) > 0 {
+		return ids, nil
+	}
+	e.resetPending = true
+	return nil, func() { e.mu.Lock(); e.resetPending = false; e.mu.Unlock() }
+}
+
+func (e *Engine) activeTopicIDsLocked() []string {
 	seen := map[string]struct{}{}
 	for k, s := range e.slots {
 		if s != nil && s.busy {

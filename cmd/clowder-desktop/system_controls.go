@@ -48,6 +48,7 @@ type desktopSystemController struct {
 	autostartSetFn       func(enabled bool) error
 	openFileFn           func(path string) error
 	reloadWindowFn       func()
+	beginResetFn         func(context.Context, string) ([]localserver.ResetTopic, func(), error)
 	queryWorkingFn       func() []string
 	scheduleRelaunchFn   func(delay time.Duration) error
 	quitAppFn            func()
@@ -120,18 +121,26 @@ func (c *desktopSystemController) queryWorkingTopics() []string {
 }
 
 func (c *desktopSystemController) State() desktopSystemState {
-	curURL, attached, _ := c.currentBackend()
+	curURL, attached, embedded := c.currentBackend()
 	dataDir, logPath := c.dataAndLogPaths()
 	autoSupported, autoEnabled := c.queryAutostart()
 	c.mu.Lock()
 	pendingIdle := c.pendingIdleRestart
 	c.mu.Unlock()
+	reason := ""
+	if attached {
+		reason = "attached"
+	} else if embedded == nil || !filepath.IsAbs(dataDir) {
+		reason = "unavailable"
+	}
 	mode := "embedded"
 	if attached {
 		mode = "attached"
 	}
 	return desktopSystemState{
 		Mode:                mode,
+		CanFactoryReset:     reason == "",
+		ResetDisabledReason: reason,
 		BackendURL:          curURL,
 		DataDir:             dataDir,
 		LogPath:             logPath,
@@ -417,10 +426,14 @@ func (c *desktopSystemController) armManualIdleRestart(reason string) {
 					continue
 				}
 				_, _, embedded := c.currentBackend()
+				if !c.restartInFlight.CompareAndSwap(false, true) {
+					return
+				}
 				if c.updater != nil {
 					c.updater.markQuietRestartForIdle()
 				}
 				if err := c.executeEmbeddedColdRestart(embedded, reason); err != nil {
+					c.restartInFlight.Store(false)
 					log.Printf("warn: manual idle restart failed: %v", err)
 				}
 				return
@@ -484,7 +497,7 @@ func (c *desktopSystemController) scheduleUnpackagedRelaunch(delay time.Duration
 		sec = 1
 	}
 	if runtime.GOOS == "windows" {
-		script := fmt.Sprintf("Start-Sleep -Seconds %d; Start-Process -FilePath '%s'", sec, strings.ReplaceAll(exe, "'", "''"))
+		script := updater.WindowsRelaunchScriptWithArgs(os.Getpid(), sec, exe, "", os.Args[1:])
 		cmd := procutil.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		if err := cmd.Start(); err != nil {
 			return err
@@ -492,7 +505,7 @@ func (c *desktopSystemController) scheduleUnpackagedRelaunch(delay time.Duration
 		_ = cmd.Process.Release()
 		return nil
 	}
-	cmd := procutil.Command("/bin/sh", "-c", fmt.Sprintf("sleep %d; \"$1\" >/dev/null 2>&1 &", sec), "relaunch", exe)
+	cmd := procutil.Command("/bin/sh", append([]string{"-c", fmt.Sprintf("sleep %d; \"$@\" >/dev/null 2>&1 &", sec), "relaunch", exe}, os.Args[1:]...)...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

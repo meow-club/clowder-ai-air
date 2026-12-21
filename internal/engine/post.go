@@ -59,6 +59,12 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 }
 
 func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult, error) {
+	e.mu.Lock()
+	reset := e.resetPending
+	e.mu.Unlock()
+	if reset {
+		return PostResult{}, errors.New("factory reset in progress")
+	}
 	content := strings.TrimSpace(in.Content)
 	if content == "" && len(in.Attachments) == 0 {
 		return PostResult{}, errors.New("message content cannot be empty")

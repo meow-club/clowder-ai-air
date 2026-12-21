@@ -1,3 +1,4 @@
+import { bridgeStorageKey as DESKTOP_BRIDGE_STORAGE_KEY } from "./factoryReset.ts";
 import { tr } from "./i18n.ts";
 export type {
   ChangelogCategory,
@@ -18,6 +19,7 @@ import type { UpdateProgressEvent, UpdateStatus } from "./updateTypes.ts";
 export type NativePermissionState = "granted" | "denied" | "default" | "unsupported";
 
 export interface DesktopBridgeInfo {
+  freshReset?: boolean;
   bridgeUrl: string;
   token: string;
   platform: string;
@@ -41,6 +43,8 @@ export interface DesktopSystemState {
   autostartEnabled: boolean;
   supportsHotHandover: boolean;
   canRestart: boolean;
+  canFactoryReset?: boolean;
+  resetDisabledReason?: string;
   pendingIdleRestart?: boolean;
   workingTopics?: string[];
 }
@@ -97,7 +101,7 @@ export interface DesktopNotificationClickEvent {
 }
 
 const DESKTOP_BRIDGE_HASH_PREFIX = "#__clowder_desktop=";
-const DESKTOP_BRIDGE_STORAGE_KEY = "clowder-desktop-bridge-v1";
+
 const DESKTOP_BRIDGE_TOKEN_HEADER = "X-Clowder-Desktop-Token";
 
 let cachedBridge: DesktopBridgeInfo | null | undefined;
@@ -123,6 +127,7 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
     return null;
   }
   const out: DesktopBridgeInfo = { bridgeUrl, token, platform, canOpenSettings };
+  if (obj.freshReset === true) out.freshReset = true;
   if (typeof obj.supportsUpdate === "boolean") {
     out.supportsUpdate = obj.supportsUpdate;
   }
@@ -187,7 +192,7 @@ function loadDesktopBridgeInfo(): DesktopBridgeInfo | null {
   const fromHash = parseDesktopBridgeHash(window.location.hash || "");
   if (fromHash) {
     try {
-      window.sessionStorage.setItem(DESKTOP_BRIDGE_STORAGE_KEY, JSON.stringify(fromHash));
+      window.sessionStorage.setItem(DESKTOP_BRIDGE_STORAGE_KEY, JSON.stringify({ ...fromHash, freshReset: undefined }));
     } catch {
       // ignore storage errors
     }

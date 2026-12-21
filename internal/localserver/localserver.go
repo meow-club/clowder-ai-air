@@ -25,6 +25,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -356,6 +357,9 @@ func resolveStartConfig(opts Options) (addr, absData, ver string, logCloser func
 	absData, err = filepath.Abs(dataPath)
 	if err != nil {
 		return "", "", "", nil, err
+	}
+	if storage.FactoryResetPending(absData) {
+		return "", "", "", nil, fmt.Errorf("factory reset in progress")
 	}
 	if lc, logErr := applog.InitFile(LogPath(absData)); logErr == nil {
 		logCloser = lc

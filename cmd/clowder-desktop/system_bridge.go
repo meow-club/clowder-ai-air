@@ -15,6 +15,8 @@ type desktopSystemState struct {
 	AutostartSupported  bool     `json:"autostartSupported"`
 	AutostartEnabled    bool     `json:"autostartEnabled"`
 	SupportsHotHandover bool     `json:"supportsHotHandover"`
+	CanFactoryReset     bool     `json:"canFactoryReset"`
+	ResetDisabledReason string   `json:"resetDisabledReason,omitempty"`
 	CanRestart          bool     `json:"canRestart"`
 	PendingIdleRestart  bool     `json:"pendingIdleRestart,omitempty"`
 	WorkingTopics       []string `json:"workingTopics,omitempty"`
@@ -39,6 +41,7 @@ type desktopSystemOpenResult struct {
 }
 
 type desktopSystemHandler interface {
+	Reset(dataDir string) (int, any)
 	State() desktopSystemState
 	SetAutostart(enabled bool) (desktopSystemState, error)
 	ReloadUI() error
@@ -68,6 +71,8 @@ func (b *desktopBridge) registerSystemRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/system/autostart", b.handleSystemAutostart)
 	mux.HandleFunc("/system/reload-ui", b.handleSystemReloadUI)
 	mux.HandleFunc("/system/restart", b.handleSystemRestart)
+	mux.HandleFunc("/system/fresh-reset", b.handleFreshReset)
+	mux.HandleFunc("/system/reset", b.handleSystemReset)
 	mux.HandleFunc("/system/open", b.handleSystemOpen)
 }
 
@@ -206,4 +211,32 @@ func (b *desktopBridge) handleSystemOpen(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, res)
+}
+
+func (b *desktopBridge) handleSystemReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		ConfirmPhrase   string `json:"confirmPhrase"`
+		ExpectedDataDir string `json:"expectedDataDir"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.ConfirmPhrase != "RESET" {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid reset confirmation"})
+		return
+	}
+	h := b.getSystemHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "system controller unavailable"})
+		return
+	}
+	code, result := h.Reset(req.ExpectedDataDir)
+	writeBridgeJSON(w, code, result)
 }

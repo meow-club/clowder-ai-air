@@ -61,15 +61,19 @@ func (inst *Instance) activeTopicTitles(ctx context.Context) []string {
 	}
 	titles := make([]string, 0, len(ids))
 	for _, id := range ids {
-		title := id
-		if inst.st != nil {
-			if tp, err := inst.st.GetTopic(ctx, id); err == nil && strings.TrimSpace(tp.Title) != "" {
-				title = strings.TrimSpace(tp.Title)
-			}
-		}
-		titles = append(titles, title)
+		titles = append(titles, inst.topicTitle(ctx, id))
 	}
 	return titles
+}
+
+func (inst *Instance) topicTitle(ctx context.Context, id string) string {
+	title := id
+	if inst.st != nil {
+		if tp, err := inst.st.GetTopic(ctx, id); err == nil && strings.TrimSpace(tp.Title) != "" {
+			title = strings.TrimSpace(tp.Title)
+		}
+	}
+	return title
 }
 
 // handleDeferRestart arms an in-process background watcher for headless `clowder serve`

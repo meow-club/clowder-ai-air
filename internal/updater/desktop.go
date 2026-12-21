@@ -883,8 +883,8 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 	}
 	switch install.Kind {
 	case DesktopKindMacApp:
-		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; open -a \"$1\"", sec)
-		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; app=$1; shift; open -a \"$app\" --args \"$@\"", sec)
+		cmd := exec.Command("/bin/sh", append([]string{"-c", script, "relaunch", install.Path}, os.Args[1:]...)...)
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -893,7 +893,7 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 	case DesktopKindWinDir:
 		_ = EnsureWindowsInstallIntegrity(install.Path, install.CLIBinPath)
 		backupPath := LatestRetiredWindowsBinary(install.Path)
-		script := windowsRelaunchScriptWithBackup(os.Getpid(), sec, install.Path, backupPath)
+		script := WindowsRelaunchScriptWithArgs(os.Getpid(), sec, install.Path, backupPath, os.Args[1:])
 		cmd := exec.Command(resolveWindowsPowerShell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		procutil.HideWindow(cmd)
 		if err := cmd.Start(); err != nil {
@@ -902,8 +902,8 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 		_ = cmd.Process.Release()
 		return nil
 	default:
-		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)
-		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; \"$@\" >/dev/null 2>&1 &", sec)
+		cmd := exec.Command("/bin/sh", append([]string{"-c", script, "relaunch", install.Path}, os.Args[1:]...)...)
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -938,6 +938,10 @@ func windowsRelaunchScript(pid, delaySec int, exePath string) string {
 // immediately (crash / AV block) and backupPath exists, it restores backupPath
 // over exePath and relaunches the previous working build.
 func windowsRelaunchScriptWithBackup(pid, delaySec int, exePath, backupPath string) string {
+	return WindowsRelaunchScriptWithArgs(pid, delaySec, exePath, backupPath, nil)
+}
+
+func WindowsRelaunchScriptWithArgs(pid, delaySec int, exePath, backupPath string, args []string) string {
 	escapedExe := strings.ReplaceAll(exePath, "'", "''")
 	workDir := exePath
 	if idx := strings.LastIndexAny(exePath, `/\`); idx >= 0 {
@@ -949,6 +953,9 @@ func windowsRelaunchScriptWithBackup(pid, delaySec int, exePath, backupPath stri
 	if workDir != "" {
 		escapedDir := strings.ReplaceAll(workDir, "'", "''")
 		launchCmd = fmt.Sprintf("Start-Process -FilePath '%s' -WorkingDirectory '%s'", escapedExe, escapedDir)
+	}
+	if len(args) > 0 {
+		launchCmd += " -ArgumentList '" + strings.ReplaceAll(windowsArgs(args), "'", "''") + "'"
 	}
 	base := fmt.Sprintf(
 		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; ",

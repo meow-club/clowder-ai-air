@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
 import "./styles/layout.css";
+import { ResetProgress } from "./components/general/FactoryResetModal";
 import { App } from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MobileRelayApp } from "./components/MobileRelayApp";
@@ -13,22 +14,14 @@ import "./styles/hljs.css";
 import "./styles/works.css";
 import "./styles/staticStatus.css";
 import { installGlobalErrorHandlers } from "./lib/clientError";
-import { readCachedLocale, syncDocumentLang } from "./lib/i18n";
+import { readCachedLocale, syncDocumentLang, tr } from "./lib/i18n";
 import { relayClient } from "./lib/relayClient";
 import { initFonts } from "./lib/fontPrefs";
 import { readCachedUIStyle } from "./lib/uiStyle";
 
-initFonts();
-document.documentElement.dataset.uiStyle = readCachedUIStyle();
-syncDocumentLang(readCachedLocale("local").resolvedLocale);
-installGlobalErrorHandlers();
-if (
-  import.meta.env.DEV ||
-  window.location.search.includes("layout-audit") ||
-  window.location.search.includes("stress=long")
-) {
-  void import("./lib/layoutAudit").then((m) => m.initLayoutAudit());
-}
+import { desktopBridgeFetch, getDesktopBridgeInfo } from "./lib/desktopBridge";
+import { clearResetStorage } from "./lib/factoryReset";
+import { onResetAccepted } from "./lib/factoryReset";
 
 function RootEntry() {
   const [boot, setBoot] = useState<{
@@ -61,10 +54,34 @@ function RootEntry() {
   return <App />;
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <RootEntry />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+async function bootstrap() {
+  if (getDesktopBridgeInfo()?.freshReset && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+    const res = await desktopBridgeFetch("/system/fresh-reset", { method: "POST" });
+    if (!res?.ok || (await res.json()).freshReset !== true) throw new Error("Reset verification failed");
+    await clearResetStorage(localStorage, sessionStorage, indexedDB);
+  }
+  initFonts();
+  document.documentElement.dataset.uiStyle = readCachedUIStyle();
+  syncDocumentLang(readCachedLocale("local").resolvedLocale);
+  installGlobalErrorHandlers();
+  if (
+    import.meta.env.DEV ||
+    window.location.search.includes("layout-audit") ||
+    window.location.search.includes("stress=long")
+  ) {
+    void import("./lib/layoutAudit").then((m) => m.initLayoutAudit());
+  }
+  const root = createRoot(document.getElementById("root")!);
+  onResetAccepted(pid => root.render(<ResetProgress pid={pid} />));
+  root.render(
+    <StrictMode>
+      <ErrorBoundary>
+        <RootEntry />
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+}
+
+void bootstrap().catch(error => {
+  document.getElementById("root")!.textContent = tr("启动失败，请重新启动应用。", "Startup failed. Please restart the app.") + String(error);
+});

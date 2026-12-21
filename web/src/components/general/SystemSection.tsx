@@ -12,12 +12,13 @@ import {
   setUpdateChannel,
   subscribeAppUpdateState,
 } from "../../lib/appUpdate";
-import { getDesktopPlatform, isDesktopApp } from "../../lib/desktopBridge";
+import { getDesktopPlatform, isDesktopApp, supportsDesktopSystemControls } from "../../lib/desktopBridge";
 import { formatUpdateProgressHeadline } from "../../lib/updateProgress";
 import { useI18n } from "../../lib/i18n";
 import { LegacyMigration } from "../LegacyMigration";
 import { RefreshSpinner } from "../WorkingIndicator";
-import { SystemRuntimeControls } from "./SystemRuntimeControls";
+import { DeveloperOptionsSection } from "./DeveloperOptionsSection";
+import { SystemRuntimeControls, useSystemRuntimeState } from "./SystemRuntimeControls";
 
 export interface SystemSectionProps {
   migrationAgents: Agent[];
@@ -392,6 +393,7 @@ export function SystemSection({
   const { L } = useI18n();
   const [legacyMigrationOpen, setLegacyMigrationOpen] = useState(false);
   const desktopApp = isDesktopApp();
+  const ctrl = useSystemRuntimeState(supportsDesktopSystemControls());
   const updateState = useSyncExternalStore(
     subscribeAppUpdateState,
     getAppUpdateState,
@@ -428,7 +430,7 @@ export function SystemSection({
         <AppVersionRow updateState={updateState} desktopApp={desktopApp} />
         <div className="inset-div" />
 
-        <SystemRuntimeControls />
+        <SystemRuntimeControls ctrl={ctrl} />
         <div className="inset-div" />
 
         <button
@@ -449,6 +451,7 @@ export function SystemSection({
             <ChevronDown size={14} className={legacyMigrationOpen ? "is-open" : undefined} />
           </span>
         </button>
+        <DeveloperOptionsSection state={ctrl.desktopState} pid={ctrl.runtime?.pid ?? 0} onOpenTopic={onOpenMigrationTopic} />
       </div>
 
       {legacyMigrationOpen && (

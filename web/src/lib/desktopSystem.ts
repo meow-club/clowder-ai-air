@@ -119,3 +119,16 @@ export async function waitForRestartRecovery(
   }
   return false;
 }
+
+export type ResetTopic = { id: string; title: string; status: string };
+
+export async function requestFactoryReset(confirmPhrase: string, expectedDataDir: string): Promise<ResetTopic[] | null> {
+  const res = await desktopBridgeFetch("/system/reset", {
+    method: "POST", body: { confirmPhrase, expectedDataDir },
+  });
+  if (!res) throw new Error("Desktop bridge unavailable");
+  if (res.status === 202) return null;
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 409 && data.workingTopics?.length) return data.workingTopics;
+  throw new Error(data.error || "HTTP " + res.status);
+}

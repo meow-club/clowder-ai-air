@@ -156,7 +156,7 @@ function RestartConfirmBar({
   );
 }
 
-function useSystemRuntimeState(hasDesktopSystem: boolean) {
+export function useSystemRuntimeState(hasDesktopSystem: boolean) {
   const { L } = useI18n();
   const [runtime, setRuntime] = useState<SystemRuntimeInfo | null>(null);
   const [desktopState, setDesktopState] = useState<DesktopSystemState | null>(null);
@@ -318,11 +318,10 @@ function useSystemRuntimeState(hasDesktopSystem: boolean) {
   };
 }
 
-export function SystemRuntimeControls() {
+export function SystemRuntimeControls({ ctrl }: { ctrl: ReturnType<typeof useSystemRuntimeState> }) {
   const { L } = useI18n();
   const desktopApp = isDesktopApp();
   const hasDesktopSystem = supportsDesktopSystemControls();
-  const ctrl = useSystemRuntimeState(hasDesktopSystem);
 
   const canRestart = Boolean(ctrl.desktopState?.canRestart || ctrl.runtime?.canRestart);
   const canOpenLocal = Boolean(hasDesktopSystem || ctrl.runtime?.canOpenLocalPaths);

@@ -384,7 +384,7 @@ func (e *Engine) enqueue(task queuedTask) error {
 	key := slotKey{topicID: task.topicID, agentID: task.agentID}
 
 	e.mu.Lock()
-	if e.shuttingDown {
+	if e.shuttingDown || e.resetPending {
 		e.mu.Unlock()
 		return errors.New("engine is shutting down")
 	}

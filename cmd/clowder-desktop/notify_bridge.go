@@ -237,11 +237,12 @@ type bridgeSSEEvent struct {
 }
 
 type desktopBridge struct {
-	server   *http.Server
-	baseURL  string
-	token    string
-	notifier nativeNotifier
-	onFocus  func()
+	freshReset atomic.Bool
+	server     *http.Server
+	baseURL    string
+	token      string
+	notifier   nativeNotifier
+	onFocus    func()
 
 	originMu      sync.RWMutex
 	allowedOrigin string
@@ -291,6 +292,7 @@ type desktopFilesDroppedEvent struct {
 }
 
 type desktopBridgeBootstrap struct {
+	FreshReset              bool   `json:"freshReset,omitempty"`
 	BridgeURL               string `json:"bridgeUrl"`
 	Token                   string `json:"token"`
 	Platform                string `json:"platform"`
@@ -404,6 +406,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		return backendURL
 	}
 	payload, err := json.Marshal(desktopBridgeBootstrap{
+		FreshReset:              b.freshReset.Load(),
 		BridgeURL:               b.baseURL,
 		Token:                   b.token,
 		Platform:                runtime.GOOS,

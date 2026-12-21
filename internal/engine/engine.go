@@ -114,6 +114,7 @@ type Engine struct {
 	seenDelegates          map[string]struct{}
 	draining               bool
 	shuttingDown           bool
+	resetPending           bool
 	shutdownCh             chan struct{}
 	plannedRestartActive   bool
 	plannedRestartReason   string
