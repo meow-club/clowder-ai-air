@@ -90,12 +90,14 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 }
 
 // AutoProvisionAgents provisions starter team members once on a blank installation
-// strictly from the locally detected CLI adapters.
-//   - If agents already exist, it records the one-shot marker and makes no changes.
-//   - If auto-provisioning already ran once (e.g. user later deleted all members), it does not re-seed.
-//   - If no local CLIs are detected yet on a blank machine, it leaves the team empty without setting
-//     the marker so installing CLIs later and restarting (or clicking rescan) provisions them cleanly.
+// strictly from the locally detected CLI adapters, preserving the caller's order.
 func (s *Store) AutoProvisionAgents(ctx context.Context, installedAdapters []string) ([]Agent, error) {
+	return s.AutoProvisionAgentsWithAccounts(ctx, installedAdapters, nil)
+}
+
+// AutoProvisionAgentsWithAccounts provisions starter team members once on a blank installation,
+// preserving the caller's adapter order and optionally binding validated account IDs by adapter.
+func (s *Store) AutoProvisionAgentsWithAccounts(ctx context.Context, installedAdapters []string, accountByAdapter map[string]string) ([]Agent, error) {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
 		return nil, err
@@ -113,22 +115,28 @@ func (s *Store) AutoProvisionAgents(ctx context.Context, installedAdapters []str
 		return []Agent{}, nil
 	}
 
-	allow := map[string]bool{}
-	for _, id := range installedAdapters {
-		if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
-			allow[trimmed] = true
-		}
-	}
-	if len(allow) == 0 {
-		return []Agent{}, nil
+	catalog := starterAgentCatalog()
+	byAdapter := make(map[string]Agent, len(catalog))
+	for _, a := range catalog {
+		byAdapter[strings.ToLower(strings.TrimSpace(a.Adapter))] = a
 	}
 
+	seen := map[string]bool{}
 	created := []Agent{}
-	for _, a := range starterAgentCatalog() {
-		if !allow[a.Adapter] {
+	for _, raw := range installedAdapters {
+		adp := strings.ToLower(strings.TrimSpace(raw))
+		if adp == "" || seen[adp] {
 			continue
 		}
-		ag, err := s.CreateAgent(ctx, a)
+		seen[adp] = true
+		tmpl, ok := byAdapter[adp]
+		if !ok {
+			continue
+		}
+		if acctID := strings.TrimSpace(accountByAdapter[adp]); acctID != "" {
+			tmpl.AccountID = acctID
+		}
+		ag, err := s.CreateAgent(ctx, tmpl)
 		if err != nil {
 			return created, err
 		}
@@ -143,7 +151,7 @@ func (s *Store) AutoProvisionAgents(ctx context.Context, installedAdapters []str
 }
 
 // SyncInstalledAgents creates starter team members for any detected local CLI adapter
-// not yet represented in the current team, without touching or duplicating existing members.
+// not yet represented in the current team, preserving caller order without touching existing members.
 func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []string) ([]Agent, error) {
 	existing, err := s.ListAgents(ctx)
 	if err != nil {
@@ -156,16 +164,22 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 		existingIDs[strings.ToLower(strings.TrimSpace(a.ID))] = true
 	}
 
-	allow := map[string]bool{}
-	for _, id := range installedAdapters {
-		if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
-			allow[trimmed] = true
-		}
+	catalog := starterAgentCatalog()
+	byAdapter := make(map[string]Agent, len(catalog))
+	for _, tmpl := range catalog {
+		byAdapter[strings.ToLower(strings.TrimSpace(tmpl.Adapter))] = tmpl
 	}
 
+	seen := map[string]bool{}
 	created := []Agent{}
-	for _, tmpl := range starterAgentCatalog() {
-		if !allow[tmpl.Adapter] || existingAdapters[tmpl.Adapter] {
+	for _, raw := range installedAdapters {
+		adp := strings.ToLower(strings.TrimSpace(raw))
+		if adp == "" || seen[adp] || existingAdapters[adp] {
+			continue
+		}
+		seen[adp] = true
+		tmpl, ok := byAdapter[adp]
+		if !ok {
 			continue
 		}
 		if existingIDs[strings.ToLower(tmpl.ID)] {

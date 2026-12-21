@@ -121,7 +121,7 @@ func seedStoreBenchFixture(b *testing.B, topicsCount, hotMsgsCount, totalSearchM
 
 	remaining := totalSearchMsgs - hotMsgsCount
 	for i := 0; i < remaining; i++ {
-		tid := topicIDs[(i%len(topicIDs))]
+		tid := topicIDs[(i % len(topicIDs))]
 		needle := ""
 		if i%40 == 0 {
 			needle = " bench_needle_sqlite_fts"

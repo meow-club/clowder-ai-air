@@ -20,29 +20,36 @@ export interface UseCompanionAndExtrasOptions {
 function useHarnessesAndCommons() {
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+  const [harnessesError, setHarnessesError] = useState("");
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
 
   const commonsPulseTimerRef = useRef<number | null>(null);
   const commonsCountReqSeqRef = useRef(0);
+  const harnessesReqSeqRef = useRef(0);
+
+  const refreshHarnesses = useCallback(async (force = true): Promise<DetectedHarness[] | null> => {
+    const seq = ++harnessesReqSeqRef.current;
+    try {
+      const list = await fetchCached(VIEW_CACHE_KEYS.harnesses, () => api.listHarnesses(force), { force });
+      if (seq !== harnessesReqSeqRef.current) return null;
+      syncDetectedHarnesses(list);
+      setHarnesses(list);
+      setHarnessesError("");
+      return list;
+    } catch (e) {
+      if (seq === harnessesReqSeqRef.current) {
+        setHarnessesError(e instanceof Error ? e.message : String(e));
+      }
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
     const force = harnessesRefreshTick > 0;
-    void fetchCached(VIEW_CACHE_KEYS.harnesses, () => api.listHarnesses(force), { force })
-      .then((list) => {
-        if (cancelled) return;
-        syncDetectedHarnesses(list);
-        setHarnesses(list);
-      })
-      .catch(() => {
-        // Fallback options inside ModelPickerPopover/TopicEffortPicker still apply on transient errors.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [harnessesRefreshTick]);
+    void refreshHarnesses(force);
+  }, [harnessesRefreshTick, refreshHarnesses]);
 
   useEffect(() => {
     return () => {
@@ -82,6 +89,8 @@ function useHarnessesAndCommons() {
   return {
     harnesses,
     setHarnesses,
+    harnessesError,
+    refreshHarnesses,
     harnessesRefreshTick,
     setHarnessesRefreshTick,
     commonsTableCount,

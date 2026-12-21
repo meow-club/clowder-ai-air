@@ -43,7 +43,7 @@ function MemoryAutomationSection({
   const { L } = useI18n();
   return (
     <section className="mem-sec" aria-label={L("自动提炼设置", "Automation settings")}>
-      <div className="mem-note">{L("主猫「日常」的固定主题默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Main Cat’s fixed Daily topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")}</div>
+      <div className="mem-note">{L("「伙伴」的固定主题记忆默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Companion’s fixed living memory topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")}</div>
       <div className="mem-sec-head">
         <span>{L("自动提炼", "Automation")}</span>
         <span>{memoryAutomationLabel({ enabled: automationReady && draft.enabled, dreamEnabled: automationReady && draft.dreamEnabled })}</span>

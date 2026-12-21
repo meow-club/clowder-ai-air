@@ -16,8 +16,10 @@ import { tr } from "./i18n.ts";
 import {
   ACTIVE_HOST_STORAGE_KEY,
   buildHandshakeInitBundle,
+  buildRelaySnapshot,
   decodeTunneledHttpResponse,
   encodeTunnelRequestPayload,
+  formatRelayDropReason,
   formatRelayHandshakeError,
   parseSSEChunks,
   randomId,
@@ -83,33 +85,13 @@ class RelayClientManager {
   }
 
   private buildSnapshot(): RelayClientSnapshot {
-    const hosts = Array.from(this.hosts.values(), (h) => ({ ...h }));
-    let relayConnected = false;
-    let relayConnecting = false;
-    const openState = typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1;
-    const connectingState = typeof WebSocket !== "undefined" ? WebSocket.CONNECTING : 0;
-    for (const ws of this.sockets.values()) {
-      if (ws.readyState === openState) {
-        relayConnected = true;
-        break;
-      }
-      if (ws.readyState === connectingState) {
-        relayConnecting = true;
-      }
-    }
-    let relayState: RelayClientSnapshot["relayState"] = "idle";
-    if (relayConnected) {
-      relayState = "connected";
-    } else if (hosts.length > 0) {
-      relayState = this.hasEverConnected && !relayConnecting ? "reconnecting" : this.hasEverConnected ? "reconnecting" : "connecting";
-    }
-    return {
+    return buildRelaySnapshot({
       remoteMode: this.remoteMode,
-      hosts,
+      hosts: this.hosts.values(),
       activeHostId: this.activeHostId,
-      relayConnected,
-      relayState,
-    };
+      sockets: this.sockets.values(),
+      hasEverConnected: this.hasEverConnected,
+    });
   }
 
   subscribe(fn: () => void): () => void {
@@ -586,9 +568,10 @@ class RelayClientManager {
     if (!sess) return;
     this.sessions.delete(deviceId);
     this.sessionById.delete(sess.sessionId);
+    const errMsg = formatRelayDropReason(reason);
     for (const p of sess.pendingHttp.values()) {
       clearTimeout(p.timer);
-      p.reject(new Error(reason));
+      p.reject(new Error(errMsg));
     }
     sess.pendingHttp.clear();
     for (const s of sess.sseStreams.values()) {
@@ -615,12 +598,15 @@ class RelayClientManager {
   }
 
   private async handleTunnelFrame(sess: LiveSession, seq: number, ct: string): Promise<void> {
+    if (this.sessionById.get(sess.sessionId) !== sess) return;
     let tf: TunnelFrame;
     try {
       tf = await sess.cipher.openJson<TunnelFrame>(seq, ct);
     } catch {
-      this.dropSession(sess.deviceId, "decryption_failed");
-      this.emit();
+      if (this.sessionById.get(sess.sessionId) === sess) {
+        this.dropSession(sess.deviceId, "decryption_failed");
+        this.emit();
+      }
       return;
     }
     if (tf.t === "pong" && tf.id) {
@@ -631,11 +617,10 @@ class RelayClientManager {
       if (!pending) return;
       sess.pendingHttp.delete(tf.id);
       clearTimeout(pending.timer);
-      try {
-        pending.resolve(await decodeTunneledHttpResponse(tf));
-      } catch (err) {
-        pending.reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      void decodeTunneledHttpResponse(tf).then(
+        (res) => pending.resolve(res),
+        (err) => pending.reject(err instanceof Error ? err : new Error(String(err))),
+      );
     } else if (tf.t === "sse_chunk" && tf.id && typeof tf.chunk === "string") {
       const stream = sess.sseStreams.get(tf.id);
       if (stream) parseSSEChunks(stream, tf.chunk);
@@ -674,29 +659,48 @@ class RelayClientManager {
     }
     if (env.op === "session_close" && env.sessionId) {
       const sess = this.sessionById.get(env.sessionId);
-      if (sess) { this.dropSession(sess.deviceId, env.error || "session_closed"); this.emit(); }
+      if (sess) {
+        const reason = env.error || "session_closed";
+        sess.recvChain = sess.recvChain.catch(() => {}).then(() => {
+          if (this.sessionById.get(sess.sessionId) === sess) {
+            this.dropSession(sess.deviceId, reason);
+            this.emit();
+          }
+        });
+      }
       return;
     }
     if (env.op === "frame" && env.sessionId && typeof env.seq === "number" && env.ct) {
       const sess = this.sessionById.get(env.sessionId);
-      if (sess) await this.handleTunnelFrame(sess, env.seq, env.ct);
+      if (sess) {
+        const { seq, ct } = env;
+        sess.recvChain = sess.recvChain.catch(() => {}).then(() => this.handleTunnelFrame(sess, seq, ct));
+      }
     }
   }
 
-  private async sendEncrypted(sess: LiveSession, frame: TunnelFrame): Promise<void> {
-    const host = this.hosts.get(sess.deviceId);
-    if (!host) throw new Error(tr("目标设备不存在", "Target device does not exist"));
-    const ws = await this.openOrGetSocket(host.relayUrl, host.token);
-    const { seq, ctB64 } = await sess.cipher.sealJson(frame);
-    ws.send(
-      JSON.stringify({
-        op: "frame",
-        deviceId: sess.deviceId,
-        sessionId: sess.sessionId,
-        seq,
-        ct: ctB64,
-      }),
-    );
+  private sendEncrypted(sess: LiveSession, frame: TunnelFrame): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (this.sessionById.get(sess.sessionId) !== sess) {
+        throw new Error(formatRelayDropReason("session_closed"));
+      }
+      const host = this.hosts.get(sess.deviceId);
+      if (!host) throw new Error(tr("目标设备不存在", "Target device does not exist"));
+      const ws = await this.openOrGetSocket(host.relayUrl, host.token);
+      if (this.sessionById.get(sess.sessionId) !== sess) {
+        throw new Error(formatRelayDropReason("session_closed"));
+      }
+      const { seq, ctB64 } = await sess.cipher.sealJson(frame);
+      if (ws.readyState !== (typeof WebSocket !== "undefined" ? WebSocket.OPEN : 1)) {
+        throw new Error(formatRelayDropReason("relay_disconnected"));
+      }
+      ws.send(JSON.stringify({
+        op: "frame", deviceId: sess.deviceId, sessionId: sess.sessionId, seq, ct: ctB64,
+      }));
+    };
+    const next = sess.sendChain.catch(() => {}).then(run);
+    sess.sendChain = next.catch(() => {});
+    return next;
   }
 
   async request(

@@ -129,11 +129,11 @@ func TestEnsureReadyAndSwitchMainCat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTopic: %v", err)
 	}
-	if tp.Title != "斑斑 · 日常" || tp.LeadAgentID != "antigravity" {
+	if tp.Title != "伙伴" || tp.LeadAgentID != "antigravity" {
 		t.Fatalf("unexpected topic title/lead: %+v", tp)
 	}
 
-	// Switch main cat to codex: main-only memories should migrate to codex and topic title should refresh.
+	// Switch main cat to codex: main-only memories should migrate to codex and topic title stays pure "伙伴".
 	newMain := "codex"
 	snap2, err := mgr.UpdateConfig(ctx, UpdateConfigInput{MainAgentID: &newMain})
 	if err != nil {
@@ -143,8 +143,8 @@ func TestEnsureReadyAndSwitchMainCat(t *testing.T) {
 		t.Fatalf("expected main agent codex, got %q", snap2.Config.MainAgentID)
 	}
 	tp2, _ := st.GetTopic(ctx, snap2.Config.TopicID)
-	if tp2.Title != "砚砚 · 日常" || tp2.LeadAgentID != "codex" {
-		t.Fatalf("expected updated topic title/lead, got %+v", tp2)
+	if tp2.Title != "伙伴" || tp2.LeadAgentID != "codex" {
+		t.Fatalf("expected pure companion topic title and updated lead, got %+v", tp2)
 	}
 	for _, mem := range snap2.Memories {
 		if mem.ID == "body" {
@@ -221,7 +221,7 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 			t.Fatalf("expected main daily prompt to include %q; got:\n%s", want, mainDailyPrompt)
 		}
 	}
-	if strings.Contains(codexPrompt, "主猫日常陪伴与挂念管理") {
+	if strings.Contains(codexPrompt, "主猫伙伴陪伴与挂念管理") {
 		t.Fatalf("non-daily prompt must not include daily companion triage guidance")
 	}
 

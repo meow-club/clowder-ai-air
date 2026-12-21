@@ -190,8 +190,8 @@ function BuiltinMemoryRow({
           </div>
           <div className="lib-sub">
             {L(
-              "主猫日常默认注入固定主题。长尾记忆按需检索，平时不占上下文。本机 CLI 默认可用，添加 MCP 后可供外部 CLI 共享。",
-              "Daily slots load by default. Long-tail memories only use context when retrieved. Local CLI access is built in. Add MCP for external CLIs.",
+              "伙伴活记忆默认注入固定主题。长尾记忆按需检索，平时不占上下文。本机 CLI 默认可用，添加 MCP 后可供外部 CLI 共享。",
+              "Companion living memory slots load by default. Long-tail memories only use context when retrieved. Local CLI access is built in. Add MCP for external CLIs.",
             )}
           </div>
         </div>

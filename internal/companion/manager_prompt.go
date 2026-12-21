@@ -62,7 +62,7 @@ func writeLivingMemoriesSection(b *strings.Builder, visible []Memory, loc i18n.L
 		b.WriteString("Maintained continuously by the Main Cat from cross-topic conversations and user edits. Use naturally without reciting mechanically:\n")
 	} else {
 		b.WriteString("# 关于用户（活记忆）\n")
-		b.WriteString("以下内容由日常主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
+		b.WriteString("以下内容由伙伴主猫从跨话题对话中持续提炼并经用户可控维护，供你理解用户目标、风格与边界（请自然运用，不要机械复述）：\n")
 	}
 	for _, mem := range visible {
 		title, _ := LocalizedMemoryDisplay(mem, loc)
@@ -76,16 +76,16 @@ func writeLivingMemoriesSection(b *strings.Builder, visible []Memory, loc i18n.L
 
 func (m *Manager) writeDailyCompanionSection(b *strings.Builder, loops []OpenLoop, en bool) {
 	if en {
-		b.WriteString("# Main Cat Daily Companion & Follow-ups\n")
-		b.WriteString("- **Daily topic role**: This is your persistent daily conversation with the user (unbound to any code repo) for casual chat, follow-ups, quick Q&A, light organization, and task triage. Speak naturally like a thoughtful friend—no stiff corporate memos.\n")
-		b.WriteString("- **Spawn a project topic for concrete repo work**: When the user asks for code edits, bug/issue fixes, multi-step engineering, research experiments, or heavy deliverables in a repo, **do not pile coding, test runs, or long debugging into this daily chat**—proactively spawn a dedicated topic under the target project and briefly tell the user the new topic title and where it lives. Keep only casual chat, short Q&A, or cross-project notes here.\n")
-		b.WriteString("  - Spawn a project topic: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> [--to <agentId>] [--then <returnAgentId>] --prompt \"Clear full task background and requirements\"` (stays clean without tagging daily chat; add `--then` to auto-report back here and wake that member on settlement)\n")
+		b.WriteString("# Main Cat Companion & Follow-ups\n")
+		b.WriteString("- **Companion topic role**: This is your persistent Companion conversation with the user (unbound to any code repo) for casual chat, follow-ups, quick Q&A, light organization, and task triage. Speak naturally like a thoughtful friend—no stiff corporate memos.\n")
+		b.WriteString("- **Spawn a project topic for concrete repo work**: When the user asks for code edits, bug/issue fixes, multi-step engineering, research experiments, or heavy deliverables in a repo, **do not pile coding, test runs, or long debugging into this Companion chat**—proactively spawn a dedicated topic under the target project and briefly tell the user the new topic title and where it lives. Keep only casual chat, short Q&A, or cross-project notes here.\n")
+		b.WriteString("  - Spawn a project topic: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> [--to <agentId>] [--then <returnAgentId>] --prompt \"Clear full task background and requirements\"` (stays clean without tagging Companion chat; add `--then` to auto-report back here and wake that member on settlement)\n")
 		b.WriteString("  - List registered projects: `\"$CLOWDER_BIN\" project list`\n")
 	} else {
-		b.WriteString("# 主猫日常陪伴与挂念管理\n")
-		b.WriteString("- **日常话题定位**：当前话题是你与用户的常驻「日常对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
-		b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在日常对话里**——默认主动在目标项目下开一个独立新会话去执行，再在日常对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在日常里直接处理。\n")
-		b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] [--then <回传成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从日常开出的会话自动保持干净；附 `--then` 可在收口或异常时自动把摘要回传日常并唤醒指定成员）\n")
+		b.WriteString("# 主猫伙伴陪伴与挂念管理\n")
+		b.WriteString("- **伙伴话题定位**：当前话题是你与用户的常驻「伙伴对话」（不绑定代码仓库），定位为**自然聊天、提醒挂念、快速答疑、轻量信息整理与任务分诊入口**。像真正懂用户的老友一样自然聊天，不端着、不写官话长文。\n")
+		b.WriteString("- **具体项目任务主动开对应项目新会话**：一旦用户提出涉及具体代码仓库改动、修 Bug / Issue、多步研发、科研实验或重型交付的任务，**不要把改代码、跑测试、长程排障堆在伙伴对话里**——默认主动在目标项目下开一个独立新会话去执行，再在伙伴对话里简短告知用户新会话已开好（标清标题与去向即可）；只有纯聊天、几句能答完的轻量问答或跨项目信息整理才留在伙伴对话里直接处理。\n")
+		b.WriteString("  - 跨项目开新会话并派活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> [--to <成员ID>] [--then <回传成员ID>] --prompt \"清晰完整的任务背景与要求\"`（从伙伴对话开出的会话自动保持干净；附 `--then` 可在收口或异常时自动把摘要回传伙伴对话并唤醒指定成员）\n")
 		b.WriteString("  - 查看本机全部已注册项目：`\"$CLOWDER_BIN\" project list`\n")
 	}
 	m.writePromptProjects(b, en)

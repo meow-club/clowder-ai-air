@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -27,6 +28,8 @@ type Manager struct {
 	clowderBin     string
 	onRouterChange func()
 	routerStatsFn  func() map[string]MCPRouterServerInfo
+	localeMu       sync.RWMutex
+	localeFn       func() i18n.Locale
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
@@ -43,6 +46,26 @@ func (m *Manager) SetRouterHooks(onChange func(), statsFn func() map[string]MCPR
 	m.onRouterChange = onChange
 	m.routerStatsFn = statsFn
 	m.mu.Unlock()
+}
+
+// SetLocaleResolver wires the instance locale used for fresh/restored built-in instruction templates.
+// Without a resolver the manager keeps the canonical zh-CN templates (deterministic for tests/CLI).
+func (m *Manager) SetLocaleResolver(fn func() i18n.Locale) {
+	m.localeMu.Lock()
+	m.localeFn = fn
+	m.localeMu.Unlock()
+}
+
+func (m *Manager) resolvedLocale() i18n.Locale {
+	m.localeMu.RLock()
+	fn := m.localeFn
+	m.localeMu.RUnlock()
+	if fn != nil {
+		if loc := i18n.NormalizeLocale(string(fn())); loc != "" {
+			return loc
+		}
+	}
+	return i18n.LocaleZhCN
 }
 
 // Options customizes Manager paths (mostly for testing).
@@ -96,7 +119,6 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 		SkillMode: "link",
 		Instructions: Instructions{
 			Agents: []string{},
-			Sets:   defaultFreshInstructionSets(),
 		},
 		MCP:      []MCPServer{},
 		Skills:   []Skill{},
@@ -106,11 +128,13 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 	raw, err := os.ReadFile(m.metaPath())
 	if err != nil {
 		if os.IsNotExist(err) {
+			lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
 			return lib, true, nil
 		}
 		return nil, false, fmt.Errorf("read library.json: %w", err)
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
+		lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
 		return lib, true, nil
 	}
 	if err := json.Unmarshal(raw, lib); err != nil {
@@ -148,7 +172,7 @@ func (m *Manager) materializeFreshBuiltinsLocked(lib *Library, isFresh bool) err
 			continue
 		}
 		if _, err := os.Stat(m.setFilePath(s.ID)); os.IsNotExist(err) {
-			if err := m.writeSetText(s.ID, tpl.DefaultText); err != nil {
+			if err := m.writeSetText(s.ID, tpl.ForLocale(m.resolvedLocale()).DefaultText); err != nil {
 				return err
 			}
 		}
@@ -293,6 +317,7 @@ func (m *Manager) View() (View, error) {
 	}
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
+	loc := m.resolvedLocale()
 
 	return View{
 		Problems:              slices.Clone(m.problems),
@@ -301,7 +326,7 @@ func (m *Manager) View() (View, error) {
 		Targets:               buildTargetInfoViews(allTargets, lib),
 		InstrAgents:           nonNilStrings(lib.Instructions.Agents),
 		InstrExtras:           cloneStringMap(lib.Instructions.Extras),
-		InstrSets:             m.buildInstrSetViews(lib, isFresh),
+		InstrSets:             m.buildInstrSetViews(lib, isFresh, loc),
 		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
 		MCP:                   buildMCPViews(lib),
 		MCPRouter:             m.buildRouterViewLocked(lib, allTargets),
@@ -325,15 +350,18 @@ func buildTargetInfoViews(allTargets []*Target, lib *Library) []TargetInfo {
 	return targetInfos
 }
 
-func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool) []InstrSetView {
+func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool, loc i18n.Locale) []InstrSetView {
 	sets := make([]InstrSetView, 0, len(lib.Instructions.Sets))
 	for _, s := range lib.Instructions.Sets {
 		text := m.readSetTextForState(s.ID, isFresh)
 		name := s.Name
-		if s.ID == DefaultSetID && strings.TrimSpace(name) == "" {
-			name = "默认全局指令"
+		if s.ID == DefaultSetID && (strings.TrimSpace(name) == "" || name == "默认全局指令" || name == "Default Global Instructions") {
+			name = i18n.Pick(loc, "默认全局指令", "Default Global Instructions")
 		}
-		_, isBuiltin := LookupBuiltinInstructionTemplate(s.ID)
+		tpl, isBuiltin := LookupBuiltinInstructionTemplate(s.ID)
+		if isBuiltin {
+			name = localizedBuiltinSetName(name, tpl, loc)
+		}
 		sets = append(sets, InstrSetView{
 			ID:      s.ID,
 			Name:    name,
@@ -346,6 +374,16 @@ func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool) []InstrSetView 
 		})
 	}
 	return sets
+}
+
+// localizedBuiltinSetName localizes untouched built-in set names for display without rewriting
+// persisted metadata, while preserving any custom name the user has typed.
+func localizedBuiltinSetName(stored string, tpl BuiltinInstrTemplate, loc i18n.Locale) string {
+	name := strings.TrimSpace(stored)
+	if name == "" || name == tpl.Name || (strings.TrimSpace(tpl.NameEn) != "" && name == tpl.NameEn) {
+		return tpl.ForLocale(loc).Name
+	}
+	return stored
 }
 
 func (m *Manager) buildSkillViews(lib *Library) []SkillView {

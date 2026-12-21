@@ -1,4 +1,4 @@
-.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
+.PHONY: test test-fmt test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -16,13 +16,22 @@ CODESIGN_IDENTITY ?= $(CLOWDER_CODESIGN_IDENTITY)
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
-test: health-check test-web test-windows-compile
+test: health-check test-fmt test-web test-windows-compile
 	node --test scripts/health/check.test.mjs
 	go vet ./cmd/clowder ./internal/...
 	go test -race ./...
 
+test-fmt:
+	@unformatted=$$(gofmt -l *.go ./cmd ./internal ./scripts); \
+	if [ -n "$$unformatted" ]; then \
+		echo "[gofmt] FAIL · 以下 Go 文件未通过 gofmt 检查，请运行 gofmt -w *.go ./cmd ./internal ./scripts："; \
+		printf '  %s\n' $$unformatted; \
+		exit 1; \
+	fi
+	@echo "[gofmt] PASS"
+
 test-web:
-	cd web && pnpm typecheck && pnpm test
+	cd web && pnpm typecheck && pnpm test && pnpm build
 
 test-windows-compile:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...

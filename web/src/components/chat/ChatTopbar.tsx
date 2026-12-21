@@ -16,6 +16,7 @@ import {
   type Topic,
   type TopicRelation,
 } from "../../lib/api";
+import { buildCompanionTopbarTooltip } from "../../lib/companionDisplay";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
@@ -37,6 +38,7 @@ interface ChatTopbarProps {
   companionSnapshot: CompanionSnapshot | null;
   companionMainAgent: Agent | null;
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
+  onOpenMemberSettings?: (tab?: "members" | "cli") => void;
   sceneOpen: boolean;
   chatRightInset: number;
   openWorkbenchTabCount: number;
@@ -130,13 +132,17 @@ function CompanionTopbarLeft({
   companionSnapshot,
   agents,
   onSwitchCompanionMainCat,
+  onOpenMemberSettings,
+  isEn,
   L,
 }: {
   topicId: string;
-  companionMainAgent: Agent;
+  companionMainAgent: Agent | null;
   companionSnapshot: CompanionSnapshot | null;
   agents: Agent[];
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
+  onOpenMemberSettings?: (tab?: "members" | "cli") => void;
+  isEn: boolean;
   L: LocalizeFn;
 }) {
   const [mainCatPopOpen, setMainCatPopOpen] = useState(false);
@@ -144,7 +150,7 @@ function CompanionTopbarLeft({
 
   useEffect(() => {
     setMainCatPopOpen(false);
-  }, [topicId]);
+  }, [topicId, companionMainAgent?.id]);
 
   useEffect(() => {
     if (!mainCatPopOpen) return;
@@ -153,67 +159,112 @@ function CompanionTopbarLeft({
         setMainCatPopOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMainCatPopOpen(false);
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [mainCatPopOpen]);
 
   return (
-    <div className="comp-topbar-left" ref={mainCatPopRef}>
-      <button
-        type="button"
-        className="comp-maincat-btn"
-        title={L("点击切换日常主猫", "Switch daily Main Cat")}
-        onClick={() => setMainCatPopOpen((v) => !v)}
-      >
-        <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
-        <span className="comp-maincat-title">
-          {companionMainAgent.displayName} · {L("日常", "Daily")}
-        </span>
-        <ChevronDown size={13} />
-      </button>
-      <span className="comp-topbar-status">
-        {companionSnapshot?.organizing ? (
-          <WorkingIndicator size={11} />
-        ) : (
-          <span className="comp-topbar-dot" aria-hidden="true" />
-        )}
-        <span>
-          {companionSnapshot?.organizing
-            ? L("正在整理…", "Organizing…")
-            : companionSnapshot?.config.lastOrganizedAt
-              ? L("已整理", "Organized")
-              : L("自动整理已开启", "Auto-organize on")}
-        </span>
-      </span>
-      {mainCatPopOpen && onSwitchCompanionMainCat && (
-        <div
-          className="comp-maincat-pop"
-          role="menu"
-          aria-label={L("选择日常主猫", "Choose Main Cat")}
-        >
-          <div className="comp-maincat-pop-title">{L("选择日常主猫", "Choose Main Cat")}</div>
-          {agents.map((ag) => {
-            const active = ag.id === companionMainAgent.id;
-            return (
-              <button
-                key={ag.id}
-                type="button"
-                className={`comp-maincat-pop-row${active ? " is-active" : ""}`}
-                onClick={() => {
-                  setMainCatPopOpen(false);
-                  if (!active) void onSwitchCompanionMainCat(ag.id);
-                }}
-              >
-                <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
-                <span>{ag.displayName}</span>
-                <span className="comp-maincat-pop-role">
-                  {active ? L("当前主猫", "Active") : ag.adapter}
-                </span>
-              </button>
-            );
-          })}
+    <div className="comp-topbar-left">
+      {companionMainAgent ? (
+        <div className="comp-maincat-anchor" ref={mainCatPopRef}>
+          <button
+            type="button"
+            className={`comp-maincat-btn${mainCatPopOpen ? " is-open" : ""}`}
+            title={
+              mainCatPopOpen
+                ? undefined
+                : buildCompanionTopbarTooltip(companionMainAgent.displayName, isEn)
+            }
+            aria-label={L(
+              `伙伴 · ${companionMainAgent.displayName}，点击切换常驻主猫`,
+              `Companion · ${companionMainAgent.displayName}, click to switch Main Cat`,
+            )}
+            aria-haspopup="menu"
+            aria-expanded={mainCatPopOpen}
+            onClick={() => setMainCatPopOpen((v) => !v)}
+          >
+            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+            <span className="comp-topbar-title">{L("伙伴", "Companion")}</span>
+            <span className="comp-topbar-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="comp-topbar-catname">{companionMainAgent.displayName}</span>
+            <ChevronDown className="comp-topbar-chev" size={12} strokeWidth={2} />
+          </button>
+          {mainCatPopOpen && onSwitchCompanionMainCat && (
+            <div
+              className="comp-maincat-pop"
+              role="menu"
+              aria-label={L("选择常驻主猫", "Choose Main Cat")}
+            >
+              <div className="comp-maincat-pop-title">{L("选择常驻主猫", "Choose Main Cat")}</div>
+              {agents.map((ag) => {
+                const active = ag.id === companionMainAgent.id;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    className={`comp-maincat-pop-row${active ? " is-active" : ""}`}
+                    onClick={() => {
+                      setMainCatPopOpen(false);
+                      if (!active) void onSwitchCompanionMainCat(ag.id);
+                    }}
+                  >
+                    <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
+                    <span className="comp-maincat-pop-name">{ag.displayName}</span>
+                    <span className="comp-maincat-pop-role">
+                      {active ? L("当前主猫", "Active") : ag.adapter}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+      ) : (
+        <>
+          <span className="comp-topbar-title">{L("伙伴", "Companion")}</span>
+          {onOpenMemberSettings && (
+            <button
+              type="button"
+              className="comp-maincat-setup-btn"
+              title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
+              onClick={() => onOpenMemberSettings("members")}
+            >
+              {L("去配置主猫", "Set up Main Cat")}
+            </button>
+          )}
+        </>
       )}
+      <span className="comp-topbar-status">
+        {!companionMainAgent ? (
+          <>
+            <span className="comp-topbar-dot is-muted" aria-hidden="true" />
+            <span>{L("尚未配置成员", "No members yet")}</span>
+          </>
+        ) : companionSnapshot?.organizing ? (
+          <>
+            <WorkingIndicator size={11} />
+            <span>{L("正在整理…", "Organizing…")}</span>
+          </>
+        ) : (
+          <>
+            <span className="comp-topbar-dot" aria-hidden="true" />
+            <span>
+              {companionSnapshot?.config.lastOrganizedAt
+                ? L("已整理", "Organized")
+                : L("自动整理已开启", "Auto-organize on")}
+            </span>
+          </>
+        )}
+      </span>
     </div>
   );
 }
@@ -515,6 +566,7 @@ export function ChatTopbar({
   companionSnapshot,
   companionMainAgent,
   onSwitchCompanionMainCat,
+  onOpenMemberSettings,
   sceneOpen,
   chatRightInset,
   openWorkbenchTabCount,
@@ -544,7 +596,7 @@ export function ChatTopbar({
   onRemoveWorktrees,
   onJumpStreaming,
 }: ChatTopbarProps) {
-  const { L } = useI18n();
+  const { isEn, L } = useI18n();
   const companionToggleLabel = sceneOpen
     ? L("收起右侧记忆与挂念", "Hide memory & follow-ups")
     : L("展开右侧记忆与挂念", "Show memory & follow-ups");
@@ -555,13 +607,15 @@ export function ChatTopbar({
       style={chatRightInset > 0 ? { paddingRight: `${18 + chatRightInset}px` } : undefined}
     >
       <div className="chat-topbar-left">
-        {isCompanionTopic && companionMainAgent ? (
+        {isCompanionTopic ? (
           <CompanionTopbarLeft
             topicId={topic.id}
             companionMainAgent={companionMainAgent}
             companionSnapshot={companionSnapshot}
             agents={agents}
             onSwitchCompanionMainCat={onSwitchCompanionMainCat}
+            onOpenMemberSettings={onOpenMemberSettings}
+            isEn={isEn}
             L={L}
           />
         ) : (

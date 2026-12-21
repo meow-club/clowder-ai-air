@@ -16,6 +16,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -30,28 +31,30 @@ const (
 )
 
 type desktopUpdater struct {
-	app                 *application.App
-	mainWin             *application.WebviewWindow
-	backendURL          string
-	embedded            *localserver.Instance
-	dataPath            string
-	quitting            *atomic.Bool
-	menuItem            *application.MenuItem
-	repo                string
-	apiBase             string
-	currentVersion      string
-	onStateChange          func(updater.UpdateStatus)
-	onProgress             func(updater.UpdateProgressEvent)
-	onOpenModal            func()
+	app                     *application.App
+	mainWin                 *application.WebviewWindow
+	backendURL              string
+	embedded                *localserver.Instance
+	dataPath                string
+	quitting                *atomic.Bool
+	menuItem                *application.MenuItem
+	repo                    string
+	apiBase                 string
+	currentVersion          string
+	onStateChange           func(updater.UpdateStatus)
+	onProgress              func(updater.UpdateProgressEvent)
+	onOpenModal             func()
 	preparePlannedRestartFn func(ctx context.Context, reason string) error
-	clearPlannedRestartFn  func(ctx context.Context) error
-	scheduleRelaunchFn     func(*updater.DesktopInstall, time.Duration) error
-	queryWorkingFn         func(string) ([]string, error)
-	quitAppFn           func()
-	forceExitFn         func(int)
-	quitWatchdogTimeout time.Duration
-	idlePollInterval    time.Duration
-	idleStableTicks     int
+	clearPlannedRestartFn   func(ctx context.Context) error
+	scheduleRelaunchFn      func(*updater.DesktopInstall, time.Duration) error
+	queryWorkingFn          func(string) ([]string, error)
+	quitAppFn               func()
+	forceExitFn             func(int)
+	appUpdateProviderFn     func() (plugins.ActiveAppUpdateProvider, bool)
+	captureAuthFn           func(context.Context, plugins.ActiveAppUpdateProvider) (*plugins.AppUpdateAuthSession, error)
+	quitWatchdogTimeout     time.Duration
+	idlePollInterval        time.Duration
+	idleStableTicks         int
 
 	mu             sync.Mutex
 	busy           bool
@@ -127,6 +130,7 @@ func (u *desktopUpdater) getBackend() (string, *localserver.Instance) {
 }
 
 func (u *desktopUpdater) Status() updater.UpdateStatus {
+	u.syncPluginSourceMetadata()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.copyStatusLocked()
@@ -189,6 +193,12 @@ func (u *desktopUpdater) RefreshLocale() {
 		u.setMenuLabel(dt("已就绪 "+pendingTag+" · 点击重启", "Ready "+pendingTag+" · Click to Restart"), true)
 	case state == updater.UpdateStateChecking:
 		u.setMenuLabel(dt("正在检查更新…", "Checking for Updates…"), false)
+	case state == updater.UpdateStateAuthRequired:
+		label := strings.TrimSpace(u.status.AuthLabel)
+		if label == "" {
+			label = dt("登录检查更新…", "Sign In to Check Updates…")
+		}
+		u.setMenuLabel(label, true)
 	case state == updater.UpdateStateDownloading && tag != "":
 		u.setMenuLabel(dt("正在下载更新 "+tag+"…", "Downloading "+tag+"…"), false)
 	case state == updater.UpdateStateInstalling && tag != "":
@@ -350,6 +360,10 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		st.Progress = nil
 		st.Error = ""
 	})
+
+	if prov, ok := u.resolveAppUpdateProvider(); ok {
+		return u.checkWithPluginProvider(prov, channel, interactive)
+	}
 
 	rel, asset, hasUpdate, err := updater.CheckDesktopRelease(updater.DesktopReleaseOptions{
 		CurrentVersion: u.currentVersion,
@@ -541,6 +555,11 @@ func (u *desktopUpdater) OpenReleasePage() error {
 	urlStr := strings.TrimSpace(u.status.ReleaseURL)
 	u.mu.Unlock()
 	if urlStr == "" {
+		if prov, ok := u.resolveAppUpdateProvider(); ok && strings.TrimSpace(prov.Spec.ReleaseURL) != "" {
+			urlStr = strings.TrimSpace(prov.Spec.ReleaseURL)
+		}
+	}
+	if urlStr == "" {
 		urlStr = fmt.Sprintf("https://github.com/%s/releases", u.repo)
 	}
 	if u.app == nil {
@@ -560,7 +579,7 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	startedAt := time.Now()
 	onProgress := u.makeProgressHandler(rel.TagName)
 
-	tag, err := updater.UpdateDesktopFromGitHubRelease(updater.DesktopReleaseOptions{
+	dlOpts := updater.DesktopReleaseOptions{
 		Install:        install,
 		CurrentVersion: u.currentVersion,
 		TargetVersion:  rel.TagName,
@@ -572,7 +591,12 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 		Force:          true,
 		StartedAt:      startedAt,
 		OnProgress:     onProgress,
-	})
+	}
+	if prov, ok := u.resolveAppUpdateProvider(); ok {
+		dlOpts.Release = rel
+		dlOpts.DownloadAsset = u.makePluginAssetDownloader(prov)
+	}
+	tag, err := updater.UpdateDesktopFromGitHubRelease(dlOpts)
 	if err != nil {
 		u.setMenuLabel(dt("发现新版本 "+rel.TagName+"…", "Update Available: "+rel.TagName+"…"), true)
 		u.updateStatus(func(st *updater.UpdateStatus) {
@@ -756,26 +780,4 @@ func (u *desktopUpdater) quitForRelaunch() {
 			app.Quit()
 		})
 	}
-}
-
-func (u *desktopUpdater) showInfoDialog(title, msg string) {
-	if u.app == nil {
-		return
-	}
-	dlg := u.app.Dialog.Info().SetTitle(title).SetMessage(msg)
-	if u.mainWin != nil && u.mainWin.IsVisible() {
-		dlg.AttachToWindow(u.mainWin)
-	}
-	dlg.Show()
-}
-
-func (u *desktopUpdater) showErrorDialog(title, msg string) {
-	if u.app == nil {
-		return
-	}
-	dlg := u.app.Dialog.Error().SetTitle(title).SetMessage(msg)
-	if u.mainWin != nil && u.mainWin.IsVisible() {
-		dlg.AttachToWindow(u.mainWin)
-	}
-	dlg.Show()
 }

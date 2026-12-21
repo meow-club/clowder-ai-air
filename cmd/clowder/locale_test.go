@@ -24,7 +24,9 @@ func TestCLIOfflineHelpBilingual(t *testing.T) {
 			run  func(*bytes.Buffer) error
 			want string
 		}{
-			{"library", func(b *bytes.Buffer) error { return runLibraryCLI([]string{"--help"}, fakeDB, strings.NewReader(""), b) }, "Usage:"},
+			{"library", func(b *bytes.Buffer) error {
+				return runLibraryCLI([]string{"--help"}, fakeDB, strings.NewReader(""), b)
+			}, "Usage:"},
 			{"accounts", func(b *bytes.Buffer) error { return runAccountsCLI([]string{"--help"}, fakeDB, b) }, "Usage:"},
 			{"cli", func(b *bytes.Buffer) error { return runCLIToolsCommand([]string{"--help"}, b) }, "Usage:"},
 			{"plugin", func(b *bytes.Buffer) error { return runPluginCLI([]string{"--help"}, fakeDB, b) }, "Usage:"},

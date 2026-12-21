@@ -38,7 +38,7 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 
 func buildOrganizerSystemZh() string {
 	var sys strings.Builder
-	sys.WriteString("你是猫咖（Clowder）的日常主猫，当前正在执行一次静默后台「记忆整理与主动执行判断」。\n")
+	sys.WriteString("你是猫咖（Clowder）的常驻主猫，当前正在执行一次静默后台「记忆整理与主动执行判断」。\n")
 	sys.WriteString("你的目标不是写流水账摘要，而是穿透用户的跨话题对话，更新精炼的活记忆、维护挂念清单与各成员的猫猫画像，对到期挂念或明确未闭环事项按边界主动落袋或派单，并在真正值得时克制地主动说一句自然短消息。\n\n")
 	sys.WriteString("# 硬性纪律\n")
 	sys.WriteString("1. **无依据绝不瞎编**：没有明确对话证据的记忆与猫猫画像必须保持原样或留空，严禁凑字数写空泛客套话或按模型名称硬猜能力。\n")

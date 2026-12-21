@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -162,13 +163,26 @@ func (m *Manager) sendEncryptedFrame(ctx context.Context, conn *websocket.Conn, 
 	if err != nil {
 		return err
 	}
+	// Hold m.writeMu across Seal + WebSocket write so monotonic cipher seqs strictly
+	// match wire order even when HTTP and SSE goroutines send concurrently.
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	seq, ct := sess.cipher.Seal(pt)
-	return writeEnvelope(ctx, conn, &m.writeMu, Envelope{
+	raw, err := json.Marshal(Envelope{
 		Op:        "frame",
 		SessionID: sess.sessionID,
 		Seq:       seq,
 		Ct:        base64.StdEncoding.EncodeToString(ct),
 	})
+	if err != nil {
+		return err
+	}
+	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
+	defer cancel()
+	return conn.Write(wctx, websocket.MessageText, raw)
 }
 
 func (m *Manager) handleEncryptedFrame(ctx context.Context, conn *websocket.Conn, env Envelope) {
@@ -185,6 +199,7 @@ func (m *Manager) handleEncryptedFrame(ctx context.Context, conn *websocket.Conn
 	}
 	pt, err := sess.cipher.Open(env.Seq, ct)
 	if err != nil {
+		log.Printf("relay: session %s closed: decrypt frame seq=%d failed: %v", env.SessionID, env.Seq, err)
 		// Replay or tampered ciphertext — terminate session immediately.
 		m.closeSession(env.SessionID)
 		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
@@ -383,7 +398,12 @@ func (m *Manager) dispatchSSE(ctx context.Context, conn *websocket.Conn, sess *d
 	w := &tunnelSSEWriter{
 		header: make(http.Header),
 		sendChunk: func(chunk string) error {
-			return m.sendEncryptedFrame(sseCtx, conn, sess, TunnelFrame{Type: "sse_chunk", ID: tf.ID, Chunk: chunk})
+			if err := sseCtx.Err(); err != nil {
+				return err
+			}
+			// Use the tunnel connection ctx (not per-stream sseCtx) for conn.Write so
+			// canceling one SSE stream never aborts a shared WebSocket write.
+			return m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "sse_chunk", ID: tf.ID, Chunk: chunk})
 		},
 		onErr: sseCancel,
 	}

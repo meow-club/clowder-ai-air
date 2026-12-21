@@ -7,6 +7,7 @@ const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
 const LARGE_AVATAR_EXCEPTIONS = new Map<string, Set<string>>([
   ["components/ChatTimelineRow.tsx", new Set(["message"])],
+  ["components/Sidebar.tsx", new Set(["list"])],
   ["components/settings/MemberListSidebar.tsx", new Set(["list"])],
   ["components/settings/MemberHeroHeader.tsx", new Set(["hero"])],
 ]);

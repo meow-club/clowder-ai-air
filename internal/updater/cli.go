@@ -23,8 +23,9 @@ type CLIReleaseOptions struct {
 	TargetBin      string
 	CurrentVersion string
 	TargetVersion  string
-	Channel        ReleaseChannel // stable (default) | beta
-	Release        *Release       // optional pre-fetched release payload
+	Channel        ReleaseChannel    // stable (default) | beta
+	Release        *Release          // optional pre-fetched release payload
+	DownloadAsset  AssetDownloadFunc // optional custom asset downloader (plugin update source)
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -232,50 +233,91 @@ func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos,
 	assetName := ReleaseAssetName(tag, goos, goarch)
 	archiveAsset := rel.FindAsset(assetName)
 	checksumAsset := rel.FindAsset("checksums.txt")
+	if checksumAsset == nil {
+		checksumAsset = rel.FindAsset(assetName + ".sha256")
+	}
 	if archiveAsset == nil {
 		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
 	}
-	if checksumAsset == nil {
+	if opts.DownloadAsset == nil && checksumAsset == nil {
 		return "", fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
 	}
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在下载 %s (%s/%s)...\n", tag, goos, goarch)
 	}
 	archivePath := filepath.Join(tmpDir, assetName)
-	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
-	if err := DownloadToFileWithProgress(opts.Context, checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion, DownloadOptions{
-		Target:     UpdateTargetCLI,
-		IsChecksum: true,
-		StartedAt:  opts.StartedAt,
-		OnProgress: opts.OnProgress,
-	}); err != nil {
-		return "", fmt.Errorf("download checksums.txt: %w", err)
-	}
-	if err := DownloadToFileWithProgress(opts.Context, archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion, DownloadOptions{
-		Target:     UpdateTargetCLI,
-		IsChecksum: false,
-		StartedAt:  opts.StartedAt,
-		OnProgress: opts.OnProgress,
-	}); err != nil {
-		return "", fmt.Errorf("download %s: %w", assetName, err)
+	expectedSum := strings.TrimSpace(archiveAsset.SHA256)
+	if opts.DownloadAsset != nil {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseDownloading, opts.StartedAt, 0, 0)
+		dlSum, err := opts.DownloadAsset(rel, archiveAsset, archivePath)
+		if err != nil {
+			return "", fmt.Errorf("download %s: %w", assetName, err)
+		}
+		if strings.TrimSpace(dlSum) != "" {
+			expectedSum = strings.TrimSpace(dlSum)
+		}
+		if expectedSum == "" && checksumAsset != nil {
+			emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseChecksum, opts.StartedAt, 0, 0)
+			checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
+			if _, err := opts.DownloadAsset(rel, checksumAsset, checksumsPath); err != nil {
+				return "", fmt.Errorf("download checksums.txt: %w", err)
+			}
+			csBytes, err := os.ReadFile(checksumsPath)
+			if err != nil {
+				return "", err
+			}
+			checksums := ParseChecksums(string(csBytes))
+			var ok bool
+			expectedSum, ok = checksums[assetName]
+			if !ok {
+				expectedSum, ok = checksums[""]
+			}
+			if !ok || expectedSum == "" {
+				return "", fmt.Errorf("missing SHA-256 entry for %s in checksums.txt", assetName)
+			}
+		}
+	} else {
+		checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
+		if err := DownloadToFileWithProgress(opts.Context, checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion, DownloadOptions{
+			Target:     UpdateTargetCLI,
+			IsChecksum: true,
+			StartedAt:  opts.StartedAt,
+			OnProgress: opts.OnProgress,
+		}); err != nil {
+			return "", fmt.Errorf("download checksums.txt: %w", err)
+		}
+		if err := DownloadToFileWithProgress(opts.Context, archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion, DownloadOptions{
+			Target:     UpdateTargetCLI,
+			IsChecksum: false,
+			StartedAt:  opts.StartedAt,
+			OnProgress: opts.OnProgress,
+		}); err != nil {
+			return "", fmt.Errorf("download %s: %w", assetName, err)
+		}
+		csBytes, err := os.ReadFile(checksumsPath)
+		if err != nil {
+			return "", err
+		}
+		checksums := ParseChecksums(string(csBytes))
+		var ok bool
+		expectedSum, ok = checksums[assetName]
+		if !ok {
+			expectedSum, ok = checksums[""]
+		}
+		if !ok || expectedSum == "" {
+			return "", fmt.Errorf("missing SHA-256 entry for %s in checksums.txt", assetName)
+		}
 	}
 
 	var archiveSize int64
 	if fi, statErr := os.Stat(archivePath); statErr == nil {
 		archiveSize = fi.Size()
 	}
-	emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseVerifying, opts.StartedAt, archiveSize, archiveSize)
-	csBytes, err := os.ReadFile(checksumsPath)
-	if err != nil {
-		return "", err
-	}
-	checksums := ParseChecksums(string(csBytes))
-	expectedSum, ok := checksums[assetName]
-	if !ok {
-		return "", fmt.Errorf("missing SHA-256 entry for %s in checksums.txt", assetName)
-	}
-	if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
-		return "", err
+	if expectedSum != "" {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseVerifying, opts.StartedAt, archiveSize, archiveSize)
+		if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
+			return "", err
+		}
 	}
 
 	emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseInstalling, opts.StartedAt, archiveSize, archiveSize)
@@ -309,6 +351,7 @@ func updateDesktopAlongsideCLI(opts CLIReleaseOptions, rel *Release, tag, repo, 
 		CurrentVersion: opts.CurrentVersion,
 		TargetVersion:  tag,
 		Release:        rel,
+		DownloadAsset:  opts.DownloadAsset,
 		Repo:           repo,
 		APIBase:        apiBase,
 		GOOS:           goos,

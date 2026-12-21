@@ -114,6 +114,7 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 	// Agents
 	s.registerMigration()
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
+	s.mux.HandleFunc("GET /api/v1/agent-templates", s.handleGetAgentTemplates)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)
 	s.mux.HandleFunc("PUT /api/v1/agents/order", s.handleReorderAgents)

@@ -23,9 +23,9 @@ func (o *Offer) Accept(ctx context.Context) (*Conn, error) {
 
 type Conn struct{ Hello Hello }
 
-func (c *Conn) Give(f *os.File, m Meta) error      { return ErrUnsupported }
+func (c *Conn) Give(f *os.File, m Meta) error        { return ErrUnsupported }
 func (c *Conn) AwaitAck(timeout time.Duration) error { return ErrUnsupported }
-func (c *Conn) Close()                             {}
+func (c *Conn) Close()                               {}
 
 type Taken struct {
 	Listener net.Listener

@@ -29,7 +29,7 @@ func (m *Manager) readSetTextForState(id string, allowBuiltinFallback bool) stri
 	if err != nil {
 		if allowBuiltinFallback && os.IsNotExist(err) {
 			if tpl, ok := LookupBuiltinInstructionTemplate(id); ok {
-				return strings.TrimSpace(strings.ReplaceAll(tpl.DefaultText, "\r\n", "\n"))
+				return strings.TrimSpace(strings.ReplaceAll(tpl.ForLocale(m.resolvedLocale()).DefaultText, "\r\n", "\n"))
 			}
 		}
 		return ""

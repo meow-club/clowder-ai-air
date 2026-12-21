@@ -164,9 +164,16 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 	if err != nil {
 		return "", false, err
 	}
-	rel, err := updater.FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.Version, version, ch)
+
+	rel, dlFn, sourceNote, err := checkCLIPluginUpdate(opts, ch)
 	if err != nil {
 		return "", false, err
+	}
+	if rel == nil {
+		rel, err = updater.FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.Version, version, ch)
+		if err != nil {
+			return "", false, err
+		}
 	}
 	tag := strings.TrimSpace(rel.TagName)
 	if tag == "" {
@@ -179,11 +186,11 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 	}
 	sameTag := updater.NormalizeVersionTag(version) == updater.NormalizeVersionTag(tag)
 	if !opts.Force && (sameTag || (opts.Version == "" && !updater.IsNewerVersion(version, tag))) {
-		fmt.Fprintf(out, "没有更新的发布版本（当前：%s，发布版：%s%s）\n", version, tag, channelLabel)
+		fmt.Fprintf(out, "没有更新的发布版本（当前：%s，发布版：%s%s%s）\n", version, tag, channelLabel, sourceNote)
 		return "", false, nil
 	}
 	if opts.Check {
-		fmt.Fprintf(out, "发现新版本：%s（当前：%s%s）\n发布页：%s\n执行 `clowder update` 即可升级。\n", tag, version, channelLabel, rel.HTMLURL)
+		fmt.Fprintf(out, "发现新版本：%s（当前：%s%s%s）\n发布页：%s\n执行 `clowder update` 即可升级。\n", tag, version, channelLabel, sourceNote, rel.HTMLURL)
 		return "", false, nil
 	}
 
@@ -195,6 +202,7 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		TargetVersion:  tag,
 		Channel:        ch,
 		Release:        rel,
+		DownloadAsset:  dlFn,
 		Repo:           opts.Repo,
 		APIBase:        opts.APIBase,
 		GOOS:           opts.GOOS,

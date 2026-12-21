@@ -491,6 +491,7 @@ function ChatPaneTopbarSlot({
         companionSnapshot={props.companionSnapshot ?? null}
         companionMainAgent={derived.companionMainAgent}
         onSwitchCompanionMainCat={props.onSwitchCompanionMainCat}
+        onOpenMemberSettings={props.onOpenMemberSettings}
         sceneOpen={sceneOpen}
         chatRightInset={chatRightInset}
         openWorkbenchTabCount={props.openWorkbenchTabCount ?? 0}

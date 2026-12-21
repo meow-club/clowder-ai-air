@@ -132,6 +132,18 @@ export function UpdateStatusBanners({
           </span>
         </div>
       )}
+      {status.state === "auth_required" && !checking && !isBusy && (
+        <div className="update-banner is-muted" role="status">
+          <Info size={15} />
+          <span>
+            {status.authHint ||
+              L(
+                "当前更新源需要登录后访问，点击下方按钮在内置浏览器完成登录。",
+                "Sign in is required to access this update source. Click below to sign in.",
+              )}
+          </span>
+        </div>
+      )}
       {effectiveErr && (
         <div className="update-banner is-error" role="alert">
           <AlertCircle size={15} />
@@ -351,19 +363,23 @@ export function UpdateModalBody(props: UpdateModalBodyProps) {
       ) : isHistory ? (
         <p className="update-empty">{L("暂无可显示的更新记录。", "No changelog entries available.")}</p>
       ) : !checking ? (
-        <p className="update-empty">
-          {reloadNeeded
-            ? L(
-                "服务端已切换到新版本，刷新页面即可加载最新前端资源。",
-                "The service is running the new version. Reload the page to load the latest UI.",
-              )
-            : status.available
+        reloadNeeded ? (
+          <p className="update-empty">
+            {L(
+              "服务端已切换到新版本，刷新页面即可加载最新前端资源。",
+              "The service is running the new version. Reload the page to load the latest UI.",
+            )}
+          </p>
+        ) : status.state === "waiting_idle" || props.isBusy ? null : (
+          <p className="update-empty">
+            {status.available
               ? formatUpdateAvailableEmptyHint(supportsHotHandover, resolvedLocale)
               : L(
                   "点击下方「检查更新」可拉取最新 Release 与更新日志。",
                   "Click Check for updates below to fetch the latest release and changelog.",
                 )}
-        </p>
+          </p>
+        )
       ) : null}
     </div>
   );
@@ -387,7 +403,7 @@ function UpdateAvailableFooterActions({
   const { L } = useI18n();
   return (
     <>
-      {!reloadNeeded && status.state !== "waiting_idle" && (
+      {!reloadNeeded && status.state !== "waiting_idle" && status.state !== "restarting" && (
         <button
           type="button"
           className="btn"
@@ -407,7 +423,7 @@ function UpdateAvailableFooterActions({
           {L("稍后", "Later")}
         </button>
       )}
-      {reloadNeeded || status.canSelfUpdate || status.state === "waiting_idle" ? (
+      {reloadNeeded || isBusy || status.canSelfUpdate || status.state === "waiting_idle" ? (
         <button
           type="button"
           className="btn primary"
@@ -455,11 +471,16 @@ export function UpdateModalFooter({
   confirmLabel,
 }: UpdateModalFooterProps) {
   const { L } = useI18n();
+  const isWaitingIdle = status.state === "waiting_idle";
   return (
     <footer className="update-modal__foot">
       {!isHistory && status.releaseUrl ? (
         <button type="button" className="btn ghost btn-sm" onClick={() => void openUpdateReleasePage()}>
-          <span>{L("在 GitHub 查看", "View on GitHub")}</span>
+          <span>
+            {status.sourceName?.trim()
+              ? L(`在 ${status.sourceName.trim()} 查看`, `View on ${status.sourceName.trim()}`)
+              : L("在 GitHub 查看", "View on GitHub")}
+          </span>
           <ExternalLink size={12} />
         </button>
       ) : (
@@ -469,7 +490,15 @@ export function UpdateModalFooter({
       <div className="update-modal__foot-actions">
         {isHistory ? (
           <>
-            {status.available && latestTag ? (
+            {isWaitingIdle ? (
+              <button type="button" className="btn primary" onClick={() => openUpdateModal()}>
+                <span>
+                  {latestTag
+                    ? L(`重启至 ${latestTag}`, `Restart to ${latestTag}`)
+                    : L("立即重启", "Restart now")}
+                </span>
+              </button>
+            ) : status.available && latestTag ? (
               <button type="button" className="btn primary" onClick={() => openUpdateModal()}>
                 <span>{L(`查看新版本 ${latestTag}`, `View ${latestTag}`)}</span>
               </button>
@@ -486,13 +515,13 @@ export function UpdateModalFooter({
             )}
             <button
               type="button"
-              className={status.available ? "btn" : "btn primary"}
+              className={status.available || isWaitingIdle ? "btn" : "btn primary"}
               onClick={() => closeUpdateModal()}
             >
               {L("关闭", "Close")}
             </button>
           </>
-        ) : status.available || reloadNeeded ? (
+        ) : status.available || reloadNeeded || isBusy || isWaitingIdle ? (
           <UpdateAvailableFooterActions
             status={status}
             checking={checking}
@@ -505,14 +534,24 @@ export function UpdateModalFooter({
           <>
             <button
               type="button"
-              className="btn"
+              className={status.state === "auth_required" ? "btn primary" : "btn"}
               disabled={checking}
               onClick={() => void checkForAppUpdate()}
             >
               <RefreshSpinner active={checking} size={13} />
-              <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
+              <span>
+                {checking
+                  ? L("检查中…", "Checking…")
+                  : status.state === "auth_required"
+                    ? status.authLabel || L("登录检查更新", "Sign in to check")
+                    : L("检查更新", "Check for updates")}
+              </span>
             </button>
-            <button type="button" className="btn primary" onClick={() => closeUpdateModal()}>
+            <button
+              type="button"
+              className={status.state === "auth_required" ? "btn" : "btn primary"}
+              onClick={() => closeUpdateModal()}
+            >
               {L("关闭", "Close")}
             </button>
           </>

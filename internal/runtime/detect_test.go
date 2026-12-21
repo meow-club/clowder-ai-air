@@ -410,8 +410,8 @@ func TestDetectReadyAdaptersExcludesLoggedOut(t *testing.T) {
 	if strings.Join(installed, ",") != "claude,deepseek,grok,gemini" {
 		t.Fatalf("installed = %v, want [claude deepseek grok gemini]", installed)
 	}
-	if strings.Join(ready, ",") != "claude,deepseek" {
-		t.Fatalf("ready = %v, want [claude deepseek]", ready)
+	if strings.Join(ready, ",") != "deepseek,claude" {
+		t.Fatalf("ready = %v, want [deepseek claude] (logged_in before unknown)", ready)
 	}
 	if strings.Join(unauth, ",") != "grok,gemini" {
 		t.Fatalf("unauth = %v, want [grok gemini]", unauth)

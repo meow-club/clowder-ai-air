@@ -52,13 +52,13 @@ func TestExtractCodexConfigStringRefs(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"model":                                   "gpt-5.4",
-		"model_catalog_json":                      "magpie-models.json",
-		"win_literal":                             `catalogs\magpie-models.json`,
-		"win_escaped":                             `catalogs\alt-models.json`,
-		"hash_inside":                             "configs/a#b.json",
-		"multi_basic":                             "notes/multi.md",
-		"multi_lit":                               `notes\lit.md`,
+		"model":              "gpt-5.4",
+		"model_catalog_json": "magpie-models.json",
+		"win_literal":        `catalogs\magpie-models.json`,
+		"win_escaped":        `catalogs\alt-models.json`,
+		"hash_inside":        "configs/a#b.json",
+		"multi_basic":        "notes/multi.md",
+		"multi_lit":          `notes\lit.md`,
 		"profiles.magpie.model_instructions_file": "prompts/magpie.md",
 		"mcp_servers.my.tool.args":                "--config|mcp/tool.json",
 		"mcp_servers.my.tool.env.SSL_CERT_FILE":   `certs\root.pem`,

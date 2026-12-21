@@ -305,9 +305,8 @@ trap cleanup EXIT
 
 # 1. Pre-release tests
 if [ "${SKIP_TESTS}" -eq 0 ]; then
-  log_step "Running pre-release tests (Go + Windows cross-compile + Web)"
+  log_step "Running pre-release tests (make test)"
   make test
-  (cd web && pnpm test)
 fi
 
 # 2. Bump static version metadata (5 files) and commit on main

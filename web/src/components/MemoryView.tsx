@@ -67,7 +67,7 @@ function MemoryTopbars({
             title={
               config?.enabled && boundAgentUnavailable
                 ? L("原负责整理的猫猫已不可用，当前仅本机手动管理记忆", "The selected cat is unavailable. Only manual local management is available.")
-                : L("主猫「日常」的固定主题默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Main Cat’s fixed Daily topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")
+                : L("「伙伴」的固定主题记忆默认注入上下文。长尾记忆平时不占上下文，可通过 MCP 或 CLI 按需检索。", "Companion’s fixed living memory topics are included in context by default. Long-tail memories use context only when retrieved via MCP or CLI.")
             }
           >
             <span className={`data-live-dot ${data.statusErr || staleError || summary.state === "unavailable" ? "is-warn" : summary.state !== "on" ? "is-idle" : ""}`} />

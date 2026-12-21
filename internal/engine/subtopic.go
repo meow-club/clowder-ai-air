@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -306,13 +307,14 @@ func (e *Engine) triggerSpawnedTopicPrompt(
 		return created, nil, nil
 	}
 
-	senderName := "你"
+	loc := e.resolvedLocale(ctx)
+	senderName := i18n.Pick(loc, "你", "You")
 	if req.FromAgent && strings.TrimSpace(req.FromAgentID) != "" {
-		suffix := "（派生任务）"
+		suffix := i18n.Pick(loc, "（派生任务）", " (Spawned)")
 		if isDaily {
-			suffix = "（日常转派）"
+			suffix = i18n.Pick(loc, "（伙伴转派）", " (Companion handoff)")
 		} else if req.Standalone || isCrossProject {
-			suffix = "（转派任务）"
+			suffix = i18n.Pick(loc, "（转派任务）", " (Delegated)")
 		}
 		if a, aErr := e.store.GetAgent(ctx, strings.TrimSpace(req.FromAgentID)); aErr == nil && a.DisplayName != "" {
 			senderName = a.DisplayName + suffix
@@ -332,15 +334,15 @@ func (e *Engine) triggerSpawnedTopicPrompt(
 	}
 	e.broker.Publish(created.ID, SSEEvent{Type: "message_created", Data: msg})
 
-	routingNote := "子话题初始化"
+	routingNote := i18n.Pick(loc, "子话题初始化", "Subtopic initialized")
 	if req.FromAgent {
 		switch {
 		case isDaily:
-			routingNote = "由日常对话转派"
+			routingNote = i18n.Pick(loc, "由伙伴对话转派", "Delegated from Companion")
 		case req.Standalone || isCrossProject:
-			routingNote = "跨项目转派新会话"
+			routingNote = i18n.Pick(loc, "跨项目转派新会话", "Cross-project delegated session")
 		default:
-			routingNote = "由父话题自主派生"
+			routingNote = i18n.Pick(loc, "由父话题自主派生", "Spawned from parent topic")
 		}
 	}
 	mode := ModeExecute

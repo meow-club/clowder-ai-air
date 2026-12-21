@@ -44,7 +44,7 @@ function buildStorageCopy(L: BilingualFn) {
     attachments: L("话题附件", "Attachments"), visuals: L("交互页与媒体", "Interactive pages and media"),
     works: L("作品快照", "Work snapshots"), library: L("资源库", "Library"),
     backups: L("资源库备份", "Library backups"), accounts: L("账号与隔离配置", "Accounts and profiles"),
-    companion: L("主猫陪伴与活记忆", "Companion and memory"), plugins: L("外部插件", "Plugins"),
+    companion: L("伙伴与活记忆", "Companion and memory"), plugins: L("外部插件", "Plugins"),
     log: L("运行日志", "Current log"), logs: L("轮转旧日志", "Rotated logs"),
     sessions: L("Pi 会话", "Pi sessions"), browser: L("浏览器扩展", "Browser extension"),
     bridge: L("DSH 桥接缓存", "DSH bridge cache"), other: L("其他数据", "Other data"),

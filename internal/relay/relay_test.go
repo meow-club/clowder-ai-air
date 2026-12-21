@@ -542,3 +542,198 @@ func TestRemotePathGuardBlocksEntireStorageNamespace(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentHTTPAndSSEFramesPreserveMonotonicOrder(t *testing.T) {
+	hub := NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	// Broker simulating topic + global SSE listeners waking up synchronously during POST /messages.
+	sseSubs := make([]chan string, 0, 2)
+	sseSubCh := make(chan chan string, 4)
+
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		ch := make(chan string, 256)
+		sseSubCh <- ch
+		_, _ = fmt.Fprint(w, "event: ready\ndata: {}\n\n")
+		flusher.Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case msg := <-ch:
+				_, _ = fmt.Fprint(w, msg)
+				flusher.Flush()
+			}
+		}
+	})
+	localMux.HandleFunc("POST /api/v1/topics/t1/messages", func(w http.ResponseWriter, r *http.Request) {
+		// Mirror PostUserMessage: publish multiple immediate SSE events (varying payload sizes)
+		// across concurrent SSE goroutines right before writing the HTTP response.
+		bigPayload := strings.Repeat("x", 4096)
+		for _, ch := range sseSubs {
+			ch <- fmt.Sprintf("event: topic_updated\ndata: {\"pad\":%q}\n\n", bigPayload)
+			ch <- "event: message_created\ndata: {\"id\":\"m1\"}\n\n"
+			ch <- "event: agent_status\ndata: {\"status\":\"working\"}\n\n"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"message":{"id":"m1"}}`))
+	})
+
+	cfgPath := filepath.Join(t.TempDir(), "relay.json")
+	mgr, err := NewManager(cfgPath, localMux, "test-1.0")
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Close()
+
+	enabled := true
+	urlStr := hubSrv.URL
+	devName := "Race Test Host"
+	if _, err := mgr.UpdateConfig(&enabled, &urlStr, nil, &devName); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Status().Connected && hub.OnlineDeviceCount() == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !mgr.Status().Connected {
+		t.Fatalf("daemon did not connect")
+	}
+
+	pair, err := mgr.CreatePairing()
+	if err != nil {
+		t.Fatalf("create pairing: %v", err)
+	}
+	frag := strings.SplitN(pair.URL, "#pair=", 2)[1]
+	rawPair, _ := DecodeB64U(frag)
+	var payload PairingPayload
+	_ = json.Unmarshal(rawPair, &payload)
+	daemonSignPub, _ := DecodeB64U(payload.SignPub)
+	pairSecret, _ := DecodeB64U(payload.PairSecret)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	clientWS := strings.Replace(hubSrv.URL, "http://", "ws://", 1) + "/relay/client"
+	conn, _, err := websocket.Dial(ctx, clientWS, nil)
+	if err != nil {
+		t.Fatalf("dial client ws: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+	phone := newTestPhoneClient(t, "Phone")
+	sc, _, err := phone.handshake(t, ctx, conn, "sess-race", payload.DeviceID, daemonSignPub, pairSecret)
+	if err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+
+	sendFrame := func(tf TunnelFrame) {
+		t.Helper()
+		pt, _ := json.Marshal(tf)
+		seq, ct := sc.Seal(pt)
+		raw, _ := json.Marshal(Envelope{
+			Op: "frame", DeviceID: payload.DeviceID, SessionID: "sess-race",
+			Seq: seq, Ct: base64.StdEncoding.EncodeToString(ct),
+		})
+		if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatalf("write frame: %v", err)
+		}
+	}
+
+	// Open 2 concurrent SSE streams (global + topic) like MobileRelayApp does.
+	sendFrame(TunnelFrame{Type: "sse_open", ID: "sse-global", Path: "/api/v1/events"})
+	sendFrame(TunnelFrame{Type: "sse_open", ID: "sse-topic", Path: "/api/v1/events"})
+	for i := 0; i < 2; i++ {
+		sseSubs = append(sseSubs, <-sseSubCh)
+	}
+
+	// Drain ready frames + continuously verify strictly monotonic decryption for all incoming frames.
+	const totalPosts = 60
+	httpDone := make(chan error, 1)
+	go func() {
+		gotHTTP := 0
+		for gotHTTP < totalPosts {
+			env, err := readEnvelope(ctx, conn)
+			if err != nil {
+				httpDone <- fmt.Errorf("read envelope after %d http_res: %w", gotHTTP, err)
+				return
+			}
+			if env.Op != "frame" {
+				httpDone <- fmt.Errorf("unexpected op=%q err=%q after %d http_res", env.Op, env.Error, gotHTTP)
+				return
+			}
+			ctBytes, err := base64.StdEncoding.DecodeString(env.Ct)
+			if err != nil {
+				httpDone <- err
+				return
+			}
+			dec, err := sc.Open(env.Seq, ctBytes)
+			if err != nil {
+				httpDone <- fmt.Errorf("out-of-order / decrypt failure at seq=%d after %d http_res: %w", env.Seq, gotHTTP, err)
+				return
+			}
+			var tf TunnelFrame
+			if err := json.Unmarshal(dec, &tf); err != nil {
+				httpDone <- err
+				return
+			}
+			if tf.Type == "http_res" {
+				if tf.Status != http.StatusCreated {
+					httpDone <- fmt.Errorf("unexpected status %d", tf.Status)
+					return
+				}
+				gotHTTP++
+			}
+		}
+		httpDone <- nil
+	}()
+
+	for i := 0; i < totalPosts; i++ {
+		sendFrame(TunnelFrame{
+			Type:   "http_req",
+			ID:     fmt.Sprintf("post-%d", i),
+			Method: "POST",
+			Path:   "/api/v1/topics/t1/messages",
+			Headers: map[string]string{
+				"Content-Type": "application/json",
+			},
+			BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"hello"}`)),
+		})
+	}
+
+	if err := <-httpDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// Closing a single SSE stream must NOT break the daemon tunnel or subsequent HTTP requests.
+	sendFrame(TunnelFrame{Type: "sse_close", ID: "sse-topic"})
+	sendFrame(TunnelFrame{
+		Type:    "http_req",
+		ID:      "post-after-sse-close",
+		Method:  "POST",
+		Path:    "/api/v1/topics/t1/messages",
+		BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"still alive"}`)),
+	})
+	for {
+		env, err := readEnvelope(ctx, conn)
+		if err != nil {
+			t.Fatalf("read after sse_close failed: %v", err)
+		}
+		ctBytes, _ := base64.StdEncoding.DecodeString(env.Ct)
+		dec, err := sc.Open(env.Seq, ctBytes)
+		if err != nil {
+			t.Fatalf("decrypt after sse_close failed: %v", err)
+		}
+		var tf TunnelFrame
+		_ = json.Unmarshal(dec, &tf)
+		if tf.Type == "http_res" && tf.ID == "post-after-sse-close" {
+			break
+		}
+	}
+}

@@ -16,13 +16,15 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 type serverUpdateManager struct {
-	mu     sync.Mutex
-	busy   bool
-	status updater.UpdateStatus
+	mu             sync.Mutex
+	busy           bool
+	status         updater.UpdateStatus
+	pendingRelease *updater.Release
 
 	exePathFn       func() (string, error)
 	detectDesktopFn func() (*updater.DesktopInstall, bool)
@@ -228,11 +230,25 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, data)
 }
 
+func (s *Server) activeAppUpdateProvider() (plugins.ActiveAppUpdateProvider, bool) {
+	if s.plugins == nil {
+		return plugins.ActiveAppUpdateProvider{}, false
+	}
+	return s.plugins.ActiveAppUpdateProvider()
+}
+
 func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureUpdateMgr()
 	snap := mgr.snapshot()
 	if ch, err := s.updateChannel(r.Context()); err == nil {
 		snap.Channel = ch
+	}
+	if prov, ok := s.activeAppUpdateProvider(); ok {
+		snap.SourceName = prov.EffectiveSourceName()
+		snap.AuthLabel = prov.EffectiveAuthLabel()
+		if snap.ReleaseURL == "" && prov.Spec.ReleaseURL != "" {
+			snap.ReleaseURL = prov.Spec.ReleaseURL
+		}
 	}
 	writeJSON(w, http.StatusOK, snap)
 }
@@ -327,6 +343,38 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		mgr.busy = false
 		mgr.mu.Unlock()
 	}()
+
+	if prov, ok := s.activeAppUpdateProvider(); ok {
+		res, err := prov.Check(r.Context(), plugins.AppUpdateCheckRequest{
+			CurrentVersion: curVer,
+			Channel:        string(channel),
+			RuntimeKind:    "server",
+			GOOS:           goruntime.GOOS,
+			GOARCH:         goruntime.GOARCH,
+		})
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		var authErr *plugins.ErrAppUpdateAuthRequired
+		if errors.As(err, &authErr) {
+			snap = s.recordUpdateCheckAuthRequired(mgr, prov, channel, nowStr, authErr.Error())
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		if err != nil {
+			snap = s.recordUpdateCheckError(mgr, nowStr, err)
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		rel := convertPluginReleaseForServer(res.Release)
+		if rel == nil || rel.TagName == "" {
+			snap = s.recordUpdateCheckError(mgr, nowStr, fmt.Errorf("更新源 %s 未返回有效版本信息", prov.EffectiveSourceName()))
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		loc := s.store.GetResolvedLocale(r.Context())
+		snap = s.recordPluginUpdateCheckSuccess(mgr, prov, loc, curVer, channel, nowStr, rel, res.Releases)
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
 
 	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
 	rel, err := updater.FetchReleaseForChannel(apiBase, repo, "", curVer, channel)
@@ -551,7 +599,7 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		}
 	}
 
-	tag, desktopUpdated, err := mgr.applyCLIFn(updater.CLIReleaseOptions{
+	cliOpts := updater.CLIReleaseOptions{
 		TargetBin:      exePath,
 		CurrentVersion: curVer,
 		TargetVersion:  targetTag,
@@ -563,7 +611,14 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		DesktopInstall: desktopInst,
 		StartedAt:      startedAt,
 		OnProgress:     onProgress,
-	})
+	}
+	if prov, ok := s.activeAppUpdateProvider(); ok {
+		mgr.mu.Lock()
+		cliOpts.Release = mgr.pendingRelease
+		mgr.mu.Unlock()
+		cliOpts.DownloadAsset = makeServerPluginDownloader(prov)
+	}
+	tag, desktopUpdated, err := mgr.applyCLIFn(cliOpts)
 	if err != nil {
 		loc := s.store.GetResolvedLocale(context.Background())
 		mgr.mu.Lock()

@@ -608,7 +608,9 @@ func (c *desktopSystemController) showRestartConfirmDialog(working []string) {
 		}
 		idleBtn := dlg.AddButton(dt("空闲后自动重启", "Restart When Idle")).SetAsDefault()
 		idleBtn.OnClick(func() {
-			go func() { _, _ = c.Restart(desktopSystemRestartRequest{Mode: "when_idle", Reason: "tray restart when idle"}) }()
+			go func() {
+				_, _ = c.Restart(desktopSystemRestartRequest{Mode: "when_idle", Reason: "tray restart when idle"})
+			}()
 		})
 		nowBtn := dlg.AddButton(dt("立即重启（自动续跑）", "Restart Now (Auto-Resume)"))
 		nowBtn.OnClick(func() {

@@ -1,6 +1,7 @@
 export type DesktopUpdateState =
   | "idle"
   | "checking"
+  | "auth_required"
   | "up_to_date"
   | "available"
   | "downloading"
@@ -74,9 +75,13 @@ export interface UpdateStatus {
   managed: boolean;
   runtimeKind: "desktop" | "server" | string;
   supportsHotHandover?: boolean;
+  sourceName?: string;
   currentVersion: string;
   channel?: UpdateChannel;
   state: DesktopUpdateState;
+  authRequired?: boolean;
+  authLabel?: string;
+  authHint?: string;
   available: boolean;
   latestVersion?: string;
   latestPrerelease?: boolean;

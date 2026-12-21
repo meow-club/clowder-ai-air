@@ -846,7 +846,7 @@ func (b *desktopBridge) handleUpdateCheck(w http.ResponseWriter, r *http.Request
 		writeBridgeJSON(w, http.StatusOK, h.CheckAuto())
 		return
 	}
-	writeBridgeJSON(w, http.StatusOK, h.CheckSync(false))
+	writeBridgeJSON(w, http.StatusOK, h.CheckSync(true))
 }
 
 func (b *desktopBridge) handleUpdateApply(w http.ResponseWriter, r *http.Request) {

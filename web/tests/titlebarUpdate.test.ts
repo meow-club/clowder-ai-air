@@ -46,6 +46,13 @@ test("busy states spin, stay visible and only open the modal", () => {
 });
 test("ready, reload and failure stay visible and keep priority", () => {
   expectTone({ ...AVAILABLE, state: "waiting_idle" }, { autoCheck: false, dismissed: true }, "ready", false, ["v2.0.0"]);
+  expectTone(
+    { state: "waiting_idle", available: false, canSelfUpdate: false, latestVersion: "v2.0.40-6-g4e3f980" },
+    { autoCheck: false, dismissed: true },
+    "ready",
+    false,
+    ["v2.0.40-6-g4e3f980"],
+  );
   expectTone({ latestVersion: "v2.1.0" }, { reloadNeeded: true, reloadVersion: "v2.1.0", autoCheck: false }, "reload", true, ["v2.1.0"]);
   expectTone({}, { reloadNeeded: true, reloadVersion: "", autoCheck: false }, "reload", true);
   expectTone({ ...AVAILABLE, state: "error", error: "校验失败\n请重试" }, { autoCheck: false }, "error", false, ["校验失败 请重试"]);
@@ -110,6 +117,7 @@ test("app corner pill visibility follows state in browser and stays hidden on de
       { ...AVAILABLE, state: st }, { autoCheck: false, dismissed: true },
     ]),
     [{ ...AVAILABLE, state: "waiting_idle" }, { autoCheck: false, dismissed: true }],
+    [{ state: "waiting_idle", available: false, canSelfUpdate: false, latestVersion: "v2.0.40-6-g4e3f980" }, { autoCheck: false, dismissed: true }],
     [{}, { reloadNeeded: true, reloadVersion: "v2.1.0", autoCheck: false }],
   ];
   for (const [s, p] of visibleInputs) {

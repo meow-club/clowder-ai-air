@@ -19,8 +19,8 @@ func buildBenchACPPayload() ([]json.RawMessage, int64) {
 		totalBytes += int64(len(raw))
 	}
 
-	thinkChunk := strings.Repeat("reasoning step detail for architecture analysis. ", 16) // ~784 B
-	textChunk := strings.Repeat("这是一段用于基准测试的中文长回复内容，包含代码块和说明。", 24)               // ~1.8 KB
+	thinkChunk := strings.Repeat("reasoning step detail for architecture analysis. ", 16)  // ~784 B
+	textChunk := strings.Repeat("这是一段用于基准测试的中文长回复内容，包含代码块和说明。", 24)                        // ~1.8 KB
 	toolOut := strings.Repeat("line output from shell command execution benchmark\n", 180) // ~8.8 KB
 
 	for i := 0; i < 200; i++ {
@@ -159,10 +159,10 @@ func buildBenchClaudePayload() ([][]byte, int64) {
 		"duration_ms":     12400,
 		"duration_api_ms": 9800,
 		"usage": map[string]any{
-			"input_tokens":               51000,
-			"cache_read_input_tokens":    36000,
-			"output_tokens":              6400,
-			"thinking_tokens":            1800,
+			"input_tokens":            51000,
+			"cache_read_input_tokens": 36000,
+			"output_tokens":           6400,
+			"thinking_tokens":         1800,
 		},
 	})
 	return lines, totalBytes

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
@@ -285,5 +286,100 @@ func TestDesktopIdleAutoRestartTriggersOnceAllTopicsSettle(t *testing.T) {
 	}
 	if quiet, _ := updater.TakeQuietRestart(filepath.Dir(dbPath)); !quiet {
 		t.Fatal("expected quiet-restart marker written before idle-triggered relaunch")
+	}
+}
+
+func TestDesktopDeferredRestartManualRestartNowOverridesIdleWatcher(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	inst, err := localserver.Start(context.Background(), localserver.Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.40",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("localserver.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = inst.Close(ctx)
+	})
+
+	var quitting atomic.Bool
+	prepared := make(chan string, 1)
+	relaunched := make(chan string, 1)
+	quitCalled := make(chan struct{}, 1)
+
+	u := newDesktopUpdater(nil, nil, inst.URL(), inst, &quitting, nil, "v2.0.40")
+	u.SetDataPath(dbPath)
+	u.idlePollInterval = 15 * time.Millisecond
+	u.idleStableTicks = 2
+	u.queryWorkingFn = func(string) ([]string, error) {
+		return []string{"修更新弹窗缺立即重启按钮"}, nil
+	}
+	u.preparePlannedRestartFn = func(_ context.Context, reason string) error {
+		prepared <- reason
+		return nil
+	}
+	u.scheduleRelaunchFn = func(in *updater.DesktopInstall, _ time.Duration) error {
+		relaunched <- in.Path
+		return nil
+	}
+	u.quitAppFn = func() {
+		quitCalled <- struct{}{}
+	}
+	t.Cleanup(u.StopIdleWatcher)
+
+	u.mu.Lock()
+	u.pendingInstall = &updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: `C:\Users\test\ClowderAI\clowder-desktop.exe`,
+	}
+	u.mu.Unlock()
+
+	res, err := u.ArmDeferredRestart(context.Background(), server.DeferRestartRequest{
+		TargetVersion: "v2.0.40-6-g4e3f980",
+	})
+	if err != nil {
+		t.Fatalf("ArmDeferredRestart: %v", err)
+	}
+	if !res.Armed || res.TargetVersion != "v2.0.40-6-g4e3f980" || len(res.WorkingTopics) != 1 {
+		t.Fatalf("unexpected ArmDeferredRestart result: %+v", res)
+	}
+	// Source-build deferred restart enters waiting_idle with Available=false.
+	st := u.Status()
+	if st.State != updater.UpdateStateWaitingIdle || st.Available || st.LatestVersion != "v2.0.40-6-g4e3f980" {
+		t.Fatalf("expected waiting_idle with available=false, got %+v", st)
+	}
+
+	// Clicking "立即重启" invokes Restart(), which immediately prepares planned restart and relaunches.
+	snap, err := u.Restart()
+	if err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if snap.State != updater.UpdateStateRestarting {
+		t.Fatalf("expected restarting state from Restart(), got %+v", snap)
+	}
+	select {
+	case reason := <-prepared:
+		if reason != "desktop update v2.0.40-6-g4e3f980" {
+			t.Fatalf("unexpected prepare reason %q", reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected preparePlannedRestart called on manual Restart()")
+	}
+	select {
+	case p := <-relaunched:
+		if p != `C:\Users\test\ClowderAI\clowder-desktop.exe` {
+			t.Fatalf("unexpected relaunch target %q", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected scheduleRelaunch called on manual Restart()")
+	}
+	select {
+	case <-quitCalled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected quitAppFn called on manual Restart()")
 	}
 }

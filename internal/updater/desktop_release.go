@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"time"
 
@@ -74,12 +73,12 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		return "", fmt.Errorf("desktop asset %s not found in %s", DesktopAssetName(rel.TagName, goos, goarch), rel.TagName)
 	}
 
-	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry.
+	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry for default GitHub downloads.
 	sumAsset := rel.FindAsset(asset.Name + ".sha256")
 	if sumAsset == nil {
 		sumAsset = rel.FindAsset("checksums.txt")
 	}
-	if sumAsset == nil {
+	if opts.DownloadAsset == nil && sumAsset == nil {
 		return "", fmt.Errorf("checksum asset not found for %s in %s", asset.Name, rel.TagName)
 	}
 
@@ -92,43 +91,8 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
 	}
-	sumPath := filepath.Join(tmpDir, sumAsset.Name)
-	if err := DownloadToFileWithProgress(ctx, sumAsset.BrowserDownloadURL, sumPath, opts.CurrentVersion, DownloadOptions{
-		Target:     UpdateTargetDesktop,
-		IsChecksum: true,
-		StartedAt:  startedAt,
-		OnProgress: opts.OnProgress,
-	}); err != nil {
-		return "", fmt.Errorf("checksum download failed: %w", err)
-	}
-	pkgPath := filepath.Join(tmpDir, asset.Name)
-	if err := DownloadToFileWithProgress(ctx, asset.BrowserDownloadURL, pkgPath, opts.CurrentVersion, DownloadOptions{
-		Target:     UpdateTargetDesktop,
-		IsChecksum: false,
-		StartedAt:  startedAt,
-		OnProgress: opts.OnProgress,
-	}); err != nil {
-		return "", fmt.Errorf("desktop package download failed (%s): %w", asset.Name, err)
-	}
-
-	var pkgSize int64
-	if fi, statErr := os.Stat(pkgPath); statErr == nil {
-		pkgSize = fi.Size()
-	}
-	emitPhaseProgress(opts.OnProgress, UpdateTargetDesktop, UpdatePhaseVerifying, startedAt, pkgSize, pkgSize)
-	sumBytes, err := os.ReadFile(sumPath)
+	pkgPath, pkgSize, err := downloadDesktopPackageAndVerify(opts, rel, asset, sumAsset, tmpDir, ctx, startedAt)
 	if err != nil {
-		return "", err
-	}
-	checksums := ParseChecksums(string(sumBytes))
-	expectedSum, ok := checksums[asset.Name]
-	if !ok {
-		expectedSum, ok = checksums[""]
-	}
-	if !ok || expectedSum == "" {
-		return "", fmt.Errorf("missing SHA-256 entry for %s in checksum file", asset.Name)
-	}
-	if err := VerifyFileSHA256(pkgPath, expectedSum); err != nil {
 		return "", err
 	}
 

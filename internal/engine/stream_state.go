@@ -12,24 +12,24 @@ import (
 // streamBuffer holds the live in-memory output of a single streaming agent message
 // so topic switches and REST resyncs receive full intermediate steps and text immediately.
 type streamBuffer struct {
-	mu             sync.Mutex
-	topicID        string
-	messageID      string
-	content        strings.Builder
-	utf16Len       int
-	thinking       strings.Builder
+	mu               sync.Mutex
+	topicID          string
+	messageID        string
+	content          strings.Builder
+	utf16Len         int
+	thinking         strings.Builder
 	toolEvents       []store.ToolEvent
 	usage            *store.Usage
 	activeThinkIdx   int
 	activeThinkStart int
 	thinkStart       time.Time
-	thinkSeq       int
-	needSegSep     bool
-	rev            int64
-	contentRev     int64
-	thinkingRev    int64
-	toolsRev       int64
-	flushCh        chan struct{}
+	thinkSeq         int
+	needSegSep       bool
+	rev              int64
+	contentRev       int64
+	thinkingRev      int64
+	toolsRev         int64
+	flushCh          chan struct{}
 }
 
 func utf16CodeUnitLen(s string) int {

@@ -34,13 +34,15 @@ type DesktopInstall struct {
 	CLIBinPath string // Companion clowder(.exe) path bundled with the desktop app
 }
 
-// DesktopReleaseOptions configures updating a desktop installation from GitHub Releases.
+// DesktopReleaseOptions configures updating a desktop installation from GitHub Releases
+// or a custom plugin update source.
 type DesktopReleaseOptions struct {
 	Install        *DesktopInstall
 	CurrentVersion string
-	TargetVersion  string         // empty for latest in Channel
-	Channel        ReleaseChannel // stable (default) | beta
-	Release        *Release       // optional pre-fetched release payload to avoid duplicate API calls
+	TargetVersion  string            // empty for latest in Channel
+	Channel        ReleaseChannel    // stable (default) | beta
+	Release        *Release          // optional pre-fetched release payload to avoid duplicate API calls
+	DownloadAsset  AssetDownloadFunc // optional custom asset downloader (plugin update source)
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -309,32 +311,6 @@ func buildMacDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags s
 	return nil
 }
 
-func buildWinDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags string) error {
-	if opts.Out != nil {
-		fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
-	}
-	desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
-	cmd := procutil.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
-	cmd.Dir = opts.RepoRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	cmd.Stdout = opts.Out
-	cmd.Stderr = opts.Out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("构建 Windows 桌面版失败: %w", err)
-	}
-	items := []fileReplace{{target: opts.Install.Path, src: desktopBin}}
-	if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
-		items = append(items, fileReplace{target: opts.Install.CLIBinPath, src: opts.CLIBinPath})
-	}
-	if err := replaceFilesAtomic(items); err != nil {
-		return fmt.Errorf("更新 Windows 桌面版及同目录 CLI 失败: %w", err)
-	}
-	if opts.Out != nil {
-		fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
-	}
-	return nil
-}
-
 func buildLinuxDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags string) error {
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
@@ -478,7 +454,11 @@ func installDesktopFromZip(zipPath string, install *DesktopInstall) error {
 	if cliExtracted != "" && install.CLIBinPath != "" {
 		items = append(items, fileReplace{target: install.CLIBinPath, src: cliExtracted})
 	}
-	return replaceFilesAtomic(items)
+	if err := replaceFilesAtomic(items); err != nil {
+		return err
+	}
+	notifyWindowsShellIconUpdated(install.Path)
+	return nil
 }
 
 func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error {

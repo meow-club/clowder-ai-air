@@ -93,14 +93,44 @@ export function formatUIStyleSaveError(err: unknown): string {
   return tr("切换未保存，已保留当前风格", "Switch not saved; kept current style");
 }
 
+function toRequestTransportError(err: unknown, isRemote: boolean, timedOut: boolean): ApiError {
+  if (isRemote) {
+    const rawMsg = err instanceof Error && err.message.trim() ? err.message.trim() : "";
+    const isTimeout = timedOut || /超时|timeout|timed out/i.test(rawMsg);
+    const msg =
+      rawMsg ||
+      (isTimeout
+        ? tr("远程请求超时", "Remote request timed out")
+        : tr("远程连接异常，请稍后重试", "Remote connection error — please try again"));
+    return new ApiError(0, msg, isTimeout ? "timeout" : "network_error");
+  }
+  const apiErr = timedOut
+    ? new ApiError(
+        0,
+        tr("请求超时，未收到本地服务响应", "Request timed out — no response from local service"),
+        "timeout",
+      )
+    : new ApiError(
+        0,
+        tr(
+          "无法连接到本地服务，请确认服务正在运行",
+          "Cannot connect to local service — please make sure it is running",
+        ),
+        "network_error",
+      );
+  notifyApiNetworkError(apiErr);
+  return apiErr;
+}
+
 export async function req<T>(path: string, init?: ReqOptions, hostId?: string): Promise<T> {
   const { timeoutMs, signal: callerSignal, ...fetchInit } = init ?? {};
+  const isRemote = relayClient.isRemoteMode();
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timedOut = false;
   let onCallerAbort: (() => void) | null = null;
 
-  if (timeoutMs && timeoutMs > 0 && typeof AbortController !== "undefined") {
+  if (!isRemote && timeoutMs && timeoutMs > 0 && typeof AbortController !== "undefined") {
     controller = new AbortController();
     if (callerSignal) {
       if (callerSignal.aborted) {
@@ -123,7 +153,7 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
     json: () => Promise<unknown> | unknown;
   };
   try {
-    if (relayClient.isRemoteMode()) {
+    if (isRemote) {
       res = await relayClient.request(path, {
         ...fetchInit,
         timeoutMs,
@@ -143,28 +173,10 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
       });
     }
   } catch (err) {
-    if (timedOut) {
-      const apiErr = new ApiError(
-        0,
-        tr("请求超时，未收到本地服务响应", "Request timed out — no response from local service"),
-        "timeout",
-      );
-      notifyApiNetworkError(apiErr);
-      throw apiErr;
-    }
     if (callerSignal?.aborted) {
       throw err;
     }
-    const apiErr = new ApiError(
-      0,
-      tr(
-        "无法连接到本地服务，请确认服务正在运行",
-        "Cannot connect to local service — please make sure it is running",
-      ),
-      "network_error",
-    );
-    notifyApiNetworkError(apiErr);
-    throw apiErr;
+    throw toRequestTransportError(err, isRemote, timedOut);
   } finally {
     if (timer !== null) clearTimeout(timer);
     if (callerSignal && onCallerAbort) {
