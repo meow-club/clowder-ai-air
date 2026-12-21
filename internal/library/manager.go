@@ -158,11 +158,6 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 	if lib.Applied == nil {
 		lib.Applied = map[string]Applied{}
 	}
-	// Legacy library.json without a "sets" field used to inherit the fresh defaults from
-	// the pre-initialized struct; keep that behavior without resolving the locale on every read.
-	if lib.Instructions.Sets == nil {
-		lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
-	}
 	ensureDefaultSet(lib)
 	return lib, false, nil
 }

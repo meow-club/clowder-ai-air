@@ -443,6 +443,71 @@ func TestUpgradeAddsA2ACollabOnlyViaExplicitRestore(t *testing.T) {
 	}
 }
 
+func TestLegacyLibraryWithoutSetsKeepsOnlyDefaultAndExplicitAddIsEffective(t *testing.T) {
+	cases := []struct {
+		name string
+		meta string
+	}{
+		{
+			name: "missing_sets",
+			meta: `{"version":1,"instructions":{"agents":[]}}`,
+		},
+		{
+			name: "null_sets",
+			meta: `{"version":1,"instructions":{"agents":[],"sets":null}}`,
+		},
+		{
+			name: "empty_sets",
+			meta: `{"version":1,"instructions":{"agents":[],"sets":[]}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, _ := setupTestEnv(t)
+			if err := os.MkdirAll(mgr.Dir(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(mgr.metaPath(), []byte(tc.meta), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			view, err := mgr.View()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(view.InstrSets) != 1 || view.InstrSets[0].ID != DefaultSetID || view.InstrSets[0].Builtin {
+				t.Fatalf("legacy library without sets must keep only the default set, got %+v", view.InstrSets)
+			}
+			if _, err := os.Stat(filepath.Join(mgr.Dir(), "instruction-sets", A2ACollabSetID+".md")); !os.IsNotExist(err) {
+				t.Fatalf("legacy library must not auto-materialize a2a-collab file")
+			}
+
+			// Explicitly adding the playbook must materialize a real body that only activates after enabling.
+			added, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if added.ID != A2ACollabSetID || added.On {
+				t.Fatalf("explicit add should create a default-off playbook: %+v", added)
+			}
+			if got := mgr.readSetText(A2ACollabSetID); !strings.Contains(got, "# 团队协作剧本") || !strings.Contains(got, "脱离猫咖") {
+				t.Fatalf("explicitly added playbook body not materialized: %q", got)
+			}
+			if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
+				t.Fatalf("newly added but disabled playbook must not be injected:\n%s", got)
+			}
+
+			on := true
+			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &on}); err != nil {
+				t.Fatal(err)
+			}
+			if got := mgr.FallbackInstructionsForRuntime("claude"); !strings.Contains(got, "# 团队协作剧本") || !strings.Contains(got, "脱离猫咖") {
+				t.Fatalf("enabled playbook must inject its real body:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestBuiltinTemplatesRespectEnglishLocale(t *testing.T) {
 	mgr, _ := setupTestEnv(t)
 	mgr.SetLocaleResolver(func() i18n.Locale { return i18n.LocaleEn })
