@@ -20,6 +20,7 @@ import {
 } from "../lib/changelogView";
 import type { ChangelogCategory } from "../lib/desktopBridge";
 import { useI18n } from "../lib/i18n";
+import { formatUpdateProgressHeadline } from "../lib/updateProgress";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import { RefreshSpinner, WorkingIndicator } from "./WorkingIndicator";
 
@@ -68,6 +69,7 @@ export function UpdateStatusBanners({
   supportsHotHandover: boolean;
 }) {
   const { L, resolvedLocale } = useI18n();
+  const prog = isBusy && status.state !== "restarting" ? formatUpdateProgressHeadline(status, resolvedLocale) : null;
   return (
     <>
       {checking && (
@@ -76,12 +78,47 @@ export function UpdateStatusBanners({
           <span>{L("正在检查最新版本与更新日志…", "Checking for latest release and changelog…")}</span>
         </div>
       )}
-      {isBusy && (
+      {isBusy && prog ? (
+        <div className={`update-banner is-progress${prog.tone === "warn" ? " is-warn" : ""}`} role="status">
+          <div className="update-banner__top">
+            <div className="update-banner__lead">
+              {prog.stalled ? (
+                <AlertCircle size={15} aria-hidden="true" />
+              ) : (
+                <WorkingIndicator tone="inherit" size={15} />
+              )}
+              <span>{prog.title}</span>
+              {status.runtimeKind === "server" && (
+                <span className="update-banner__pkg-step">
+                  {status.progress?.target === "desktop" ? L("桌面端", "Desktop") : "CLI"}
+                </span>
+              )}
+            </div>
+            {prog.pct !== null && (
+              <span className="update-banner__pct tnum">{prog.pct}%</span>
+            )}
+          </div>
+          {prog.pct !== null && (
+            <div
+              className="update-progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={prog.pct}
+            >
+              <div className="update-progress-fill" style={{ width: `${prog.pct}%` }} />
+            </div>
+          )}
+          {prog.stats && (
+            <div className="update-banner__meta tnum">{prog.stats}</div>
+          )}
+        </div>
+      ) : isBusy ? (
         <div className="update-banner" role="status">
           <WorkingIndicator tone="inherit" size={15} />
           <span>{busyBannerText}</span>
         </div>
-      )}
+      ) : null}
       {status.state === "waiting_idle" && (
         <div className="update-banner is-warn" role="status">
           <Info size={15} />
@@ -361,9 +398,15 @@ function UpdateAvailableFooterActions({
           <span>{checking ? L("检查中…", "Checking…") : L("重新检查", "Recheck")}</span>
         </button>
       )}
-      <button type="button" className="btn" disabled={isBusy} onClick={() => dismissUpdateNotice()}>
-        {L("稍后", "Later")}
-      </button>
+      {isBusy ? (
+        <button type="button" className="btn" onClick={() => closeUpdateModal()}>
+          {L("后台继续", "Continue in background")}
+        </button>
+      ) : (
+        <button type="button" className="btn" onClick={() => dismissUpdateNotice()}>
+          {L("稍后", "Later")}
+        </button>
+      )}
       {reloadNeeded || status.canSelfUpdate || status.state === "waiting_idle" ? (
         <button
           type="button"
@@ -374,7 +417,7 @@ function UpdateAvailableFooterActions({
           {isBusy ? (
             <>
               <WorkingIndicator tone="inherit" size={13} />
-              <span>{busyLabel}</span>
+              <span className="tnum">{busyLabel}</span>
             </>
           ) : (
             <span>{confirmLabel}</span>

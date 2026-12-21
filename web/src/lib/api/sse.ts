@@ -1,4 +1,4 @@
-import type { UpdateChannel, UpdateStatus } from "../desktopBridge.ts";
+import type { UpdateChannel, UpdateProgressEvent, UpdateStatus } from "../desktopBridge.ts";
 import { relayClient } from "../relayClient.ts";
 import type { FriendsSnapshot, RelayPairedClient, RelayStatusView } from "./friends.ts";
 import type {
@@ -211,6 +211,7 @@ export interface GlobalSSEHandlers {
   onAutoCheck?: (enabled: boolean) => void;
   onUpdateChannel?: (channel: UpdateChannel) => void;
   onUpdateState?: (st: UpdateStatus) => void;
+  onUpdateProgress?: (ev: UpdateProgressEvent) => void;
   onLibraryChanged?: (event: { targets: string[] | null; problems: number }) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
@@ -262,6 +263,7 @@ const GLOBAL_SSE_DISPATCHERS: Record<string, (val: unknown) => void> = {
   update_auto_check: (v) => dispatchGlobal((s, d) => s.onAutoCheck?.(d), (v as { enabled: boolean }).enabled),
   update_channel: (v) => dispatchGlobal((s, d) => s.onUpdateChannel?.(d), (v as { channel: UpdateChannel }).channel),
   update_state: (v) => dispatchGlobal((s, d) => s.onUpdateState?.(d), v as UpdateStatus),
+  update_progress: (v) => dispatchGlobal((s, d) => s.onUpdateProgress?.(d), v as UpdateProgressEvent),
   library_changed: (v) => dispatchGlobal((s, d) => s.onLibraryChanged?.(d), v as { targets: string[] | null; problems: number }),
   cli_update_state: (v) => dispatchGlobal((s, d) => s.onCLIUpdateState?.(d), v as CLIUpdateSnapshot),
   cli_update_auto_check: (v) => dispatchGlobal((s, d) => s.onCLIUpdateAutoCheck?.(d), (v as { enabled: boolean }).enabled),
@@ -359,6 +361,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "update_auto_check",
     "update_channel",
     "update_state",
+    "update_progress",
     "library_changed",
     "cli_update_state",
     "cli_update_auto_check",

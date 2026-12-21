@@ -5,8 +5,12 @@ export type {
   ChangelogResponse,
   DesktopUpdateState,
   UpdateChannel,
+  UpdateProgress,
+  UpdateProgressEvent,
+  UpdateProgressPhase,
   UpdateReleaseNote,
   UpdateStatus,
+  UpdateTarget,
 } from "./desktopBridge.ts";
 
 export {

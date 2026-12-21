@@ -248,6 +248,7 @@ func (s *desktopShell) buildTrayMenu(
 		br.SetUpdateHandler(deskUpdater)
 		br.SetBackendRecoverHandler(s.backendCtrl.RecoverNow)
 		deskUpdater.SetCallbacks(br.EmitUpdateStatus, br.EmitOpenUpdateModal)
+		deskUpdater.SetProgressCallback(br.EmitUpdateProgress)
 	}
 	deskUpdater.StartBackgroundLoop()
 

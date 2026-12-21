@@ -108,6 +108,33 @@ export interface UpdateReleaseNote {
   prerelease?: boolean;
 }
 
+export type UpdateProgressPhase =
+  | "release"
+  | "checksum"
+  | "connecting"
+  | "downloading"
+  | "verifying"
+  | "installing";
+
+export type UpdateTarget = "cli" | "desktop";
+
+export interface UpdateProgress {
+  phase: UpdateProgressPhase;
+  target: UpdateTarget;
+  downloadedBytes: number;
+  totalBytes?: number;
+  bytesPerSecond: number;
+  elapsedMs: number;
+  idleMs?: number;
+  stalled?: boolean;
+}
+
+export interface UpdateProgressEvent {
+  state: DesktopUpdateState;
+  latestVersion?: string;
+  progress: UpdateProgress;
+}
+
 export interface UpdateStatus {
   managed: boolean;
   runtimeKind: "desktop" | "server" | string;
@@ -126,6 +153,7 @@ export interface UpdateStatus {
   canSelfUpdate: boolean;
   unsupportedReason?: string;
   workingTopics?: string[];
+  progress?: UpdateProgress;
   error?: string;
   checkedAt?: string;
 }
@@ -601,6 +629,7 @@ export function subscribeBrowser(events: BrowserEvents) {
 
 interface DesktopBridgeSub extends BrowserEvents {
   onUpdateState?: (st: UpdateStatus) => void;
+  onUpdateProgress?: (ev: UpdateProgressEvent) => void;
   onOpenModal?: () => void;
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
   onWindowState?: (st: DesktopWindowState) => void;
@@ -685,6 +714,10 @@ function ensureSharedDesktopBridgeES(url: string): void {
     const parsed = parseDesktopJsonEvent<UpdateStatus>(raw);
     if (parsed) emitDesktopBridge((sub) => sub.onUpdateState?.(parsed));
   });
+  es.addEventListener("update_progress", (raw: Event) => {
+    const parsed = parseDesktopJsonEvent<UpdateProgressEvent>(raw);
+    if (parsed && parsed.progress) emitDesktopBridge((sub) => sub.onUpdateProgress?.(parsed));
+  });
   es.addEventListener("open_update_modal", () => {
     emitDesktopBridge((sub) => sub.onOpenModal?.());
   });
@@ -740,11 +773,15 @@ function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
 
 export function subscribeDesktopUpdateEvents(handlers: {
   onUpdateState?: (st: UpdateStatus) => void;
+  onUpdateProgress?: (ev: UpdateProgressEvent) => void;
   onOpenModal?: () => void;
+  onReconnect?: () => void;
 }): () => void {
   return subscribeDesktopBridge({
     onUpdateState: handlers.onUpdateState,
+    onUpdateProgress: handlers.onUpdateProgress,
     onOpenModal: handlers.onOpenModal,
+    reconnect: handlers.onReconnect,
   });
 }
 

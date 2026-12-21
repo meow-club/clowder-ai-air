@@ -1,4 +1,4 @@
-import { api, subscribeGlobalEvents, type Locale, type UpdateChannel, type UpdateStatus } from "./api.ts";
+import { api, subscribeGlobalEvents, type Locale, type UpdateChannel, type UpdateProgressEvent, type UpdateStatus } from "./api.ts";
 import type { UpdateModalMode } from "./changelogView.ts";
 import { openWebLink } from "./openRouter.ts";
 import {
@@ -112,13 +112,27 @@ function isBusyState(s: UpdateStatus["state"]): boolean {
   return s === "downloading" || s === "installing" || s === "restarting";
 }
 
+function clearReloadWatch(): void {
+  if (reloadPollingTimer !== undefined) {
+    if (typeof window !== "undefined") window.clearTimeout(reloadPollingTimer);
+    reloadPollingTimer = undefined;
+  }
+}
+
 function applyIncomingStatus(next: UpdateStatus): void {
+  const prevState = state.status.state;
   const latest = (next.latestVersion || "").trim();
   const dismissedVer = loadDismissedVersion();
   const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || next.state === "error";
   const dismissed = Boolean(
     !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
   );
+
+  if (next.state !== "restarting") {
+    clearReloadWatch();
+  } else if (!isDesktopApp() && prevState !== "restarting") {
+    startReloadWatch(latest);
+  }
 
   const previousCheck = Date.parse(state.status.checkedAt || "") || 0;
   const incomingCheck = Date.parse(next.checkedAt || "") || 0;
@@ -139,6 +153,28 @@ function applyIncomingStatus(next: UpdateStatus): void {
     checkError: freshResult ? "" : state.checkError,
     checking: next.state === "checking",
     actionError: next.state === "error" && next.error ? next.error : "",
+  });
+}
+
+function applyIncomingProgress(ev: UpdateProgressEvent): void {
+  if (!ev || !ev.progress) return;
+  const curState = state.status.state;
+  const incomingBusy = ev.state === "downloading" || ev.state === "installing";
+  // Do not let a late progress event overwrite a terminal or restarting state.
+  if (incomingBusy && (curState === "restarting" || curState === "waiting_idle" || curState === "error")) {
+    return;
+  }
+  const latestVersion = ev.latestVersion || state.status.latestVersion;
+  setState({
+    dismissed: false,
+    checking: false,
+    actionError: "",
+    status: {
+      ...state.status,
+      state: ev.state || curState,
+      latestVersion,
+      progress: ev.progress,
+    },
   });
 }
 
@@ -231,10 +267,7 @@ export function formatUpdateAvailableEmptyHint(
 
 /** Test-only reset helper. */
 export function resetAppUpdateForTest(): void {
-  if (reloadPollingTimer !== undefined) {
-    window.clearTimeout(reloadPollingTimer);
-    reloadPollingTimer = undefined;
-  }
+  clearReloadWatch();
   initialServerVersion = "";
   lastCheckedAtMs = 0;
   state = {
@@ -340,6 +373,10 @@ export async function setUpdateChannel(channel: UpdateChannel): Promise<void> {
   }
 }
 
+export async function refreshAppUpdateStatus(): Promise<void> {
+  await fetchStatusOnce();
+}
+
 async function fetchStatusOnce(): Promise<void> {
   if (useDesktopBridgeUpdates()) {
     const desk = await fetchDesktopUpdateStatus();
@@ -379,10 +416,7 @@ async function checkServerVersionDrift(): Promise<void> {
 
 function startReloadWatch(targetVersion: string): void {
   if (typeof window === "undefined") return;
-  if (reloadPollingTimer !== undefined) {
-    window.clearTimeout(reloadPollingTimer);
-    reloadPollingTimer = undefined;
-  }
+  clearReloadWatch();
   const deadline = Date.now() + RELOAD_TIMEOUT_MS;
   let sawDowntime = false;
 
@@ -530,7 +564,6 @@ export async function applyAppUpdate(): Promise<void> {
   try {
     const next = await api.applyUpdate();
     applyIncomingStatus(next);
-    startReloadWatch(next.latestVersion || "");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     setState({ actionError: msg });
@@ -593,7 +626,11 @@ export function startAppUpdateMonitor(): () => void {
   if (useDesktopBridgeUpdates()) {
     unsubDesktop = subscribeDesktopUpdateEvents({
       onUpdateState: (st) => applyIncomingStatus(st),
+      onUpdateProgress: (ev) => applyIncomingProgress(ev),
       onOpenModal: () => setState({ modalOpen: true, modalMode: "update", dismissed: false }),
+      onReconnect: () => {
+        void fetchStatusOnce();
+      },
     });
   }
 
@@ -602,6 +639,9 @@ export function startAppUpdateMonitor(): () => void {
     onUpdateChannel: applyUpdateChannel,
     onUpdateState: (st) => {
       if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
+    },
+    onUpdateProgress: (ev) => {
+      if (!useDesktopBridgeUpdates()) applyIncomingProgress(ev);
     },
     onServerHandover: () => {
       if (!isDesktopApp()) {
@@ -645,6 +685,7 @@ export function startAppUpdateMonitor(): () => void {
   stopMonitorFn = () => {
     unsubDesktop();
     unsubGlobal();
+    clearReloadWatch();
     window.clearTimeout(bgTimer);
     window.clearInterval(pollTimer);
     document.removeEventListener("visibilitychange", onVisible);

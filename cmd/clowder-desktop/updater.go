@@ -41,6 +41,7 @@ type desktopUpdater struct {
 	apiBase             string
 	currentVersion      string
 	onStateChange          func(updater.UpdateStatus)
+	onProgress             func(updater.UpdateProgressEvent)
 	onOpenModal            func()
 	preparePlannedRestartFn func(ctx context.Context, reason string) error
 	clearPlannedRestartFn  func(ctx context.Context) error
@@ -106,6 +107,12 @@ func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), 
 	u.mu.Unlock()
 }
 
+func (u *desktopUpdater) SetProgressCallback(onProgress func(updater.UpdateProgressEvent)) {
+	u.mu.Lock()
+	u.onProgress = onProgress
+	u.mu.Unlock()
+}
+
 func (u *desktopUpdater) SetBackend(backendURL string, embedded *localserver.Instance) {
 	u.mu.Lock()
 	u.backendURL = backendURL
@@ -144,6 +151,7 @@ func (u *desktopUpdater) copyStatusLocked() updater.UpdateStatus {
 		copy(wt, st.WorkingTopics)
 		st.WorkingTopics = wt
 	}
+	st.Progress = updater.CloneProgress(st.Progress)
 	return st
 }
 
@@ -183,6 +191,10 @@ func (u *desktopUpdater) RefreshLocale() {
 		u.setMenuLabel(dt("正在检查更新…", "Checking for Updates…"), false)
 	case state == updater.UpdateStateDownloading && tag != "":
 		u.setMenuLabel(dt("正在下载更新 "+tag+"…", "Downloading "+tag+"…"), false)
+	case state == updater.UpdateStateInstalling && tag != "":
+		u.setMenuLabel(dt("正在安装更新 "+tag+"…", "Installing "+tag+"…"), false)
+	case state == updater.UpdateStateRestarting && tag != "":
+		u.setMenuLabel(dt("正在重启切换 "+tag+"…", "Restarting "+tag+"…"), false)
 	case avail && tag != "":
 		u.setMenuLabel(dt("发现新版本 "+tag+"…", "Update Available: "+tag+"…"), true)
 	default:
@@ -335,6 +347,7 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	u.updateStatus(func(st *updater.UpdateStatus) {
 		st.Channel = channel
 		st.State = updater.UpdateStateChecking
+		st.Progress = nil
 		st.Error = ""
 	})
 
@@ -495,6 +508,7 @@ func (u *desktopUpdater) Apply() (updater.UpdateStatus, error) {
 
 	snap := u.updateStatus(func(st *updater.UpdateStatus) {
 		st.State = updater.UpdateStateDownloading
+		st.Progress = nil
 		st.Error = ""
 	})
 	go u.performUpdate(rel, install)
@@ -543,25 +557,95 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	}()
 
 	u.setMenuLabel(dt("正在下载更新 "+rel.TagName+"…", "Downloading "+rel.TagName+"…"), false)
-	u.updateStatus(func(st *updater.UpdateStatus) {
-		st.State = updater.UpdateStateDownloading
-		st.Error = ""
-	})
+	startedAt := time.Now()
+	var lastEmitted *updater.UpdateProgress
+	onProgress := func(p updater.UpdateProgress) {
+		var (
+			emitFull bool
+			fullSnap updater.UpdateStatus
+			fullCB   func(updater.UpdateStatus)
+			emitLite bool
+			liteEv   updater.UpdateProgressEvent
+			liteCB   func(updater.UpdateProgressEvent)
+			newMenu  string
+		)
+		u.mu.Lock()
+		if !u.busy || (u.status.State != updater.UpdateStateDownloading && u.status.State != updater.UpdateStateInstalling) {
+			u.mu.Unlock()
+			return
+		}
+		nextState := updater.UpdateStateDownloading
+		if p.Phase == updater.UpdatePhaseInstalling {
+			nextState = updater.UpdateStateInstalling
+		}
+		prev := u.status.Progress
+		stateChanged := u.status.State != nextState
+		edgeChanged := prev == nil || prev.Phase != p.Phase || prev.Target != p.Target || prev.Stalled != p.Stalled
+		same := lastEmitted != nil &&
+			lastEmitted.Phase == p.Phase &&
+			lastEmitted.Target == p.Target &&
+			lastEmitted.DownloadedBytes == p.DownloadedBytes &&
+			lastEmitted.TotalBytes == p.TotalBytes &&
+			lastEmitted.BytesPerSecond == p.BytesPerSecond &&
+			lastEmitted.Stalled == p.Stalled &&
+			lastEmitted.IdleMs/1000 == p.IdleMs/1000
+		if !stateChanged && !edgeChanged && same {
+			u.mu.Unlock()
+			return
+		}
+		cp := p
+		lastEmitted = &cp
+		u.status.State = nextState
+		u.status.Progress = &cp
+		if stateChanged {
+			if nextState == updater.UpdateStateInstalling {
+				newMenu = dt("正在安装更新 "+rel.TagName+"…", "Installing "+rel.TagName+"…")
+			} else {
+				newMenu = dt("正在下载更新 "+rel.TagName+"…", "Downloading "+rel.TagName+"…")
+			}
+		}
+		if stateChanged || edgeChanged {
+			emitFull = true
+			fullSnap = u.copyStatusLocked()
+			fullCB = u.onStateChange
+		} else {
+			emitLite = true
+			liteEv = updater.UpdateProgressEvent{
+				State:         nextState,
+				LatestVersion: u.status.LatestVersion,
+				Progress:      &cp,
+			}
+			liteCB = u.onProgress
+		}
+		u.mu.Unlock()
+		if newMenu != "" {
+			u.setMenuLabel(newMenu, false)
+		}
+		if emitFull && fullCB != nil {
+			fullCB(fullSnap)
+		} else if emitLite && liteCB != nil {
+			liteCB(liteEv)
+		}
+	}
 
 	tag, err := updater.UpdateDesktopFromGitHubRelease(updater.DesktopReleaseOptions{
 		Install:        install,
 		CurrentVersion: u.currentVersion,
 		TargetVersion:  rel.TagName,
+		Release:        rel,
 		Repo:           u.repo,
 		APIBase:        u.apiBase,
 		GOOS:           runtime.GOOS,
 		GOARCH:         runtime.GOARCH,
 		Force:          true,
+		StartedAt:      startedAt,
+		OnProgress:     onProgress,
 	})
 	if err != nil {
 		u.setMenuLabel(dt("发现新版本 "+rel.TagName+"…", "Update Available: "+rel.TagName+"…"), true)
 		u.updateStatus(func(st *updater.UpdateStatus) {
 			st.State = updater.UpdateStateError
+			st.Progress = nil
 			st.Error = err.Error()
 		})
 		return
@@ -577,6 +661,7 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	u.updateStatus(func(st *updater.UpdateStatus) {
 		st.State = updater.UpdateStateRestarting
 		st.LatestVersion = tag
+		st.Progress = nil
 		st.Error = ""
 	})
 

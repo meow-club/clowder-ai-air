@@ -573,12 +573,27 @@ func (b *desktopBridge) emitSSE(name string, data any) {
 		select {
 		case ch <- ev:
 		default:
+			if name == "update_state" {
+				// Evict one stale buffered event so critical update transitions are not dropped.
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- ev:
+				default:
+				}
+			}
 		}
 	}
 }
 
 func (b *desktopBridge) EmitUpdateStatus(st updater.UpdateStatus) {
 	b.emitSSE("update_state", st)
+}
+
+func (b *desktopBridge) EmitUpdateProgress(ev updater.UpdateProgressEvent) {
+	b.emitSSE("update_progress", ev)
 }
 
 func (b *desktopBridge) EmitOpenUpdateModal() {

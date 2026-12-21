@@ -1,5 +1,5 @@
 import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
-import { ArrowUp, WifiOff, X } from "lucide-react";
+import { AlertCircle, ArrowUp, WifiOff, X } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   applyAppUpdate,
@@ -10,6 +10,7 @@ import {
   startAppUpdateMonitor,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
+import { formatUpdateProgressHeadline } from "../lib/updateProgress";
 import {
   getBackendConnectionState,
   retryBackendConnection,
@@ -43,7 +44,7 @@ interface UpdateNoticeProps {
 function resolveAppUpdateLabel(
   update: ReturnType<typeof getAppUpdateState>,
   L: (zh: string, en: string) => string,
-): { label: string; actionLabel: string; isBusy: boolean; isWaitingIdle: boolean } {
+): { label: string; actionLabel: string; isBusy: boolean; isWarn: boolean; isWaitingIdle: boolean } {
   const { status, reloadNeeded, reloadVersion } = update;
   const isBusy =
     status.state === "downloading" ||
@@ -52,12 +53,16 @@ function resolveAppUpdateLabel(
   const isWaitingIdle = status.state === "waiting_idle";
   const latestTag = formatTag(reloadNeeded ? reloadVersion : status.latestVersion);
   const isDesktop = status.runtimeKind === "desktop";
+  const prog = isBusy && status.state !== "restarting" ? formatUpdateProgressHeadline(status) : null;
+  const isWarn = Boolean(prog?.tone === "warn");
 
   let label = L("发现新版本", "Update available");
   if (reloadNeeded) {
     label = latestTag
       ? L(`服务已更新至 ${latestTag}`, `Service updated to ${latestTag}`)
       : L("服务已更新", "Service updated");
+  } else if (prog) {
+    label = latestTag ? `${latestTag} · ${prog.pillLabel}` : prog.pillLabel;
   } else if (status.state === "downloading" || status.state === "installing") {
     label = latestTag
       ? L(`正在更新 ${latestTag}…`, `Updating to ${latestTag}…`)
@@ -70,7 +75,7 @@ function resolveAppUpdateLabel(
     label = latestTag
       ? L(`新版本 ${latestTag} 已就绪`, `${latestTag} is ready`)
       : L("新版本已就绪", "Update ready");
-  } else if (status.state === "error" && status.available) {
+  } else if (status.state === "error") {
     label = latestTag
       ? L(`更新 ${latestTag} 失败`, `Failed to update to ${latestTag}`)
       : L("更新失败", "Update failed");
@@ -89,9 +94,11 @@ function resolveAppUpdateLabel(
       ? L("查看进度", "Progress")
       : isWaitingIdle
         ? L("立即重启", "Restart now")
-        : L("查看更新", "View update");
+        : status.state === "error"
+          ? L("查看原因", "Details")
+          : L("查看更新", "View update");
 
-  return { label, actionLabel, isBusy, isWaitingIdle };
+  return { label, actionLabel, isBusy, isWarn, isWaitingIdle };
 }
 
 function resolveCLIUpdateLabel(
@@ -188,6 +195,7 @@ function BackendConnectionPill({
 
 function AppUpdatePill({
   isError,
+  isWarn,
   isBusy,
   isWaitingIdle,
   label,
@@ -195,6 +203,7 @@ function AppUpdatePill({
   onAction,
 }: {
   isError: boolean;
+  isWarn: boolean;
   isBusy: boolean;
   isWaitingIdle: boolean;
   label: string;
@@ -202,9 +211,14 @@ function AppUpdatePill({
   onAction: () => void;
 }) {
   const { L } = useI18n();
+  const cls = `update-pill${isError ? " is-error" : isWarn ? " is-warn" : ""}`;
   return (
-    <div className={`update-pill${isError ? " is-error" : ""}`} role="status" aria-live="polite">
-      <RefreshSpinner active={isBusy} size={13} />
+    <div className={cls} role="status" aria-live="polite">
+      {isError || isWarn ? (
+        <AlertCircle size={13} aria-hidden="true" />
+      ) : (
+        <RefreshSpinner active={isBusy} size={13} />
+      )}
       <span className="update-pill__text">{label}</span>
       <button type="button" className="update-pill__action" onClick={onAction}>
         {actionLabel}
@@ -287,7 +301,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
 
   const { status, modalOpen, reloadNeeded } = update;
   const showAppPill = shouldShowAppCornerPill(update, hideAppCornerPill);
-  const { label, actionLabel, isBusy, isWaitingIdle } = resolveAppUpdateLabel(update, L);
+  const { label, actionLabel, isBusy, isWarn, isWaitingIdle } = resolveAppUpdateLabel(update, L);
   const { cliLabel, cliBusy } = resolveCLIUpdateLabel(cliUpdate, L);
   const showCLIPill = cliBusy || getCLIUpdateBadgeCount(cliUpdate) > 0;
   const showConnPill = backendConn.status !== "connected";
@@ -306,6 +320,7 @@ export function UpdateNotice({ onOpenCLISettings, hideAppCornerPill = false }: U
           {showAppPill && (
             <AppUpdatePill
               isError={status.state === "error"}
+              isWarn={isWarn}
               isBusy={isBusy}
               isWaitingIdle={isWaitingIdle}
               label={label}

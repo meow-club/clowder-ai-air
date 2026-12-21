@@ -6,8 +6,10 @@ import {
   formatUpdateRestartingBanner,
   isPrereleaseVersion,
   refreshAppUpdateIfStale,
+  refreshAppUpdateStatus,
   type AppUpdateViewState,
 } from "../lib/appUpdate";
+import { formatUpdateProgressHeadline } from "../lib/updateProgress";
 import {
   defaultChangelogView,
   formatChangelogSummary,
@@ -112,7 +114,11 @@ function resolveUpdateModalCopy({
 
   let busyLabel = L("正在更新…", "Updating…");
   let busyBannerText = L("正在准备自动更新…", "Preparing update…");
-  if (status.state === "downloading") {
+  const prog = status.state === "restarting" ? null : formatUpdateProgressHeadline(status, resolvedLocale);
+  if (prog) {
+    busyLabel = prog.pillLabel;
+    busyBannerText = prog.title;
+  } else if (status.state === "downloading") {
     busyLabel = L("正在下载更新…", "Downloading…");
     busyBannerText = isDesktop
       ? L(
@@ -180,9 +186,15 @@ function useUpdateModalState(update: AppUpdateViewState) {
   }, [modalOpen, modalMode]);
 
   useEffect(() => {
-    if (!modalOpen || isHistory || !status.available) return;
-    void refreshAppUpdateIfStale();
-  }, [modalOpen, isHistory, status.available]);
+    if (!modalOpen || isHistory) return;
+    if (status.state === "downloading" || status.state === "installing" || status.state === "restarting") {
+      void refreshAppUpdateStatus();
+      return;
+    }
+    if (status.available) {
+      void refreshAppUpdateIfStale();
+    }
+  }, [modalOpen, isHistory, status.available, status.state]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -196,7 +208,17 @@ function useUpdateModalState(update: AppUpdateViewState) {
     return () => window.removeEventListener("keydown", onKey);
   }, [modalOpen]);
 
-  const updateReleases = useMemo(() => structuredReleasesFromUpdateStatus(status), [status]);
+  const updateReleases = useMemo(
+    () => structuredReleasesFromUpdateStatus(status),
+    [
+      status.latestVersion,
+      status.latestPrerelease,
+      status.releaseName,
+      status.releaseBody,
+      status.publishedAt,
+      status.releases,
+    ],
+  );
   const historyReleases = useMemo(
     () => (history.historyData ? structuredReleasesFromEntries(history.historyData.releases) : []),
     [history.historyData],

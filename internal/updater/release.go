@@ -329,31 +329,7 @@ func fetchLatestBetaRelease(base, repo, currentVersion string) (*Release, error)
 
 // DownloadToFile streams urlStr to destPath (capped at 512 MiB) and fsyncs.
 func DownloadToFile(urlStr, destPath, currentVersion string) error {
-	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", userAgentFor(currentVersion))
-	applyGitHubAuth(req)
-
-	client := netproxy.NewHTTPClient(180 * time.Second)
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	f, err := os.Create(destPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
-		return err
-	}
-	return f.Sync()
+	return DownloadToFileWithProgress(context.Background(), urlStr, destPath, currentVersion, DownloadOptions{})
 }
 
 // ParseChecksums parses sha256sum output (single-line .sha256 or multi-line checksums.txt).

@@ -29,6 +29,10 @@
   animation: updatePillArrive 180ms cubic-bezier(0.2, 0.9, 0.3, 1.05) both;
 }
 
+.update-pill.is-warn {
+  border-color: color-mix(in srgb, var(--amber) 38%, transparent);
+}
+
 .update-pill.is-error {
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
 }
@@ -38,6 +42,10 @@
   flex: none;
 }
 
+.update-pill.is-warn > svg {
+  color: var(--amber);
+}
+
 .update-pill.is-error > svg {
   color: var(--danger);
 }
@@ -45,6 +53,7 @@
 .update-pill__text {
   line-height: 1.4;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .update-pill__action {
@@ -58,6 +67,18 @@
 
 .update-pill__action:hover:not(:disabled) {
   background: var(--blue-tint);
+}
+
+.update-pill.is-warn .update-pill__action {
+  color: var(--amber);
+}
+
+.update-pill.is-warn .update-pill__action:hover:not(:disabled) {
+  background: var(--amber-tint);
+}
+
+.update-pill.is-error .update-pill__action {
+  color: var(--danger);
 }
 
 .update-pill__action:disabled {

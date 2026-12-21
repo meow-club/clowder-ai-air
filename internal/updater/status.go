@@ -17,6 +17,54 @@ const (
 	UpdateStateError       UpdateState = "error"
 )
 
+// UpdateProgressPhase describes the active sub-stage inside downloading/installing.
+type UpdateProgressPhase string
+
+const (
+	UpdatePhaseRelease     UpdateProgressPhase = "release"
+	UpdatePhaseChecksum    UpdateProgressPhase = "checksum"
+	UpdatePhaseConnecting  UpdateProgressPhase = "connecting"
+	UpdatePhaseDownloading UpdateProgressPhase = "downloading"
+	UpdatePhaseVerifying   UpdateProgressPhase = "verifying"
+	UpdatePhaseInstalling  UpdateProgressPhase = "installing"
+)
+
+// UpdateTarget identifies which package is currently being updated.
+type UpdateTarget string
+
+const (
+	UpdateTargetCLI     UpdateTarget = "cli"
+	UpdateTargetDesktop UpdateTarget = "desktop"
+)
+
+// UpdateProgress holds an immutable snapshot of real-time update progress.
+type UpdateProgress struct {
+	Phase           UpdateProgressPhase `json:"phase"`
+	Target          UpdateTarget        `json:"target"`
+	DownloadedBytes int64               `json:"downloadedBytes"`
+	TotalBytes      int64               `json:"totalBytes,omitempty"`
+	BytesPerSecond  int64               `json:"bytesPerSecond"`
+	ElapsedMs       int64               `json:"elapsedMs"`
+	IdleMs          int64               `json:"idleMs,omitempty"`
+	Stalled         bool                `json:"stalled,omitempty"`
+}
+
+// UpdateProgressEvent is the lightweight SSE payload emitted for high-frequency progress updates.
+type UpdateProgressEvent struct {
+	State         UpdateState     `json:"state"`
+	LatestVersion string          `json:"latestVersion,omitempty"`
+	Progress      *UpdateProgress `json:"progress"`
+}
+
+// CloneProgress returns a shallow copy of p (or nil if p is nil).
+func CloneProgress(p *UpdateProgress) *UpdateProgress {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 // UpdateReleaseNote captures one release's changelog metadata for the UI modal.
 type UpdateReleaseNote struct {
 	Tag         string          `json:"tag"`
@@ -47,6 +95,7 @@ type UpdateStatus struct {
 	CanSelfUpdate       bool                `json:"canSelfUpdate"`
 	UnsupportedReason   string              `json:"unsupportedReason,omitempty"`
 	WorkingTopics       []string            `json:"workingTopics,omitempty"`
+	Progress            *UpdateProgress     `json:"progress,omitempty"`
 	Error               string              `json:"error,omitempty"`
 	CheckedAt           string              `json:"checkedAt,omitempty"`
 }

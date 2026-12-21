@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,11 +40,15 @@ type DesktopReleaseOptions struct {
 	CurrentVersion string
 	TargetVersion  string         // empty for latest in Channel
 	Channel        ReleaseChannel // stable (default) | beta
+	Release        *Release       // optional pre-fetched release payload to avoid duplicate API calls
 	Repo           string
 	APIBase        string
 	GOOS           string
 	GOARCH         string
 	Force          bool
+	Context        context.Context
+	StartedAt      time.Time
+	OnProgress     func(UpdateProgress)
 	Out            io.Writer
 }
 
@@ -241,9 +246,13 @@ func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, er
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	rel, err := FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
-	if err != nil {
-		return nil, nil, false, err
+	rel := opts.Release
+	if rel == nil {
+		var err error
+		rel, err = FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	assetName := DesktopAssetName(rel.TagName, goos, goarch)
 	asset := rel.FindAsset(assetName)
@@ -266,6 +275,17 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		goarch = runtime.GOARCH
 	}
 
+	startedAt := opts.StartedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.Release == nil {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetDesktop, UpdatePhaseRelease, startedAt, 0, 0)
+	}
 	rel, asset, hasUpdate, err := CheckDesktopRelease(opts)
 	if err != nil {
 		return "", err
@@ -274,7 +294,7 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		return "", nil
 	}
 	if asset == nil {
-		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的桌面安装包 %s", rel.TagName, DesktopAssetName(rel.TagName, goos, goarch))
+		return "", fmt.Errorf("desktop asset %s not found in %s", DesktopAssetName(rel.TagName, goos, goarch), rel.TagName)
 	}
 
 	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry.
@@ -283,7 +303,7 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		sumAsset = rel.FindAsset("checksums.txt")
 	}
 	if sumAsset == nil {
-		return "", fmt.Errorf("未在 %s 中找到 %s 的校验文件（拒绝无校验安装）", rel.TagName, asset.Name)
+		return "", fmt.Errorf("checksum asset not found for %s in %s", asset.Name, rel.TagName)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "clowder-desktop-update-*")
@@ -296,14 +316,29 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
 	}
 	sumPath := filepath.Join(tmpDir, sumAsset.Name)
-	if err := DownloadToFile(sumAsset.BrowserDownloadURL, sumPath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载校验文件失败: %w", err)
+	if err := DownloadToFileWithProgress(ctx, sumAsset.BrowserDownloadURL, sumPath, opts.CurrentVersion, DownloadOptions{
+		Target:     UpdateTargetDesktop,
+		IsChecksum: true,
+		StartedAt:  startedAt,
+		OnProgress: opts.OnProgress,
+	}); err != nil {
+		return "", fmt.Errorf("checksum download failed: %w", err)
 	}
 	pkgPath := filepath.Join(tmpDir, asset.Name)
-	if err := DownloadToFile(asset.BrowserDownloadURL, pkgPath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载桌面安装包 %s 失败: %w", asset.Name, err)
+	if err := DownloadToFileWithProgress(ctx, asset.BrowserDownloadURL, pkgPath, opts.CurrentVersion, DownloadOptions{
+		Target:     UpdateTargetDesktop,
+		IsChecksum: false,
+		StartedAt:  startedAt,
+		OnProgress: opts.OnProgress,
+	}); err != nil {
+		return "", fmt.Errorf("desktop package download failed (%s): %w", asset.Name, err)
 	}
 
+	var pkgSize int64
+	if fi, statErr := os.Stat(pkgPath); statErr == nil {
+		pkgSize = fi.Size()
+	}
+	emitPhaseProgress(opts.OnProgress, UpdateTargetDesktop, UpdatePhaseVerifying, startedAt, pkgSize, pkgSize)
 	sumBytes, err := os.ReadFile(sumPath)
 	if err != nil {
 		return "", err
@@ -314,12 +349,13 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		expectedSum, ok = checksums[""]
 	}
 	if !ok || expectedSum == "" {
-		return "", fmt.Errorf("校验文件中缺少 %s 的 SHA-256 校验值", asset.Name)
+		return "", fmt.Errorf("missing SHA-256 entry for %s in checksum file", asset.Name)
 	}
 	if err := VerifyFileSHA256(pkgPath, expectedSum); err != nil {
 		return "", err
 	}
 
+	emitPhaseProgress(opts.OnProgress, UpdateTargetDesktop, UpdatePhaseInstalling, startedAt, pkgSize, pkgSize)
 	switch opts.Install.Kind {
 	case DesktopKindMacApp:
 		if err := installMacAppFromDMG(pkgPath, opts.Install.Path, opts.Out); err != nil {

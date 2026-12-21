@@ -1,7 +1,8 @@
 import type { AppUpdateViewState } from "./appUpdate.ts";
 import { tr } from "./i18n.ts";
+import { formatUpdateProgressHeadline } from "./updateProgress.ts";
 
-export type TitlebarUpdateTone = "update" | "busy" | "ready" | "reload" | "error";
+export type TitlebarUpdateTone = "update" | "busy" | "warn" | "ready" | "reload" | "error";
 export interface TitlebarUpdateView {
   tone: TitlebarUpdateTone;
   label: string;
@@ -47,6 +48,19 @@ export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdat
   }
   const busy = getBusyLabels(status.state);
   if (busy) {
+    const prog = status.state === "restarting" ? null : formatUpdateProgressHeadline(status);
+    if (prog) {
+      return {
+        tone: prog.tone === "warn" ? "warn" : "busy",
+        label: prog.pillLabel,
+        short: prog.pillShort,
+        apply: false,
+        hint: tr(
+          `${prog.title}${prog.stats ? `（${prog.stats}）` : ""}，点击查看进度`,
+          `${prog.title}${prog.stats ? ` (${prog.stats})` : ""}. Click to view progress`,
+        ),
+      };
+    }
     return {
       tone: "busy",
       label: busy[0],
@@ -118,6 +132,7 @@ export function shouldShowAppCornerPill(update: AppUpdateViewState, hideAppCorne
     reloadNeeded ||
     busy ||
     status.state === "waiting_idle" ||
+    status.state === "error" ||
     Boolean(autoCheck && status.available && !dismissed)
   );
 }

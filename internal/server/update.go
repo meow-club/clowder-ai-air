@@ -75,6 +75,7 @@ func copyUpdateStatus(src updater.UpdateStatus) updater.UpdateStatus {
 		copy(wt, src.WorkingTopics)
 		out.WorkingTopics = wt
 	}
+	out.Progress = updater.CloneProgress(src.Progress)
 	return out
 }
 
@@ -96,6 +97,16 @@ func (s *Server) publishUpdateState(st updater.UpdateStatus) {
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "update_state",
 		Data: st,
+	})
+}
+
+func (s *Server) publishUpdateProgress(ev updater.UpdateProgressEvent) {
+	if s.engine == nil {
+		return
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "update_progress",
+		Data: ev,
 	})
 }
 
@@ -203,6 +214,7 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 			mgr.status.Releases = nil
 			mgr.status.CanSelfUpdate = false
 			mgr.status.UnsupportedReason = ""
+			mgr.status.Progress = nil
 			mgr.status.Error = ""
 		}
 		snap := copyUpdateStatus(mgr.status)
@@ -344,6 +356,7 @@ func (s *Server) beginUpdateCheck(mgr *serverUpdateManager, channel updater.Rele
 	mgr.status.CurrentVersion = curVer
 	mgr.status.Channel = channel
 	mgr.status.State = updater.UpdateStateChecking
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	return curVer, copyUpdateStatus(mgr.status), true
 }
@@ -356,6 +369,7 @@ func (s *Server) recordUpdateCheckError(mgr *serverUpdateManager, nowStr string,
 	} else {
 		mgr.status.State = updater.UpdateStateError
 	}
+	mgr.status.Progress = nil
 	mgr.status.Error = err.Error()
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -395,6 +409,7 @@ func (s *Server) recordUpdateCheckSuccess(
 	mgr.status.Releases = releaseNotes
 	mgr.status.CanSelfUpdate = canSelfUpdate
 	mgr.status.UnsupportedReason = unsupportedReason
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -472,6 +487,7 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	targetTag := mgr.status.LatestVersion
 	mgr.busy = true
 	mgr.status.State = updater.UpdateStateDownloading
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -496,7 +512,63 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		}
 	}
 
+	startedAt := time.Now()
 	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
+	var lastEmitted *updater.UpdateProgress
+	onProgress := func(p updater.UpdateProgress) {
+		var (
+			emitFull bool
+			fullSnap updater.UpdateStatus
+			emitLite bool
+			liteEv   updater.UpdateProgressEvent
+		)
+		mgr.mu.Lock()
+		if !mgr.busy || (mgr.status.State != updater.UpdateStateDownloading && mgr.status.State != updater.UpdateStateInstalling) {
+			mgr.mu.Unlock()
+			return
+		}
+		nextState := updater.UpdateStateDownloading
+		if p.Phase == updater.UpdatePhaseInstalling {
+			nextState = updater.UpdateStateInstalling
+		}
+		prev := mgr.status.Progress
+		stateChanged := mgr.status.State != nextState
+		edgeChanged := prev == nil || prev.Phase != p.Phase || prev.Target != p.Target || prev.Stalled != p.Stalled
+		same := lastEmitted != nil &&
+			lastEmitted.Phase == p.Phase &&
+			lastEmitted.Target == p.Target &&
+			lastEmitted.DownloadedBytes == p.DownloadedBytes &&
+			lastEmitted.TotalBytes == p.TotalBytes &&
+			lastEmitted.BytesPerSecond == p.BytesPerSecond &&
+			lastEmitted.Stalled == p.Stalled &&
+			lastEmitted.IdleMs/1000 == p.IdleMs/1000
+		if !stateChanged && !edgeChanged && same {
+			mgr.mu.Unlock()
+			return
+		}
+		cp := p
+		lastEmitted = &cp
+		mgr.status.State = nextState
+		mgr.status.Progress = &cp
+		if stateChanged || edgeChanged {
+			emitFull = true
+			fullSnap = copyUpdateStatus(mgr.status)
+		} else {
+			emitLite = true
+			liteEv = updater.UpdateProgressEvent{
+				State:         nextState,
+				LatestVersion: mgr.status.LatestVersion,
+				Progress:      &cp,
+			}
+		}
+		mgr.mu.Unlock()
+		if emitFull {
+			s.publishUpdateState(fullSnap)
+		} else if emitLite {
+			s.publishUpdateProgress(liteEv)
+		}
+	}
+
 	tag, desktopUpdated, err := mgr.applyCLIFn(updater.CLIReleaseOptions{
 		TargetBin:      exePath,
 		CurrentVersion: curVer,
@@ -507,10 +579,13 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		GOARCH:         goruntime.GOARCH,
 		Force:          true,
 		DesktopInstall: desktopInst,
+		StartedAt:      startedAt,
+		OnProgress:     onProgress,
 	})
 	if err != nil {
 		mgr.mu.Lock()
 		mgr.status.State = updater.UpdateStateError
+		mgr.status.Progress = nil
 		mgr.status.Error = err.Error()
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
@@ -524,6 +599,7 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	mgr.mu.Lock()
 	mgr.status.State = updater.UpdateStateRestarting
 	mgr.status.LatestVersion = tag
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snapRestart := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()

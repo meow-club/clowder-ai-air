@@ -164,6 +164,7 @@
   -webkit-app-region: no-drag; app-region: no-drag;
 }
 
+.dt-update[data-tone="warn"] { color: var(--amber); background: var(--amber-tint); }
 .dt-update[data-tone="ready"] { color: var(--green); background: var(--green-tint); }
 .dt-update[data-tone="error"] { color: var(--ink); background: var(--danger-tint); }
 .dt-update[data-tone="error"] svg { color: var(--danger); }
@@ -177,6 +178,7 @@
 .dt-update-main {
   gap: 4px; padding: 0 6px; min-width: 0;
   font-size: min(0.82143rem, 14px); font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .dt-update-main svg, .dt-update-details svg { flex-shrink: 0; }

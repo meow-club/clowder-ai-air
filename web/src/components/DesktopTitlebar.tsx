@@ -31,7 +31,7 @@ interface DesktopTitlebarProps {
 const INTERACTIVE_SELECTOR = "button, a, input, textarea, select, [data-no-drag='true']";
 
 const UPDATE_ICON: Record<TitlebarUpdateTone, typeof ArrowUp | null> = {
-  update: ArrowUp, busy: null, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
+  update: ArrowUp, busy: null, warn: AlertCircle, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
 };
 
 function DesktopWindowControls({ maximised }: { maximised: boolean }) {
