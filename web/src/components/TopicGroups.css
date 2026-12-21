@@ -251,7 +251,7 @@
 }
 
 .tg-section.is-drop-into,
-.sb-ungrouped-drop-wrap.is-drop-into {
+.sb-ungrouped-drop-wrap.is-drop-into:not(:has(> .tg-ungrouped-drop)) {
   border-radius: 6px;
   background: var(--blue-tint);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 42%, transparent);
