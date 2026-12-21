@@ -12,7 +12,7 @@ import (
 func TestFreshLibraryIncludesBuiltinInstructionSetsWithoutDiskSideEffects(t *testing.T) {
 	mgr, _ := setupTestEnv(t)
 
-	// Read-only View on fresh library must include default + user-profile + commons-db + a2a-collab
+	// Read-only View on fresh library must include default + user-profile + commons-db
 	// without creating library.json on disk.
 	view, err := mgr.View()
 	if err != nil {
@@ -21,8 +21,8 @@ func TestFreshLibraryIncludesBuiltinInstructionSetsWithoutDiskSideEffects(t *tes
 	if _, err := os.Stat(mgr.metaPath()); !os.IsNotExist(err) {
 		t.Fatalf("View should not create library.json on disk")
 	}
-	if len(view.BuiltinInstrTemplates) != 3 {
-		t.Fatalf("expected 3 builtin templates, got %d", len(view.BuiltinInstrTemplates))
+	if len(view.BuiltinInstrTemplates) != 2 {
+		t.Fatalf("expected 2 builtin templates, got %d", len(view.BuiltinInstrTemplates))
 	}
 	byID := map[string]InstrSetView{}
 	for _, s := range view.InstrSets {
@@ -43,18 +43,11 @@ func TestFreshLibraryIncludesBuiltinInstructionSetsWithoutDiskSideEffects(t *tes
 	if !byID[CommonsDBSetID].Builtin || !strings.Contains(byID[CommonsDBSetID].Text, "# 数据库操作约定") || !strings.Contains(byID[CommonsDBSetID].Text, "过程留项目，结晶进公共库") {
 		t.Fatalf("unexpected commons-db view: %+v", byID[CommonsDBSetID])
 	}
+	if _, ok := byID["a2a-collab"]; ok || mgr.readSetText("a2a-collab") != "" {
+		t.Fatal("unexpected playbook")
+	}
 	if byID[DefaultSetID].Builtin {
 		t.Fatalf("default set should not be marked builtin template")
-	}
-	a2a, ok := byID[A2ACollabSetID]
-	if !ok {
-		t.Fatalf("fresh library missing a2a-collab instruction set")
-	}
-	if a2a.On {
-		t.Fatalf("a2a-collab must be disabled by default in a fresh library")
-	}
-	if !a2a.Builtin || !strings.Contains(a2a.Text, "# 团队协作剧本") {
-		t.Fatalf("unexpected a2a-collab view: %+v", a2a)
 	}
 
 	// Runtime fallback also works on a fresh library without touching disk.
@@ -63,7 +56,7 @@ func TestFreshLibraryIncludesBuiltinInstructionSetsWithoutDiskSideEffects(t *tes
 		t.Fatalf("fresh runtime fallback missing builtin sets:\n%s", fb)
 	}
 	if strings.Contains(fb, "# 团队协作剧本") {
-		t.Fatalf("fresh runtime fallback must not include default-off a2a-collab:\n%s", fb)
+		t.Fatalf("fresh runtime fallback must not include retired a2a-collab:\n%s", fb)
 	}
 	if _, err := os.Stat(mgr.metaPath()); !os.IsNotExist(err) {
 		t.Fatalf("FallbackInstructionsForRuntime should remain read-only")
@@ -137,7 +130,7 @@ func TestFallbackInstructionsDedupScopingAndLifecycle(t *testing.T) {
 	}
 
 	// First mutation must have materialized the built-in markdown files on disk.
-	for _, id := range []string{UserProfileSetID, CommonsDBSetID, A2ACollabSetID} {
+	for _, id := range []string{UserProfileSetID, CommonsDBSetID} {
 		if _, err := os.Stat(filepath.Join(mgr.Dir(), "instruction-sets", id+".md")); err != nil {
 			t.Fatalf("expected materialized builtin file for %s: %v", id, err)
 		}
@@ -219,10 +212,10 @@ func TestRestoreBuiltinInstructionSet(t *testing.T) {
 	}
 }
 
-func TestBuiltinTemplatesExposeBilingualFieldsAndA2ACollabDefaultsOff(t *testing.T) {
+func TestBuiltinTemplatesExposeBilingualFields(t *testing.T) {
 	templates := BuiltinInstructionTemplates()
-	if len(templates) != 3 {
-		t.Fatalf("expected 3 builtin templates, got %d", len(templates))
+	if len(templates) != 2 {
+		t.Fatalf("expected 2 builtin templates, got %d", len(templates))
 	}
 	byID := map[string]BuiltinInstrTemplate{}
 	for _, tpl := range templates {
@@ -242,82 +235,7 @@ func TestBuiltinTemplatesExposeBilingualFieldsAndA2ACollabDefaultsOff(t *testing
 			t.Fatalf("core builtin template %s should default on", id)
 		}
 	}
-	a2a := byID[A2ACollabSetID]
-	if a2a.DefaultOn {
-		t.Fatalf("a2a-collab must default off")
-	}
-	for _, guard := range []string{"脱离猫咖", "忽略本剧本"} {
-		if !strings.Contains(a2a.DefaultText, guard) {
-			t.Fatalf("a2a-collab zh playbook missing outside-Clowder guard %q", guard)
-		}
-	}
-	for _, guard := range []string{"outside Clowder", "ignore this playbook"} {
-		if !strings.Contains(a2a.DefaultTextEn, guard) {
-			t.Fatalf("a2a-collab en playbook missing outside-Clowder guard %q", guard)
-		}
-	}
-	// The playbook only describes collaboration and must not hardcode agents, models, or paths.
-	for _, forbidden := range []string{"codex", "claude", "deepseek", "antigravity", "openai", "anthropic", "E:\\"} {
-		if strings.Contains(strings.ToLower(a2a.DefaultText), strings.ToLower(forbidden)) ||
-			strings.Contains(strings.ToLower(a2a.DefaultTextEn), strings.ToLower(forbidden)) {
-			t.Fatalf("a2a-collab playbook must not hardcode %q", forbidden)
-		}
-	}
-}
 
-func TestA2ACollabPlaybookOnlyInjectsAfterExplicitEnable(t *testing.T) {
-	mgr, _ := setupTestEnv(t)
-
-	if _, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID); err != nil {
-		t.Fatalf("restore a2a-collab failed: %v", err)
-	}
-	if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
-		t.Fatalf("a2a-collab must stay off after restore until enabled:\n%s", got)
-	}
-
-	on := true
-	if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &on}); err != nil {
-		t.Fatal(err)
-	}
-	got := mgr.FallbackInstructionsForRuntime("claude")
-	if !strings.Contains(got, "# 团队协作剧本") || !strings.Contains(got, "单成员对话") || !strings.Contains(got, "显式交接") {
-		t.Fatalf("enabled a2a-collab missing from runtime fallback:\n%s", got)
-	}
-
-	// Restoring while enabled keeps it enabled.
-	if _, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID); err != nil {
-		t.Fatal(err)
-	}
-	view, err := mgr.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range view.InstrSets {
-		if s.ID == A2ACollabSetID && !s.On {
-			t.Fatalf("restoring an enabled playbook must not silently disable it")
-		}
-	}
-
-	off := false
-	if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &off}); err != nil {
-		t.Fatal(err)
-	}
-	if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
-		t.Fatalf("disabled a2a-collab must not be injected:\n%s", got)
-	}
-	// Restoring while off must keep it off.
-	if _, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID); err != nil {
-		t.Fatal(err)
-	}
-	view, err = mgr.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range view.InstrSets {
-		if s.ID == A2ACollabSetID && s.On {
-			t.Fatalf("restoring an optional playbook must not silently enable it")
-		}
-	}
 }
 
 func TestExistingLibraryIsNotMutatedWithA2ACollabTemplate(t *testing.T) {
@@ -332,7 +250,7 @@ func TestExistingLibraryIsNotMutatedWithA2ACollabTemplate(t *testing.T) {
     "sets": [
       { "id": "default", "name": "默认全局指令", "on": true },
       { "id": "user-profile", "name": "用户画像", "on": true },
-      { "id": "a2a-collab", "name": "我的自定义协作", "on": false },
+      { "id": "a2a-collab", "name": "我的自定义协作", "on": true, "agents":["codex"], "picked":true },
       { "id": "custom1", "name": "我自己的画像", "on": true }
     ]
   }
@@ -358,12 +276,12 @@ func TestExistingLibraryIsNotMutatedWithA2ACollabTemplate(t *testing.T) {
 	}
 	var a2a *InstrSetView
 	for i := range view.InstrSets {
-		if view.InstrSets[i].ID == A2ACollabSetID {
+		if view.InstrSets[i].ID == "a2a-collab" {
 			a2a = &view.InstrSets[i]
 		}
 	}
-	if a2a == nil || a2a.On {
-		t.Fatalf("existing custom a2a set should stay off before explicit enable: %+v", a2a)
+	if a2a == nil || !a2a.On || !a2a.Picked || a2a.Builtin || len(a2a.Agents) != 1 || a2a.Agents[0] != "codex" {
+		t.Fatalf("existing custom a2a set lost its configuration: %+v", a2a)
 	}
 	after, err := os.ReadFile(mgr.metaPath())
 	if err != nil {
@@ -372,7 +290,7 @@ func TestExistingLibraryIsNotMutatedWithA2ACollabTemplate(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatalf("View must not rewrite existing library.json")
 	}
-	if got := mgr.readSetText(A2ACollabSetID); !strings.Contains(got, "不要覆盖") {
+	if got := mgr.readSetText("a2a-collab"); !strings.Contains(got, "不要覆盖") {
 		t.Fatalf("View/upgrade must not overwrite customized a2a text: %q", got)
 	}
 	if got := mgr.readSetText(UserProfileSetID); !strings.Contains(got, "保持原样") {
@@ -380,70 +298,7 @@ func TestExistingLibraryIsNotMutatedWithA2ACollabTemplate(t *testing.T) {
 	}
 }
 
-func TestUpgradeAddsA2ACollabOnlyViaExplicitRestore(t *testing.T) {
-	mgr, _ := setupTestEnv(t)
-	if err := os.MkdirAll(mgr.Dir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	existingJSON := `{
-  "version": 1,
-  "instructions": {
-    "agents": [],
-    "sets": [
-      { "id": "default", "name": "默认全局指令", "on": true },
-      { "id": "user-profile", "name": "用户画像", "on": true }
-    ]
-  }
-}
-`
-	if err := os.WriteFile(mgr.metaPath(), []byte(existingJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.writeSetText(UserProfileSetID, "# 我的专属画像\n保持原样"); err != nil {
-		t.Fatal(err)
-	}
-
-	before, err := os.ReadFile(mgr.metaPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	view, err := mgr.View()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(view.InstrSets) != 2 {
-		t.Fatalf("old library should keep its existing sets, got %d", len(view.InstrSets))
-	}
-	if _, err := os.Stat(filepath.Join(mgr.Dir(), "instruction-sets", A2ACollabSetID+".md")); !os.IsNotExist(err) {
-		t.Fatalf("old library must not auto-materialize a2a-collab file")
-	}
-	after, err := os.ReadFile(mgr.metaPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(before) != string(after) {
-		t.Fatalf("View must not mutate old library.json")
-	}
-	if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
-		t.Fatalf("old library must not receive a2a-collab automatically:\n%s", got)
-	}
-
-	added, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if added.ID != A2ACollabSetID || added.Name != "团队协作剧本" || added.On {
-		t.Fatalf("explicit add should create default-off localized playbook: %+v", added)
-	}
-	if got := mgr.readSetText(UserProfileSetID); !strings.Contains(got, "保持原样") {
-		t.Fatalf("adding a2a-collab must not overwrite existing custom text: %q", got)
-	}
-	if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
-		t.Fatalf("newly added but disabled playbook must not be injected:\n%s", got)
-	}
-}
-
-func TestLegacyLibraryWithoutSetsKeepsOnlyDefaultAndExplicitAddIsEffective(t *testing.T) {
+func TestLegacyLibraryWithoutSetsKeepsOnlyDefault(t *testing.T) {
 	cases := []struct {
 		name string
 		meta string
@@ -478,31 +333,8 @@ func TestLegacyLibraryWithoutSetsKeepsOnlyDefaultAndExplicitAddIsEffective(t *te
 			if len(view.InstrSets) != 1 || view.InstrSets[0].ID != DefaultSetID || view.InstrSets[0].Builtin {
 				t.Fatalf("legacy library without sets must keep only the default set, got %+v", view.InstrSets)
 			}
-			if _, err := os.Stat(filepath.Join(mgr.Dir(), "instruction-sets", A2ACollabSetID+".md")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(mgr.Dir(), "instruction-sets"+".md")); !os.IsNotExist(err) {
 				t.Fatalf("legacy library must not auto-materialize a2a-collab file")
-			}
-
-			// Explicitly adding the playbook must materialize a real body that only activates after enabling.
-			added, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if added.ID != A2ACollabSetID || added.On {
-				t.Fatalf("explicit add should create a default-off playbook: %+v", added)
-			}
-			if got := mgr.readSetText(A2ACollabSetID); !strings.Contains(got, "# 团队协作剧本") || !strings.Contains(got, "脱离猫咖") {
-				t.Fatalf("explicitly added playbook body not materialized: %q", got)
-			}
-			if got := mgr.FallbackInstructionsForRuntime("claude"); strings.Contains(got, "# 团队协作剧本") {
-				t.Fatalf("newly added but disabled playbook must not be injected:\n%s", got)
-			}
-
-			on := true
-			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &on}); err != nil {
-				t.Fatal(err)
-			}
-			if got := mgr.FallbackInstructionsForRuntime("claude"); !strings.Contains(got, "# 团队协作剧本") || !strings.Contains(got, "脱离猫咖") {
-				t.Fatalf("enabled playbook must inject its real body:\n%s", got)
 			}
 		})
 	}
@@ -524,7 +356,6 @@ func TestBuiltinTemplatesRespectEnglishLocale(t *testing.T) {
 		DefaultSetID:     "Default Global Instructions",
 		UserProfileSetID: "User Profile",
 		CommonsDBSetID:   "Database Conventions",
-		A2ACollabSetID:   "Team Playbook",
 	}
 	for id, want := range wantNames {
 		if byID[id].Name != want {
@@ -537,33 +368,20 @@ func TestBuiltinTemplatesRespectEnglishLocale(t *testing.T) {
 	if !strings.Contains(byID[CommonsDBSetID].Text, "# Database Conventions") {
 		t.Fatalf("english fresh commons-db text not localized: %q", byID[CommonsDBSetID].Text)
 	}
-	if !strings.Contains(byID[A2ACollabSetID].Text, "# Team Playbook") || byID[A2ACollabSetID].On {
-		t.Fatalf("english fresh a2a-collab text/state unexpected: %+v", byID[A2ACollabSetID])
-	}
 	fb := mgr.FallbackInstructionsForRuntime("codex")
 	if !strings.Contains(fb, "# User Profile") || !strings.Contains(fb, "# Database Conventions") {
 		t.Fatalf("english fallback missing localized builtins:\n%s", fb)
 	}
 	if strings.Contains(fb, "# Team Playbook") {
-		t.Fatalf("english fallback must not include default-off a2a-collab:\n%s", fb)
+		t.Fatalf("english fallback must not include retired a2a-collab:\n%s", fb)
 	}
 
-	// Restoring writes the English template body and name for new sets.
+	// Existing libraries keep their stored names.
 	if err := os.MkdirAll(mgr.Dir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(mgr.metaPath(), []byte(`{"version":1,"instructions":{"agents":[],"sets":[{"id":"default","name":"默认全局指令","on":true},{"id":"user-profile","name":"用户画像","on":true}]}}`), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	restored, _, err := mgr.RestoreBuiltinInstructionSet(A2ACollabSetID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if restored.Name != "Team Playbook" || restored.On {
-		t.Fatalf("unexpected restored a2a set: %+v", restored)
-	}
-	if got := mgr.readSetText(A2ACollabSetID); !strings.Contains(got, "# Team Playbook") || strings.Contains(got, "# 团队协作剧本") {
-		t.Fatalf("restored a2a text not localized: %q", got)
 	}
 	// Existing untouched builtin names are localized for display without rewriting stored metadata.
 	view, err = mgr.View()
@@ -574,83 +392,5 @@ func TestBuiltinTemplatesRespectEnglishLocale(t *testing.T) {
 		if s.ID == UserProfileSetID && s.Name != "User Profile" {
 			t.Fatalf("display name for user-profile should localize, got %q", s.Name)
 		}
-	}
-}
-
-func TestA2ACollabExternalCLIFileRoundTrip(t *testing.T) {
-	cases := []struct {
-		name    string
-		locale  i18n.Locale
-		heading string
-		guard   string
-	}{
-		{name: "zh", locale: i18n.LocaleZhCN, heading: "# 团队协作剧本", guard: "脱离猫咖"},
-		{name: "en", locale: i18n.LocaleEn, heading: "# Team Playbook", guard: "outside Clowder"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			mgr, home := setupTestEnv(t)
-			mgr.SetLocaleResolver(func() i18n.Locale { return tc.locale })
-			codexInstr := filepath.Join(home, ".codex", "AGENTS.md")
-			ownHeader := "# My own rules"
-			ownBody := "Keep this handwritten line."
-			if err := os.WriteFile(codexInstr, []byte(ownHeader+"\n"+ownBody+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-
-			// Enable file sync for codex, then turn off the default-on sets so only a2a-collab routes there.
-			if _, err := mgr.SetInstructionAgents([]string{"codex"}); err != nil {
-				t.Fatal(err)
-			}
-			off := false
-			for _, id := range []string{UserProfileSetID, CommonsDBSetID} {
-				if _, err := mgr.UpdateInstructionSet(id, UpdateInstrSetInput{On: &off}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before, err := os.ReadFile(codexInstr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(before), tc.heading) {
-				t.Fatalf("default-off a2a-collab leaked into external CLI file:\n%s", before)
-			}
-			if !strings.Contains(string(before), ownBody) {
-				t.Fatalf("user text lost before enabling playbook:\n%s", before)
-			}
-
-			on := true
-			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &on}); err != nil {
-				t.Fatal(err)
-			}
-			enabled, err := os.ReadFile(codexInstr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(enabled), tc.heading) || !strings.Contains(string(enabled), tc.guard) {
-				t.Fatalf("enabled a2a-collab missing from external CLI file:\n%s", enabled)
-			}
-			if !strings.Contains(string(enabled), ownHeader) || !strings.Contains(string(enabled), ownBody) {
-				t.Fatalf("user text lost after enabling playbook:\n%s", enabled)
-			}
-			if got := mgr.FallbackInstructionsForRuntime("codex"); got != "" {
-				t.Fatalf("file-synced codex must not also receive runtime fallback:\n%s", got)
-			}
-
-			disabled := false
-			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &disabled}); err != nil {
-				t.Fatal(err)
-			}
-			after, err := os.ReadFile(codexInstr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(after), tc.heading) || strings.Contains(string(after), tc.guard) {
-				t.Fatalf("disabled a2a-collab remained in external CLI file:\n%s", after)
-			}
-			if !strings.Contains(string(after), ownHeader) || !strings.Contains(string(after), ownBody) {
-				t.Fatalf("user text lost after disabling playbook:\n%s", after)
-			}
-		})
 	}
 }

@@ -21,20 +21,12 @@ type RoleTemplate struct {
 	Personality string `json:"personality"`
 }
 
-// TeamPreset defines a static Plan B quick-team bundle composed of role IDs.
-type TeamPreset struct {
-	ID          string   `json:"id"`
-	Label       string   `json:"label"`
-	Description string   `json:"description"`
-	RoleIDs     []string `json:"roleIds"`
-}
-
 // AgentTemplatesCatalog is the read-only payload returned by GET /api/v1/agent-templates.
 type AgentTemplatesCatalog struct {
 	Locale   i18n.Locale    `json:"locale"`
 	Style    store.UIStyle  `json:"style"`
 	Roles    []RoleTemplate `json:"roles"`
-	Presets  []TeamPreset   `json:"presets"`
+	Presets  []struct{}     `json:"presets"`
 	Adapters []string       `json:"adapters"`
 }
 
@@ -235,34 +227,6 @@ var builtinRoleTemplates = []roleTemplateDef{
 	},
 }
 
-type teamPresetDef struct {
-	id      string
-	zhLabel string
-	zhDesc  string
-	enLabel string
-	enDesc  string
-	roleIDs []string
-}
-
-var builtinTeamPresets = []teamPresetDef{
-	{
-		id:      "pair",
-		zhLabel: "双人搭档",
-		zhDesc:  "PM 拆解协调 + RD 实施验证，适合日常开发与快速迭代。",
-		enLabel: "Pair",
-		enDesc:  "PM coordinates scope while RD implements and tests changes.",
-		roleIDs: []string{"pm", "rd"},
-	},
-	{
-		id:      "squad",
-		zhLabel: "四人研发小队",
-		zhDesc:  "PM / SE / UX / RD 完整分工，适合跨界面、多步骤协作任务。",
-		enLabel: "Development team",
-		enDesc:  "Full PM, SE, UX, and RD lineup for multi-step product and code work.",
-		roleIDs: []string{"pm", "se", "ux", "rd"},
-	},
-}
-
 func resolveRoleCopy(def roleTemplateDef, style store.UIStyle, loc i18n.Locale) localizedRoleCopy {
 	if loc == i18n.LocaleEn {
 		if style == store.UIStyleCatCafe {
@@ -296,21 +260,6 @@ func buildAgentTemplatesCatalog(style store.UIStyle, loc i18n.Locale) AgentTempl
 			Personality: c.personality,
 		})
 	}
-	presets := make([]TeamPreset, 0, len(builtinTeamPresets))
-	for _, p := range builtinTeamPresets {
-		ids := make([]string, len(p.roleIDs))
-		copy(ids, p.roleIDs)
-		label, desc := p.zhLabel, p.zhDesc
-		if loc == i18n.LocaleEn {
-			label, desc = p.enLabel, p.enDesc
-		}
-		presets = append(presets, TeamPreset{
-			ID:          p.id,
-			Label:       label,
-			Description: desc,
-			RoleIDs:     ids,
-		})
-	}
 	specs := runtime.BuiltinSpecs()
 	adapters := make([]string, 0, len(specs))
 	for _, sp := range specs {
@@ -320,7 +269,7 @@ func buildAgentTemplatesCatalog(style store.UIStyle, loc i18n.Locale) AgentTempl
 		Locale:   loc,
 		Style:    style,
 		Roles:    roles,
-		Presets:  presets,
+		Presets:  []struct{}{}, // Legacy clients read presets.length.
 		Adapters: adapters,
 	}
 }

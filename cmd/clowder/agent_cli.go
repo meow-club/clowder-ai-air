@@ -386,6 +386,9 @@ func runAgentProfileSetCLI(args []string, defaultDB string, out io.Writer) error
 		return encodeIndentedJSON(out, updated)
 	}
 	fmt.Fprintf(out, "已更新 %s（%s）的猫猫画像\n", updated.DisplayName, updated.ID)
+	if byAgent && patch.Summary != nil && store.NormalizeAgentProfile(store.AgentProfile{Summary: *patch.Summary}).Summary != updated.Profile.Summary {
+		fmt.Fprintln(out, "该成员已有分工摘要，已保留原值。如需修改，请在成员画像页调整。")
+	}
 	return nil
 }
 

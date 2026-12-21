@@ -314,4 +314,8 @@
     flex-direction: column;
     align-items: flex-start;
   }
+
+  .draft-no-agents-copy {
+    flex-basis: auto;
+  }
 }

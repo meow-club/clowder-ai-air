@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { isOnboardingStarterBlank } from "../lib/agentTemplates";
+import { shouldShowDraftCollabGuide } from "../lib/agentTemplates";
 import {
   isAgentReady,
   type Agent,
@@ -10,7 +10,7 @@ import {
   type Work,
 } from "../lib/api";
 import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../lib/desktopBridge";
-import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
+import { NEW_TOPIC_DRAFT_KEY, useTopicDraft } from "../lib/draftStore";
 import { useI18n } from "../lib/i18n";
 import {
   resolveEffectiveNewTopicProjectId,
@@ -28,7 +28,6 @@ import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
 import { LegacyMigration } from "./LegacyMigration";
-import { TeamPresetModal } from "./settings/TeamPresetModal";
 import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 
@@ -51,7 +50,6 @@ interface NewTopicDraftProps {
   onOpenMemberSettings?: () => void;
   onOpenMemberTemplates?: (memberId?: string) => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
-  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;
@@ -257,6 +255,7 @@ interface DraftBottomDockProps {
   onRegisterPath: (dirPath: string) => Promise<void>;
   onPickNone: () => void;
   onDeleteProject?: (p: Project) => Promise<void>;
+  leadHint?: string;
   onSelectLead: (nextId: string) => void;
   onToggleEndless: (enabled: boolean) => void;
   onChangeEfforts: (next: Record<string, string>) => void;
@@ -284,6 +283,7 @@ function DraftBottomDock(d: DraftBottomDockProps) {
                 : undefined
             }
           />
+          {d.leadHint && <span className="draft-no-agents-sub">{d.leadHint}</span>}
           <LeadRoster
             agents={d.agents}
             harnesses={d.harnesses}
@@ -412,11 +412,11 @@ function DraftDropOverlay() {
 
 function DraftStarterTemplatesBar({
   onPickRole,
-  onBuildTeam,
+  onArrangeRoles,
   onDismiss,
 }: {
   onPickRole?: () => void;
-  onBuildTeam: () => void;
+  onArrangeRoles: () => void;
   onDismiss: () => void;
 }) {
   const { L } = useI18n();
@@ -426,20 +426,20 @@ function DraftStarterTemplatesBar({
         <div className="draft-no-agents-title">{L("已经可以聊天了", "Ready to chat")}</div>
         <div className="draft-no-agents-sub">
           {L(
-            "可直接开始对话；也可以给成员选一个角色，或按方案一键快速建队。",
-            "Start chatting anytime, or optionally assign a role or build a team.",
+            "可以直接聊天，也可以先商量成员分工。",
+            "Start chatting or discuss roles first.",
           )}
         </div>
       </div>
       <div className="draft-no-agents-actions">
+        <button type="button" className="btn primary" onClick={onArrangeRoles}>
+          {L("帮我安排分工", "Suggest roles")}
+        </button>
         {onPickRole && (
           <button type="button" className="btn" onClick={onPickRole}>
-            {L("选角色", "Pick role")}
+            {L("单猫选角色参考", "Browse roles for one member")}
           </button>
         )}
-        <button type="button" className="btn" onClick={onBuildTeam}>
-          {L("快速建队", "Build team")}
-        </button>
         <button
           type="button"
           className="icon-btn"
@@ -467,7 +467,7 @@ function DraftStageContent({
   onMigrationStarted,
   onOpenMemberSettings,
   onOpenMemberTemplates,
-  onOpenTeamModal,
+  onArrangeRoles,
   onDismissStarterTemplates,
   onOpenSettingsTab,
   onRequestHarnessLogin,
@@ -488,7 +488,7 @@ function DraftStageContent({
   onMigrationStarted: (topic: Topic) => void;
   onOpenMemberSettings?: () => void;
   onOpenMemberTemplates?: () => void;
-  onOpenTeamModal: () => void;
+  onArrangeRoles: () => void;
   onDismissStarterTemplates: () => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
@@ -522,7 +522,7 @@ function DraftStageContent({
         {readyAgentsCount > 0 && showStarterTemplates && (
           <DraftStarterTemplatesBar
             onPickRole={onOpenMemberTemplates ?? onOpenMemberSettings}
-            onBuildTeam={onOpenTeamModal}
+            onArrangeRoles={onArrangeRoles}
             onDismiss={onDismissStarterTemplates}
           />
         )}
@@ -550,7 +550,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
     presetProject = null, onRegisterProjectPath, onCreateAndSend,
   } = props;
   const { uiStyle } = useUIStyle();
-  const { resolvedLocale } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const composerRef = useRef<ComposerHandle>(null);
   const sel = useNewTopicDraftSelection({
@@ -571,12 +571,15 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
+  const [leadExplicitlyCleared, setLeadExplicitlyCleared] = useState(false);
+  const [draft] = useTopicDraft(NEW_TOPIC_DRAFT_KEY);
+  const hasDraft = draft.text.trim().length > 0 || draft.attachments.length > 0;
   const [starterDismissed, setStarterDismissed] = useState(false);
-  const [teamModalOpen, setTeamModalOpen] = useState(false);
-  const showStarterTemplates = useMemo(
-    () => !starterDismissed && isOnboardingStarterBlank(agents),
-    [starterDismissed, agents],
-  );
+  const showStarterTemplates = !starterDismissed && !hasDraft && shouldShowDraftCollabGuide(agents);
+  const arrangeRoles = () => composerRef.current?.replaceText(L(
+    "先用 clowder agent profile list --json 查看现有成员和画像，不新建成员、不写指令集。请建议分工与交接方式，等我确认后再用 clowder agent profile set <id> --json 只填写允许自动更新且职责、擅长、注意事项都为空的画像。逐只回读核对，说明写入、跳过或失败的结果。",
+    "Read existing profiles with clowder agent profile list --json. Do not create members or write instruction sets. Propose roles and handoffs and wait for my confirmation. Then use clowder agent profile set <id> --json only for unlocked profiles with blank summary, strengths and cautions. Read each back and report changes, skips and failures.",
+  ));
 
   const handleSend = async (content: string, attachmentIds: string[]) => {
     writeLastNewTopicProjectId(effectiveProjectId);
@@ -612,26 +615,13 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
             props.onOpenMemberSettings?.();
           }
         }}
-        onOpenTeamModal={() => setTeamModalOpen(true)}
+        onArrangeRoles={arrangeRoles}
         onDismissStarterTemplates={() => setStarterDismissed(true)}
         onOpenSettingsTab={props.onOpenSettingsTab}
         onRequestHarnessLogin={props.onRequestHarnessLogin}
         onAgentsChanged={props.onAgentsChanged}
         onOpenWork={props.onOpenWork}
         onOpenWorks={props.onOpenWorks}
-      />
-      <TeamPresetModal
-        open={teamModalOpen}
-        agents={agents}
-        harnesses={harnesses}
-        uiStyle={uiStyle}
-        onOpenSettingsTab={props.onOpenSettingsTab}
-        onOpenLibrary={props.onOpenLibrary}
-        onClose={() => setTeamModalOpen(false)}
-        onCompleted={async () => {
-          setStarterDismissed(true);
-          await props.onAgentsChanged?.();
-        }}
       />
       <DraftBottomDock
         composerRef={composerRef}
@@ -653,7 +643,13 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         onRegisterPath={sel.registerPath}
         onPickNone={sel.pickNone}
         onDeleteProject={props.onDeleteProject}
-        onSelectLead={sel.selectLead}
+        leadHint={readyAgents.length >= 2 && !sel.leadAgentId && !leadExplicitlyCleared
+          ? L("点头像选统筹，复杂任务由它安排分工和复核", "Pick a lead to delegate & review complex tasks")
+          : undefined}
+        onSelectLead={(id) => {
+          setLeadExplicitlyCleared(!id);
+          sel.selectLead(id);
+        }}
         onToggleEndless={sel.setEndlessMode}
         onChangeEfforts={sel.setAgentEfforts}
         onSend={handleSend}

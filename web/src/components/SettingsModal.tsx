@@ -99,7 +99,6 @@ interface SettingsModalProps {
   onOpenCompanionSettings?: () => void;
   onRegisterProject: (path: string) => Promise<unknown>;
   onOpenWorks: () => void;
-  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;
@@ -365,7 +364,6 @@ function SettingsFramedTabContent(c: SettingsTabContentProps) {
           loadHarnesses={c.loadHarnesses}
           onAgentsChanged={() => c.onAgentsChangedRef.current()}
           onSelectTab={c.handleSelectTab}
-          onOpenLibrary={props.onOpenLibrary}
           onRequestHarnessLogin={props.onRequestHarnessLogin}
           onOrganizeCompanion={props.onOrganizeCompanion}
           onEnableCompanionAutoOrganize={props.onEnableCompanionAutoOrganize}

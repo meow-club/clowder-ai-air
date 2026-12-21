@@ -148,7 +148,7 @@ func buildSystemPromptForOSLocale(self store.Agent, topic store.Topic, allAgents
 	writeSystemIdentity(&b, self, topic, cliEnabled, goos, sv, c)
 	writeSystemProjectsAndLineage(&b, topic, lineage, cliEnabled, sv, c)
 	writeSystemTeammates(&b, topic, leadAgent, teammates, c)
-	writeSystemLeadSection(&b, self, topic, leadAgent, sv, c)
+	writeSystemLeadSection(&b, self, topic, leadAgent, len(teammates) > 0, sv, c)
 	writeSystemProtocolAndTools(&b, topic, teammates, cliEnabled, commonsSchema, sv, loc, c)
 	writeSystemRichContentAndFallback(&b, cliEnabled, fallbackInstructions, sv, c)
 
@@ -346,7 +346,7 @@ func writeSystemTeammates(b *strings.Builder, topic store.Topic, leadAgent *stor
 	}
 }
 
-func writeSystemLeadSection(b *strings.Builder, self store.Agent, topic store.Topic, leadAgent *store.Agent, sv systemPromptShellVars, c *systemPromptCopy) {
+func writeSystemLeadSection(b *strings.Builder, self store.Agent, topic store.Topic, leadAgent *store.Agent, hasTeammates bool, sv systemPromptShellVars, c *systemPromptCopy) {
 	if leadAgent == nil {
 		return
 	}
@@ -354,7 +354,9 @@ func writeSystemLeadSection(b *strings.Builder, self store.Agent, topic store.To
 	if self.ID == leadAgent.ID {
 		b.WriteString(c.leadRoleSelf)
 		b.WriteString(c.leadRightSize)
-		fmt.Fprintf(b, c.leadDelegateFmt, self.ID)
+		if hasTeammates {
+			fmt.Fprintf(b, c.leadDelegateFmt, self.ID)
+		}
 		if topic.EndlessMode {
 			b.WriteString(c.leadDissentEndless)
 		} else {

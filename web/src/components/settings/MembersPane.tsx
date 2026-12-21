@@ -1,5 +1,5 @@
 import { Check, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import type React from "react";
 import type {
   AccountsSnapshot,
@@ -14,12 +14,10 @@ import { useI18n } from "../../lib/i18n";
 import { AgentProfilePane, hasAgentProfileContent } from "../AgentProfilePane";
 import type { HarnessLoginRequest } from "../HarnessLoginModal";
 import type { SettingsTab } from "../SettingsModal";
-import { AddMemberTemplateModal } from "./AddMemberTemplateModal";
 import { MemberEmptyState } from "./MemberEmptyState";
 import { MemberHeroHeader } from "./MemberHeroHeader";
 import { MemberListSidebar } from "./MemberListSidebar";
 import { MemberRuntimeCard } from "./MemberRuntimeCard";
-import { TeamPresetModal } from "./TeamPresetModal";
 import type { useMembersDraft } from "./useMembersDraft";
 
 export interface MembersPaneProps {
@@ -41,7 +39,6 @@ export interface MembersPaneProps {
   loadHarnesses: (refresh?: boolean) => Promise<boolean>;
   onAgentsChanged: () => Promise<void> | void;
   onSelectTab: (tab: SettingsTab, focusAdapter?: string) => void;
-  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOrganizeCompanion?: () => Promise<void> | void;
   onEnableCompanionAutoOrganize?: () => Promise<void> | void;
@@ -191,13 +188,11 @@ function MemberDetailPanel({
 export function MembersPane({
   members, agents, companion, harnesses, accountsSnap, presets, uiStyle, resolvedLocale,
   initialMemberId, initialOpenRoleTemplates, scanning, memberAddRef, emptyMembersLabel, addMemberLabel,
-  memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab, onOpenLibrary,
+  memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
   onRequestHarnessLogin, onOrganizeCompanion, onEnableCompanionAutoOrganize, onOpenCompanionSettings,
 }: MembersPaneProps) {
   const { L } = useI18n();
   const { draft } = members;
-  const [roleModalOpen, setRoleModalOpen] = useState(false);
-  const [teamModalOpen, setTeamModalOpen] = useState(false);
 
   useEffect(() => {
     if (initialOpenRoleTemplates) {
@@ -224,8 +219,6 @@ export function MembersPane({
         onSyncDetected={(adapters) => void members.handleSyncDetected(adapters)}
         onAddFromHarness={(h) => void members.handleAddFromHarness(h)}
         onRescanHarnesses={() => void loadHarnesses(true)}
-        onOpenRoleTemplateModal={() => { members.setOpenPop("none"); setRoleModalOpen(true); }}
-        onOpenTeamPresetModal={() => { members.setOpenPop("none"); setTeamModalOpen(true); }}
       />
 
       {draft ? (
@@ -252,40 +245,6 @@ export function MembersPane({
           onRequestHarnessLogin={onRequestHarnessLogin}
         />
       )}
-
-      <AddMemberTemplateModal
-        open={roleModalOpen}
-        agents={agents}
-        harnesses={harnesses}
-        presets={presets}
-        uiStyle={uiStyle}
-        onOpenSettingsTab={(tab) => onSelectTab(tab)}
-        onClose={() => setRoleModalOpen(false)}
-        onCreated={async (created) => {
-          await onAgentsChanged();
-          members.handleSelectMember(created.id);
-          members.handleProfileFeedback({
-            saving: false,
-            notice: L(`已新增 ${created.displayName}`, `Added ${created.displayName}`),
-            error: "",
-          });
-        }}
-      />
-
-      <TeamPresetModal
-        open={teamModalOpen}
-        agents={agents}
-        harnesses={harnesses}
-        presets={presets}
-        uiStyle={uiStyle}
-        onOpenSettingsTab={(tab) => onSelectTab(tab)}
-        onOpenLibrary={onOpenLibrary}
-        onClose={() => setTeamModalOpen(false)}
-        onCompleted={async (summary) => {
-          await onAgentsChanged();
-          members.handleProfileFeedback({ saving: false, notice: summary, error: "" });
-        }}
-      />
     </div>
   );
 }

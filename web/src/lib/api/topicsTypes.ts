@@ -35,18 +35,10 @@ export interface RoleTemplate {
   personality: string;
 }
 
-export interface TeamPreset {
-  id: string;
-  label: string;
-  description: string;
-  roleIds: string[];
-}
-
 export interface AgentTemplatesCatalog {
   locale: Locale;
   style: UIStyle;
   roles: RoleTemplate[];
-  presets: TeamPreset[];
   adapters: string[];
 }
 

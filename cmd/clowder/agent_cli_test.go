@@ -76,6 +76,9 @@ func TestAgentProfileCLI(t *testing.T) {
 	}, "", nil, &out); err != nil {
 		t.Fatalf("agent profile update on unlocked profile: %v", err)
 	}
+	if !strings.Contains(out.String(), "保留") {
+		t.Fatal(out.String())
+	}
 	mid, _ := st.GetAgent(context.Background(), "codex")
 	if mid.Profile.Summary != "审校把关手" {
 		t.Fatalf("expected human summary preserved on --as-agent update, got %q", mid.Profile.Summary)

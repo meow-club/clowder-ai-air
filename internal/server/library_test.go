@@ -192,45 +192,6 @@ func TestLibraryBuiltinTemplatesFollowInstanceLocale(t *testing.T) {
 	if sets[library.UserProfileSetID].Name != "User Profile" || !strings.Contains(sets[library.UserProfileSetID].Text, "# User Profile") {
 		t.Fatalf("fresh english library should expose english user-profile: %+v", sets[library.UserProfileSetID])
 	}
-	a2a := sets[library.A2ACollabSetID]
-	if a2a.On || a2a.Name != "Team Playbook" || !strings.Contains(a2a.Text, "# Team Playbook") {
-		t.Fatalf("fresh english library should expose disabled english a2a playbook: %+v", a2a)
-	}
-	foundTemplate := false
-	for _, tpl := range view.BuiltinInstrTemplates {
-		if tpl.ID == library.A2ACollabSetID {
-			foundTemplate = true
-			if tpl.DefaultOn || tpl.NameEn == "" || tpl.SummaryEn == "" || tpl.DefaultTextEn == "" {
-				t.Fatalf("a2a template missing bilingual metadata or default-off state: %+v", tpl)
-			}
-		}
-	}
-	if !foundTemplate {
-		t.Fatal("library view missing a2a-collab builtin template")
-	}
-
-	// Restore via HTTP uses the persisted English locale and keeps default-off playbook disabled.
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/library/instructions/presets/"+library.A2ACollabSetID+"/restore", nil)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("restore a2a-collab: %d %s", rec.Code, rec.Body.String())
-	}
-	var restored struct {
-		Set  library.InstrSet `json:"set"`
-		View library.View     `json:"view"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &restored); err != nil {
-		t.Fatal(err)
-	}
-	if restored.Set.Name != "Team Playbook" || restored.Set.On {
-		t.Fatalf("unexpected restored a2a set: %+v", restored.Set)
-	}
-	for _, s := range restored.View.InstrSets {
-		if s.ID == library.A2ACollabSetID && !strings.Contains(s.Text, "# Team Playbook") {
-			t.Fatalf("restored a2a text should be english: %q", s.Text)
-		}
-	}
 }
 
 func TestLibrarySkillConflictAndReplaceHTTP(t *testing.T) {

@@ -22,7 +22,6 @@ func TestAgentTemplatesRuneLimitsAndToneMatrix(t *testing.T) {
 	styles := []store.UIStyle{store.UIStyleMinimal, store.UIStyleCatCafe}
 	locales := []i18n.Locale{i18n.LocaleZhCN, i18n.LocaleEn}
 	wantRoles := []string{"general", "pm", "se", "ux", "rd"}
-	wantPresetIDs := []string{"pair", "squad"}
 	minimalBannedTokens := []string{"铲屎官", "猫猫", "小猫", "管家猫", "审查猫", "美感猫", "实干猫", "cat ", "cats", "喵", "🐾"}
 
 	for _, style := range styles {
@@ -56,21 +55,6 @@ func TestAgentTemplatesRuneLimitsAndToneMatrix(t *testing.T) {
 						}
 					}
 				}
-			}
-
-			if len(cat.Presets) != len(wantPresetIDs) {
-				t.Fatalf("%s/%s: got %d presets, want %d", style, loc, len(cat.Presets), len(wantPresetIDs))
-			}
-			for i, wantID := range wantPresetIDs {
-				if cat.Presets[i].ID != wantID {
-					t.Fatalf("%s/%s: preset[%d].ID = %q, want %q", style, loc, i, cat.Presets[i].ID, wantID)
-				}
-			}
-			if !slices.Equal(cat.Presets[0].RoleIDs, []string{"pm", "rd"}) {
-				t.Fatalf("pair preset roleIds = %v, want [pm rd]", cat.Presets[0].RoleIDs)
-			}
-			if !slices.Equal(cat.Presets[1].RoleIDs, []string{"pm", "se", "ux", "rd"}) {
-				t.Fatalf("squad preset roleIds = %v, want [pm se ux rd]", cat.Presets[1].RoleIDs)
 			}
 
 			specs := runtime.BuiltinSpecs()
@@ -111,7 +95,7 @@ func TestGetAgentTemplatesAPIAndADR019ProfileBoundary(t *testing.T) {
 	if catalog.Style != store.UIStyleCatCafe || catalog.Locale != i18n.LocaleEn {
 		t.Fatalf("unexpected style/locale: %+v", catalog)
 	}
-	if len(catalog.Roles) != 5 || len(catalog.Presets) != 2 {
+	if len(catalog.Roles) != 5 || catalog.Presets == nil || len(catalog.Presets) != 0 {
 		t.Fatalf("unexpected catalog counts: roles=%d presets=%d", len(catalog.Roles), len(catalog.Presets))
 	}
 

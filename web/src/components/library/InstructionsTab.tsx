@@ -10,8 +10,6 @@ interface InstructionsTabProps {
   data: LibraryViewData;
   busy: boolean;
   draftResetSeq: number;
-  focusInstrSetId?: string | null;
-  onConsumeFocusInstrSet?: () => void;
   setBusy: (busy: boolean) => void;
   setNotice: (notice: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
@@ -324,8 +322,6 @@ interface InstructionsSetsCardProps {
   setSetDrafts: Dispatch<SetStateAction<InstrDraftMap>>;
   enabledInstrTargets: LibraryViewData["targets"];
   missingBuiltinTemplates: NonNullable<LibraryViewData["builtinInstrTemplates"]>;
-  focusInstrSetId?: string | null;
-  onConsumeFocusInstrSet?: () => void;
   busy: boolean;
   runMutation: RunLibraryMutation;
 }
@@ -336,8 +332,6 @@ function InstructionsSetsCard({
   setSetDrafts,
   enabledInstrTargets,
   missingBuiltinTemplates,
-  focusInstrSetId,
-  onConsumeFocusInstrSet,
   busy,
   runMutation,
 }: InstructionsSetsCardProps) {
@@ -348,25 +342,8 @@ function InstructionsSetsCard({
   const [confirmRemoveSetId, setConfirmRemoveSetId] = useState<string | null>(null);
   const [confirmResetSetId, setConfirmResetSetId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!focusInstrSetId) return;
-    const exists = data.instrSets.some((s) => s.id === focusInstrSetId);
-    if (!exists) return;
-    setOpenSetId(focusInstrSetId);
-    setConfirmRemoveSetId(null);
-    setConfirmResetSetId(null);
-    const rafId = window.requestAnimationFrame(() => {
-      const target = document.querySelector(`[data-instr-set-id="${focusInstrSetId}"]`);
-      target?.scrollIntoView({ block: "center" });
-      onConsumeFocusInstrSet?.();
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [focusInstrSetId, data.instrSets, onConsumeFocusInstrSet]);
   const isMac =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const defaultOffIds = new Set(
-    (data.builtinInstrTemplates ?? []).filter((tpl) => tpl.defaultOn === false).map((tpl) => tpl.id),
-  );
   const builtinSummaries = new Map(
     (data.builtinInstrTemplates ?? []).map((tpl) => [tpl.id, L(tpl.summary, tpl.summaryEn || tpl.summary)]),
   );
@@ -386,7 +363,6 @@ function InstructionsSetsCard({
           draft={setDrafts[s.id] ?? { name: s.name, text: s.text }}
           isOpen={openSetId === s.id}
           busy={busy}
-          defaultOff={defaultOffIds.has(s.id)}
           builtinSummary={builtinSummaries.get(s.id)}
           enabledInstrTargets={enabledInstrTargets}
           confirmRemove={confirmRemoveSetId === s.id}
@@ -426,8 +402,6 @@ export function InstructionsTab({
   data,
   busy,
   draftResetSeq,
-  focusInstrSetId,
-  onConsumeFocusInstrSet,
   setBusy,
   setNotice,
   applyView,
@@ -472,8 +446,6 @@ export function InstructionsTab({
         setSetDrafts={setSetDrafts}
         enabledInstrTargets={enabledInstrTargets}
         missingBuiltinTemplates={missingBuiltinTemplates}
-        focusInstrSetId={focusInstrSetId}
-        onConsumeFocusInstrSet={onConsumeFocusInstrSet}
         busy={busy}
         runMutation={runMutation}
       />

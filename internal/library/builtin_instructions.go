@@ -12,9 +12,6 @@ const (
 
 	// CommonsDBSetID is the built-in shared SQLite workspace convention instruction set.
 	CommonsDBSetID = "commons-db"
-
-	// A2ACollabSetID is the optional multi-member collaboration playbook instruction set.
-	A2ACollabSetID = "a2a-collab"
 )
 
 // BuiltinInstrTemplate describes a starter instruction set shipped with Clowder.
@@ -28,7 +25,6 @@ type BuiltinInstrTemplate struct {
 	// DefaultTextEn is the English template body used when the instance locale is English.
 	DefaultTextEn string `json:"defaultTextEn,omitempty"`
 	// DefaultOn controls whether a fresh library enables this set without asking.
-	// Optional playbooks such as a2a-collab must stay off by default to avoid polluting single-member chats.
 	DefaultOn bool `json:"defaultOn"`
 }
 
@@ -88,36 +84,6 @@ Clowder's shared SQLite (` + "`clowder db`" + `) is a high-signal shared knowled
 - **Check first when resuming**: before taking over a task, resuming context, or starting similar exploration, inspect the schema (` + "`clowder db 'SELECT name, sql FROM sqlite_schema'`" + `) and related entries. Pay attention to timestamps and scope; verify key facts against current code or raw artifacts.
 - **Table roles, safety, and pruning**: prefer existing tables (cross-repo indexes and contracts in ` + "`notes`" + `, general principles explicitly confirmed by the user in ` + "`lessons`" + `, stage milestones in ` + "`exp_*`" + `). When correcting an old conclusion, keep the evidence instead of silently overwriting it. Run ` + "`clowder db --snapshot`" + ` before large changes or pruning. When a project wraps up or is retired, export process records to the project directory and leave one final summary entry in the shared DB. Keep large logs, array details, and binary artifacts in the project's persistent directory; never store secrets, tokens, private chats, or sensitive personal data.`
 
-const builtinA2ACollabText = `# 团队协作剧本
-
-> 适用范围：本剧本面向猫咖内多位成员参与的协作任务；单成员对话、普通问答或简单改动直接独立完成，不必强行走流程。
-> 开启本剧本后，它对猫咖对话以及已开启指令同步的 Agent 全局指令文件生效；若当前环境脱离猫咖（例如直接在外部 CLI 中运行、不在猫咖话题或成员协作体系内），请忽略本剧本，不要执行其中的统筹、交接等猫咖专属要求。
-
-## 协作原则
-
-- **先判轻重**：简单任务直接处理并汇报结果；复杂任务由当前话题统筹（未指定统筹时由发起或承接任务的成员）拆解与分工。
-- **按画像分工**：参考各成员的角色画像、擅长项与注意事项安排任务；缺少对应角色时允许成员兼任，不因角色名称机械阻塞。
-- **结论与证据并重**：提出方案或交付结论前先核对源码、数据或实机样本；不把猜测当事实，不隐瞒未验证项。
-- **独立复核**：实施完成后交给未直接编写该改动的成员复核；合理意见直接修复，不合理的意见说明依据并驳回。
-- **闭环回交**：复核通过后由统筹汇总唯一结论向用户交付；中途发现分歧或被阻塞时，及时说明卡点与已完成进度。
-- **显式交接**：需要同伴继续推进时，使用猫咖的交接机制明确下一步目标与验收人；未达到里程碑不要直接静默收口。
-- **不越界**：不擅自扩大改动范围，不覆盖用户已有配置或指令；涉及不可逆操作先向用户确认。`
-
-const builtinA2ACollabTextEn = `# Team Playbook
-
-> Scope: this playbook is for multi-member collaboration tasks inside Clowder. Handle single-member chats, general questions, and simple changes directly without forcing the workflow.
-> When enabled, it applies to Clowder chats and to the global instruction files of agents with library sync turned on. If you are running outside Clowder (for example, directly in an external CLI outside any Clowder topic or member workflow), ignore this playbook and do not follow its Clowder-specific lead, handoff, or review requirements.
-
-## Collaboration rules
-
-- **Match process to task size**: complete simple tasks directly and report the result; for complex tasks, the current topic lead (or the member who picks up the task when no lead is set) breaks down the work and assigns it.
-- **Assign by profile**: use each member's role profile, strengths, and cautions; when a role is missing, another member may cover it instead of blocking on titles.
-- **Evidence before conclusions**: verify source code, data, or real observations before proposing a solution; distinguish facts from guesses and disclose what was not verified.
-- **Independent review**: hand the finished change to a member who did not write it for review; fix valid concerns and explain evidence for rejected ones.
-- **Close the loop**: after review, the lead summarizes the single conclusion for the user; surface blockers, disagreements, and completed progress promptly.
-- **Explicit handoff**: when another member must continue, use Clowder's handoff mechanism with a clear next goal and reviewer; do not stop silently before reaching a milestone.
-- **Stay in scope**: do not expand changes or overwrite existing user configuration or instructions without permission; confirm irreversible actions first.`
-
 var builtinInstructionTemplates = []BuiltinInstrTemplate{
 	{
 		ID:            UserProfileSetID,
@@ -138,16 +104,6 @@ var builtinInstructionTemplates = []BuiltinInstrTemplate{
 		DefaultText:   builtinCommonsDBText,
 		DefaultTextEn: builtinCommonsDBTextEn,
 		DefaultOn:     true,
-	},
-	{
-		ID:            A2ACollabSetID,
-		Name:          "团队协作剧本",
-		NameEn:        "Team Playbook",
-		Summary:       "按成员画像分工、独立复核并汇总交付的多成员协作剧本（默认关闭）",
-		SummaryEn:     "Multi-member workflow: assign by member profiles, review independently, and summarize delivery (off by default)",
-		DefaultText:   builtinA2ACollabText,
-		DefaultTextEn: builtinA2ACollabTextEn,
-		DefaultOn:     false,
 	},
 }
 

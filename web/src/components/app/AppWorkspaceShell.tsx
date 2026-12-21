@@ -58,9 +58,7 @@ export interface AppWorkspaceShellProps {
     customDesktopTitlebar: boolean;
     openTopicById: (id: string) => void;
     openWorkLibrary: (workId?: string | null, version?: number | null) => void;
-    openLibraryView: (focusInstrSetId?: string) => void;
-    libraryFocusInstrSetId?: string | null;
-    clearLibraryFocusInstrSet?: () => void;
+    openLibraryView: () => void;
     openUsageView: () => void;
     openDataView: () => void;
     openLibraryMemory: () => void;
@@ -266,8 +264,6 @@ function AppKnowledgeSecondaryView({
       <LibraryView
         workspaceProjects={workspace.projects}
         onSummaryChange={nav.setLibraryCount}
-        focusInstrSetId={nav.libraryFocusInstrSetId}
-        onConsumeFocusInstrSet={nav.clearLibraryFocusInstrSet}
         agents={workspace.agents}
         onOpenMemorySettings={() => {
           extras.setMemorySettingsTick((n) => n + 1);
@@ -428,7 +424,6 @@ function AppNewTopicDraftSlot({
       }}
       onOpenMemberTemplates={(memberId) => modals.openMemberTemplates(memberId)}
       onOpenSettingsTab={(tab, focusAdapter) => modals.openSettingsTab(tab, focusAdapter)}
-      onOpenLibrary={nav.openLibraryView}
       onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}
       onOpenWorks={() => nav.openWorkLibrary(null, null)}
@@ -534,7 +529,6 @@ export function AppWorkspaceShell(props: AppWorkspaceShellProps) {
         openTopicById={nav.openTopicById}
         openUsageView={nav.openUsageView}
         openWorkLibrary={nav.openWorkLibrary}
-        openLibraryView={nav.openLibraryView}
         onMigrationStarted={onMigrationStarted}
         workspace={workspace}
         prefs={prefs}

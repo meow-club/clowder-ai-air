@@ -445,6 +445,7 @@ func TestBuildSystemPromptLeadCoordinatorAndTeammateEffort(t *testing.T) {
 		"| `codex` | 砚砚 | `codex × gpt-6.3-astra (low)` |",
 		"主动协调与闭环责任人",
 		"区分轻重，不瞎拆活",
+		"实现者之外",
 		"--then antigravity",
 		"--effort <档位>",
 	} {
@@ -453,6 +454,12 @@ func TestBuildSystemPromptLeadCoordinatorAndTeammateEffort(t *testing.T) {
 		}
 	}
 
+	solo := topic
+	solo.EndlessMode = true
+	single := buildSystemPromptForOS(lead, solo, []store.Agent{lead}, true, nil, "", TopicLineageContext{}, "darwin")
+	if strings.Contains(single, "主动协调与闭环验收") || !strings.Contains(single, "无穷模式运行铁律") {
+		t.Fatal(single)
+	}
 	peerPrompt := buildSystemPromptForOS(peer, topic, []store.Agent{lead, peer}, true, nil, "", TopicLineageContext{}, "darwin")
 	for _, want := range []string{
 		"- 执行环境：codex × gpt-6.3-astra (low)",

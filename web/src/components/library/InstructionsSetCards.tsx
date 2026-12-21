@@ -113,7 +113,6 @@ export interface InstrSetRowProps {
   draft: { name: string; text: string };
   isOpen: boolean;
   busy: boolean;
-  defaultOff?: boolean;
   builtinSummary?: string;
   enabledInstrTargets: LibraryTargetInfo[];
   confirmRemove: boolean;
@@ -130,7 +129,6 @@ interface InstrSetDetailProps {
   set: LibraryInstrSet;
   draft: { name: string; text: string };
   busy: boolean;
-  defaultOff?: boolean;
   enabledInstrTargets: LibraryTargetInfo[];
   given: string[];
   coversAllEnabled: boolean;
@@ -149,7 +147,6 @@ function InstrSetDetail({
   set: s,
   draft,
   busy,
-  defaultOff,
   enabledInstrTargets,
   given,
   coversAllEnabled,
@@ -179,20 +176,6 @@ function InstrSetDetail({
         )}
         {s.id !== "default" && <span className="lib-lab">{L(`${s.lines} 行`, `${s.lines} lines`)}</span>}
       </div>
-
-      {defaultOff && (
-        <div className="lib-aside">
-          {s.on
-            ? L(
-                "已开启：对猫咖对话与已开启同步的 Agent 生效。",
-                "Enabled: applies to Clowder chats and agents with instruction sync enabled.",
-              )
-            : L(
-                "默认关闭，避免干扰单成员对话；开启后对猫咖对话与已开启同步的 Agent 生效。",
-                "Off by default to avoid affecting single-member chats. When enabled, it applies to Clowder chats and agents with instruction sync enabled.",
-              )}
-        </div>
-      )}
 
       <textarea
         className="lib-textarea"
@@ -271,7 +254,7 @@ export function InstrSetRow(props: InstrSetRowProps) {
     );
 
   return (
-    <div className="lib-group-item" data-instr-set-id={s.id}>
+    <div className="lib-group-item">
       <div
         className={`lib-row is-clickable is-stacked lib-set${isOpen ? " is-open" : ""}${s.on ? " is-on" : ""}`}
         onClick={onToggleOpen}

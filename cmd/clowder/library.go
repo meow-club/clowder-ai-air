@@ -110,7 +110,7 @@ func printLibraryHelp(w io.Writer) {
   clowder library instructions add <名称> [--file <file>|-] [--agents a,b...|all]
   clowder library instructions toggle <id> <on|off>
   clowder library instructions agents <a,b...|all|none> [--set <id>]
-  clowder library instructions restore <user-profile|commons-db|a2a-collab>
+  clowder library instructions restore <user-profile|commons-db>
   clowder library instructions rm <id>
 
 MCP 服务器 (mcp):
@@ -149,7 +149,7 @@ Instructions:
   clowder library instructions add <name> [--file <file>|-] [--agents a,b...|all]
   clowder library instructions toggle <id> <on|off>
   clowder library instructions agents <a,b...|all|none> [--set <id>]
-  clowder library instructions restore <user-profile|commons-db|a2a-collab>
+  clowder library instructions restore <user-profile|commons-db>
   clowder library instructions rm <id>
 
 MCP Servers:
@@ -439,7 +439,7 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		return runLibraryInstrAgents(mgr, rest, out)
 	case "restore":
 		if len(rest) < 1 {
-			return fmt.Errorf("usage: clowder library instructions restore <user-profile|commons-db|a2a-collab>")
+			return fmt.Errorf("usage: clowder library instructions restore <user-profile|commons-db>")
 		}
 		restored, res, err := mgr.RestoreBuiltinInstructionSet(rest[0])
 		if err != nil {
