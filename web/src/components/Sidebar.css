@@ -306,6 +306,9 @@
 
 .sb-section-head-left {
   flex: 1;
+  height: 100%;
+  flex-wrap: wrap;
+  align-content: flex-start;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
@@ -314,15 +317,16 @@
 }
 
 .sb-section-head-title {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
+/* Keep the hint whole or wrap it below the visible header. */
 .sb-sort-hint {
-  min-width: 0;
-  flex-shrink: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
   font-size: 0.75rem;
   font-weight: 400;
   color: var(--ink-3);
