@@ -4472,6 +4472,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "c807327",
+      "fullHash": "c807327fd192ea13efac4693adc6fc18f5025fa2",
+      "tag": "",
+      "ts": 1797870985,
+      "msg": "修复移动端键盘弹起遮挡消息末行及回底按钮遮字 (#157)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 18163821,
+          "bytes": 5166427,
+          "allocs": 5799,
+          "mbps": 153.71
+        },
+        "ClaudeParserLongReply": {
+          "ns": 9160458,
+          "bytes": 4326935,
+          "allocs": 5580,
+          "mbps": 280.19
+        },
+        "CodexParserLongReply": {
+          "ns": 13900910,
+          "bytes": 3359694,
+          "allocs": 4070,
+          "mbps": 184.09
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1598877,
+          "bytes": 2501551,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 659651,
+          "bytes": 368639,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 57273,
+          "bytes": 113944,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 163229,
+          "bytes": 296661,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 4948612,
+          "bytes": 1077655,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 260274,
+          "bytes": 27248,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9463744,
+          "bytes": 11084650,
+          "allocs": 1793
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4575024,
+          "bytes": 190602,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 198008,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 258335,
+          "bytes": 278326,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 27772722,
+          "bytes": 9171236,
+          "allocs": 73481
+        },
+        "HTTPListTopics300": {
+          "ns": 4681108,
+          "bytes": 1752509,
+          "allocs": 13704
+        },
+        "HTTPInbox300": {
+          "ns": 461630,
+          "bytes": 44906,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 12107306,
+          "bytes": 14985545,
+          "allocs": 974
+        },
+        "SSEStream200Deltas": {
+          "ns": 591041,
+          "bytes": 269319,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
