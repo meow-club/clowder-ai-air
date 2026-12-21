@@ -8,7 +8,7 @@ import {
 import { isImeComposing } from "../../lib/ime";
 import { useI18n } from "../../lib/i18n";
 import { AgentHandChips } from "../LibraryAgentIcons";
-import { firstContentLine, type RunLibraryMutation } from "./helpers";
+import { instrSetSummary, type RunLibraryMutation } from "./helpers";
 
 interface InstrSetFooterActionsProps {
   set: LibraryInstrSet;
@@ -114,6 +114,7 @@ export interface InstrSetRowProps {
   isOpen: boolean;
   busy: boolean;
   defaultOff?: boolean;
+  builtinSummary?: string;
   enabledInstrTargets: LibraryTargetInfo[];
   confirmRemove: boolean;
   confirmReset: boolean;
@@ -244,13 +245,14 @@ export function InstrSetRow(props: InstrSetRowProps) {
     draft,
     isOpen,
     busy,
+    builtinSummary,
     enabledInstrTargets,
     onToggleOpen,
     runMutation,
   } = props;
   const { L } = useI18n();
   const dirty = draft.text !== s.text || draft.name !== s.name;
-  const summary = firstContentLine(draft.text);
+  const summary = instrSetSummary(draft.text, s.builtin ? builtinSummary : undefined);
   const setAgents = s.agents ?? [];
   const enabledIds = new Set(enabledInstrTargets.map((t) => t.id));
   const given = setAgents.filter((id) => enabledIds.has(id));

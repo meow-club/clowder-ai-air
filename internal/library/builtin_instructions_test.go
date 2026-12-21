@@ -246,6 +246,16 @@ func TestBuiltinTemplatesExposeBilingualFieldsAndA2ACollabDefaultsOff(t *testing
 	if a2a.DefaultOn {
 		t.Fatalf("a2a-collab must default off")
 	}
+	for _, guard := range []string{"脱离猫咖", "忽略本剧本"} {
+		if !strings.Contains(a2a.DefaultText, guard) {
+			t.Fatalf("a2a-collab zh playbook missing outside-Clowder guard %q", guard)
+		}
+	}
+	for _, guard := range []string{"outside Clowder", "ignore this playbook"} {
+		if !strings.Contains(a2a.DefaultTextEn, guard) {
+			t.Fatalf("a2a-collab en playbook missing outside-Clowder guard %q", guard)
+		}
+	}
 	// The playbook only describes collaboration and must not hardcode agents, models, or paths.
 	for _, forbidden := range []string{"codex", "claude", "deepseek", "antigravity", "openai", "anthropic", "E:\\"} {
 		if strings.Contains(strings.ToLower(a2a.DefaultText), strings.ToLower(forbidden)) ||
@@ -499,5 +509,83 @@ func TestBuiltinTemplatesRespectEnglishLocale(t *testing.T) {
 		if s.ID == UserProfileSetID && s.Name != "User Profile" {
 			t.Fatalf("display name for user-profile should localize, got %q", s.Name)
 		}
+	}
+}
+
+func TestA2ACollabExternalCLIFileRoundTrip(t *testing.T) {
+	cases := []struct {
+		name    string
+		locale  i18n.Locale
+		heading string
+		guard   string
+	}{
+		{name: "zh", locale: i18n.LocaleZhCN, heading: "# 团队协作剧本", guard: "脱离猫咖"},
+		{name: "en", locale: i18n.LocaleEn, heading: "# Team Playbook", guard: "outside Clowder"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, home := setupTestEnv(t)
+			mgr.SetLocaleResolver(func() i18n.Locale { return tc.locale })
+			codexInstr := filepath.Join(home, ".codex", "AGENTS.md")
+			ownHeader := "# My own rules"
+			ownBody := "Keep this handwritten line."
+			if err := os.WriteFile(codexInstr, []byte(ownHeader+"\n"+ownBody+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			// Enable file sync for codex, then turn off the default-on sets so only a2a-collab routes there.
+			if _, err := mgr.SetInstructionAgents([]string{"codex"}); err != nil {
+				t.Fatal(err)
+			}
+			off := false
+			for _, id := range []string{UserProfileSetID, CommonsDBSetID} {
+				if _, err := mgr.UpdateInstructionSet(id, UpdateInstrSetInput{On: &off}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.ReadFile(codexInstr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(before), tc.heading) {
+				t.Fatalf("default-off a2a-collab leaked into external CLI file:\n%s", before)
+			}
+			if !strings.Contains(string(before), ownBody) {
+				t.Fatalf("user text lost before enabling playbook:\n%s", before)
+			}
+
+			on := true
+			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &on}); err != nil {
+				t.Fatal(err)
+			}
+			enabled, err := os.ReadFile(codexInstr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(enabled), tc.heading) || !strings.Contains(string(enabled), tc.guard) {
+				t.Fatalf("enabled a2a-collab missing from external CLI file:\n%s", enabled)
+			}
+			if !strings.Contains(string(enabled), ownHeader) || !strings.Contains(string(enabled), ownBody) {
+				t.Fatalf("user text lost after enabling playbook:\n%s", enabled)
+			}
+			if got := mgr.FallbackInstructionsForRuntime("codex"); got != "" {
+				t.Fatalf("file-synced codex must not also receive runtime fallback:\n%s", got)
+			}
+
+			disabled := false
+			if _, err := mgr.UpdateInstructionSet(A2ACollabSetID, UpdateInstrSetInput{On: &disabled}); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.ReadFile(codexInstr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(after), tc.heading) || strings.Contains(string(after), tc.guard) {
+				t.Fatalf("disabled a2a-collab remained in external CLI file:\n%s", after)
+			}
+			if !strings.Contains(string(after), ownHeader) || !strings.Contains(string(after), ownBody) {
+				t.Fatalf("user text lost after disabling playbook:\n%s", after)
+			}
+		})
 	}
 }

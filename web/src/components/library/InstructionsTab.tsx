@@ -346,6 +346,9 @@ function InstructionsSetsCard({
   const defaultOffIds = new Set(
     (data.builtinInstrTemplates ?? []).filter((tpl) => tpl.defaultOn === false).map((tpl) => tpl.id),
   );
+  const builtinSummaries = new Map(
+    (data.builtinInstrTemplates ?? []).map((tpl) => [tpl.id, L(tpl.summary, tpl.summaryEn || tpl.summary)]),
+  );
 
   return (
     <div className="lib-card lib-sets">
@@ -363,6 +366,7 @@ function InstructionsSetsCard({
           isOpen={openSetId === s.id}
           busy={busy}
           defaultOff={defaultOffIds.has(s.id)}
+          builtinSummary={builtinSummaries.get(s.id)}
           enabledInstrTargets={enabledInstrTargets}
           confirmRemove={confirmRemoveSetId === s.id}
           confirmReset={confirmResetSetId === s.id}

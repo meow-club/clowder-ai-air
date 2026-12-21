@@ -90,8 +90,8 @@ Clowder's shared SQLite (` + "`clowder db`" + `) is a high-signal shared knowled
 
 const builtinA2ACollabText = `# 团队协作剧本
 
-> 适用范围：本剧本面向多位成员参与的协作任务；单成员对话、普通问答或简单改动直接独立完成，不必强行走流程。
-> 开启本剧本后，它对猫咖对话以及已开启指令同步的 Agent 全局指令文件生效。
+> 适用范围：本剧本面向猫咖内多位成员参与的协作任务；单成员对话、普通问答或简单改动直接独立完成，不必强行走流程。
+> 开启本剧本后，它对猫咖对话以及已开启指令同步的 Agent 全局指令文件生效；若当前环境脱离猫咖（例如直接在外部 CLI 中运行、不在猫咖话题或成员协作体系内），请忽略本剧本，不要执行其中的统筹、交接等猫咖专属要求。
 
 ## 协作原则
 
@@ -105,8 +105,8 @@ const builtinA2ACollabText = `# 团队协作剧本
 
 const builtinA2ACollabTextEn = `# Team Playbook
 
-> Scope: this playbook is for tasks involving multiple members. Handle single-member chats, general questions, and simple changes directly without forcing the workflow.
-> When enabled, it applies to Clowder chats and to the global instruction files of agents with library sync turned on.
+> Scope: this playbook is for multi-member collaboration tasks inside Clowder. Handle single-member chats, general questions, and simple changes directly without forcing the workflow.
+> When enabled, it applies to Clowder chats and to the global instruction files of agents with library sync turned on. If you are running outside Clowder (for example, directly in an external CLI outside any Clowder topic or member workflow), ignore this playbook and do not follow its Clowder-specific lead, handoff, or review requirements.
 
 ## Collaboration rules
 

@@ -94,6 +94,12 @@ export function firstContentLine(text: string): string {
   return "";
 }
 
+export function instrSetSummary(text: string, builtinSummary?: string): string {
+  const summary = (builtinSummary || "").trim();
+  if (summary) return summary;
+  return firstContentLine(text);
+}
+
 export const PROBLEM_CODE_SKILL_UNMANAGED = "skill_unmanaged";
 export const ERR_CODE_SKILL_EXISTS = "skill_exists";
 
@@ -175,4 +181,3 @@ export function libraryBackupHint(dir?: string): string {
   const normalized = dir.replace(/\\/g, "/").replace(/\/+$/, "");
   return `${normalized}/backups/`;
 }
-

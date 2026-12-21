@@ -119,7 +119,6 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 		SkillMode: "link",
 		Instructions: Instructions{
 			Agents: []string{},
-			Sets:   defaultFreshInstructionSets(m.resolvedLocale()),
 		},
 		MCP:      []MCPServer{},
 		Skills:   []Skill{},
@@ -129,11 +128,13 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 	raw, err := os.ReadFile(m.metaPath())
 	if err != nil {
 		if os.IsNotExist(err) {
+			lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
 			return lib, true, nil
 		}
 		return nil, false, fmt.Errorf("read library.json: %w", err)
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
+		lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
 		return lib, true, nil
 	}
 	if err := json.Unmarshal(raw, lib); err != nil {
@@ -156,6 +157,11 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 	}
 	if lib.Applied == nil {
 		lib.Applied = map[string]Applied{}
+	}
+	// Legacy library.json without a "sets" field used to inherit the fresh defaults from
+	// the pre-initialized struct; keep that behavior without resolving the locale on every read.
+	if lib.Instructions.Sets == nil {
+		lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
 	}
 	ensureDefaultSet(lib)
 	return lib, false, nil
