@@ -7,22 +7,45 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { sampler, tree } from "./process_sample.mjs";
-import { comparable, delta, goErrors, snapshot, webErrors } from "./contract.mjs";
+import { checkCoverage, comparable, delta, goErrors, snapshot, webErrors } from "./contract.mjs";
 import { parseBenchText } from "./run.mjs";
 
 test("CIM tree excludes unrelated, exited and reused PID counters", () => {
   const root = { ProcessId: 32048, ParentProcessId: 14760, CreationDate: "/Date(1797865123051)/",
     KernelModeTime: 2031250, UserModeTime: 2500000, WorkingSetSize: 93929472, ThreadCount: 31 };
   const child = { ...root, ProcessId: 3, ParentProcessId: root.ProcessId };
-  const initial = tree([root,child,{ ...root, ProcessId: 5 }],root.ProcessId,0);
+  const initial = tree([root,child,{ ...root, ProcessId: 5 }],root.ProcessId,0,undefined,1797865123051);
   assert.equal(initial.threads,62);
   assert.equal(initial.rss,2 * root.WorkingSetSize / 1048576);
-  assert.equal(tree([root],root.ProcessId,1000,initial).cpu,0);
+  assert.equal(tree([root,child],root.ProcessId,1000,initial,1797865124051).cpu,0);
+  assert.equal(tree([root],root.ProcessId,1000,initial,1797865124051).exited,1);
   const busy = { ...child, UserModeTime: 22500000 };
-  assert.equal(tree([root,busy],root.ProcessId,1000,initial).cpu,200);
-  assert.equal(tree([root,{ ...busy, CreationDate: "/Date(1797865123551)/" }],root.ProcessId,1000,initial).cpu,0);
+  assert.equal(tree([root,busy],root.ProcessId,1000,initial,1797865124051).cpu,200);
+  const newborn = { ...child, CreationDate: "/Date(1797865123551)/", KernelModeTime: 0, UserModeTime: 5000000 };
+  assert.equal(tree([root,newborn],root.ProcessId,1000,initial,1797865124051).cpu,50);
+  assert.equal(tree([root,child,{ ...newborn, ProcessId: 6 }],root.ProcessId,1000,initial,1797865124051).cpu,50);
   assert.throws(() => tree([],root.ProcessId,0));
   assert.throws(() => tree([{ ...root, ThreadCount: null }],root.ProcessId,0));
+});
+
+test("partial process windows cannot prove peaks or steady state", () => {
+  checkCoverage([null,null]);
+  checkCoverage([{},{}]);
+  for (const window of [[{},null,{}],[null,{}],[{},null]]) assert.throws(() => checkCoverage(window));
+});
+
+test("failed Go launch replaces prior valid output and sidecar", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "go-launch-"));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const file = path.join(dir, "last.txt");
+  fs.writeFileSync(file, "BenchmarkListMessagesPageHeavyTools-16 38 8895868 ns/op 11122679 B/op 2444 allocs/op\n");
+  fs.writeFileSync(file+".meta.json", JSON.stringify(snapshot({}, {})));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+  const result = spawnSync(process.execPath, ["scripts/bench/run.mjs", "--save", file],
+    { windowsHide:true, env:{ ...env, PATH:dir } });
+  assert.equal(result.status,1);
+  assert.equal(fs.readFileSync(file,"utf8"),"");
+  assert.equal(JSON.parse(fs.readFileSync(file+".meta.json")).status,"invalid");
 });
 
 test("Go subsets, empty output and missing runs", () => {
@@ -33,9 +56,9 @@ test("Go subsets, empty output and missing runs", () => {
 });
 
 test("scenario evidence, environment, page errors and direction", () => {
-  const input = { switches:5, moved:true, frames:Array(7).fill(4), token:1, markers:true, heap:[1,2,3,4], works:true };
+  const input = { switches:5, moved:true, frames:Array(7).fill(4), token:1, markers:true, heap:[1,2,3], streamHeap:[1,2,3,4], works:true };
   assert.deepEqual(webErrors(input),[]);
-  for (const [key,value] of Object.entries({ switches:4, moved:false, frames:[], token:null, markers:false, heap:[1,2,3], works:false }))
+  for (const [key,value] of Object.entries({ switches:4, moved:false, frames:[], token:null, markers:false, heap:[1,null,3], streamHeap:[1], works:false }))
     assert.ok(webErrors({ ...input, [key]:value }).length);
   const a = snapshot({}, {}, [], ["CIM"]);
   assert.equal(a.status,"incomplete");

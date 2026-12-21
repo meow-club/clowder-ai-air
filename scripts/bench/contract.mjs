@@ -56,8 +56,13 @@ export function sidecar(file) {
   return fs.existsSync(file + ".meta.json") ? JSON.parse(fs.readFileSync(file + ".meta.json", "utf8")) : {};
 }
 
-export function webErrors({ switches, moved, frames, token, markers, heap, works }) {
+export function checkCoverage(samples) {
+  if (samples.some(Boolean) && !samples.every(Boolean)) throw Error("interrupted process sampling");
+}
+
+export function webErrors({ switches, moved, frames, token, markers, heap, streamHeap, works }) {
   return Object.entries({ switches: switches === 5, moved, frames: frames.every(n => n > 0) && frames.length === 7,
-    token: token > 0, markers, heap: heap.length >= 4 && heap.every(n => n > 0), works })
+    token: token > 0, markers, heap: heap.every(n => n > 0),
+    streamHeap: streamHeap.length >= 4 && streamHeap.every(n => n > 0), works })
     .filter(([,ok]) => !ok).map(([name]) => "missing " + name);
 }

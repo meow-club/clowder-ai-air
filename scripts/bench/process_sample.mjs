@@ -26,8 +26,9 @@ function unixRows() {
   });
 }
 
-export function tree(rows, pid, now, prev) {
+export function tree(rows, pid, now, prev, wallTime = performance.timeOrigin + now) {
   if (!Array.isArray(rows)) throw Error(String(rows));
+  const born = date => Number(date?.match(/^\/Date\((\d+)\)/)?.[1]) || Date.parse(date);
   const children = new Map();
   for (const row of rows) {
     if (!children.has(row.ParentProcessId)) children.set(row.ParentProcessId, []);
@@ -46,21 +47,26 @@ export function tree(rows, pid, now, prev) {
     const total = r.KernelModeTime + r.UserModeTime;
     ticks.set(key, total);
     if (prev?.ticks.has(key)) delta += Math.max(0, total - prev.ticks.get(key));
+    else if (prev) {
+      const created = born(r.CreationDate);
+      if (created >= prev.wallTime && created <= wallTime) delta += total;
+    }
     rss += r.WorkingSetSize;
     threads += r.ThreadCount;
     for (const child of children.get(r.ProcessId) || []) {
-      const born = date => Number(date?.match(/^\/Date\((\d+)\)/)?.[1]);
       if (!(born(child.CreationDate) < born(r.CreationDate))) queue.push(child);
     }
   }
   // Working sets include shared pages once per process.
-  return { now, birth: root.CreationDate, ticks, rss: rss / 1048576, threads,
+  // Departed processes have no final counters. Their last interval is unobservable.
+  const exited = prev ? [...prev.ticks.keys()].filter(k => !ticks.has(k)).length : 0;
+  return { now, wallTime, exited, birth: root.CreationDate, ticks, rss: rss / 1048576, threads,
     cpu: prev ? delta / 100 / (now - prev.now) : null };
 }
 
 export function sampler() {
   let worker, lines;
-  const reasons = [];
+  const reasons = [], limitations = new Set();
   async function sample(pid, prev) {
     const start = performance.now();
     try {
@@ -82,11 +88,14 @@ export function sampler() {
         } finally { clearTimeout(timer); }
       } else rows = unixRows();
       const result = tree(rows, pid, performance.now(), prev);
-      return { ...result, costMs: result.now - start };
+      if (result.exited) limitations.add('CPU lower bound: exited processes have no final counters');
+      // CIM enumerates asynchronously. A child can start after its parent was
+      // read but before the previous response reaches Node.
+      return { ...result, wallTime: performance.timeOrigin + start, costMs: result.now - start };
     } catch (e) {
       reasons.push(e.message);
       return null;
     }
   }
-  return { sample, reasons, close() { worker?.stdin.end(); } };
+  return { sample, reasons, limitations, close() { worker?.stdin.end(); } };
 }

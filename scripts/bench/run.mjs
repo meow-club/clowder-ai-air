@@ -188,7 +188,7 @@ async function main() {
   ];
   console.log(`> go ${args.join(" ")}`);
   let stdout = "";
-  const code = await new Promise((resolve, reject) => {
+  const code = await new Promise(resolve => {
     const child = spawn("go", args, { windowsHide: true, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", (chunk) => {
       const text = chunk.toString("utf8");
@@ -198,7 +198,7 @@ async function main() {
     child.stderr.on("data", (chunk) => {
       process.stderr.write(chunk);
     });
-    child.on("error", reject);
+    child.on("error", err => resolve(err.message));
     child.on("close", (status) => resolve(status ?? 1));
   });
   const { count, bench, benchtime } = opts;

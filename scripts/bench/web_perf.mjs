@@ -15,7 +15,7 @@
  *   node scripts/bench/web_perf.mjs --compare web-before.json web-after.json
  */
 import { sampler } from "./process_sample.mjs";
-import { comparable, delta, snapshot, finish, webErrors } from "./contract.mjs";
+import { checkCoverage, comparable, delta, snapshot, finish, webErrors } from "./contract.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -393,6 +393,7 @@ async function runBenchmarks(distDir, chromeBin) {
     const idleLongTasks = await cdp.evalJS("window.__bench.passiveLongTasks = false; window.__bench.longTasks.length;");
     const idle1 = await cdp.getMetrics();
     const idle = await meter.sample(proc.pid, base);
+    checkCoverage([base, idle]);
     const markers = await cdp.evalJS(`[0,1,2,3].every(i =>
       document.body.innerText.includes("FIRST_TOKEN_MARK_" + i) &&
       document.body.innerText.includes("LAST_TOKEN_MARK_" + i))`);
@@ -407,22 +408,22 @@ async function runBenchmarks(distDir, chromeBin) {
       while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)))
         box = box.parentElement;
       if (!box) throw Error("missing works scroller");
-      const start = performance.now();
+      window.__bench.start();
       let peak = active().length;
       for (let i = 1; i <= 12; i++) {
         box.scrollTop = (box.scrollHeight - box.clientHeight) * i / 12;
         await new Promise(r => setTimeout(r, 100));
         peak = Math.max(peak, active().length);
       }
-      const ms = performance.now() - start;
+      const stats = window.__bench.stop();
       await new Promise(r => setTimeout(r, 500));
-      return { ms, peak, steady: active().length, moved: box.scrollTop > 0, unloaded: !first.isConnected };
+      return { stats, peak, steady: active().length, moved: box.scrollTop > 0, unloaded: !first.isConnected };
     })()`);
     const errors = webErrors({ switches: switchTimes.length, moved,
       frames: [...frames, scrollStats.frameCount, streamStats.frameCount], token: firstTokenBrowserMs, markers,
-      heap: [bootMetrics.JSHeapUsedSize, preStream.JSHeapUsedSize, postGC.JSHeapUsedSize, ...heap],
-      works: works.moved && works.peak && works.steady && works.unloaded });
-    return snapshot({
+      heap: [bootMetrics.JSHeapUsedSize, preStream.JSHeapUsedSize, postGC.JSHeapUsedSize], streamHeap: heap,
+      works: works.stats.frameCount && works.moved && works.peak && works.steady && works.unloaded });
+    const report = snapshot({
         bootInteractiveMs: Number(bootInteractiveMs.toFixed(1)),
         bootDomNodes: Math.round(bootMetrics.Nodes || 0),
         bootHeapMB: Number(((bootMetrics.JSHeapUsedSize || 0) / 1048576).toFixed(2)),
@@ -452,10 +453,14 @@ async function runBenchmarks(distDir, chromeBin) {
         idleRssMB: idle?.rss ?? null,
         idleThreads: idle?.threads ?? null,
         sampleMs: idle?.costMs ?? null,
-        worksScrollMs: works.ms,
+        worksFrameP95Ms: works.stats.frameP95Ms,
+        worksFrameMaxMs: works.stats.frameMaxMs,
+        worksTbtMs: works.stats.tbtMs,
         worksIframePeak: works.peak,
         worksIframeSteady: works.steady,
     }, { waves: 160, intervalMs: 25 }, errors, meter.reasons, browser, pageErrors);
+    report.meta.limitations = [...meter.limitations];
+    return report;
   } catch (err) {
     return snapshot({}, {}, [err.message], meter.reasons, browser, pageErrors);
   } finally {
@@ -496,7 +501,9 @@ const METRIC_LABELS = [
   ["idleRssMB", "Chrome tree WorkingSet", "MiB", "lower"],
   ["idleThreads", "Chrome tree threads", "", "lower"],
   ["sampleMs", "Chrome tree sample", "ms", "lower"],
-  ["worksScrollMs", "Works scroll", "ms", "lower"],
+  ["worksFrameP95Ms", "Works scroll P95 frame", "ms", "lower"],
+  ["worksFrameMaxMs", "Works scroll max frame", "ms", "lower"],
+  ["worksTbtMs", "Works scroll TBT", "ms", "lower"],
   ["worksIframePeak", "Works iframe peak", "", "lower"],
   ["worksIframeSteady", "Works iframe steady", "", "lower"],
   ["idleCpuPct", "Post-Stream Idle 5s Chrome CPU", "%", "lower"],
@@ -507,6 +514,7 @@ function printReport(report) {
   if (report.meta.pageErrors.length > 0) {
     console.log(`WARNING: ${report.meta.pageErrors.length} page error(s): ${report.meta.pageErrors.slice(0, 3).join(" | ")}`);
   }
+  for (const note of report.meta.limitations || []) console.warn(note);
   const m = report.metrics;
   for (const [key, label, unit] of METRIC_LABELS) {
     console.log(`${label.padEnd(38)} : ${String(m[key]).padStart(9)} ${unit}`);
@@ -535,7 +543,7 @@ async function main() {
     report = snapshot({}, {}, [err.message]);
   }
   finish(report, opts.save);
-  printReport(report);
+  if (report.status !== "invalid") printReport(report);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

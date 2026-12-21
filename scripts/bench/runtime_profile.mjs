@@ -9,7 +9,7 @@
  */
 import { once } from "node:events";
 import { sampler } from "./process_sample.mjs";
-import { snapshot, finish } from "./contract.mjs";
+import { snapshot, finish, checkCoverage } from "./contract.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -51,14 +51,16 @@ function getFreePort() {
 
 async function sampleWindow(meter, child, seconds) {
   let prev = await meter.sample(child.pid);
-  const samples = [];
+  const samples = [], coverage = [prev];
   for (let i = 0; i < seconds; i++) {
     await sleep(1000);
     if (child.exitCode !== null || child.signalCode) throw Error("process exited during sample");
     const next = await meter.sample(child.pid, prev);
+    coverage.push(next);
     if (next) samples.push(next);
     prev = next;
   }
+  checkCoverage(coverage);
   const cpu = samples.map(s => s.cpu).filter(Number.isFinite);
   return {
     avgCpu: cpu.length ? cpu.reduce((a,b) => a+b) / cpu.length : null,
@@ -270,6 +272,7 @@ async function main() {
     meter.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 });
     const report = snapshot(metrics, { idleSec: opts.idleSec }, errors, meter.reasons);
+    report.meta.limitations = [...meter.limitations];
     console.log(report);
     finish(report, opts.save);
   }
