@@ -61,6 +61,7 @@ interface AppNavigationActionsParams {
   closeRefPickerRef: React.RefObject<() => void>;
   setWorksOpen: (v: boolean) => void;
   setLibraryOpen: (v: boolean) => void;
+  setLibraryFocusInstrSetId: (v: string | null) => void;
   setUsageOpen: (v: boolean) => void;
   setDataOpen: (v: boolean) => void;
   setSchedulesOpen: (v: boolean) => void;
@@ -80,6 +81,7 @@ function useAppNavigationActions(params: AppNavigationActionsParams) {
   const {
     activeTopicIdRef, creatingNewTopicRef, navFlagsRef, windowFocusedRef, closeRefPickerRef,
     setWorksOpen, setLibraryOpen, setUsageOpen, setDataOpen, setSchedulesOpen, setFriendsOpen,
+    setLibraryFocusInstrSetId,
     setPluginNavKey, setInboxOpen, setCreatingNewTopic, setActiveWorkId, setActiveWorkVersion,
     setNewTopicPresetProject, setNewTopicFocusTick,
   } = params;
@@ -128,7 +130,10 @@ function useAppNavigationActions(params: AppNavigationActionsParams) {
     [resetSecondaryViews, setCreatingNewTopic, setInboxOpen],
   );
 
-  const openLibraryView = useCallback(() => openSimpleView(setLibraryOpen), [openSimpleView, setLibraryOpen]);
+  const openLibraryView = useCallback((focusInstrSetId?: string) => {
+    setLibraryFocusInstrSetId(typeof focusInstrSetId === "string" && focusInstrSetId.trim() ? focusInstrSetId.trim() : null);
+    openSimpleView(setLibraryOpen);
+  }, [openSimpleView, setLibraryOpen, setLibraryFocusInstrSetId]);
   const openUsageView = useCallback(() => openSimpleView(setUsageOpen), [openSimpleView, setUsageOpen]);
   const openDataView = useCallback(() => openSimpleView(setDataOpen), [openSimpleView, setDataOpen]);
   const returnToChatView = useCallback(() => {
@@ -168,6 +173,8 @@ function useAppNavigationActions(params: AppNavigationActionsParams) {
 function useAppNavigationState() {
   const [worksOpen, setWorksOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryFocusInstrSetId, setLibraryFocusInstrSetId] = useState<string | null>(null);
+  const clearLibraryFocusInstrSet = useCallback(() => setLibraryFocusInstrSetId(null), []);
   const [libraryCount, setLibraryCount] = useState(0);
   const [usageOpen, setUsageOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
@@ -208,6 +215,7 @@ function useAppNavigationState() {
   const actions = useAppNavigationActions({
     activeTopicIdRef, creatingNewTopicRef, navFlagsRef, windowFocusedRef, closeRefPickerRef,
     setWorksOpen, setLibraryOpen, setUsageOpen, setDataOpen, setSchedulesOpen, setFriendsOpen,
+    setLibraryFocusInstrSetId,
     setPluginNavKey, setInboxOpen, setCreatingNewTopic, setActiveWorkId, setActiveWorkVersion,
     setNewTopicPresetProject, setNewTopicFocusTick,
   });
@@ -231,6 +239,7 @@ function useAppNavigationState() {
 
   return {
     worksOpen, libraryOpen, libraryCount, setLibraryCount, usageOpen, dataOpen,
+    libraryFocusInstrSetId, clearLibraryFocusInstrSet,
     schedulesOpen, setSchedulesOpen, friendsOpen, setFriendsOpen, activeSidebarSlot,
     clearPluginNav: () => setPluginNavKey(null),
     inboxOpen, setInboxOpen, inboxButtonRef, activeInboxKey, setActiveInboxKey,
@@ -447,6 +456,8 @@ function buildAppShellNavProp(params: {
     newTopicPresetProject: nav.newTopicPresetProject, resolvingTopic, showDraftCanvas,
     cliUpdatableCount, customDesktopTitlebar, openTopicById: rt.openTopicById,
     openWorkLibrary: nav.openWorkLibrary, openLibraryView: nav.openLibraryView,
+    libraryFocusInstrSetId: nav.libraryFocusInstrSetId,
+    clearLibraryFocusInstrSet: nav.clearLibraryFocusInstrSet,
     openUsageView: nav.openUsageView, openDataView: nav.openDataView,
     openLibraryMemory: rt.openLibraryMemory, openSchedulesView: rt.openSchedulesView,
     openFriendsView: rt.openFriendsView, openPluginSlot: nav.openPluginSlot,

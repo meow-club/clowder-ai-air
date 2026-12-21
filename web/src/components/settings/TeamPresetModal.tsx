@@ -35,7 +35,7 @@ interface TeamPresetModalProps {
   onClose: () => void;
   onCompleted: (summary: string) => Promise<void> | void;
   onOpenSettingsTab?: (tab: "cli" | "accounts") => void;
-  onOpenLibrary?: () => void;
+  onOpenLibrary?: (focusInstrSetId?: string) => void;
 }
 
 const DEFAULT_SCOPE: A2ACollabScope = { mode: "all", targetLabels: [], externalSyncLabels: [] };
@@ -371,7 +371,7 @@ export function TeamPresetModal({
                 scope={scope} libraryError={libraryError} libraryLoading={libraryLoading}
                 disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
                 onRetryLibrary={retryLibrary}
-                onConfigureTargets={onOpenLibrary ? () => { onClose(); onOpenLibrary(); } : undefined}
+                onConfigureTargets={onOpenLibrary ? () => { onClose(); onOpenLibrary("a2a-collab"); } : undefined}
               />
             </>
           )}

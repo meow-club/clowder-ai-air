@@ -50,7 +50,7 @@ interface NewTopicDraftProps {
   onOpenMemberSettings?: () => void;
   onOpenMemberTemplates?: (memberId?: string) => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
-  onOpenLibrary?: () => void;
+  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;

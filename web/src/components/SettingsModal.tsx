@@ -99,7 +99,7 @@ interface SettingsModalProps {
   onOpenCompanionSettings?: () => void;
   onRegisterProject: (path: string) => Promise<unknown>;
   onOpenWorks: () => void;
-  onOpenLibrary?: () => void;
+  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onFeedbackOpenTopic: (topicId: string) => void;
   onFeedbackCreateAnalysisTopic: (input: {
     agentId: string;

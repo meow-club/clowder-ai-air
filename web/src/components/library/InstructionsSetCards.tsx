@@ -271,7 +271,7 @@ export function InstrSetRow(props: InstrSetRowProps) {
     );
 
   return (
-    <div className="lib-group-item">
+    <div className="lib-group-item" data-instr-set-id={s.id}>
       <div
         className={`lib-row is-clickable is-stacked lib-set${isOpen ? " is-open" : ""}${s.on ? " is-on" : ""}`}
         onClick={onToggleOpen}

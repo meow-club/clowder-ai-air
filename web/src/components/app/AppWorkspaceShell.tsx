@@ -58,7 +58,9 @@ export interface AppWorkspaceShellProps {
     customDesktopTitlebar: boolean;
     openTopicById: (id: string) => void;
     openWorkLibrary: (workId?: string | null, version?: number | null) => void;
-    openLibraryView: () => void;
+    openLibraryView: (focusInstrSetId?: string) => void;
+    libraryFocusInstrSetId?: string | null;
+    clearLibraryFocusInstrSet?: () => void;
     openUsageView: () => void;
     openDataView: () => void;
     openLibraryMemory: () => void;
@@ -264,6 +266,8 @@ function AppKnowledgeSecondaryView({
       <LibraryView
         workspaceProjects={workspace.projects}
         onSummaryChange={nav.setLibraryCount}
+        focusInstrSetId={nav.libraryFocusInstrSetId}
+        onConsumeFocusInstrSet={nav.clearLibraryFocusInstrSet}
         agents={workspace.agents}
         onOpenMemorySettings={() => {
           extras.setMemorySettingsTick((n) => n + 1);

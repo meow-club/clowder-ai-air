@@ -41,7 +41,7 @@ export interface MembersPaneProps {
   loadHarnesses: (refresh?: boolean) => Promise<boolean>;
   onAgentsChanged: () => Promise<void> | void;
   onSelectTab: (tab: SettingsTab, focusAdapter?: string) => void;
-  onOpenLibrary?: () => void;
+  onOpenLibrary?: (focusInstrSetId?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOrganizeCompanion?: () => Promise<void> | void;
   onEnableCompanionAutoOrganize?: () => Promise<void> | void;

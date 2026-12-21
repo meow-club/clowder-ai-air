@@ -26,7 +26,7 @@ export interface AppModalsProps {
   openTopicById: (id: string) => void;
   openUsageView: () => void;
   openWorkLibrary: (workId?: string | null, version?: number | null) => void;
-  openLibraryView?: () => void;
+  openLibraryView?: (focusInstrSetId?: string) => void;
   onMigrationStarted: (topic: Topic) => void;
   workspace: ReturnType<typeof useWorkspaceData>;
   prefs: ReturnType<typeof useAppPreferences>;
@@ -74,9 +74,9 @@ function AppSettingsModalSlot({
         modals.setSettingsOpen(false);
         openWorkLibrary();
       }}
-      onOpenLibrary={openLibraryView ? () => {
+      onOpenLibrary={openLibraryView ? (focusInstrSetId) => {
         modals.setSettingsOpen(false);
-        openLibraryView();
+        openLibraryView(focusInstrSetId);
       } : undefined}
       onMigrationStarted={onMigrationStarted}
       agents={workspace.agents}
