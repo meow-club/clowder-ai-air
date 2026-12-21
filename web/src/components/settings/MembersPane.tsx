@@ -41,6 +41,7 @@ export interface MembersPaneProps {
   loadHarnesses: (refresh?: boolean) => Promise<boolean>;
   onAgentsChanged: () => Promise<void> | void;
   onSelectTab: (tab: SettingsTab, focusAdapter?: string) => void;
+  onOpenLibrary?: () => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOrganizeCompanion?: () => Promise<void> | void;
   onEnableCompanionAutoOrganize?: () => Promise<void> | void;
@@ -190,7 +191,7 @@ function MemberDetailPanel({
 export function MembersPane({
   members, agents, companion, harnesses, accountsSnap, presets, uiStyle, resolvedLocale,
   initialMemberId, initialOpenRoleTemplates, scanning, memberAddRef, emptyMembersLabel, addMemberLabel,
-  memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
+  memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab, onOpenLibrary,
   onRequestHarnessLogin, onOrganizeCompanion, onEnableCompanionAutoOrganize, onOpenCompanionSettings,
 }: MembersPaneProps) {
   const { L } = useI18n();
@@ -278,6 +279,7 @@ export function MembersPane({
         presets={presets}
         uiStyle={uiStyle}
         onOpenSettingsTab={(tab) => onSelectTab(tab)}
+        onOpenLibrary={onOpenLibrary}
         onClose={() => setTeamModalOpen(false)}
         onCompleted={async (summary) => {
           await onAgentsChanged();

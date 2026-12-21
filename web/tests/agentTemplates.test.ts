@@ -199,6 +199,16 @@ test("resolveA2ACollabScope distinguishes none, picked, and all with external sy
     }),
     { mode: "all", targetLabels: [], externalSyncLabels: [] },
   );
+
+  // 5) Legacy import format: picked=false with non-empty agents restricts scope to agents (matching InstrSet.Gives()).
+  assert.deepEqual(
+    resolveA2ACollabScope({
+      instrSets: [{ id: "a2a-collab", on: false, picked: false, agents: ["claude"] }],
+      targets,
+      globalInstrAgents: ["codex"],
+    }),
+    { mode: "picked", targetLabels: ["Claude Code"], externalSyncLabels: [] },
+  );
 });
 
 test("zero-progress failure unlocks plan so switching presets runs the new plan", async () => {

@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildProfileFromTemplate,
   createEmptyTeamExecutionState,
@@ -35,37 +35,54 @@ interface TeamPresetModalProps {
   onClose: () => void;
   onCompleted: (summary: string) => Promise<void> | void;
   onOpenSettingsTab?: (tab: "cli" | "accounts") => void;
+  onOpenLibrary?: () => void;
 }
+
+const DEFAULT_SCOPE: A2ACollabScope = { mode: "all", targetLabels: [], externalSyncLabels: [] };
 
 function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
   const [catalog, setCatalog] = useState<AgentTemplatesCatalog | null>(null);
   const [playbookAlreadyOn, setPlaybookAlreadyOn] = useState(false);
-  const [scope, setScope] = useState<A2ACollabScope>({ mode: "all", targetLabels: [], externalSyncLabels: [] });
+  const [scope, setScope] = useState<A2ACollabScope>(DEFAULT_SCOPE);
+  const [libraryError, setLibraryError] = useState("");
+  const [libraryLoading, setLibraryLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
+
+  const loadLibraryState = useCallback(async (isAlive: () => boolean = () => true) => {
+    setLibraryLoading(true);
+    setLibraryError("");
+    try {
+      const lib = await api.getLibrary();
+      if (!isAlive()) return;
+      setPlaybookAlreadyOn(Boolean(lib.instrSets?.find((s) => s.id === "a2a-collab")?.on));
+      setScope(
+        resolveA2ACollabScope({
+          instrSets: lib.instrSets,
+          targets: lib.targets,
+          globalInstrAgents: lib.instrAgents,
+        }),
+      );
+    } catch (e) {
+      if (!isAlive()) return;
+      setPlaybookAlreadyOn(false);
+      setLibraryError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (isAlive()) setLibraryLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     let alive = true;
     setLoading(true);
     setLoadError("");
-    Promise.all([api.getAgentTemplates(), api.getLibrary().catch(() => null)])
-      .then(([cat, lib]) => {
+    api
+      .getAgentTemplates()
+      .then((cat) => {
         if (!alive) return;
         setCatalog(cat);
-        if (cat.presets.length > 0) {
-          setPresetId(cat.presets[0].id);
-        }
-        setPlaybookAlreadyOn(Boolean(lib?.instrSets?.find((s) => s.id === "a2a-collab")?.on));
-        setScope(
-          lib
-            ? resolveA2ACollabScope({
-                instrSets: lib.instrSets,
-                targets: lib.targets,
-                globalInstrAgents: lib.instrAgents,
-              })
-            : { mode: "all", targetLabels: [], externalSyncLabels: [] },
-        );
+        if (cat.presets.length > 0) setPresetId(cat.presets[0].id);
       })
       .catch((e) => {
         if (alive) setLoadError(e instanceof Error ? e.message : String(e));
@@ -73,12 +90,17 @@ function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
       .finally(() => {
         if (alive) setLoading(false);
       });
+    void loadLibraryState(() => alive);
     return () => {
       alive = false;
     };
-  }, [open, setPresetId]);
+  }, [open, setPresetId, loadLibraryState]);
 
-  return { catalog, playbookAlreadyOn, scope, loading, loadError };
+  const retryLibrary = useCallback(() => {
+    void loadLibraryState();
+  }, [loadLibraryState]);
+
+  return { catalog, playbookAlreadyOn, scope, libraryError, libraryLoading, retryLibrary, loading, loadError };
 }
 
 function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]; completedKeys: Set<string> }) {
@@ -95,9 +117,7 @@ function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]
             />
             <div className="tpl-plan-main">
               <div className="tpl-plan-name">{item.displayName}</div>
-              <div className="tpl-plan-sub">
-                {done ? L("已创建", "Created") : item.role.summary}
-              </div>
+              <div className="tpl-plan-sub">{done ? L("已创建", "Created") : item.role.summary}</div>
             </div>
             <span className="tpl-plan-cli">
               <HarnessGlyph adapter={item.adapter} size={14} />
@@ -111,20 +131,31 @@ function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]
 }
 
 function TeamPresetPlaybookToggle({
-  playbookAlreadyOn,
-  enablePlaybook,
-  scope,
-  disabled,
-  onChange,
+  playbookAlreadyOn, enablePlaybook, scope, libraryError, libraryLoading, disabled,
+  onChange, onRetryLibrary, onConfigureTargets,
 }: {
   playbookAlreadyOn: boolean;
   enablePlaybook: boolean;
   scope: A2ACollabScope;
+  libraryError: string;
+  libraryLoading: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
+  onRetryLibrary: () => void;
+  onConfigureTargets?: () => void;
 }) {
   const { L } = useI18n();
+  const playbookBlocked = Boolean(libraryError) || scope.mode === "none";
   const noteText = (() => {
+    if (libraryError) {
+      return L(
+        "资源库状态暂不可用，暂无法确认剧本生效范围；普通建队不受影响。",
+        "Library status is unavailable, so playbook scope cannot be verified yet. Building a team still works.",
+      );
+    }
+    if (libraryLoading) {
+      return L("正在读取资源库作用域…", "Checking Library instruction scope…");
+    }
     if (scope.mode === "none") {
       return L(
         "当前未选择生效目标（请在资源库中勾选目标成员后生效）。",
@@ -153,35 +184,44 @@ function TeamPresetPlaybookToggle({
           "Applies to multi-member Clowder collaboration (without writing external global CLI files). Ignored in solo chats.",
         );
   })();
+
   return (
     <div className="tpl-playbook-box">
       <label className="tpl-confirm-check">
         <input
           type="checkbox"
-          checked={playbookAlreadyOn || enablePlaybook}
-          disabled={playbookAlreadyOn || disabled}
+          checked={Boolean(!playbookBlocked && (playbookAlreadyOn || enablePlaybook))}
+          disabled={playbookAlreadyOn || disabled || playbookBlocked || libraryLoading}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span>
-          {playbookAlreadyOn
+          {playbookAlreadyOn && !libraryError
             ? L("团队协作剧本（a2a-collab）已启用", "Team playbook (a2a-collab) is already enabled")
             : L("同时启用团队协作剧本（a2a-collab，默认关闭）", "Also enable the team playbook (a2a-collab, off by default)")}
         </span>
       </label>
       <p className="tpl-note">{noteText}</p>
+      {(libraryError || (scope.mode === "none" && !libraryLoading && onConfigureTargets)) && (
+        <div className="tpl-error-actions">
+          {libraryError && (
+            <button type="button" className="btn btn-sm" onClick={onRetryLibrary} disabled={libraryLoading}>
+              {libraryLoading ? L("重试中…", "Retrying…") : L("重试读取", "Retry")}
+            </button>
+          )}
+          {!libraryError && scope.mode === "none" && onConfigureTargets && (
+            <button type="button" className="btn btn-sm" onClick={onConfigureTargets}>
+              {L("配置生效目标", "Configure targets")}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 export function TeamPresetModal({
-  open,
-  agents,
-  harnesses,
-  presets = [],
-  uiStyle,
-  onClose,
-  onCompleted,
-  onOpenSettingsTab,
+  open, agents, harnesses, presets = [], uiStyle,
+  onClose, onCompleted, onOpenSettingsTab, onOpenLibrary,
 }: TeamPresetModalProps) {
   const { L } = useI18n();
   const [presetId, setPresetId] = useState("pair");
@@ -190,7 +230,7 @@ export function TeamPresetModal({
   const [submitError, setSubmitError] = useState("");
   const [execState, setExecState] = useState<TeamExecutionState>(createEmptyTeamExecutionState);
   const lockedPlanRef = useRef<PlannedTeamMember[] | null>(null);
-  const { catalog, playbookAlreadyOn, scope, loading, loadError } = useTeamPresetData(open, setPresetId);
+  const { catalog, playbookAlreadyOn, scope, libraryError, libraryLoading, retryLibrary, loading, loadError } = useTeamPresetData(open, setPresetId);
 
   useEffect(() => {
     if (open) {
@@ -221,6 +261,7 @@ export function TeamPresetModal({
   const plan = lockedPlanRef.current ?? computedPlan;
   if (!open) return null;
 
+  const canEnablePlaybook = enablePlaybook && !libraryError && !libraryLoading && scope.mode !== "none";
   const hasPartialProgress = execState.completedKeys.size > 0 || execState.membersDone;
   const remainingCount = execState.membersDone ? 0 : plan.filter((m) => !execState.completedKeys.has(m.key)).length;
   const error = submitError || loadError;
@@ -240,7 +281,7 @@ export function TeamPresetModal({
     const result = await executeTeamPresetStepwise({
       plan,
       state: execState,
-      enablePlaybook,
+      enablePlaybook: canEnablePlaybook,
       playbookAlreadyOn,
       createMember: (item) =>
         api.createAgent({
@@ -250,13 +291,7 @@ export function TeamPresetModal({
           accountId: item.accountId,
           customName: true,
           available: true,
-          profile: {
-            ...buildProfileFromTemplate(item.role),
-            personality: item.role.personality,
-            moments: "",
-            autoUpdate: true,
-            sources: [],
-          },
+          profile: { ...buildProfileFromTemplate(item.role), personality: item.role.personality, moments: "", autoUpdate: true, sources: [] },
         }),
       enablePlaybookFn: () =>
         enableA2ACollabPlaybook({
@@ -268,9 +303,7 @@ export function TeamPresetModal({
     setExecState(result.state);
     setSubmitting(false);
     if (result.error) {
-      if (shouldUnlockTeamPlan(result.state)) {
-        lockedPlanRef.current = null;
-      }
+      if (shouldUnlockTeamPlan(result.state)) lockedPlanRef.current = null;
       const doneNote = result.state.createdNames.length > 0
         ? L(`已创建 ${result.state.createdNames.join("、")}，重试将仅补跑未完成步骤。`, `Created ${result.state.createdNames.join(", ")}. Retry will finish only remaining steps.`)
         : "";
@@ -335,7 +368,10 @@ export function TeamPresetModal({
               )}
               <TeamPresetPlaybookToggle
                 playbookAlreadyOn={playbookAlreadyOn} enablePlaybook={enablePlaybook}
-                scope={scope} disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
+                scope={scope} libraryError={libraryError} libraryLoading={libraryLoading}
+                disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
+                onRetryLibrary={retryLibrary}
+                onConfigureTargets={onOpenLibrary ? () => { onClose(); onOpenLibrary(); } : undefined}
               />
             </>
           )}

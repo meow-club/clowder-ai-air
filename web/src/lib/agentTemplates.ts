@@ -216,16 +216,17 @@ export function resolveA2ACollabScope(params: {
 
   const existing = instrSets.find((s) => s.id === A2A_COLLAB_ID);
   const globalSet = new Set(globalInstrAgents.map((id) => id.trim().toLowerCase()).filter(Boolean));
+  const explicitIDs = (existing?.agents ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean);
+  const hasExplicitAgents = explicitIDs.length > 0;
 
-  if (existing?.picked) {
-    const pickedIDs = (existing.agents ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean);
-    if (pickedIDs.length === 0) {
-      return { mode: "none", targetLabels: [], externalSyncLabels: [] };
-    }
+  if (existing?.picked && !hasExplicitAgents) {
+    return { mode: "none", targetLabels: [], externalSyncLabels: [] };
+  }
+  if (existing?.picked || hasExplicitAgents) {
     return {
       mode: "picked",
-      targetLabels: mapLabels(pickedIDs),
-      externalSyncLabels: mapLabels(pickedIDs.filter((id) => globalSet.has(id))),
+      targetLabels: mapLabels(explicitIDs),
+      externalSyncLabels: mapLabels(explicitIDs.filter((id) => globalSet.has(id))),
     };
   }
 

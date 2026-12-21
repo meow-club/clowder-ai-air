@@ -50,6 +50,7 @@ interface NewTopicDraftProps {
   onOpenMemberSettings?: () => void;
   onOpenMemberTemplates?: (memberId?: string) => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
+  onOpenLibrary?: () => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;
@@ -623,6 +624,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         harnesses={harnesses}
         uiStyle={uiStyle}
         onOpenSettingsTab={props.onOpenSettingsTab}
+        onOpenLibrary={props.onOpenLibrary}
         onClose={() => setTeamModalOpen(false)}
         onCompleted={async () => {
           setStarterDismissed(true);

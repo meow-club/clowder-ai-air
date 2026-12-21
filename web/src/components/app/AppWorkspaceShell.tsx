@@ -424,6 +424,7 @@ function AppNewTopicDraftSlot({
       }}
       onOpenMemberTemplates={(memberId) => modals.openMemberTemplates(memberId)}
       onOpenSettingsTab={(tab, focusAdapter) => modals.openSettingsTab(tab, focusAdapter)}
+      onOpenLibrary={nav.openLibraryView}
       onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}
       onOpenWorks={() => nav.openWorkLibrary(null, null)}
@@ -529,6 +530,7 @@ export function AppWorkspaceShell(props: AppWorkspaceShellProps) {
         openTopicById={nav.openTopicById}
         openUsageView={nav.openUsageView}
         openWorkLibrary={nav.openWorkLibrary}
+        openLibraryView={nav.openLibraryView}
         onMigrationStarted={onMigrationStarted}
         workspace={workspace}
         prefs={prefs}
