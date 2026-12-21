@@ -144,12 +144,9 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, errors.New("feedback endpoint is only available on localhost"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), feedbackGHStatusTimeout)
-	defer cancel()
-
 	var resp feedbackStatusResponse
 	if prov, ok := s.activeFeedbackProvider(); ok {
-		installed, loggedIn, err := prov.ProbeStatus(ctx)
+		installed, loggedIn, err := prov.ProbeStatus(r.Context())
 		if err != nil {
 			applog.Warn("feedback", "plugin.status_failed", "plugin", prov.PluginID, "err", applog.Clip(err.Error(), 160))
 		}
@@ -178,6 +175,8 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 			GHLoggedIn:     loggedIn,
 		}
 	} else {
+		ctx, cancel := context.WithTimeout(r.Context(), feedbackGHStatusTimeout)
+		defer cancel()
 		installed, loggedIn := probeFeedbackGH(ctx)
 		resp = defaultFeedbackStatusMeta()
 		resp.CLIInstalled = installed
