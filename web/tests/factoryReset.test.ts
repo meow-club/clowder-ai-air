@@ -27,3 +27,16 @@ test("reset removes drafts and relay vault while preserving desktop bridge", asy
   assert.deepEqual([...session], [["clowder-desktop-bridge-v1", "bridge"]]);
   assert.equal(deleted, "clowder-relay-vault-v1");
 });
+
+test("a blocked relay vault does not prevent startup", async () => {
+  const local = new Map([["draft", "old"]]);
+  await clearResetStorage(local as unknown as Storage, { length: 0 } as Storage, {
+    deleteDatabase() {
+      assert.equal(local.size, 0);
+      const req = {} as IDBOpenDBRequest;
+      queueMicrotask(() => req.onblocked?.call(req, new Event("blocked") as IDBVersionChangeEvent));
+      return req;
+    },
+  } as IDBFactory);
+  assert.equal(local.size, 0);
+});

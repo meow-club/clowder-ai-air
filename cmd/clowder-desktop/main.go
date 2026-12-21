@@ -77,7 +77,8 @@ func main() {
 	fresh := false
 	if nonce := os.Getenv(resetEnv); nonce != "" {
 		os.Unsetenv(resetEnv)
-		if err := storage.RunFactoryReset(dataPath, nonce); err != nil {
+		nonce, err := runResetLaunch(dataPath, nonce)
+		if err != nil {
 			showResetFailure(dataPath, nonce, err)
 			return
 		}
@@ -145,7 +146,7 @@ func parseDesktopFlags(args []string) (string, string) {
 	dataPath := fs.String("data", localserver.DefaultDBPath(), "SQLite database path")
 	// Ignore OS-injected launcher args (e.g. macOS -psn_0_...) without failing startup.
 	_ = fs.Parse(filterDesktopArgs(args))
-	return *addr, *dataPath
+	return *addr, filepath.Clean(*dataPath)
 }
 
 func newDesktopShell() *desktopShell {

@@ -90,3 +90,41 @@ func removeAllOS(path string) error {
 	}
 	return err
 }
+
+// RemoveAllInRoot keeps retries and read-only repairs confined to root.
+func RemoveAllInRoot(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if !isTransientWindowsRemoveErr(err) {
+		return err
+	}
+	walkErr := fs.WalkDir(root.FS(), name, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if IsLinkInfo(fi) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if fi.Mode().Perm()&0200 == 0 {
+			return root.Chmod(path, fi.Mode()|0200)
+		}
+		return nil
+	})
+	if walkErr != nil && !isTransientWindowsRemoveErr(walkErr) && !errors.Is(walkErr, fs.ErrNotExist) {
+		return walkErr
+	}
+	for _, delay := range renameRetryDelays {
+		time.Sleep(delay)
+		err = root.RemoveAll(name)
+		if !isTransientWindowsRemoveErr(err) {
+			break
+		}
+	}
+	return err
+}

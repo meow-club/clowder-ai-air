@@ -451,18 +451,17 @@ export function SystemSection({
             <ChevronDown size={14} className={legacyMigrationOpen ? "is-open" : undefined} />
           </span>
         </button>
+        {legacyMigrationOpen && (
+          <LegacyMigration
+            variant="settings"
+            agents={migrationAgents}
+            onStarted={onMigrationStarted}
+            onOpenTopic={onOpenMigrationTopic}
+            onConfigure={onConfigureMembers}
+          />
+        )}
         <DeveloperOptionsSection state={ctrl.desktopState} pid={ctrl.runtime?.pid ?? 0} onOpenTopic={onOpenMigrationTopic} />
       </div>
-
-      {legacyMigrationOpen && (
-        <LegacyMigration
-          variant="settings"
-          agents={migrationAgents}
-          onStarted={onMigrationStarted}
-          onOpenTopic={onOpenMigrationTopic}
-          onConfigure={onConfigureMembers}
-        />
-      )}
     </>
   );
 }

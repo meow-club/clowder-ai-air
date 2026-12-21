@@ -110,3 +110,36 @@ func TestFactoryResetRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFactoryResetRetryExpiry(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "custom.db")
+	file(t, db)
+	nonce := resetFixture(t, db, time.Now().Add(-time.Hour))
+	if FactoryResetPending(db) {
+		t.Fatal("expired ticket blocks startup")
+	}
+	if err := RunFactoryResetAfter(db, nonce, os.Getpid()); !errors.Is(err, ErrUnsafe) {
+		t.Fatal(err)
+	}
+	nonce = resetFixture(t, db, time.Now())
+	if _, ok := ResetDeadline(db, "wrong"); ok {
+		t.Fatal("unrelated ticket accepted")
+	}
+	if err := RunFactoryResetAfter(db, nonce, -1); !errors.Is(err, ErrUnsafe) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatal(err)
+	}
+	nonce = resetFixture(t, db, time.Now().Add(-resetTTL+300*time.Millisecond))
+	if err := RunFactoryResetAfter(db, nonce, os.Getpid()); err == nil {
+		t.Fatal("live recovery process was ignored")
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatal(err)
+	}
+	nonce = resetFixture(t, db, time.Now())
+	if err := RunFactoryResetAfter(db, nonce, 2147483647); err != nil {
+		t.Fatal(err)
+	}
+}

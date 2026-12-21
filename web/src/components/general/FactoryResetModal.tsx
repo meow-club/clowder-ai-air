@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useI18n } from "../../lib/i18n";
+import type { Locale } from "../../lib/api";
+import { createI18nContextValue, useI18n } from "../../lib/i18n";
 import { canConfirmReset, clearResetStorage, showResetProgress } from "../../lib/factoryReset";
-import { openLocalSystemPath, requestFactoryReset, waitForRestartRecovery, type ResetTopic } from "../../lib/desktopSystem";
+import { requestFactoryReset, waitForRestartRecovery, type ResetTopic } from "../../lib/desktopSystem";
 
 export function FactoryResetModal({ dir, pid, onCancel, onOpenTopic }: {
   dir: string;
@@ -10,7 +11,7 @@ export function FactoryResetModal({ dir, pid, onCancel, onOpenTopic }: {
   onCancel: () => void;
   onOpenTopic?: (id: string) => void;
 }) {
-  const { L } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const [phrase, setPhrase] = useState("");
@@ -32,7 +33,7 @@ export function FactoryResetModal({ dir, pid, onCancel, onOpenTopic }: {
     try {
       const busy = await requestFactoryReset(phrase, dir);
       if (!busy) {
-        showResetProgress(pid);
+        showResetProgress(pid, dir, resolvedLocale);
         return;
       }
       setTopics(busy);
@@ -61,7 +62,7 @@ export function FactoryResetModal({ dir, pid, onCancel, onOpenTopic }: {
     <div className="general-row-hint">{L("重启后仍会自动检测本机已装 CLI。", "Installed CLIs will still be detected after restart.")}</div>
     {topics.length > 0 && <div role="alert" className="factory-reset-busy">
       {L("话题仍在运行，结束后再试。", "Try again after active topics finish.")}
-      {topics.map(t => <div key={t.id}>{t.title || t.id}{" "}
+      {topics.map(t => <div key={t.id}><span>{t.title || t.id}</span>
         <button type="button" className="btn btn-sm" onClick={() => onOpenTopic?.(t.id)}>{L("前往话题 →", "Open topic →")}</button>
       </div>)}
     </div>}
@@ -77,14 +78,14 @@ export function FactoryResetModal({ dir, pid, onCancel, onOpenTopic }: {
   </dialog>, document.body);
 }
 
-export function ResetProgress({ pid }: { pid: number }) {
-  const { L } = useI18n();
+export function ResetProgress({ pid, dir, locale }: { pid: number; dir: string; locale: Locale }) {
+  const { L } = createI18nContextValue(locale, locale);
   const [timeout, setTimeoutReached] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     void clearResetStorage(localStorage, sessionStorage, indexedDB).catch(e => setError(String(e)));
     void waitForRestartRecovery(pid).then(ok => {
-      if (ok) window.location.reload();
+      if (ok) window.location.replace("/");
       else setTimeoutReached(true);
     });
   }, [pid]);
@@ -95,8 +96,9 @@ export function ResetProgress({ pid }: { pid: number }) {
       {error && <div role="alert">{error}</div>}
       {timeout && <>
         {L("尚未检测到重启完成。", "Restart has not been detected yet.")}
-        <button className="btn" onClick={() => void openLocalSystemPath("data_dir").catch(e => setError(String(e)))}>{L("打开数据目录", "Open data folder")}</button>
-        <button className="btn" onClick={() => window.location.reload()}>{L("手动刷新页面", "Refresh page")}</button>
+        <code style={{ overflowWrap: "anywhere" }}>{dir}</code>
+        <p>{L("如果重新加载后仍无响应，请手动重启应用。", "If reloading does not help, restart the app manually.")}</p>
+        <button className="btn" onClick={() => window.location.replace("/")}>{L("手动刷新页面", "Refresh page")}</button>
       </>}
     </div>
   </div>;

@@ -72,7 +72,7 @@ async function bootstrap() {
     void import("./lib/layoutAudit").then((m) => m.initLayoutAudit());
   }
   const root = createRoot(document.getElementById("root")!);
-  onResetAccepted(pid => root.render(<ResetProgress pid={pid} />));
+  onResetAccepted((pid, dir, locale) => root.render(<ResetProgress pid={pid} dir={dir} locale={locale} />));
   root.render(
     <StrictMode>
       <ErrorBoundary>

@@ -11,3 +11,5 @@ func removeOS(path string) error {
 func removeAllOS(path string) error {
 	return os.RemoveAll(path)
 }
+
+func RemoveAllInRoot(root *os.Root, name string) error { return root.RemoveAll(name) }

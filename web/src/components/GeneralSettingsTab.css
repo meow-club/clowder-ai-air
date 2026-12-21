@@ -985,3 +985,6 @@
 .factory-reset-options { flex-wrap: wrap; }
 .factory-reset-options .general-row-hint,
 .factory-reset .general-row-hint { white-space: normal; }
+
+.factory-reset-busy > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.factory-reset-busy span { overflow-wrap: anywhere; }

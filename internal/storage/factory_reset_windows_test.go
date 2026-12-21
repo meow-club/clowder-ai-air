@@ -49,3 +49,19 @@ func TestFactoryResetJunctionAndLockedDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFactoryResetReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "custom.db")
+	p := filepath.Join(dir, "plugins", "readonly")
+	file(t, p)
+	if err := os.Chmod(p, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunFactoryReset(db, resetFixture(t, db, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
