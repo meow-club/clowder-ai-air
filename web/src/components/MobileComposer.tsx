@@ -612,6 +612,9 @@ export function MobileComposer(props: MobileComposerProps) {
   } = props;
   const c = useMobileComposerController(props);
 
+  // Removing a focused textarea on disconnect may not dispatch blur.
+  useEffect(() => () => onFocusChange(false), [onFocusChange]);
+
   return (
     <div className="m-composer-wrap">
       {c.failedRecoverDraft && (

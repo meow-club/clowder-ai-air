@@ -354,6 +354,10 @@
   max-width: 78px;
 }
 
+@media (max-width: 360px) {
+  .m-composer-bar.is-busy .m-mention-tag { display: none; }
+}
+
 .m-mention-tag.is-explicit {
   color: var(--blue);
   font-weight: 600;

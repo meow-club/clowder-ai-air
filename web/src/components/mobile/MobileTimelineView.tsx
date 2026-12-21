@@ -418,7 +418,7 @@ function MobileJumpToBottomButton({
     >
       {hasUnreadBelow && <span className="m-jump-dot" />}
       <ArrowDown size={14} />
-      {hasUnreadBelow && <span>{L("新消息", "New")}</span>}
+      {hasUnreadBelow && <span className="m-jump-label">{L("新消息", "New")}</span>}
     </button>
   );
 }

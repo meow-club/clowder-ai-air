@@ -352,7 +352,7 @@
   background: var(--blue);
 }
 
-.m-composer-bar .m-jump-bottom span:last-child {
+.m-composer-bar .m-jump-label {
   display: var(--jump-label, inline);
 }
 
