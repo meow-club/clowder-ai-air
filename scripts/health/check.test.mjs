@@ -285,7 +285,7 @@ test("buildHotspotReport filters accurately by directory and returns line ranges
 });
 
 function loadAuthorRunPinHelpers() {
-  const tplPath = path.join(path.dirname(new URL(import.meta.url).pathname), "template.html");
+  const tplPath = new URL("./template.html", import.meta.url);
   const html = fs.readFileSync(tplPath, "utf8");
   const startMarker = "// --- author-run-pins:start ---";
   const endMarker = "// --- author-run-pins:end ---";
