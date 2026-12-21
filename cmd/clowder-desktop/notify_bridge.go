@@ -343,10 +343,10 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	}
 
 	b := &desktopBridge{
-		baseURL:       "http://" + ln.Addr().String(),
-		token:         token,
-		allowedOrigin: origin,
-		notifier:      notifier,
+		baseURL:        "http://" + ln.Addr().String(),
+		token:          token,
+		allowedOrigin:  origin,
+		notifier:       notifier,
 		onFocus:        onFocus,
 		clients:        make(map[chan bridgeSSEEvent]struct{}),
 		pendingUpdates: make(map[chan bridgeSSEEvent]bridgeSSEEvent),

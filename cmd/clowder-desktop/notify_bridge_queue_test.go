@@ -123,9 +123,9 @@ type pipeResponseWriter struct {
 }
 
 func (w *pipeResponseWriter) Header() http.Header         { return w.header }
-func (w *pipeResponseWriter) WriteHeader(int)                    {}
-func (w *pipeResponseWriter) Flush()                             {}
-func (w *pipeResponseWriter) Write(p []byte) (int, error)        { return w.pw.Write(p) }
+func (w *pipeResponseWriter) WriteHeader(int)             {}
+func (w *pipeResponseWriter) Flush()                      {}
+func (w *pipeResponseWriter) Write(p []byte) (int, error) { return w.pw.Write(p) }
 
 func TestFormatDesktopUpdateErrorDistinguishesChecksum30sTimeout(t *testing.T) {
 	err := fmt.Errorf("download checksums.txt: %w", updater.ErrDownloadTimeout)

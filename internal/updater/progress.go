@@ -77,8 +77,8 @@ func (e *speedEstimator) add(now time.Time, totalBytes int64) int64 {
 }
 
 type progressCountingWriter struct {
-	w        io.Writer
-	onBytes  func(n int64)
+	w       io.Writer
+	onBytes func(n int64)
 }
 
 func (cw *progressCountingWriter) Write(p []byte) (int, error) {
