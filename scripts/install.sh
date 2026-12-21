@@ -27,7 +27,7 @@ esac
 
 if [ -z "$VERSION" ]; then
   API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-  VERSION="$(curl -fsSL "$API_URL" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  VERSION="$(curl -fsSL --proto '=https' --proto-redir '=https' "$API_URL" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -z "$VERSION" ]; then
     echo "Failed to resolve latest release tag from ${API_URL}" >&2
     exit 1
@@ -41,8 +41,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 echo "Downloading clowder ${VERSION} (${OS}/${ARCH})..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
+curl -fsSL --proto '=https' --proto-redir '=https' "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl -fsSL --proto '=https' --proto-redir '=https' "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
 
 EXPECTED="$(awk -v file="$ASSET" '$2 == file || $2 == "*"file { print $1; exit }' "${TMP_DIR}/checksums.txt")"
 if [ -z "$EXPECTED" ]; then
