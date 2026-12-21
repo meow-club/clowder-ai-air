@@ -153,6 +153,14 @@ func (s *Server) registerStorage() {
 		s.storage.CancelScan()
 		writeJSON(w, 200, s.storage.Snapshot())
 	})
+	s.mux.HandleFunc("POST /api/v1/storage/clean/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !localStorageRequest(r) {
+			writeErr(w, 403, storage.ErrUnsafe)
+			return
+		}
+		s.storage.StopCleaning()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
 	s.mux.HandleFunc("POST /api/v1/storage/reveal", s.storageAction)
 	s.mux.HandleFunc("POST /api/v1/storage/clean-worktrees", s.storageAction)
 	s.mux.HandleFunc("POST /api/v1/storage/clean", s.storageAction)

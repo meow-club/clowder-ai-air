@@ -456,7 +456,20 @@ export interface StorageEntry {
   topChildren: { name: string; bytes: number; sizeState?: StorageSizeState }[] | null;
 }
 
+export interface CleanupProgress {
+  phase: "checking" | "removing" | "diagnosing";
+  total: number;
+  completed: number;
+  removed: number;
+  skipped: number;
+  stopping?: boolean;
+  currentTargetId?: string;
+  currentPath?: string;
+}
+
 export interface StorageSnapshot extends PRHint {
+  cleanup?: CleanupProgress;
+  cleanupResults?: WorktreeCleanupResult[];
   worktreeCheckFailed?: boolean;
   status: "idle" | "scanning" | "done" | "canceled" | "error";
   current: string;

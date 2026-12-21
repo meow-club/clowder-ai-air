@@ -15,6 +15,7 @@ import (
 
 type Manager struct {
 	mu            sync.Mutex
+	cleanupEvents sync.Mutex // Serialize stop notifications with phase and terminal events.
 	scan          func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
 	notify        func(Snapshot)
 	last, current Snapshot
@@ -221,6 +222,21 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	if batch && !slices.ContainsFunc(targets, func(t Target) bool { return entries[t] != nil }) {
 		return result, ErrUnsafe
 	}
+	progress := CleanupProgress{Total: len(targets)}
+	selectTarget := func(t Target) {
+		progress.Phase = "checking"
+		progress.CurrentTargetID = t.TargetID
+		progress.CurrentPath = ""
+		if e := entries[t]; e != nil {
+			progress.CurrentPath = e.Path
+		}
+	}
+	selectTarget(targets[0])
+	m.reportCleanup(progress)
+	runCtx = context.WithValue(runCtx, cleanupKey{}, func(phase string) {
+		progress.Phase = phase
+		m.reportCleanup(progress)
+	})
 	var keys []PRKey
 	for _, t := range targets {
 		if e := entries[t]; e != nil && e.PRNumber > 0 {
@@ -252,6 +268,13 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		}
 		if ctx.Err() != nil {
 			singleErr = ctx.Err()
+			break
+		}
+		selectTarget(t)
+		progress.Completed = len(result.Results)
+		progress.Removed = len(removed)
+		progress.Skipped = progress.Completed - progress.Removed
+		if !m.reportCleanup(progress) {
 			break
 		}
 		e, ok := entries[t]
@@ -310,14 +333,20 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	if changed {
 		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
 	}
+	m.cleanupEvents.Lock()
+	defer m.cleanupEvents.Unlock()
 	m.mu.Lock()
 	if changed {
 		m.last = v
 		m.current = v
 	}
+	m.current.Cleanup = nil
+	final := m.current
 	m.mu.Unlock()
-	if changed {
-		m.notify(v)
+	if m.notify != nil {
+		// Include receipts in the terminal event for views reopened mid-cleanup.
+		final.CleanupResults = result.Results
+		m.notify(final)
 	}
 	return result, singleErr
 }
@@ -328,4 +357,53 @@ func (v *Snapshot) subtract(c Counts) {
 	v.Dirs -= c.Dirs
 	v.SkippedCount -= c.SkippedCount
 	v.UnreadableCount -= c.UnreadableCount
+}
+
+type cleanupKey struct{}
+
+// cleanupPhase reports transitions only for storage-initiated removals.
+func cleanupPhase(ctx context.Context, phase string) {
+	if report, ok := ctx.Value(cleanupKey{}).(func(string)); ok {
+		report(phase)
+	}
+}
+
+func (m *Manager) reportCleanup(p CleanupProgress) bool {
+	m.cleanupEvents.Lock()
+	defer m.cleanupEvents.Unlock()
+	m.mu.Lock()
+	if old := m.current.Cleanup; old != nil {
+		if old.Stopping && old.CurrentTargetID != p.CurrentTargetID {
+			m.mu.Unlock()
+			return false
+		}
+		p.Stopping = old.Stopping
+		if *old == p {
+			m.mu.Unlock()
+			return true
+		}
+	}
+	m.current.Cleanup = &p
+	m.mu.Unlock()
+	if m.notify != nil {
+		m.notify(Snapshot{Cleanup: &p})
+	}
+	return true
+}
+
+func (m *Manager) StopCleaning() {
+	m.cleanupEvents.Lock()
+	defer m.cleanupEvents.Unlock()
+	m.mu.Lock()
+	if m.current.Cleanup == nil || m.current.Cleanup.Stopping {
+		m.mu.Unlock()
+		return
+	}
+	p := *m.current.Cleanup
+	p.Stopping = true
+	m.current.Cleanup = &p
+	m.mu.Unlock()
+	if m.notify != nil {
+		m.notify(Snapshot{Cleanup: &p})
+	}
 }

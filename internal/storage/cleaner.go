@@ -57,6 +57,7 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 		if e.PRNumber > 0 && e.MergeOID == "" {
 			return ErrUnsafe
 		}
+		cleanupPhase(ctx, "removing")
 		return s.RemoveWorktree(ctx, e, branch)
 	}
 	if e.Group != "clowder" {
@@ -90,6 +91,7 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 		return ErrUnsafe
 	}
 	if e.CleanKind == "rotated_log" {
+		cleanupPhase(ctx, "removing")
 		return procutil.Remove(expected)
 	}
 	if !e.original.IsDir() {
@@ -115,6 +117,7 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 				return ErrUnsafe
 			}
 		}
+		cleanupPhase(ctx, "removing")
 		for _, item := range items {
 			if err := root.RemoveAll(item.Name()); err != nil {
 				return err
@@ -122,5 +125,6 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 		}
 		return nil
 	}
+	cleanupPhase(ctx, "removing")
 	return procutil.RemoveAll(expected)
 }

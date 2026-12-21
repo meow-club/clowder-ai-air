@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { storageUpdate, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
-import type { WorktreeEntry, ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
+import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
 test("batch cleanup includes only visible worktrees with scan credentials", () => {
   const row = { group: "worktrees", cleanKind: "merged_worktree", projectId: "project", cleanTargetId: "a",
@@ -102,4 +102,31 @@ test("aggregate reveal selects a usable member and disables unavailable groups",
   assert.equal(canRevealStorage(row), true);
   assert.equal(canRevealStorage(aggregateStorage([skipped, denied])[0]), false);
   assert.equal(canRevealStorage(aggregateStorage([skipped])[0]), false);
+});
+
+test("failed cleanup stays in its filtered position until dismissed", () => {
+  const failed = { group: "worktrees", category: "worktree", name: "feat-a", path: "/work/a", bytes: 0, pathExists: false } as StorageEntry;
+  const remaining = { ...failed, path: "/work/b", bytes: 50, cleanTargetId: "b" };
+  const retained = new Map([[failed.path, 100]]);
+  const entries = [remaining, failed];
+  assert.deepEqual(storageRows(entries, "worktrees", "feat", true, retained), [failed, remaining]);
+  assert.deepEqual(storageRows(entries, "cli", "feat", true, retained), []);
+  assert.deepEqual(storageRows(entries, "worktrees", "other", false, retained), []);
+  assert.deepEqual(storageRows(entries, "worktrees", "feat", true), [remaining]);
+  assert.equal(canRevealStorage(failed), false);
+  for (const code of ["cleaning_busy", "scanning_busy", "stale_target"]) assert.equal(cleanupReason(code), code);
+});
+
+test("progress leaves the list intact and unknown sizes never read as zero", () => {
+  const item = { sizeState: "unmeasured" } as StorageEntry;
+  const prev = { entries: [item], status: "done" } as StorageSnapshot;
+  assert.equal(storageUpdate(prev, { cleanup: { phase: "removing" } } as StorageSnapshot), prev);
+  const previous = { ...prev, entries: [{ ...item, cleanTargetId: "previous" }] };
+  const scanning = storageUpdate(previous, { status: "scanning" } as StorageSnapshot);
+  const inventory = storageUpdate(scanning, { status: "scanning", entries: [item] } as StorageSnapshot);
+  assert.equal(inventory?.entries, previous.entries);
+  assert.equal(storageUpdate(inventory, prev), prev);
+  assert.equal(groupSize([item], 0, "?"), "?");
+  assert.equal(groupSize([item, { ...item, sizeState: "complete" }], 1024, "?"), "≥ 1 KB");
+  assert.equal(groupSize([{ ...item, sizeState: "complete" }], 0, "?"), "0 B");
 });

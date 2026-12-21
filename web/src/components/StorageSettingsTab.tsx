@@ -1,9 +1,10 @@
+import { CleanupBar, CleanupContext, CleanupFailure, createCleanupStore, useCleanupRow, type Receipt } from "./StorageCleanup";
 import { branchReceipt, WorktreePRHint } from "./WorktreePRHint";
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
-import { api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
+import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { cleanupReason, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { SearchField } from "./SearchField";
@@ -12,8 +13,7 @@ import { SettingsHeader } from "./SettingsHeader";
 import "./StorageSettingsTab.css";
 
 type BilingualFn = (zh: string, en: string) => string;
-type StorageReceipt = ReturnType<typeof cleanupReceipt>;
-type StorageGroupInfo = { value: string; label: string; color: string; bytes: number };
+type StorageGroupInfo = { value: string; label: string; color: string; bytes: number; display: string };
 type StorageOperation = "running" | "cleaning" | undefined;
 
 function ScanProgress({ snapshot, update }: {
@@ -26,14 +26,14 @@ function ScanProgress({ snapshot, update }: {
   return <span>{progress.files.toLocaleString()} {L("个文件", "files")} · {size(progress.bytes)}</span>;
 }
 
-function cleanupReceipt(targets: StorageEntry[], results: WorktreeCleanupResult[]) {
-  const names = new Map(targets.map(e => [e.cleanTargetId, e.name]));
+function cleanupReceipt(targets: StorageEntry[], results: WorktreeCleanupResult[]): Receipt {
+  const names = new Map(targets.map(e => [e.cleanTargetId, e]));
   const kept = results.filter(r => r.removed && r.branchStatus === "kept")
-    .map(r => names.get(r.targetId) + " · " + branchReceipt(r));
+    .map(r => names.get(r.targetId)?.name + " · " + branchReceipt(r));
   const skipped = results.filter(r => !r.removed).map(r => ({
-    ...r, name: names.get(r.targetId) ?? "",
+    ...r, path: names.get(r.targetId)?.path ?? "", bytes: names.get(r.targetId)?.bytes ?? 0,
   }));
-  return { removed: results.length - skipped.length, skipped, kept };
+  return { removed: results.length - skipped.length, skipped, kept, remaining: targets.length - results.length };
 }
 
 function buildStorageCopy(L: BilingualFn) {
@@ -56,6 +56,10 @@ function buildStorageCopy(L: BilingualFn) {
   };
   const reasons: Record<string, string> = {
     ...lifecycle,
+    cleaning_busy: L("已有清理任务在进行。", "Cleanup already running."),
+    scanning_busy: L("正在扫描，请稍后再清理。", "Scan in progress."),
+    stale_target: L("此项已变化，请重新扫描。", "Item changed. Rescan to check."),
+    unknown_result: L("未收到清理回执，请重新扫描确认结果。", "No receipt. Rescan to confirm."),
     dirty: L("有未提交改动", "Uncommitted or untracked files"),
     unmerged: L("未合并", "Not merged into the main worktree"),
     in_use: L("文件被占用，目录可能已部分移除。关闭相关程序后重新扫描", "File in use. Folder may be partially removed. Close the program and rescan"),
@@ -77,35 +81,38 @@ function buildStorageCopy(L: BilingualFn) {
 function useStorageSnapshot(setError: (err: string) => void) {
   const [snapshot, setSnapshot] = useState<StorageSnapshot>();
   const progress = useRef<((next: StorageSnapshot) => void) | null>(null);
+  const [store] = useState(createCleanupStore);
   const revision = useRef(0);
 
   const refresh = useCallback(async () => {
     const request = ++revision.current;
     try {
       const next = await api.storageSnapshot();
-      if (request === revision.current) setSnapshot(next);
+      if (request === revision.current) { store.set(next.cleanup); setSnapshot(prev => storageUpdate(prev, next)); }
     } catch (err) {
       if (request === revision.current) setError(String(err));
     }
-  }, [setError]);
+  }, [setError, store]);
 
   useEffect(() => {
     const unsubscribe = subscribeGlobalEvents({
       onReconnect: refresh,
       onStorageScanUpdated: next => {
+        store.set(next.cleanup);
+        if (next.cleanup && !next.entries) return;
         if (next.status === "scanning" && !next.entries && progress.current) {
           progress.current(next);
           return;
         }
         revision.current++;
-        setSnapshot(prev => next.status === "scanning" && !next.entries && prev?.status === "scanning" ? { ...next, entries: prev.entries } : next);
+        setSnapshot(prev => storageUpdate(prev, next));
       },
     });
     void refresh();
     return () => { revision.current++; unsubscribe(); };
-  }, [refresh]);
+  }, [refresh, store]);
 
-  return { snapshot, progress, refresh };
+  return { snapshot, progress, refresh, store };
 }
 
 function useStorageActions(
@@ -113,22 +120,44 @@ function useStorageActions(
   snapshot: StorageSnapshot | undefined,
   refresh: () => Promise<void>,
   setError: (err: string) => void,
-  resetFilters: () => void,
-  setOnly: (only: boolean) => void,
+  store: ReturnType<typeof createCleanupStore>,
 ) {
   const [toast, setToast] = useState("");
   const [operation, setOperation] = useState<StorageOperation>();
   const [targets, setTargets] = useState<StorageEntry[]>([]);
-  const [receipt, setReceipt] = useState<StorageReceipt>();
+  const [receipt, setReceipt] = useState<Receipt>();
   const dialog = useRef<HTMLDialogElement>(null);
-  const feedback = useRef<HTMLDivElement>(null);
   const target = targets[0];
-
+  const submitting = useRef(false);
+  const [failures, setFailures] = useState(() => new Map<string, Receipt["skipped"][number]>());
+  function record(next: Receipt) {
+    setReceipt(next);
+    setFailures(prev => {
+      const updated = new Map(prev);
+      for (const e of targets) updated.delete(e.path);
+      for (const r of next.skipped) updated.set(r.path, r);
+      return updated;
+    });
+  }
+  // A reopened view has no original HTTP promise. Correlate the final event
+  // with the credentials still present in the in-progress snapshot.
+  const recovered = useRef<StorageSnapshot | undefined>(undefined);
   useEffect(() => {
-    if (!receipt && operation !== "cleaning") return;
-    feedback.current?.focus({ preventScroll: true });
-    feedback.current?.scrollIntoView({ block: "start" });
-  }, [receipt, operation === "cleaning"]);
+    const prev = recovered.current;
+    recovered.current = snapshot?.cleanup ? snapshot : undefined;
+    if (!prev?.cleanup || !snapshot?.cleanupResults || submitting.current) return;
+    const next = cleanupReceipt(prev.entries ?? [], snapshot.cleanupResults);
+    next.remaining = Math.max(0, prev.cleanup.total - snapshot.cleanupResults.length);
+    setReceipt(next);
+    setFailures(new Map(next.skipped.map(r => [r.path, r])));
+  }, [snapshot]);
+  const [pending, setPending] = useState<StorageSnapshot>();
+  const [successes, setSuccesses] = useState(new Set<string>());
+  useEffect(() => {
+    if (!successes.size) return;
+    const id = setTimeout(() => { setPending(undefined); setSuccesses(new Set()); }, 950);
+    return () => clearTimeout(id);
+  }, [successes]);
 
   useEffect(() => {
     if (target) dialog.current?.showModal();
@@ -148,7 +177,8 @@ function useStorageActions(
 
   function scan(priorityPath?: string) {
     setReceipt(undefined);
-    resetFilters();
+    setFailures(new Map());
+    setPending(undefined);
     void run(async () => {
       await api.scanStorage(priorityPath);
       await refresh();
@@ -156,25 +186,45 @@ function useStorageActions(
   }
 
   function clean() {
+    if (!target || submitting.current || store.busy()) return;
+    submitting.current = true;
+    setPending(snapshot);
     setReceipt(undefined);
+    store.set({ phase: "checking", total: targets.length, completed: 0, removed: 0, skipped: 0, currentPath: target.path });
     dialog.current?.close();
     void run(async () => {
-      if (target.cleanKind === "merged_worktree") {
-        const result = await api.cleanWorktrees(targets);
-        const nextReceipt = cleanupReceipt(targets, result.results);
-        setReceipt(nextReceipt);
-        if (nextReceipt.skipped.length || snapshot?.cleanBytes === result.freedBytes) setOnly(false);
+      try {
+        let results: WorktreeCleanupResult[];
+        if (target.cleanKind === "merged_worktree") {
+          results = (await api.cleanWorktrees(targets)).results ?? [];
+        } else {
+          await api.cleanStorage(target);
+          results = [{ targetId: target.cleanTargetId, removed: true }];
+        }
+        const next = cleanupReceipt(targets, results);
+        record(next);
+        const ids = new Set(results.filter(r => r.removed).map(r => r.targetId));
+        if (ids.size) setSuccesses(new Set(targets.filter(e => ids.has(e.cleanTargetId)).map(e => e.path)));
+        else setPending(undefined);
+      } catch (err) {
+        const reason = err instanceof ApiError && err.status !== 0 ? cleanupReason(err.code) : "unknown_result";
+        if (reason === "unknown_result") setToast(L("正在确认结果…", "Checking result…"));
+        record(cleanupReceipt(targets, [{ targetId: target.cleanTargetId, removed: false, reason }]));
+        setPending(undefined);
+      } finally {
+        store.set(undefined);
         await refresh();
-        return;
+        setToast("");
+        submitting.current = false;
       }
-      const result = await api.cleanStorage(target);
-      setToast(L("已释放 ", "Freed ") + size(result.freedBytes));
-      await refresh();
-      if (snapshot?.cleanBytes === target.bytes) setOnly(false);
     }, "cleaning");
   }
 
-  return { toast, operation, targets, setTargets, receipt, dialog, feedback, run, scan, clean };
+  function dismiss(path?: string) {
+    if (path) setFailures(prev => { const next = new Map(prev); next.delete(path); return next; });
+    setReceipt(prev => !path || prev?.skipped.some(r => r.path === path) ? undefined : prev);
+  }
+  return { toast, operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean };
 }
 
 function StorageCleanupDialog({
@@ -208,38 +258,17 @@ function StorageCleanupDialog({
 }
 
 function StorageStatusFeedback({
-  operation, receipt, feedback, toast, snapshot, scanning, busy, progress, reasons, agents, L, onScan, onCancelScan, onTopic,
+  toast, snapshot, scanning, busy, progress, L, onCancelScan,
 }: {
-  operation: StorageOperation;
-  receipt: StorageReceipt | undefined;
-  feedback: React.RefObject<HTMLDivElement | null>;
   toast: string;
   snapshot: StorageSnapshot | undefined;
   scanning: boolean;
   busy: boolean;
   progress: React.RefObject<((next: StorageSnapshot) => void) | null>;
-  reasons: Record<string, string>;
-  agents: Agent[];
   L: BilingualFn;
-  onScan: () => void;
   onCancelScan: () => void;
-  onTopic: (id: string) => void;
 }) {
   return <>
-    {operation === "cleaning" && !receipt && <div ref={feedback} tabIndex={-1} role="status">{L("正在检查并清理…", "Checking and cleaning…")}</div>}
-    {receipt && <div ref={feedback} tabIndex={-1} role="status" className="storage-receipt">
-      <div className="storage-line">
-        <strong>{L("已移除 ", "Removed ") + receipt.removed + L(" 项，跳过 ", ", skipped ") + receipt.skipped.length + L(" 项", "")}</strong>
-        {!!receipt.skipped.length && <button className="storage-link" disabled={busy || scanning} onClick={onScan}>{L("重新扫描", "Rescan")}</button>}
-      </div>
-      {receipt.kept.map((line, i) => <div key={i}>{line}</div>)}
-      {receipt.skipped.map(r => <div key={r.targetId}>
-        {r.name} · {reasons[r.reason ?? ""] ?? reasons.check_failed} {r.file} {r.process} {r.pid}
-        {r.probeUnavailable && L("（未安装 lsof）", " (lsof unavailable)")}
-        {agents.filter(a => r.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
-        {r.topicId && <button className="storage-link" onClick={() => onTopic(r.topicId!)}>{L("前往话题", "Open topic")}</button>}
-      </div>)}
-    </div>}
     {toast && <div className="storage-toast" role="status">{toast}</div>}
     {snapshot?.error && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
     {snapshot?.status === "canceled" && <small>{L("已取消扫描", "Scan canceled")}</small>}
@@ -253,17 +282,15 @@ function StorageStatusFeedback({
 }
 
 function StorageSummaryCard({
-  snapshot, groups, group, only, busy, scanButton, L, onScan, onToggleOnly, onSelectGroup,
+  snapshot, groups, group, busy, scanButton, L, onScan, onSelectGroup,
 }: {
   snapshot: StorageSnapshot;
   groups: StorageGroupInfo[];
   group: string;
-  only: boolean;
   busy: boolean;
   scanButton: React.ReactNode;
   L: BilingualFn;
   onScan: () => void;
-  onToggleOnly: () => void;
   onSelectGroup: (next: string) => void;
 }) {
   return <>
@@ -272,18 +299,16 @@ function StorageSummaryCard({
       <span>{L("部分项目或 Git 仓库无法读取，工作树清单可能不完整。", "Some projects or Git repositories could not be read. The worktree list may be incomplete.")}</span>
       <button className="storage-link" disabled={busy} onClick={onScan}>{L("重新扫描", "Rescan")}</button>
     </div>}
-    {snapshot.truncated && <div role="alert">{L("大小统计已达上限，可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
+    {snapshot.truncated && <div role="alert">{L("大小统计已达上限（最多 500,000 个文件或 30 秒），可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
     {!!snapshot.unreadableCount && <div role="alert">{L("无法读取的项目", "Unreadable items")} · {snapshot.unreadableCount}</div>}
     <div className="storage-card">
       <div className="storage-line">
         <div><small>{L("已统计文件大小", "Total file size")}</small><strong className="storage-total">{size(snapshot.bytes)}</strong></div>
-        {snapshot.cleanBytes ? <button className="storage-link" aria-pressed={only} onClick={onToggleOnly}>
-          {only ? L("仅可清理 ×", "Cleanable only ×") : L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}
-        </button> : <small>{L("暂无可清理项", "Nothing to clean")}</small>}
+        {snapshot.cleanBytes ? <small>{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small> : <small>{L("暂无可清理项", "Nothing to clean")}</small>}
       </div>
       <div className="storage-meter">{groups.map(g => <span key={g.value} style={{ flex: g.bytes, background: g.color }} />)}</div>
       <div className="storage-line">{groups.map(g => <button key={g.value} aria-pressed={group === g.value}
-        onClick={() => onSelectGroup(group === g.value ? "" : g.value)}><i style={{ background: g.color }} />{g.label} {size(g.bytes)}</button>)}</div>
+        onClick={() => onSelectGroup(group === g.value ? "" : g.value)}><i style={{ background: g.color }} />{g.label} {g.display}</button>)}</div>
       <div className="storage-volumes"><span><HardDrive size={13} /> {L("磁盘可用 / 总容量", "Free / total")}</span>
         {snapshot.volumes?.map(v => <span key={v.name}>{v.name} {size(v.free)} / {size(v.total)}</span>)}
       </div>
@@ -310,19 +335,21 @@ function StorageEntryRow({
   onWorks: () => void;
   onPlugins: () => void;
 }) {
+  const { failure, label } = useCleanupRow(e.path);
   const active = open ? agents.filter(a => e.agentIds?.includes(a.id)) : [];
   return (
-    <div className="storage-item">
+    <div className="storage-item" data-storage-path={e.path}>
       <div className="storage-line storage-main">
         <button className="storage-row" aria-expanded={open} onClick={onToggle}>
           <ChevronRight size={14} />
-          <span><b className={e.prNumber ? "storage-pr" : undefined}>{e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}{e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
+          <span><b className={e.prNumber ? "storage-pr" : undefined}>{e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}{!failure && e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
           <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
         </button>
-        <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !canRevealStorage(e)}
+        <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!label || failure?.pathExists === false || !canRevealStorage(e)}
           onClick={onReveal}><FolderOpen size={15} /></button>
-        {!scanning && canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={onPrioritize}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={onClean}>{L("清理", "Clean")}</button>}
+        {label ? <small role="status">{label}</small> : failure || scanning ? null : canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={onPrioritize}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={onClean}>{L("清理", "Clean")}</button>}
       </div>
+      {failure && <CleanupFailure failure={failure} entry={e} reasons={reasons} agents={agents} busy={busy || scanning} onTopic={onTopic} onReveal={onReveal} />}
       {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
       {open && <div className="storage-detail">
         {(active.length > 0 || e.topicId) && <div className="storage-line">
@@ -373,7 +400,7 @@ function StorageGroupSection({
           <button className="storage-link" onClick={onPickProject}>{hasProjects ? L("重新选择目录", "Choose another folder") : L("关联项目", "Link project")}</button>
         </div> : null;
   }
-  const merged = mergedWorktrees(items);
+  const merged = scanning ? [] : mergedWorktrees(items);
   return (
     <section>
       <div className="storage-line">
@@ -430,15 +457,21 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [picking, setPicking] = useState(false);
-  const { snapshot, progress, refresh } = useStorageSnapshot(setError);
-  const resetFilters = () => { setOnly(false); setQuery(""); setGroup(""); setExpanded([]); };
-  const { toast, operation, targets, setTargets, receipt, dialog, feedback, run, scan, clean } =
-    useStorageActions(L, snapshot, refresh, setError, resetFilters, setOnly);
-  const busy = !!operation;
+  const { snapshot: latest, progress, refresh, store } = useStorageSnapshot(setError);
+  const { toast, operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean } =
+    useStorageActions(L, latest, refresh, setError, store);
+  const snapshot = pending ?? latest;
+  const cleaning = useSyncExternalStore(store.subscribe, store.busy);
+  const busy = !!operation || cleaning || !!pending;
+  const retained = new Map(Array.from(failures, ([path, r]) => [path, r.bytes]));
+  const locate = (path: string) => {
+    if (!rows.some(e => e.path === path)) { setGroup(""); setQuery(""); }
+    requestAnimationFrame(() => document.querySelector('[data-storage-path="' + CSS.escape(path) + '"]')?.scrollIntoView({ block: "center" }));
+  };
 
   const { labels, reasons, warnings } = buildStorageCopy(L);
   const entries = aggregateStorage(snapshot?.entries ?? []).map(e => ({
-    ...e, name: e.orphan || e.cleanKind === "orphan_topic_dir"
+    ...e, cleanTargetId: failures.has(e.path) ? "" : e.cleanTargetId, name: e.orphan || e.cleanKind === "orphan_topic_dir"
       ? (e.category === "works" ? L("已删除作品的遗留目录", "Deleted work files") : L("已删除话题的遗留目录", "Deleted topic files"))
       : e.group === "clowder" && e.name ? labels[e.category] + " · " + e.name : e.name || labels[e.category] || e.category,
   }));
@@ -447,8 +480,12 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     { value: "worktrees", label: L("项目工作树", "Worktrees"), color: "var(--green)" },
     { value: "cli", label: L("CLI 本地目录", "CLI folders"), color: "var(--ink-3)" },
     { value: "untracked", label: L("未登记目录", "Unregistered directories"), color: "var(--hairline-strong)" },
-  ].map(g => ({ ...g, bytes: entries.reduce((sum, e) => sum + (e.group === g.value ? e.bytes : 0), 0) }));
-  const rows = storageRows(entries, group, query, only);
+  ].map(g => {
+    const items = entries.filter(e => e.group === g.value);
+    const bytes = items.reduce((sum, e) => sum + e.bytes, 0);
+    return { ...g, bytes, display: groupSize(items, bytes, L("未统计", "Unknown")) };
+  });
+  const rows = storageRows(entries, group, query, only, retained);
   const scanning = snapshot?.status === "scanning";
   const hasResults = snapshot && (snapshot.status === "done" || entries.length > 0);
   const scanButton = <button className={hasResults ? "btn" : "btn primary"} disabled={busy} onClick={() => scan()}>
@@ -469,12 +506,12 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     </div>}
     <StorageCleanupDialog dialog={dialog} targets={targets} warnings={warnings} busy={busy} L={L}
       onClose={() => setTargets([])} onConfirm={clean} />
+    <CleanupContext.Provider value={{ store, failures, successes, dismiss, scan: () => scan(), error: setError }}>
     <div className="settings-body storage-body">
+      <CleanupBar receipt={receipt} busy={busy || scanning} onLocate={locate} />
       <StorageStatusFeedback
-        operation={operation} receipt={receipt} feedback={feedback} toast={toast} snapshot={snapshot}
-        scanning={scanning} busy={busy} progress={progress} reasons={reasons} agents={agents} L={L}
-        onScan={() => scan()} onCancelScan={() => void run(async () => { await api.cancelStorage(); await refresh(); })}
-        onTopic={onTopic}
+        toast={toast} snapshot={snapshot} scanning={scanning} busy={busy} progress={progress} L={L}
+        onCancelScan={() => void run(async () => { await api.cancelStorage(); await refresh(); })}
       />
       {!hasResults ? scanning ? null : <div className="storage-empty">
         <HardDrive size={32} />
@@ -483,12 +520,16 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {scanButton}
       </div> : <>
         {!scanning && <StorageSummaryCard
-          snapshot={snapshot} groups={groups} group={group} only={only} busy={busy} scanButton={scanButton} L={L}
-          onScan={() => scan()} onToggleOnly={() => { setOnly(!only); setQuery(""); setGroup(""); }} onSelectGroup={setGroup}
+          snapshot={snapshot} groups={groups} group={group} busy={busy} scanButton={scanButton} L={L}
+          onScan={() => scan()} onSelectGroup={setGroup}
         />}
         <div className="storage-filter-bar">
           <SearchField variant="card" size="md" fullWidth className="storage-search"
             value={query} onChange={setQuery} placeholder={L("搜索名称或路径", "Search name or path")} />
+          <div className="storage-segment">
+            <button aria-pressed={!only} onClick={() => setOnly(false)}>{L("全部", "All")}</button>
+            <button aria-pressed={only} onClick={() => setOnly(true)}>{L("仅可清理", "Cleanable")} ({entries.filter(e => e.cleanTargetId).length})</button>
+          </div>
           <SelectField variant="filter" defaultValue="" align="right" ariaLabel={L("按分类筛选", "Filter by category")}
             className="storage-filter-select" value={group} onChange={setGroup}
             options={[{ value: "", label: L("全部分类", "All categories") }, ...groups]} />
@@ -506,5 +547,6 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {!rows.length && (query || only || (group && group !== "worktrees")) && <small>{L("没有匹配的项目", "No matches")}</small>}
       </>}
     </div>
+    </CleanupContext.Provider>
   </>;
 }

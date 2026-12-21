@@ -14,6 +14,7 @@ func DiagnoseRemoval(ctx context.Context, root string, cause error) error {
 	if errors.Is(cause, context.DeadlineExceeded) {
 		return &WorktreeError{WorktreeResult: WorktreeResult{Reason: "remove_timeout"}, Err: cause}
 	}
+	cleanupPhase(ctx, "diagnosing")
 	start := time.Now()
 	defer func() { log.Printf("storage diagnose elapsed=%s", time.Since(start)) }()
 	var shell string

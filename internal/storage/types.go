@@ -5,7 +5,19 @@ import (
 	"os"
 )
 
+type CleanupProgress struct {
+	Phase           string `json:"phase"`
+	Total           int    `json:"total"`
+	Completed       int    `json:"completed"`
+	Removed         int    `json:"removed"`
+	Skipped         int    `json:"skipped"`
+	Stopping        bool   `json:"stopping,omitempty"`
+	CurrentTargetID string `json:"currentTargetId,omitempty"`
+	CurrentPath     string `json:"currentPath,omitempty"`
+}
 type Snapshot struct {
+	CleanupResults []WorktreeResult `json:"cleanupResults,omitempty"`
+	Cleanup        *CleanupProgress `json:"cleanup,omitempty"`
 	PRHint
 	WorktreeCheckFailed bool     `json:"worktreeCheckFailed,omitempty"`
 	Status              string   `json:"status"`

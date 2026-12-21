@@ -47,7 +47,7 @@ func TestStorageEndpoints(t *testing.T) {
 			t.Fatal(body)
 		}
 	}
-	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean-worktrees", "clean", "reveal"} {
+	for _, route := range []string{"snapshot", "scan", "scan/cancel", "clean/cancel", "clean-worktrees", "clean", "reveal"} {
 		method := "POST"
 		if route == "snapshot" {
 			method = "GET"

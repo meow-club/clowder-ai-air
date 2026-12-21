@@ -48,6 +48,7 @@ export * from "./systemTypes.ts";
 export const systemApi = {
   storageSnapshot: () => req<StorageSnapshot>("/api/v1/storage/snapshot"),
   scanStorage: (priorityPath?: string) => req<StorageSnapshot>("/api/v1/storage/scan", { method: "POST", body: JSON.stringify({ priorityPath }) }),
+  stopStorageCleanup: () => req("/api/v1/storage/clean/cancel", { method: "POST" }),
   cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
   revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
     method: "POST", body: JSON.stringify({ path }),

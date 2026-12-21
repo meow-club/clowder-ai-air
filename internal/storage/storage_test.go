@@ -606,3 +606,44 @@ func TestWorktreeDirtySnapshotAndDisconnect(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupStopBetweenTargets(t *testing.T) {
+	var roots []Entry
+	for range 2 {
+		dir := t.TempDir()
+		file(t, filepath.Join(dir, "file"))
+		roots = append(roots, Entry{Path: dir, Group: "worktrees", ProjectID: "p", CleanKind: "merged_worktree"})
+	}
+	v := scanRoots(t.Context(), Sources{}, roots, 100, nil)
+	var targets []Target
+	for _, e := range v.Entries {
+		targets = append(targets, Target{Kind: e.CleanKind, ProjectID: e.ProjectID, TargetID: e.CleanTargetID})
+	}
+	m := &Manager{last: v, current: v}
+	var events []Snapshot
+	m.notify = func(s Snapshot) { events = append(events, s) }
+	src := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(ctx context.Context, e Entry, _ *BranchResult) error {
+		p := m.Snapshot()
+		if len(p.Entries) != 2 || p.Cleanup == nil || p.Cleanup.CurrentPath != e.Path || p.Cleanup.Phase != "removing" {
+			t.Fatal(p)
+		}
+		m.StopCleaning()
+		if !m.Snapshot().Cleanup.Stopping || ctx.Err() != nil {
+			t.Fatal("current removal interrupted")
+		}
+		return nil
+	}}
+	r, err := m.CleanWorktrees(t.Context(), src, targets)
+	if err != nil || len(r.Results) != 1 || !r.Results[0].Removed {
+		t.Fatal(r, err)
+	}
+	last := events[len(events)-1]
+	if last.Cleanup != nil || len(last.CleanupResults) != 1 || len(last.Entries) != 1 || last.Entries[0].CleanTargetID != targets[1].TargetID || m.Snapshot().Cleanup != nil {
+		t.Fatal(last)
+	}
+	for _, event := range events[:len(events)-1] {
+		if event.Entries != nil || event.Cleanup == nil {
+			t.Fatal(event)
+		}
+	}
+}

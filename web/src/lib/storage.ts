@@ -1,4 +1,4 @@
-import type { StorageEntry } from "./api";
+import type { StorageEntry, StorageSnapshot } from "./api";
 
 type StorageRow = StorageEntry & { canReveal?: boolean };
 
@@ -40,12 +40,12 @@ export function aggregateStorage(entries: StorageEntry[]) {
   return rows;
 }
 
-export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean) {
+export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean, retained?: ReadonlyMap<string, number>) {
   const term = query.trim().toLowerCase();
-  return entries.filter(e => (!group || e.group === group) && (!only || e.cleanTargetId)
+  return entries.filter(e => (!group || e.group === group) && (!only || e.cleanTargetId || retained?.has(e.path))
     && (!term || [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term))
       || ((e.category === "memory" || e.category === "config") && e.topChildren?.some(c => c.name.toLowerCase().includes(term)))))
-    .sort((a, b) => b.bytes - a.bytes);
+    .sort((a, b) => (retained?.get(b.path) ?? b.bytes) - (retained?.get(a.path) ?? a.bytes));
 }
 
 export function mergedWorktrees(rows: StorageEntry[]) {
@@ -75,4 +75,21 @@ export function storageRepos(items: StorageEntry[]) {
 
 export function canPrioritize(e: StorageEntry) {
   return e.pathExists !== false && e.group !== "untracked" && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+}
+
+export function groupSize(entries: StorageEntry[], bytes: number, unknown: string) {
+  if (entries.length && entries.every(e => e.sizeState === "unmeasured")) return unknown;
+  return (entries.some(e => e.sizeState === "partial" || e.sizeState === "unmeasured") ? "≥ " : "") + storageSize(bytes);
+}
+
+export function cleanupReason(code?: string) {
+  return code === "cleaning_busy" || code === "scanning_busy" || code === "stale_target" ? code : "check_failed";
+}
+
+export function storageUpdate(prev: StorageSnapshot | undefined, next: StorageSnapshot) {
+  if (next.cleanup && !next.entries) return prev;
+  if (next.status === "scanning" && prev?.entries?.length && (!next.entries || prev.status === "done" || prev.entries.some(e => e.cleanTargetId))) {
+    return { ...next, entries: prev.entries };
+  }
+  return next;
 }
