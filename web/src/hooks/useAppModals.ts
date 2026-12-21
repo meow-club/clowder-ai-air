@@ -8,6 +8,7 @@ export function useAppModals() {
   const [settingsProvider, setSettingsProvider] = useState<ProviderFocus>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsFocusAdapter, setSettingsFocusAdapter] = useState<string>();
   const [settingsPluginId, setSettingsPluginId] = useState<string>();
   const [settingsMemberId, setSettingsMemberId] = useState<string>();
   const [settingsFocusMemberAdd, setSettingsFocusMemberAdd] = useState(false);
@@ -24,14 +25,25 @@ export function useAppModals() {
 
   const openMemberSettings = useCallback((id?: string) => {
     setSettingsMemberId(id);
+    setSettingsFocusAdapter(undefined);
     setSettingsInitialTab("members");
     setSettingsFocusMemberAdd(!id);
+    setSettingsOpen(true);
+  }, []);
+
+  const openSettingsTab = useCallback((tab: SettingsTab, focusAdapter?: string) => {
+    setSettingsFocusMemberAdd(false);
+    setSettingsMemberId(undefined);
+    setSettingsProvider(undefined);
+    setSettingsFocusAdapter(focusAdapter);
+    setSettingsInitialTab(tab);
     setSettingsOpen(true);
   }, []);
 
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setSettingsProvider(undefined);
+    setSettingsFocusAdapter(undefined);
     setSettingsMemberId(undefined);
     setSettingsFocusMemberAdd(false);
   }, []);
@@ -55,6 +67,8 @@ export function useAppModals() {
     setSettingsOpen,
     settingsInitialTab,
     setSettingsInitialTab,
+    settingsFocusAdapter,
+    setSettingsFocusAdapter,
     settingsPluginId,
     setSettingsPluginId,
     settingsMemberId,
@@ -71,6 +85,7 @@ export function useAppModals() {
     setSearchInitialQuery,
     openPreviewPlugins,
     openMemberSettings,
+    openSettingsTab,
     closeSettings,
     openSearch,
     toggleSearch,

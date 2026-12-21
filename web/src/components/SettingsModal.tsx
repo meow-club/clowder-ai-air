@@ -79,6 +79,7 @@ interface SettingsModalProps {
   onOpenTrend?: (id: string) => void;
   initialProvider?: ProviderFocus;
   initialTab?: SettingsTab;
+  initialFocusAdapter?: string;
   initialPluginId?: string;
   initialMemberId?: string;
   initialFocusMemberAdd?: boolean;
@@ -464,17 +465,31 @@ function SettingsTabContent(c: SettingsTabContentProps) {
 
 function useSettingsModalNavigation({
   initialTab,
+  initialFocusAdapter,
   members,
   onClose,
 }: {
   initialTab: SettingsTab;
+  initialFocusAdapter?: string;
   members: ReturnType<typeof useMembersDraft>;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
-  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
+  const [cliFocusAdapter, setCliFocusAdapter] = useState<string | undefined>(() =>
+    initialTab === "cli" ? initialFocusAdapter : undefined,
+  );
+  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>(() =>
+    initialTab === "accounts" ? initialFocusAdapter ?? "" : "",
+  );
   const { flushPendingMemberSave, openPop, setOpenPop } = members;
+
+  useEffect(() => {
+    if (initialTab === "cli") {
+      setCliFocusAdapter(initialFocusAdapter);
+    } else if (initialTab === "accounts") {
+      setAccountsFocusAdapter(initialFocusAdapter ?? "");
+    }
+  }, [initialTab, initialFocusAdapter]);
 
   const handleCloseModal = useCallback(() => {
     flushPendingMemberSave();
@@ -525,6 +540,7 @@ function useSettingsModalNavigation({
 function useSettingsModalController(props: SettingsModalProps) {
   const {
     agents, uiStyle, localePref, resolvedLocale, initialTab = "general",
+    initialFocusAdapter,
     initialMemberId, initialFocusMemberAdd = false, harnessesRefreshTick = 0,
     onChangeUIStyle, onChangeLocale, onAgentsChanged, onHarnessesLoaded, onClose,
   } = props;
@@ -559,7 +575,7 @@ function useSettingsModalController(props: SettingsModalProps) {
     uiStyle, localePref, onChangeUIStyle, onChangeLocale, members,
   });
 
-  const nav = useSettingsModalNavigation({ initialTab, members, onClose });
+  const nav = useSettingsModalNavigation({ initialTab, initialFocusAdapter, members, onClose });
 
   return {
     presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,

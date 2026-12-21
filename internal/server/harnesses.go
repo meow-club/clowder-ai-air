@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	goruntime "runtime"
 	"sort"
@@ -171,8 +172,87 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 		}
 	}
 	s.syncNewLibraryTargets()
+	s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
 	s.publishAgentsChanged(context.Background(), nil)
 	return detected, nil
+}
+
+func (s *Server) lifeCtxOrBg() context.Context {
+	if s != nil && s.lifeCtx != nil {
+		return s.lifeCtx
+	}
+	return context.Background()
+}
+
+func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
+	ready := make([]string, 0, len(detected))
+	for _, h := range detected {
+		if h.Installed && h.AuthStatus != runtime.AuthStateLoggedOut {
+			ready = append(ready, h.ID)
+		}
+	}
+	return ready
+}
+
+func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	if adp == "" {
+		return false
+	}
+	if hm := s.snapshotHarnessesMap(); hm != nil {
+		if h, ok := hm[adp]; ok {
+			return h.Installed
+		}
+		return false
+	}
+	sp, ok := runtime.FindSpec(adp)
+	if !ok {
+		return false
+	}
+	_, found := runtime.ResolveSpecBinary(sp)
+	return found
+}
+
+// maybeAutoProvisionAgents idempotently seeds starter agents on a blank install
+// strictly when agents == 0 and agents_auto_seeded != "1".
+func (s *Server) maybeAutoProvisionAgents(ctx context.Context, readyAdapters []string) int {
+	if s == nil || s.store == nil || len(readyAdapters) == 0 {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.autoProvisionMu.Lock()
+	defer s.autoProvisionMu.Unlock()
+	created, err := s.store.AutoProvisionAgents(ctx, readyAdapters)
+	if err != nil {
+		log.Printf("warn: auto-provision agents: %v", err)
+		return 0
+	}
+	return len(created)
+}
+
+func (s *Server) maybeAutoProvisionForAdapter(ctx context.Context, adapter string) int {
+	return s.maybeAutoProvisionForAdapters(ctx, []string{adapter})
+}
+
+func (s *Server) maybeAutoProvisionForAdapters(ctx context.Context, adapters []string) int {
+	if s == nil || s.store == nil || len(adapters) == 0 {
+		return 0
+	}
+	seen := make(map[string]bool, len(adapters))
+	installed := make([]string, 0, len(adapters))
+	for _, raw := range adapters {
+		adp := strings.ToLower(strings.TrimSpace(raw))
+		if adp == "" || seen[adp] {
+			continue
+		}
+		seen[adp] = true
+		if s.isAdapterInstalledForProvision(adp) {
+			installed = append(installed, adp)
+		}
+	}
+	return s.maybeAutoProvisionAgents(ctx, installed)
 }
 
 func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {

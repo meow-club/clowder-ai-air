@@ -253,7 +253,7 @@ function formatSyncDetectedMessage(
   }
   if (res.installedAdapters.length === 0) return L("暂未检测到已安装的本机 AI CLI", "No installed local AI CLIs detected");
   if (skippedCount > 0) {
-    return L(`跳过 ${skippedCount} 个未登录或缺少 API Key 的 CLI，请先在「账号」页配置`, `Skipped ${skippedCount} CLI(s) missing login or API Key. Configure them in Accounts first.`);
+    return L(`跳过 ${skippedCount} 个待登录或缺少凭证的 CLI，请先完成登录或账号配置`, `Skipped ${skippedCount} CLI(s) awaiting sign-in or credentials. Complete setup first.`);
   }
   return L("本机已就绪 CLI 均已在团队中", "All ready local CLIs are already in your team");
 }

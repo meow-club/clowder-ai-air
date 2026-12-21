@@ -259,6 +259,9 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 			if impErr != nil {
 				return "", impErr
 			}
+			s.ClearAdapterAuthFailures(adp)
+			s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adp)
+			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
@@ -301,6 +304,7 @@ func (s *Server) handleAddTokenAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ClearAdapterAuthFailures(body.Adapter)
+	s.maybeAutoProvisionForAdapter(r.Context(), body.Adapter)
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
@@ -327,6 +331,7 @@ func (s *Server) handleAddClaudeSetupToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.ClearAdapterAuthFailures(accounts.AdapterClaude)
+	s.maybeAutoProvisionForAdapter(r.Context(), accounts.AdapterClaude)
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
@@ -345,6 +350,7 @@ func (s *Server) handleImportMagpieAccounts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.ClearAdapterAuthFailures("")
+	s.maybeAutoProvisionForAdapters(r.Context(), adaptersFromAccountsSnapshot(mgr.Snapshot()))
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":   res,
@@ -367,6 +373,11 @@ func (s *Server) handleRediscoverAccounts(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.ClearAdapterAuthFailures(body.Adapter)
+	if strings.TrimSpace(body.Adapter) != "" {
+		s.maybeAutoProvisionForAdapter(r.Context(), body.Adapter)
+	} else {
+		s.maybeAutoProvisionForAdapters(r.Context(), adaptersFromAccountsSnapshot(mgr.Snapshot()))
+	}
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":   res,
@@ -629,4 +640,20 @@ func (s *Server) refreshProviderQuota(preset string) {
 		s.quotas.InvalidateProvider(preset)
 		s.quotas.TriggerBackgroundRefresh(preset, true)
 	}
+}
+
+func adaptersFromAccountsSnapshot(snap accounts.ListSnapshot) []string {
+	seen := make(map[string]bool, len(snap.Accounts))
+	out := make([]string, 0, len(snap.Accounts))
+	for _, a := range snap.Accounts {
+		if strings.TrimSpace(a.Lapsed) != "" {
+			continue
+		}
+		adp := strings.ToLower(strings.TrimSpace(a.Adapter))
+		if adp != "" && !seen[adp] {
+			seen[adp] = true
+			out = append(out, adp)
+		}
+	}
+	return out
 }

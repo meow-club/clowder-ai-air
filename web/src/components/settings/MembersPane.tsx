@@ -224,10 +224,14 @@ export function MembersPane({
       ) : (
         <MemberEmptyState
           unaddedInstalledHarnesses={members.unaddedInstalledHarnesses}
+          unauthInstalledHarnesses={members.unauthInstalledHarnesses}
           scanning={scanning} syncingDetected={members.syncingDetected}
           scanFeedback={members.scanFeedback} memberErr={members.memberErr}
           onSyncDetected={() => void members.handleSyncDetected()}
           onRescanHarnesses={() => void loadHarnesses(true)}
+          onOpenCLITools={() => onSelectTab("cli")}
+          onOpenAccounts={(adapter) => onSelectTab("accounts", adapter)}
+          onRequestHarnessLogin={onRequestHarnessLogin}
         />
       )}
     </div>

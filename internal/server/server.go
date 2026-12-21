@@ -95,6 +95,7 @@ type Server struct {
 	harnessesMu         sync.Mutex
 	harnessesCache      []runtime.DetectedHarness
 	harnessesInFlight   chan struct{}
+	autoProvisionMu     sync.Mutex
 	loginMgr            *runtime.LoginManager
 	authFailureMu       sync.RWMutex
 	runtimeAuthFailures map[agentAuthFailureKey]string
@@ -230,6 +231,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
+		if s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adapter) > 0 {
+			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
+		}
 		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 	s.loadBrowserConfig()

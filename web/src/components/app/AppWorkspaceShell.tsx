@@ -419,6 +419,8 @@ function AppNewTopicDraftSlot({
         modals.setSettingsInitialTab("members");
         modals.setSettingsOpen(true);
       }}
+      onOpenSettingsTab={(tab, focusAdapter) => modals.openSettingsTab(tab, focusAdapter)}
+      onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}
       onOpenWorks={() => nav.openWorkLibrary(null, null)}
       onCreateAndSend={async ({

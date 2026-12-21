@@ -84,6 +84,7 @@ function AppSettingsModalSlot({
       onRetryBadge={windowState.badgeFailed ? windowState.retryBadge : undefined}
       notificationPrefs={prefs.notificationPrefs}
       initialTab={modals.settingsInitialTab}
+      initialFocusAdapter={modals.settingsFocusAdapter}
       initialProvider={
         modals.settingsInitialTab === "accounts" ? modals.settingsProvider : undefined
       }
@@ -165,7 +166,10 @@ export function AppModals(props: AppModalsProps) {
         <HarnessLoginModal
           request={modals.loginRequest}
           onClose={() => modals.setLoginRequest(null)}
-          onLoginSucceeded={() => extras.setHarnessesRefreshTick((n) => n + 1)}
+          onLoginSucceeded={() => {
+            extras.setHarnessesRefreshTick((n) => n + 1);
+            void workspace.refreshAgents();
+          }}
           onRetryAgent={async (topicId, agentId) => {
             await api.retryTopicAgent(topicId, agentId);
           }}
