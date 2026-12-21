@@ -217,8 +217,12 @@ export function SidebarMainSection({
     <div className="sb-section">
       <div className="sb-section-head">
         <span className="sb-section-head-left">
-          <span className="sb-section-head-title">{mainSectionTitle}</span>
-          <span className="sb-count">{mainSectionCount}</span>
+          <span className="sb-section-head-primary">
+            <span className="sb-section-head-title" title={mainSectionTitle}>
+              {mainSectionTitle}
+            </span>
+            <span className="sb-count">{mainSectionCount}</span>
+          </span>
           {state.viewPrefs.sortBy !== "activity" && (
             <span className="sb-sort-hint" title={sortLabel}>
               {sortLabel}

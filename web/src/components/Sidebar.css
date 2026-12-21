@@ -316,12 +316,22 @@
   min-width: 0;
 }
 
-.sb-section-head-title {
+.sb-section-head-primary {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.sb-section-head-title {
+  min-width: 0;
+  flex: 0 1 auto;
   white-space: nowrap;
-  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Keep the hint whole or wrap it below the visible header. */

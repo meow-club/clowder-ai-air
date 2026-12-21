@@ -91,8 +91,12 @@ export function SidebarPinnedSection({
     >
       <div className="sb-section-head sb-pinned-head">
         <span className="sb-section-head-left">
-          <span className="sb-section-head-title">{L("置顶", "Pinned")}</span>
-          <span className="sb-count">{pinnedItems.length}</span>
+          <span className="sb-section-head-primary">
+            <span className="sb-section-head-title" title={L("置顶", "Pinned")}>
+              {L("置顶", "Pinned")}
+            </span>
+            <span className="sb-count">{pinnedItems.length}</span>
+          </span>
         </span>
       </div>
       {list}
