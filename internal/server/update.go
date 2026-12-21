@@ -666,6 +666,13 @@ func formatServerUpdateError(loc i18n.Locale, phase updater.UpdateProgressPhase,
 			"Download stalled: no new data received for over 60 seconds. Click retry to try again.",
 		)
 	case errors.Is(err, updater.ErrDownloadTimeout):
+		if phase == updater.UpdatePhaseChecksum {
+			return i18n.Pick(
+				loc,
+				"下载校验文件超时（超过 30 秒），请检查网络后重试",
+				"Checksum download timed out after 30 seconds. Check your network and retry.",
+			)
+		}
 		return i18n.Pick(
 			loc,
 			"下载超时：已超过 15 分钟总时长上限，请检查网络后重试",

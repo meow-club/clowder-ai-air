@@ -198,7 +198,7 @@ function getUpdateStatusCopy(
   updateState: AppUpdateState,
   desktopApp: boolean,
   L: ReturnType<typeof useI18n>["L"],
-): { title: string; hint: string } {
+): { title: string; hint: string; isStalled: boolean } {
   const { status, checkError } = updateState;
   const isLatestBeta = status.latestPrerelease || isPrereleaseVersion(status.latestVersion);
   const betaTag = isLatestBeta ? " Beta " : "";
@@ -249,12 +249,13 @@ function getUpdateStatusCopy(
                   ? L("支持无中断热更新", "Seamless updates supported")
                   : L("支持应用内自动更新", "In-app updates supported");
 
-  return { title, hint };
+  const isStalled = Boolean(prog?.tone === "warn");
+  return { title, hint, isStalled };
 }
 
 function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateState; desktopApp: boolean }) {
   const { t, L } = useI18n();
-  const { title, hint } = getUpdateStatusCopy(updateState, desktopApp, L);
+  const { title, hint, isStalled } = getUpdateStatusCopy(updateState, desktopApp, L);
   const currentVersion = updateState.status.currentVersion;
   const versionLabel = currentVersion
     ? /^[vV]/.test(currentVersion)
@@ -274,7 +275,6 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
       ? L("查看并重试", "Retry")
       : L("查看更新", "View update");
 
-  const isStalled = Boolean(prog?.tone === "warn");
   const hintColor = isError
     ? "var(--danger)"
     : isStalled

@@ -1150,20 +1150,18 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	keepalive := time.NewTicker(25 * time.Second)
 	defer keepalive.Stop()
 
-	flushPendingUpdate := func() {
+	enqueuePendingUpdate := func() {
 		b.mu.Lock()
 		pending, ok := b.pendingUpdates[ch]
 		if ok {
-			delete(b.pendingUpdates, ch)
+			select {
+			case ch <- pending:
+				delete(b.pendingUpdates, ch)
+			default:
+				// Still full; keep latest update_state until a slot frees up.
+			}
 		}
 		b.mu.Unlock()
-		if !ok {
-			return
-		}
-		if data, err := json.Marshal(pending.Data); err == nil {
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", pending.Name, data)
-			flusher.Flush()
-		}
 	}
 
 	for {
@@ -1174,14 +1172,15 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
+			// Re-enqueue pending update_state at the FIFO tail so it never jumps ahead of older queued states.
+			enqueuePendingUpdate()
 			data, err := json.Marshal(ev.Data)
 			if err == nil {
 				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Name, data)
 				flusher.Flush()
 			}
-			flushPendingUpdate()
 		case <-keepalive.C:
-			flushPendingUpdate()
+			enqueuePendingUpdate()
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 		}

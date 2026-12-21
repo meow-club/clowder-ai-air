@@ -69,6 +69,12 @@ func formatDesktopUpdateError(phase updater.UpdateProgressPhase, err error) stri
 			"Download stalled: no new data received for over 60 seconds. Click retry to try again.",
 		)
 	case errors.Is(err, updater.ErrDownloadTimeout):
+		if phase == updater.UpdatePhaseChecksum {
+			return dt(
+				"下载校验文件超时（超过 30 秒），请检查网络后重试",
+				"Checksum download timed out after 30 seconds. Check your network and retry.",
+			)
+		}
 		return dt(
 			"下载超时：已超过 15 分钟总时长上限，请检查网络后重试",
 			"Download timed out after 15 minutes. Check your network and retry.",
