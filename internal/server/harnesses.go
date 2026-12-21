@@ -222,6 +222,10 @@ func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
 // maybeAutoProvisionAgents idempotently seeds starter agents on a blank install
 // strictly when agents == 0 and agents_auto_seeded != "1".
 func (s *Server) maybeAutoProvisionAgents(ctx context.Context, readyAdapters []string) int {
+	return s.maybeAutoProvisionAgentsWithAccounts(ctx, readyAdapters, nil)
+}
+
+func (s *Server) maybeAutoProvisionAgentsWithAccounts(ctx context.Context, readyAdapters []string, accountByAdapter map[string]string) int {
 	if s == nil || s.store == nil || len(readyAdapters) == 0 {
 		return 0
 	}
@@ -230,7 +234,7 @@ func (s *Server) maybeAutoProvisionAgents(ctx context.Context, readyAdapters []s
 	}
 	s.autoProvisionMu.Lock()
 	defer s.autoProvisionMu.Unlock()
-	created, err := s.store.AutoProvisionAgents(ctx, readyAdapters)
+	created, err := s.store.AutoProvisionAgentsWithAccounts(ctx, readyAdapters, accountByAdapter)
 	if err != nil {
 		log.Printf("warn: auto-provision agents: %v", err)
 		return 0
@@ -239,10 +243,19 @@ func (s *Server) maybeAutoProvisionAgents(ctx context.Context, readyAdapters []s
 }
 
 func (s *Server) maybeAutoProvisionForAdapter(ctx context.Context, adapter string) int {
-	return s.maybeAutoProvisionForAdapters(ctx, []string{adapter})
+	return s.maybeAutoProvisionForAdaptersWithAccounts(ctx, []string{adapter}, nil)
 }
 
-func (s *Server) maybeAutoProvisionForAdapters(ctx context.Context, adapters []string) int {
+func (s *Server) maybeAutoProvisionForAdapterWithAccount(ctx context.Context, adapter, accountID string) int {
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	var bindings map[string]string
+	if adp != "" && strings.TrimSpace(accountID) != "" {
+		bindings = map[string]string{adp: strings.TrimSpace(accountID)}
+	}
+	return s.maybeAutoProvisionForAdaptersWithAccounts(ctx, []string{adp}, bindings)
+}
+
+func (s *Server) maybeAutoProvisionForAdaptersWithAccounts(ctx context.Context, adapters []string, accountByAdapter map[string]string) int {
 	if s == nil || s.store == nil || len(adapters) == 0 {
 		return 0
 	}
@@ -258,7 +271,7 @@ func (s *Server) maybeAutoProvisionForAdapters(ctx context.Context, adapters []s
 			installed = append(installed, adp)
 		}
 	}
-	return s.maybeAutoProvisionAgents(ctx, installed)
+	return s.maybeAutoProvisionAgentsWithAccounts(ctx, installed, accountByAdapter)
 }
 
 func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {

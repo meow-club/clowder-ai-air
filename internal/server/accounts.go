@@ -260,7 +260,7 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 				return "", impErr
 			}
 			s.ClearAdapterAuthFailures(adp)
-			s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adp)
+			s.maybeAutoProvisionForAdapterWithAccount(s.lifeCtxOrBg(), adp, imported.ID)
 			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -304,7 +304,7 @@ func (s *Server) handleAddTokenAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ClearAdapterAuthFailures(body.Adapter)
-	s.maybeAutoProvisionForAdapter(r.Context(), body.Adapter)
+	s.maybeAutoProvisionForAdapterWithAccount(r.Context(), body.Adapter, view.ID)
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
@@ -331,7 +331,7 @@ func (s *Server) handleAddClaudeSetupToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.ClearAdapterAuthFailures(accounts.AdapterClaude)
-	s.maybeAutoProvisionForAdapter(r.Context(), accounts.AdapterClaude)
+	s.maybeAutoProvisionForAdapterWithAccount(r.Context(), accounts.AdapterClaude, view.ID)
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
@@ -350,7 +350,8 @@ func (s *Server) handleImportMagpieAccounts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.ClearAdapterAuthFailures("")
-	s.maybeAutoProvisionForAdapters(r.Context(), adaptersFromAccountsSnapshot(mgr.Snapshot()))
+	adapters, bindings := readyAdaptersFromAccountsSnapshot(mgr.Snapshot())
+	s.maybeAutoProvisionForAdaptersWithAccounts(r.Context(), adapters, bindings)
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":   res,
@@ -373,10 +374,13 @@ func (s *Server) handleRediscoverAccounts(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.ClearAdapterAuthFailures(body.Adapter)
-	if strings.TrimSpace(body.Adapter) != "" {
-		s.maybeAutoProvisionForAdapter(r.Context(), body.Adapter)
+	adapters, bindings := readyAdaptersFromAccountsSnapshot(mgr.Snapshot())
+	if target := strings.ToLower(strings.TrimSpace(body.Adapter)); target != "" {
+		if acctID, ok := bindings[target]; ok {
+			s.maybeAutoProvisionForAdapterWithAccount(r.Context(), target, acctID)
+		}
 	} else {
-		s.maybeAutoProvisionForAdapters(r.Context(), adaptersFromAccountsSnapshot(mgr.Snapshot()))
+		s.maybeAutoProvisionForAdaptersWithAccounts(r.Context(), adapters, bindings)
 	}
 	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -642,9 +646,10 @@ func (s *Server) refreshProviderQuota(preset string) {
 	}
 }
 
-func adaptersFromAccountsSnapshot(snap accounts.ListSnapshot) []string {
+func readyAdaptersFromAccountsSnapshot(snap accounts.ListSnapshot) ([]string, map[string]string) {
 	seen := make(map[string]bool, len(snap.Accounts))
 	out := make([]string, 0, len(snap.Accounts))
+	bindings := make(map[string]string, len(snap.Accounts))
 	for _, a := range snap.Accounts {
 		if strings.TrimSpace(a.Lapsed) != "" {
 			continue
@@ -653,7 +658,10 @@ func adaptersFromAccountsSnapshot(snap accounts.ListSnapshot) []string {
 		if adp != "" && !seen[adp] {
 			seen[adp] = true
 			out = append(out, adp)
+			if id := strings.TrimSpace(a.ID); id != "" {
+				bindings[adp] = id
+			}
 		}
 	}
-	return out
+	return out, bindings
 }

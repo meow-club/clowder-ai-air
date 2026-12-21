@@ -34,6 +34,8 @@ interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
   harnesses?: DetectedHarness[];
+  harnessesError?: string;
+  onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   topics?: Topic[];
   topicTitles?: ReadonlyMap<string, string>;
   onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
@@ -407,6 +409,8 @@ function DraftStageContent({
   heading,
   agents,
   harnesses,
+  harnessesError,
+  onRefreshHarnesses,
   readyAgentsCount,
   works,
   recentWorks,
@@ -422,6 +426,8 @@ function DraftStageContent({
   heading: string;
   agents: Agent[];
   harnesses: DetectedHarness[];
+  harnessesError?: string;
+  onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   readyAgentsCount: number;
   works: Work[];
   recentWorks: Work[];
@@ -449,6 +455,8 @@ function DraftStageContent({
           <DraftNoAgentsBanner
             agents={agents}
             harnesses={harnesses}
+            harnessesError={harnessesError}
+            onRefreshHarnesses={onRefreshHarnesses}
             onAgentsChanged={onAgentsChanged}
             onOpenMemberSettings={onOpenMemberSettings}
             onOpenSettingsTab={onOpenSettingsTab}
@@ -518,6 +526,8 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         heading={styleCopy.draftHeading}
         agents={agents}
         harnesses={harnesses}
+        harnessesError={props.harnessesError}
+        onRefreshHarnesses={props.onRefreshHarnesses}
         readyAgentsCount={readyAgents.length}
         works={works}
         recentWorks={recentWorks}

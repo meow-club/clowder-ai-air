@@ -85,14 +85,15 @@ func DetectInstalledAdapters() []string {
 }
 
 // DetectReadyAdapters probes installed built-in CLI harnesses concurrently for auth readiness,
-// returning (ready, installed, unauthenticated) adapter IDs in canonical BuiltinSpecs() order.
-// Adapters whose auth state is explicitly logged_out are excluded from `ready`;
-// `logged_in` and `unknown` (e.g. offline/probe timeout) are conservatively retained in `ready`.
+// returning (ready, installed, unauthenticated) adapter IDs.
+// `ready` puts explicitly `logged_in` adapters before `unknown` adapters while preserving
+// canonical BuiltinSpecs() order within each group. Adapters whose auth state is explicitly
+// logged_out are excluded from `ready`.
 func DetectReadyAdapters(ctx context.Context) (ready []string, installed []string, unauth []string) {
 	specs := AllSpecs()
 	type probeResult struct {
 		installed bool
-		loggedOut bool
+		authState string
 	}
 	results := make([]probeResult, len(specs))
 	var wg sync.WaitGroup
@@ -102,6 +103,7 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 			continue
 		}
 		results[i].installed = true
+		results[i].authState = AuthStateUnknown
 		if sp.Auth == nil || sp.Auth.CheckAuth == nil {
 			continue
 		}
@@ -111,14 +113,13 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 			tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
 			defer cancel()
 			st := spec.Auth.CheckAuth(tctx, binPath)
-			if st.State == AuthStateLoggedOut {
-				results[idx].loggedOut = true
-			}
+			results[idx].authState = st.State
 		}(i, sp, p)
 	}
 	wg.Wait()
 
-	ready = make([]string, 0, len(specs))
+	loggedIn := make([]string, 0, len(specs))
+	unknown := make([]string, 0, len(specs))
 	installed = make([]string, 0, len(specs))
 	unauth = make([]string, 0, len(specs))
 	for i, sp := range specs {
@@ -126,12 +127,16 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 			continue
 		}
 		installed = append(installed, sp.ID)
-		if results[i].loggedOut {
+		switch results[i].authState {
+		case AuthStateLoggedOut:
 			unauth = append(unauth, sp.ID)
-		} else {
-			ready = append(ready, sp.ID)
+		case AuthStateLoggedIn:
+			loggedIn = append(loggedIn, sp.ID)
+		default:
+			unknown = append(unknown, sp.ID)
 		}
 	}
+	ready = append(loggedIn, unknown...)
 	return ready, installed, unauth
 }
 

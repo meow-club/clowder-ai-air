@@ -616,12 +616,13 @@ func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
 		t.Fatalf("expected empty team, got %d, err=%v", len(agents), err)
 	}
 
-	// 2. Once CLIs are detected on first run, provisions matching starter members in canonical order.
+	// 2. Once CLIs are detected on first run, provisions matching starter members in caller order
+	// (so callers can place logged_in adapters before unknown ones).
 	created, err = s.AutoProvisionAgents(ctx, []string{"deepseek", "claude", "codex", "unknown-cli"})
 	if err != nil {
 		t.Fatalf("AutoProvisionAgents(installed): %v", err)
 	}
-	wantIDs := []string{"claude", "codex", "deepseek"}
+	wantIDs := []string{"deepseek", "claude", "codex"}
 	if len(created) != len(wantIDs) {
 		t.Fatalf("expected %d provisioned agents, got %+v", len(wantIDs), created)
 	}

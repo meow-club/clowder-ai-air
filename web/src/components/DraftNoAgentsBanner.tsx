@@ -15,7 +15,20 @@ import { RefreshSpinner } from "./WorkingIndicator";
 type TranslateFn = (zh: string, en: string) => string;
 type SettingsTab = "cli" | "accounts" | "members";
 
-function getOnboardingBannerCopy(onboarding: OnboardingSnapshot, L: TranslateFn) {
+function getOnboardingBannerCopy(
+  onboarding: OnboardingSnapshot,
+  hasDetectError: boolean,
+  L: TranslateFn,
+) {
+  if (onboarding.state === "no_cli" && hasDetectError) {
+    return {
+      title: L("检测本机 AI CLI 失败", "Failed to detect local AI CLIs"),
+      defaultSub: L(
+        "请点击右侧重新检测，或直接前往 CLI 工具页检查安装状态，当前草稿会保留",
+        "Click Retry detection or open CLI Tools to inspect installations. Your draft is preserved.",
+      ),
+    };
+  }
   switch (onboarding.state) {
     case "members_unavailable":
       return {
@@ -122,19 +135,23 @@ function DraftOnboardingChips({
 function DraftOnboardingActions({
   onboarding,
   harnessById,
+  hasDetectError,
   scanningCLIs,
   canOpenMembers,
   openTab,
   onRescanCLIs,
+  onRetryDetect,
   onRequestHarnessLogin,
   L,
 }: {
   onboarding: OnboardingSnapshot;
   harnessById: Map<string, DetectedHarness>;
+  hasDetectError: boolean;
   scanningCLIs: boolean;
   canOpenMembers: boolean;
   openTab: (tab: SettingsTab, focusAdapter?: string) => void;
   onRescanCLIs: () => void;
+  onRetryDetect: () => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   L: TranslateFn;
 }) {
@@ -142,6 +159,21 @@ function DraftOnboardingActions({
   const firstUnavailable = onboarding.unavailableAgents[0];
   const firstUnavailableMissingCLI =
     firstUnavailable ? harnessById.get(firstUnavailable.adapter)?.installed === false : false;
+
+  if (onboarding.state === "no_cli" && hasDetectError) {
+    return (
+      <>
+        <button type="button" className="btn primary" disabled={scanningCLIs} onClick={onRetryDetect}>
+          <RefreshSpinner active={scanningCLIs} size={13} />
+          <span>{scanningCLIs ? L("检测中...", "Checking…") : L("重新检测", "Retry detection")}</span>
+        </button>
+        <button type="button" className="btn" onClick={() => openTab("cli")}>
+          <Terminal size={13} />
+          <span>{L("CLI 工具", "CLI Tools")}</span>
+        </button>
+      </>
+    );
+  }
 
   if (onboarding.state === "no_cli") {
     return (
@@ -159,13 +191,15 @@ function DraftOnboardingActions({
   }
 
   if (onboarding.state === "installed_unauth" && firstUnauth) {
+    const supportsInteractiveLogin = firstUnauth.canLogin !== false && Boolean(onRequestHarnessLogin);
+    const label = getHarnessInfo(firstUnauth.id).label;
     return (
       <>
         <button
           type="button"
           className="btn primary"
           onClick={() => {
-            if (onRequestHarnessLogin) {
+            if (supportsInteractiveLogin && onRequestHarnessLogin) {
               onRequestHarnessLogin({
                 adapter: firstUnauth.id,
                 reason: firstUnauth.authDetail || undefined,
@@ -177,18 +211,17 @@ function DraftOnboardingActions({
         >
           <KeyRound size={13} />
           <span>
-            {onRequestHarnessLogin
-              ? L(
-                  `登录 ${getHarnessInfo(firstUnauth.id).label}`,
-                  `Sign in to ${getHarnessInfo(firstUnauth.id).label}`,
-                )
-              : L("配置账号", "Configure accounts")}
+            {supportsInteractiveLogin
+              ? L(`登录 ${label}`, `Sign in to ${label}`)
+              : L(`配置 ${label} 账号`, `Configure ${label}`)}
           </span>
         </button>
-        <button type="button" className="btn" onClick={() => openTab("accounts", firstUnauth.id)}>
-          <Settings size={13} />
-          <span>{L("账号设置", "Accounts")}</span>
-        </button>
+        {supportsInteractiveLogin && (
+          <button type="button" className="btn" onClick={() => openTab("accounts", firstUnauth.id)}>
+            <Settings size={13} />
+            <span>{L("账号设置", "Accounts")}</span>
+          </button>
+        )}
       </>
     );
   }
@@ -249,6 +282,8 @@ function DraftOnboardingActions({
 export function DraftNoAgentsBanner({
   agents,
   harnesses,
+  harnessesError = "",
+  onRefreshHarnesses,
   onAgentsChanged,
   onOpenMemberSettings,
   onOpenSettingsTab,
@@ -256,6 +291,8 @@ export function DraftNoAgentsBanner({
 }: {
   agents: Agent[];
   harnesses: DetectedHarness[];
+  harnessesError?: string;
+  onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
   onOpenSettingsTab?: (tab: SettingsTab, focusAdapter?: string) => void;
@@ -274,6 +311,7 @@ export function DraftNoAgentsBanner({
     () => new Map(harnesses.map((h) => [h.id, h])),
     [harnesses],
   );
+  const hasDetectError = Boolean(harnessesError.trim());
 
   const openTab = (tab: SettingsTab, focusAdapter?: string) => {
     if (onOpenSettingsTab) {
@@ -281,6 +319,18 @@ export function DraftNoAgentsBanner({
       return;
     }
     onOpenMemberSettings?.();
+  };
+
+  const handleRetryDetect = async () => {
+    if (scanningCLIs) return;
+    setScanningCLIs(true);
+    setCliScanNote("");
+    setCliScanIsError(false);
+    try {
+      await onRefreshHarnesses?.(true);
+    } finally {
+      setScanningCLIs(false);
+    }
   };
 
   const handleRescanCLIs = async () => {
@@ -291,6 +341,7 @@ export function DraftNoAgentsBanner({
     try {
       const res = await api.syncDetectedAgents();
       if (onAgentsChanged) await onAgentsChanged();
+      if (onRefreshHarnesses) await onRefreshHarnesses(true);
       if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
         const skipped = res.skippedUnauthenticated ?? [];
         if (skipped.length > 0) {
@@ -319,15 +370,18 @@ export function DraftNoAgentsBanner({
 
   if (onboarding.state === "ready") return null;
 
-  const { title, defaultSub } = getOnboardingBannerCopy(onboarding, L);
+  const { title, defaultSub } = getOnboardingBannerCopy(onboarding, hasDetectError, L);
   const canOpenMembers = Boolean(onOpenSettingsTab || onOpenMemberSettings);
+  const displaySub =
+    cliScanNote || (onboarding.state === "no_cli" && hasDetectError ? harnessesError : defaultSub);
+  const subIsError = cliScanIsError || (onboarding.state === "no_cli" && hasDetectError && !cliScanNote);
 
   return (
     <div className="draft-no-agents-bar" role="status">
       <div className="draft-no-agents-copy">
         <div className="draft-no-agents-title">{title}</div>
-        <div className={`draft-no-agents-sub${cliScanIsError ? " is-error" : ""}`}>
-          {cliScanNote || defaultSub}
+        <div className={`draft-no-agents-sub${subIsError ? " is-error" : ""}`}>
+          {displaySub}
         </div>
         <DraftOnboardingChips
           onboarding={onboarding}
@@ -340,10 +394,12 @@ export function DraftNoAgentsBanner({
         <DraftOnboardingActions
           onboarding={onboarding}
           harnessById={harnessById}
+          hasDetectError={hasDetectError}
           scanningCLIs={scanningCLIs}
           canOpenMembers={canOpenMembers}
           openTab={openTab}
           onRescanCLIs={() => void handleRescanCLIs()}
+          onRetryDetect={() => void handleRetryDetect()}
           onRequestHarnessLogin={onRequestHarnessLogin}
           L={L}
         />

@@ -108,7 +108,7 @@ export function MemberEmptyState({
                 type="button"
                 className="btn primary"
                 onClick={() => {
-                  if (onRequestHarnessLogin) {
+                  if (firstUnauth.canLogin !== false && onRequestHarnessLogin) {
                     onRequestHarnessLogin({
                       adapter: firstUnauth.id,
                       reason: firstUnauth.authDetail || undefined,
@@ -120,12 +120,12 @@ export function MemberEmptyState({
               >
                 <KeyRound size={14} />
                 <span>
-                  {onRequestHarnessLogin
+                  {firstUnauth.canLogin !== false && onRequestHarnessLogin
                     ? L(`登录 ${getHarnessInfo(firstUnauth.id).label}`, `Sign in to ${getHarnessInfo(firstUnauth.id).label}`)
-                    : L("配置账号", "Configure accounts")}
+                    : L(`配置 ${getHarnessInfo(firstUnauth.id).label} 账号`, `Configure ${getHarnessInfo(firstUnauth.id).label}`)}
                 </span>
               </button>
-              {onOpenAccounts && (
+              {firstUnauth.canLogin !== false && onRequestHarnessLogin && onOpenAccounts && (
                 <button
                   type="button"
                   className="btn"
