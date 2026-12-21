@@ -1,10 +1,22 @@
 import type { Agent, AgentProfile, DetectedHarness, RoleTemplate, TeamPreset } from "./api.ts";
 
+export interface ReadyTemplateCLI {
+  id: string;
+  label: string;
+  authStatus?: string;
+  accountId?: string;
+  accountLabel?: string;
+  viaBoundAccount?: boolean;
+}
+
 export interface PlannedTeamMember {
+  key: string;
   role: RoleTemplate;
   adapter: string;
   adapterLabel: string;
   displayName: string;
+  accountId?: string;
+  accountLabel?: string;
 }
 
 const A2A_COLLAB_ID = "a2a-collab";
@@ -25,6 +37,55 @@ export function pickUniqueTemplateName(baseName: string, existingNames: readonly
   let n = 2;
   while (taken.has(normalizeTemplateNameKey(`${base} ${n}`))) n += 1;
   return `${base} ${n}`;
+}
+
+/**
+ * Resolves ready CLIs shared by AddMemberTemplateModal and TeamPresetModal:
+ * 1) Installed host CLIs whose authStatus !== "logged_out" (logged_in strictly precedes unknown).
+ * 2) Host-logged-out CLIs that already have a ready member bound to a valid accountId.
+ */
+export function resolveReadyTemplateCLIs(
+  harnesses: readonly Pick<DetectedHarness, "id" | "label" | "installed" | "authStatus">[],
+  existingAgents: readonly (Pick<Agent, "adapter" | "available" | "runtimeUnavailable" | "accountId"> & { accountLabel?: string })[] = [],
+): ReadyTemplateCLI[] {
+  const boundByAdapter = new Map<string, { accountId: string; accountLabel?: string }>();
+  for (const a of existingAgents) {
+    const adp = (a.adapter || "").trim().toLowerCase();
+    const accId = (a.accountId || "").trim();
+    if (!adp || !accId || !a.available || a.runtimeUnavailable) continue;
+    if (!boundByAdapter.has(adp)) {
+      boundByAdapter.set(adp, { accountId: accId, accountLabel: a.accountLabel?.trim() || undefined });
+    }
+  }
+
+  const loggedIn: ReadyTemplateCLI[] = [];
+  const unknown: ReadyTemplateCLI[] = [];
+  for (const h of harnesses) {
+    if (!h.installed) continue;
+    const adp = h.id.trim().toLowerCase();
+    const bound = boundByAdapter.get(adp);
+    if (h.authStatus === "logged_out") {
+      if (bound) {
+        loggedIn.push({
+          id: h.id,
+          label: h.label,
+          authStatus: "logged_in",
+          accountId: bound.accountId,
+          accountLabel: bound.accountLabel,
+          viaBoundAccount: true,
+        });
+      }
+      continue;
+    }
+    const item: ReadyTemplateCLI = {
+      id: h.id,
+      label: h.label,
+      authStatus: h.authStatus,
+    };
+    if (h.authStatus === "logged_in") loggedIn.push(item);
+    else unknown.push(item);
+  }
+  return [...loggedIn, ...unknown];
 }
 
 /**
@@ -54,12 +115,12 @@ export function isOnboardingStarterBlank(agents: readonly Agent[]): boolean {
  * Builds the ordered team creation preview for Plan B presets.
  * - 1 ready CLI: creates multi-role clones on that CLI with customName=true and unique names.
  * - >=2 ready CLIs: rotates across ready CLIs in order.
- * Existing members are never modified or removed.
+ * Carries accountId when the CLI is usable via an existing bound account.
  */
 export function planTeamPreset(params: {
   preset: TeamPreset;
   roles: readonly RoleTemplate[];
-  readyHarnesses: readonly Pick<DetectedHarness, "id" | "label">[];
+  readyHarnesses: readonly ReadyTemplateCLI[];
   existingAgents: readonly Pick<Agent, "name" | "displayName">[];
   defaultNameForAdapter?: (adapter: string, fallbackLabel: string) => string;
 }): PlannedTeamMember[] {
@@ -81,10 +142,13 @@ export function planTeamPreset(params: {
     const displayName = pickUniqueTemplateName(rawName, takenNames);
     takenNames.push(displayName);
     planned.push({
+      key: `${preset.id}:${idx}:${role.id}`,
       role,
       adapter: h.id,
       adapterLabel: h.label,
       displayName,
+      accountId: h.accountId,
+      accountLabel: h.accountLabel,
     });
   });
   return planned;
@@ -111,6 +175,41 @@ export interface LibraryInstrSetLike {
   picked?: boolean;
 }
 
+export interface LibraryTargetLike {
+  id: string;
+  name: string;
+  installed?: boolean;
+  canInstructions?: boolean;
+}
+
+/**
+ * Returns the real effective target labels for the a2a-collab instruction set
+ * from the library snapshot (never guessing from the team preset CLI list).
+ */
+export function resolveA2ACollabScopeLabels(params: {
+  instrSets?: readonly LibraryInstrSetLike[];
+  targets?: readonly LibraryTargetLike[];
+  globalInstrAgents?: readonly string[];
+}): string[] {
+  const { instrSets = [], targets = [], globalInstrAgents = [] } = params;
+  const targetName = new Map(targets.map((t) => [t.id.toLowerCase(), t.name || t.id]));
+  const existing = instrSets.find((s) => s.id === A2A_COLLAB_ID);
+  const rawIDs = existing?.picked && existing.agents?.length
+    ? existing.agents
+    : globalInstrAgents.length > 0
+      ? globalInstrAgents
+      : targets.filter((t) => t.canInstructions !== false && t.installed !== false).map((t) => t.id);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of rawIDs) {
+    const k = id.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(targetName.get(k) || id);
+  }
+  return out;
+}
+
 /**
  * Ensures the built-in a2a-collab instruction set exists and is enabled.
  * Only called when the user explicitly opts in via the TeamPresetModal checkbox.
@@ -130,4 +229,59 @@ export async function enableA2ACollabPlaybook(deps: {
   }
   await deps.updateInstrSet(A2A_COLLAB_ID, { on: true });
   return "enabled";
+}
+
+export interface TeamExecutionState {
+  completedKeys: Set<string>;
+  createdNames: string[];
+  membersDone: boolean;
+}
+
+export function createEmptyTeamExecutionState(): TeamExecutionState {
+  return { completedKeys: new Set<string>(), createdNames: [], membersDone: false };
+}
+
+/**
+ * Executes a team preset incrementally and preserves completed steps so retries
+ * never duplicate already-created members (or re-create members when only the
+ * optional playbook step failed).
+ */
+export async function executeTeamPresetStepwise(params: {
+  plan: readonly PlannedTeamMember[];
+  state: TeamExecutionState;
+  enablePlaybook: boolean;
+  playbookAlreadyOn: boolean;
+  createMember: (item: PlannedTeamMember) => Promise<{ displayName?: string }>;
+  enablePlaybookFn: () => Promise<"already_on" | "enabled" | "restored_and_enabled">;
+}): Promise<{
+  state: TeamExecutionState;
+  playbookStatus?: "already_on" | "enabled" | "restored_and_enabled";
+  error?: string;
+}> {
+  const nextState: TeamExecutionState = {
+    completedKeys: new Set(params.state.completedKeys),
+    createdNames: [...params.state.createdNames],
+    membersDone: params.state.membersDone,
+  };
+  try {
+    if (!nextState.membersDone) {
+      for (const item of params.plan) {
+        if (nextState.completedKeys.has(item.key)) continue;
+        const created = await params.createMember(item);
+        nextState.completedKeys.add(item.key);
+        nextState.createdNames.push(created.displayName || item.displayName);
+      }
+      nextState.membersDone = true;
+    }
+    let playbookStatus: "already_on" | "enabled" | "restored_and_enabled" | undefined;
+    if (params.enablePlaybook && !params.playbookAlreadyOn) {
+      playbookStatus = await params.enablePlaybookFn();
+    }
+    return { state: nextState, playbookStatus };
+  } catch (e) {
+    return {
+      state: nextState,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
 }

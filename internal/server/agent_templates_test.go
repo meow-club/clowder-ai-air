@@ -113,12 +113,14 @@ func TestGetAgentTemplatesAPIAndADR019ProfileBoundary(t *testing.T) {
 		t.Fatalf("unexpected catalog counts: roles=%d presets=%d", len(catalog.Roles), len(catalog.Presets))
 	}
 
-	// Reject invalid query param.
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/agent-templates?style=unknown", nil)
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid style, got %d", rec.Code)
+	// Reject invalid query params.
+	for _, qs := range []string{"style=unknown", "locale=en-", "locale=fr-FR"} {
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/agent-templates?"+qs, nil)
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", qs, rec.Code)
+		}
 	}
 
 	// 2. ADR 019: POST /api/v1/agents may seed profile on create.

@@ -1,5 +1,5 @@
 import { Check, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type React from "react";
 import type {
   AccountsSnapshot,
@@ -32,6 +32,7 @@ export interface MembersPaneProps {
   uiStyle: UIStyle;
   resolvedLocale: Locale;
   initialMemberId?: string;
+  initialOpenRoleTemplates?: boolean;
   scanning: boolean;
   memberAddRef: React.RefObject<HTMLButtonElement | null>;
   emptyMembersLabel: string;
@@ -106,7 +107,7 @@ function MemberDetailFooter({
 
 function MemberDetailPanel({
   draft, members, agents, companion, harnesses, accountsSnap, presets, uiStyle, resolvedLocale,
-  scanning, memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
+  initialOpenRoleTemplates, scanning, memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
   onRequestHarnessLogin, onOrganizeCompanion, onEnableCompanionAutoOrganize, onOpenCompanionSettings,
 }: Omit<MembersPaneProps, "initialMemberId" | "memberAddRef" | "emptyMembersLabel" | "addMemberLabel"> & {
   draft: Agent;
@@ -158,6 +159,7 @@ function MemberDetailPanel({
         {members.memberDetailTab === "profile" ? (
           <AgentProfilePane
             agent={selectedAgent ?? draft} agents={agents} companion={companion}
+            initialOpenRoleTemplates={initialOpenRoleTemplates}
             onProfileSaved={members.handleProfileSaved} onFeedback={members.handleProfileFeedback}
             onOrganizeNow={onOrganizeCompanion} onEnableAutoOrganize={onEnableCompanionAutoOrganize}
             onOpenCompanionSettings={onOpenCompanionSettings}
@@ -187,7 +189,7 @@ function MemberDetailPanel({
 
 export function MembersPane({
   members, agents, companion, harnesses, accountsSnap, presets, uiStyle, resolvedLocale,
-  initialMemberId, scanning, memberAddRef, emptyMembersLabel, addMemberLabel,
+  initialMemberId, initialOpenRoleTemplates, scanning, memberAddRef, emptyMembersLabel, addMemberLabel,
   memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
   onRequestHarnessLogin, onOrganizeCompanion, onEnableCompanionAutoOrganize, onOpenCompanionSettings,
 }: MembersPaneProps) {
@@ -195,6 +197,12 @@ export function MembersPane({
   const { draft } = members;
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialOpenRoleTemplates) {
+      members.setMemberDetailTab("profile");
+    }
+  }, [initialOpenRoleTemplates, initialMemberId, members.setMemberDetailTab]);
 
   return (
     <div className="member-split">
@@ -223,6 +231,7 @@ export function MembersPane({
         <MemberDetailPanel
           draft={draft} members={members} agents={agents} companion={companion} harnesses={harnesses}
           accountsSnap={accountsSnap} presets={presets} uiStyle={uiStyle} resolvedLocale={resolvedLocale}
+          initialOpenRoleTemplates={initialOpenRoleTemplates}
           scanning={scanning} memberProfileTabLabel={memberProfileTabLabel}
           loadHarnesses={loadHarnesses} onAgentsChanged={onAgentsChanged} onSelectTab={onSelectTab}
           onRequestHarnessLogin={onRequestHarnessLogin} onOrganizeCompanion={onOrganizeCompanion}
@@ -249,6 +258,7 @@ export function MembersPane({
         harnesses={harnesses}
         presets={presets}
         uiStyle={uiStyle}
+        onOpenSettingsTab={(tab) => onSelectTab(tab)}
         onClose={() => setRoleModalOpen(false)}
         onCreated={async (created) => {
           await onAgentsChanged();
@@ -267,6 +277,7 @@ export function MembersPane({
         harnesses={harnesses}
         presets={presets}
         uiStyle={uiStyle}
+        onOpenSettingsTab={(tab) => onSelectTab(tab)}
         onClose={() => setTeamModalOpen(false)}
         onCompleted={async (summary) => {
           await onAgentsChanged();

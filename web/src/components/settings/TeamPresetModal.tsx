@@ -1,10 +1,15 @@
 import { X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildProfileFromTemplate,
+  createEmptyTeamExecutionState,
   enableA2ACollabPlaybook,
+  executeTeamPresetStepwise,
   planTeamPreset,
+  resolveA2ACollabScopeLabels,
+  resolveReadyTemplateCLIs,
   type PlannedTeamMember,
+  type TeamExecutionState,
 } from "../../lib/agentTemplates";
 import {
   api,
@@ -27,16 +32,13 @@ interface TeamPresetModalProps {
   uiStyle: UIStyle;
   onClose: () => void;
   onCompleted: (summary: string) => Promise<void> | void;
+  onOpenSettingsTab?: (tab: "cli" | "accounts") => void;
 }
 
-function sortReadyHarnesses(harnesses: DetectedHarness[]): DetectedHarness[] {
-  const ready = harnesses.filter((h) => h.installed && h.authStatus !== "logged_out");
-  return [...ready].sort((a, b) => (a.authStatus === "logged_in" ? 0 : 1) - (b.authStatus === "logged_in" ? 0 : 1));
-}
-
-function useTeamPresetData(open: boolean, presetId: string, setPresetId: (id: string) => void) {
+function useTeamPresetData(open: boolean, setPresetId: (id: string) => void) {
   const [catalog, setCatalog] = useState<AgentTemplatesCatalog | null>(null);
   const [playbookAlreadyOn, setPlaybookAlreadyOn] = useState(false);
+  const [scopeLabels, setScopeLabels] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
 
@@ -49,10 +51,19 @@ function useTeamPresetData(open: boolean, presetId: string, setPresetId: (id: st
       .then(([cat, lib]) => {
         if (!alive) return;
         setCatalog(cat);
-        if (cat.presets.length > 0 && !cat.presets.some((p) => p.id === presetId)) {
+        if (cat.presets.length > 0) {
           setPresetId(cat.presets[0].id);
         }
         setPlaybookAlreadyOn(Boolean(lib?.instrSets?.find((s) => s.id === "a2a-collab")?.on));
+        setScopeLabels(
+          lib
+            ? resolveA2ACollabScopeLabels({
+                instrSets: lib.instrSets,
+                targets: lib.targets,
+                globalInstrAgents: lib.instrAgents,
+              })
+            : [],
+        );
       })
       .catch((e) => {
         if (alive) setLoadError(e instanceof Error ? e.message : String(e));
@@ -63,30 +74,36 @@ function useTeamPresetData(open: boolean, presetId: string, setPresetId: (id: st
     return () => {
       alive = false;
     };
-  }, [open, presetId, setPresetId]);
+  }, [open, setPresetId]);
 
-  return { catalog, playbookAlreadyOn, loading, loadError };
+  return { catalog, playbookAlreadyOn, scopeLabels, loading, loadError };
 }
 
-function TeamPresetPlanList({ plan }: { plan: PlannedTeamMember[] }) {
+function TeamPresetPlanList({ plan, completedKeys }: { plan: PlannedTeamMember[]; completedKeys: Set<string> }) {
+  const { L } = useI18n();
   return (
     <div className="tpl-plan-list">
-      {plan.map((item) => (
-        <div key={`${item.role.id}-${item.displayName}`} className="tpl-plan-row">
-          <AgentAvatar
-            agent={{ name: item.displayName, displayName: item.displayName, avatar: "", color: "", adapter: item.adapter }}
-            size={AVATAR_SIZE.chip}
-          />
-          <div className="tpl-plan-main">
-            <div className="tpl-plan-name">{item.displayName}</div>
-            <div className="tpl-plan-sub">{item.role.summary}</div>
+      {plan.map((item) => {
+        const done = completedKeys.has(item.key);
+        return (
+          <div key={item.key} className="tpl-plan-row">
+            <AgentAvatar
+              agent={{ name: item.displayName, displayName: item.displayName, avatar: "", color: "", adapter: item.adapter }}
+              size={AVATAR_SIZE.chip}
+            />
+            <div className="tpl-plan-main">
+              <div className="tpl-plan-name">{item.displayName}</div>
+              <div className="tpl-plan-sub">
+                {done ? L("已创建", "Created") : item.role.summary}
+              </div>
+            </div>
+            <span className="tpl-plan-cli">
+              <HarnessGlyph adapter={item.adapter} size={14} />
+              <span>{item.accountLabel ? `${item.adapterLabel} · ${item.accountLabel}` : item.adapterLabel}</span>
+            </span>
           </div>
-          <span className="tpl-plan-cli">
-            <HarnessGlyph adapter={item.adapter} size={14} />
-            <span>{item.adapterLabel}</span>
-          </span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -95,11 +112,13 @@ function TeamPresetPlaybookToggle({
   playbookAlreadyOn,
   enablePlaybook,
   scopeLabels,
+  disabled,
   onChange,
 }: {
   playbookAlreadyOn: boolean;
   enablePlaybook: boolean;
   scopeLabels: string[];
+  disabled: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const { L } = useI18n();
@@ -109,7 +128,7 @@ function TeamPresetPlaybookToggle({
         <input
           type="checkbox"
           checked={playbookAlreadyOn || enablePlaybook}
-          disabled={playbookAlreadyOn}
+          disabled={playbookAlreadyOn || disabled}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span>
@@ -121,64 +140,16 @@ function TeamPresetPlaybookToggle({
       <p className="tpl-note">
         {scopeLabels.length > 0
           ? L(
-              `作用于 ${scopeLabels.join(" / ")} 的后续多成员协作会话；如已配置外部写回目标，会同步更新对应 CLI 指令文件。`,
-              `Applies to ${scopeLabels.join(" / ")} in future multi-member sessions and syncs to configured external CLI files.`,
+              `沿用资源库现有作用域（${scopeLabels.join(" / ")}），仅在猫咖多成员协作话题中执行；单人对话或离开猫咖时忽略。`,
+              `Uses existing library scope (${scopeLabels.join(" / ")}) in multi-member Clowder chats; ignored in solo chats.`,
             )
           : L(
-              "仅在猫咖多成员协作话题中执行，单人对话或离开猫咖时忽略。",
-              "Follow only in multi-member Clowder collaboration. Ignore in solo chats.",
+              "沿用资源库现有指令集作用域，仅在猫咖多成员协作话题中执行；单人对话或离开猫咖时忽略。",
+              "Uses existing library instruction scope in multi-member Clowder chats; ignored in solo chats.",
             )}
       </p>
     </div>
   );
-}
-
-async function executeTeamPresetPlan(params: {
-  plan: PlannedTeamMember[];
-  enablePlaybook: boolean;
-  playbookAlreadyOn: boolean;
-  L: (zh: string, en: string) => string;
-}): Promise<string> {
-  const { plan, enablePlaybook, playbookAlreadyOn, L } = params;
-  const createdNames: string[] = [];
-  try {
-    for (const item of plan) {
-      const created = await api.createAgent({
-        name: item.displayName,
-        displayName: item.displayName,
-        adapter: item.adapter,
-        customName: true,
-        available: true,
-        profile: {
-          ...buildProfileFromTemplate(item.role),
-          personality: item.role.personality,
-          moments: "",
-          autoUpdate: true,
-          sources: [],
-        },
-      });
-      createdNames.push(created.displayName || item.displayName);
-    }
-    let playbookNote = "";
-    if (enablePlaybook && !playbookAlreadyOn) {
-      const status = await enableA2ACollabPlaybook({
-        getLibrary: () => api.getLibrary(),
-        restoreBuiltin: (id) => api.restoreLibraryBuiltinInstrSet(id),
-        updateInstrSet: (id, body) => api.updateLibraryInstrSet(id, body),
-      });
-      if (status === "enabled" || status === "restored_and_enabled") {
-        playbookNote = L(" · 已开启协作剧本", " · Playbook enabled");
-      }
-    }
-    return L(`已新增 ${createdNames.join("、")}${playbookNote}`, `Added ${createdNames.join(", ")}${playbookNote}`);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(
-      createdNames.length > 0
-        ? L(`已创建 ${createdNames.join("、")}，后续步骤失败：${msg}`, `Created ${createdNames.join(", ")}, but a later step failed: ${msg}`)
-        : msg,
-    );
-  }
 }
 
 export function TeamPresetModal({
@@ -189,59 +160,103 @@ export function TeamPresetModal({
   uiStyle,
   onClose,
   onCompleted,
+  onOpenSettingsTab,
 }: TeamPresetModalProps) {
   const { L } = useI18n();
   const [presetId, setPresetId] = useState("pair");
   const [enablePlaybook, setEnablePlaybook] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const { catalog, playbookAlreadyOn, loading, loadError } = useTeamPresetData(open, presetId, setPresetId);
+  const [execState, setExecState] = useState<TeamExecutionState>(createEmptyTeamExecutionState);
+  const lockedPlanRef = useRef<PlannedTeamMember[] | null>(null);
+  const { catalog, playbookAlreadyOn, scopeLabels, loading, loadError } = useTeamPresetData(open, setPresetId);
 
   useEffect(() => {
     if (open) {
       setEnablePlaybook(false);
       setSubmitError("");
+      setExecState(createEmptyTeamExecutionState());
+      lockedPlanRef.current = null;
     }
   }, [open]);
 
-  const readyHarnesses = useMemo(() => sortReadyHarnesses(harnesses), [harnesses]);
+  const readyCLIs = useMemo(() => resolveReadyTemplateCLIs(harnesses, agents), [harnesses, agents]);
   const activePreset = useMemo(
     () => catalog?.presets.find((p) => p.id === presetId) ?? catalog?.presets[0] ?? null,
     [catalog, presetId],
   );
-  const plan = useMemo(() => {
+  const computedPlan = useMemo(() => {
     if (!catalog || !activePreset) return [];
     return planTeamPreset({
       preset: activePreset,
       roles: catalog.roles,
-      readyHarnesses,
+      readyHarnesses: readyCLIs,
       existingAgents: agents,
       defaultNameForAdapter: (adapter, fallback) =>
         uiStyle === "catcafe" ? findCatCafePreset(presets, adapter)?.nickname || fallback : fallback,
     });
-  }, [catalog, activePreset, readyHarnesses, agents, presets, uiStyle]);
+  }, [catalog, activePreset, readyCLIs, agents, presets, uiStyle]);
 
-  const scopeLabels = useMemo(
-    () => Array.from(new Set(plan.map((item) => item.adapterLabel))),
-    [plan],
-  );
-
+  const plan = lockedPlanRef.current ?? computedPlan;
   if (!open) return null;
+
+  const hasPartialProgress = execState.completedKeys.size > 0 || execState.membersDone;
+  const remainingCount = execState.membersDone ? 0 : plan.filter((m) => !execState.completedKeys.has(m.key)).length;
   const error = submitError || loadError;
+
+  const handleSelectPreset = (nextId: string) => {
+    if (submitting || hasPartialProgress) return;
+    setPresetId(nextId);
+    setSubmitError("");
+  };
 
   const handleSubmit = async () => {
     if (submitting || plan.length === 0) return;
+    lockedPlanRef.current = plan;
     setSubmitting(true);
     setSubmitError("");
-    try {
-      const summary = await executeTeamPresetPlan({ plan, enablePlaybook, playbookAlreadyOn, L });
-      await onCompleted(summary);
-      onClose();
-    } catch (e) {
-      setSubmitError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSubmitting(false);
+    const result = await executeTeamPresetStepwise({
+      plan,
+      state: execState,
+      enablePlaybook,
+      playbookAlreadyOn,
+      createMember: (item) =>
+        api.createAgent({
+          name: item.displayName,
+          displayName: item.displayName,
+          adapter: item.adapter,
+          accountId: item.accountId,
+          customName: true,
+          available: true,
+          profile: {
+            ...buildProfileFromTemplate(item.role),
+            personality: item.role.personality,
+            moments: "",
+            autoUpdate: true,
+            sources: [],
+          },
+        }),
+      enablePlaybookFn: () =>
+        enableA2ACollabPlaybook({
+          getLibrary: () => api.getLibrary(),
+          restoreBuiltin: (id) => api.restoreLibraryBuiltinInstrSet(id),
+          updateInstrSet: (id, body) => api.updateLibraryInstrSet(id, body),
+        }),
+    });
+    setExecState(result.state);
+    setSubmitting(false);
+    if (result.error) {
+      const doneNote = result.state.createdNames.length > 0
+        ? L(`已创建 ${result.state.createdNames.join("、")}，重试将仅补跑未完成步骤。`, `Created ${result.state.createdNames.join(", ")}. Retry will finish only remaining steps.`)
+        : "";
+      setSubmitError(`${result.error}${doneNote ? ` ${doneNote}` : ""}`);
+      return;
     }
+    const playbookNote = result.playbookStatus === "enabled" || result.playbookStatus === "restored_and_enabled"
+      ? L(" · 已开启协作剧本", " · Playbook enabled")
+      : "";
+    await onCompleted(L(`已新增 ${result.state.createdNames.join("、")}${playbookNote}`, `Added ${result.state.createdNames.join(", ")}${playbookNote}`));
+    onClose();
   };
 
   return (
@@ -253,7 +268,6 @@ export function TeamPresetModal({
             <X size={15} />
           </button>
         </div>
-
         <div className="tpl-modal-body">
           {loading ? (
             <p className="tpl-note">{L("正在加载团队预设…", "Loading team presets…")}</p>
@@ -263,59 +277,55 @@ export function TeamPresetModal({
                 <div className="seg" role="tablist" aria-label={L("团队预设", "Team preset")}>
                   {catalog.presets.map((p) => (
                     <button
-                      key={p.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activePreset?.id === p.id}
+                      key={p.id} type="button" role="tab" aria-selected={activePreset?.id === p.id}
+                      disabled={submitting || hasPartialProgress}
                       className={`seg-btn${activePreset?.id === p.id ? " is-active" : ""}`}
-                      onClick={() => setPresetId(p.id)}
+                      onClick={() => handleSelectPreset(p.id)}
                     >
                       {p.label}
                     </button>
                   ))}
                 </div>
               )}
-
               <p className="tpl-note">
-                {activePreset?.description || L("保留已有成员，按可用 CLI 动态分配新角色。", "Keep existing members and assign new roles across ready CLIs.")}
-                {" "}
-                {readyHarnesses.length === 1
+                {activePreset?.description || L("保留已有成员，按可用 CLI 动态分配新角色。", "Keep existing members and assign new roles across ready CLIs.")}{" "}
+                {readyCLIs.length === 1
                   ? L("当前仅 1 个就绪 CLI，将创建多角色分身并自动去重命名。", "Only 1 ready CLI found — role clones will be created with unique names.")
-                  : readyHarnesses.length > 1
-                    ? L("将按已就绪 CLI 轮流分配并自动去重命名。", "Roles will rotate across ready CLIs with unique names.")
+                  : readyCLIs.length > 1
+                    ? L("将按已就绪 CLI（已登录优先）轮流分配并自动去重命名。", "Roles will rotate across ready CLIs (signed-in first) with unique names.")
                     : ""}
               </p>
-
-              {readyHarnesses.length === 0 ? (
+              {readyCLIs.length === 0 && !hasPartialProgress ? (
                 <div className="tpl-error">
-                  {L("当前没有已就绪的 CLI，请先前往设置安装或登录。", "No ready CLI found. Install or sign in via Settings first.")}
+                  <div>{L("当前没有已就绪的 CLI 或可用绑定账号。", "No ready CLI or active linked account found.")}</div>
+                  {onOpenSettingsTab && (
+                    <div className="tpl-error-actions">
+                      <button type="button" className="btn btn-sm" onClick={() => { onClose(); onOpenSettingsTab("cli"); }}>{L("去安装 CLI", "Install CLI")}</button>
+                      <button type="button" className="btn btn-sm" onClick={() => { onClose(); onOpenSettingsTab("accounts"); }}>{L("去配置账号", "Configure accounts")}</button>
+                    </div>
+                  )}
                 </div>
               ) : (
-                <TeamPresetPlanList plan={plan} />
+                <TeamPresetPlanList plan={plan} completedKeys={execState.completedKeys} />
               )}
-
               <TeamPresetPlaybookToggle
-                playbookAlreadyOn={playbookAlreadyOn}
-                enablePlaybook={enablePlaybook}
-                scopeLabels={scopeLabels}
-                onChange={setEnablePlaybook}
+                playbookAlreadyOn={playbookAlreadyOn} enablePlaybook={enablePlaybook}
+                scopeLabels={scopeLabels} disabled={submitting || execState.membersDone} onChange={setEnablePlaybook}
               />
             </>
           )}
           {error && <div className="tpl-error">{error}</div>}
         </div>
-
         <div className="tpl-modal-foot">
-          <button type="button" className="btn" onClick={onClose} disabled={submitting}>
-            {L("取消", "Cancel")}
-          </button>
-          <button
-            type="button"
-            className="btn primary"
-            disabled={loading || submitting || plan.length === 0}
-            onClick={() => void handleSubmit()}
-          >
-            {submitting ? L("创建中…", "Creating…") : L(`新增 ${plan.length} 位成员`, `Add ${plan.length} members`)}
+          <button type="button" className="btn" onClick={onClose} disabled={submitting}>{L("取消", "Cancel")}</button>
+          <button type="button" className="btn primary" disabled={loading || submitting || plan.length === 0} onClick={() => void handleSubmit()}>
+            {submitting
+              ? L("执行中…", "Working…")
+              : execState.membersDone
+                ? L("重试开启剧本", "Retry playbook")
+                : hasPartialProgress
+                  ? L(`重试剩余 ${remainingCount} 位`, `Retry ${remainingCount} remaining`)
+                  : L(`新增 ${plan.length} 位成员`, `Add ${plan.length} members`)}
           </button>
         </div>
       </div>

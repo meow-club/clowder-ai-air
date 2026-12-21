@@ -12,6 +12,7 @@ export function useAppModals() {
   const [settingsPluginId, setSettingsPluginId] = useState<string>();
   const [settingsMemberId, setSettingsMemberId] = useState<string>();
   const [settingsFocusMemberAdd, setSettingsFocusMemberAdd] = useState(false);
+  const [settingsMemberOpenTemplates, setSettingsMemberOpenTemplates] = useState(false);
   const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTarget, setSearchTarget] = useState<string | null>(null);
@@ -28,11 +29,22 @@ export function useAppModals() {
     setSettingsFocusAdapter(undefined);
     setSettingsInitialTab("members");
     setSettingsFocusMemberAdd(!id);
+    setSettingsMemberOpenTemplates(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const openMemberTemplates = useCallback((id?: string) => {
+    setSettingsMemberId(id);
+    setSettingsFocusAdapter(undefined);
+    setSettingsInitialTab("members");
+    setSettingsFocusMemberAdd(false);
+    setSettingsMemberOpenTemplates(true);
     setSettingsOpen(true);
   }, []);
 
   const openSettingsTab = useCallback((tab: SettingsTab, focusAdapter?: string) => {
     setSettingsFocusMemberAdd(false);
+    setSettingsMemberOpenTemplates(false);
     setSettingsMemberId(undefined);
     setSettingsProvider(undefined);
     setSettingsFocusAdapter(focusAdapter);
@@ -46,6 +58,7 @@ export function useAppModals() {
     setSettingsFocusAdapter(undefined);
     setSettingsMemberId(undefined);
     setSettingsFocusMemberAdd(false);
+    setSettingsMemberOpenTemplates(false);
   }, []);
 
   const openSearch = useCallback((q = "") => {
@@ -75,6 +88,8 @@ export function useAppModals() {
     setSettingsMemberId,
     settingsFocusMemberAdd,
     setSettingsFocusMemberAdd,
+    settingsMemberOpenTemplates,
+    setSettingsMemberOpenTemplates,
     loginRequest,
     setLoginRequest,
     searchOpen,
@@ -85,6 +100,7 @@ export function useAppModals() {
     setSearchInitialQuery,
     openPreviewPlugins,
     openMemberSettings,
+    openMemberTemplates,
     openSettingsTab,
     closeSettings,
     openSearch,

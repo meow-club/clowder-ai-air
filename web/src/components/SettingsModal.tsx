@@ -83,6 +83,7 @@ interface SettingsModalProps {
   initialPluginId?: string;
   initialMemberId?: string;
   initialFocusMemberAdd?: boolean;
+  initialOpenRoleTemplates?: boolean;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
@@ -354,6 +355,7 @@ function SettingsFramedTabContent(c: SettingsTabContentProps) {
           uiStyle={props.uiStyle}
           resolvedLocale={props.resolvedLocale}
           initialMemberId={props.initialMemberId}
+          initialOpenRoleTemplates={props.initialOpenRoleTemplates}
           scanning={scanning}
           memberAddRef={c.memberAddRef}
           emptyMembersLabel={styleCopy.emptyMembersLabel}

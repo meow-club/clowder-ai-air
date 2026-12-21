@@ -1,6 +1,10 @@
 import { X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { buildProfileFromTemplate, pickUniqueTemplateName } from "../../lib/agentTemplates";
+import {
+  buildProfileFromTemplate,
+  pickUniqueTemplateName,
+  resolveReadyTemplateCLIs,
+} from "../../lib/agentTemplates";
 import {
   api,
   type Agent,
@@ -12,6 +16,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import { findCatCafePreset } from "../../lib/uiStyle";
 import { HarnessGlyph } from "../AgentAvatar";
+import { SelectField } from "../SelectField";
 import { RoleTemplatePicker } from "./RoleTemplatePicker";
 import "./AgentTemplates.css";
 
@@ -23,6 +28,7 @@ interface AddMemberTemplateModalProps {
   uiStyle: UIStyle;
   onClose: () => void;
   onCreated: (created: Agent) => Promise<void> | void;
+  onOpenSettingsTab?: (tab: "cli" | "accounts") => void;
 }
 
 export function AddMemberTemplateModal({
@@ -33,12 +39,10 @@ export function AddMemberTemplateModal({
   uiStyle,
   onClose,
   onCreated,
+  onOpenSettingsTab,
 }: AddMemberTemplateModalProps) {
   const { L } = useI18n();
-  const readyHarnesses = useMemo(
-    () => harnesses.filter((h) => h.installed && h.authStatus !== "logged_out"),
-    [harnesses],
-  );
+  const readyCLIs = useMemo(() => resolveReadyTemplateCLIs(harnesses, agents), [harnesses, agents]);
   const [adapter, setAdapter] = useState("");
   const [customName, setCustomName] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -48,26 +52,29 @@ export function AddMemberTemplateModal({
     if (!open) return;
     setCustomName("");
     setError("");
-    setAdapter((prev) =>
-      prev && readyHarnesses.some((h) => h.id === prev) ? prev : readyHarnesses[0]?.id ?? "",
-    );
-  }, [open, readyHarnesses]);
+    setAdapter((prev) => (prev && readyCLIs.some((h) => h.id === prev) ? prev : readyCLIs[0]?.id ?? ""));
+  }, [open, readyCLIs]);
 
   if (!open) return null;
 
-  const selectedHarness = readyHarnesses.find((h) => h.id === adapter) ?? readyHarnesses[0] ?? null;
+  const selectedCLI = readyCLIs.find((h) => h.id === adapter) ?? readyCLIs[0] ?? null;
+  const cliOptions = readyCLIs.map((h) => ({
+    value: h.id,
+    label: h.viaBoundAccount && h.accountLabel ? `${h.label} · ${h.accountLabel}` : h.label,
+    icon: <HarnessGlyph adapter={h.id} size={14} />,
+  }));
   const existingNames = agents.flatMap((a) => [a.name, a.displayName].filter(Boolean));
   const baseLabel = (() => {
-    if (!selectedHarness) return "";
+    if (!selectedCLI) return "";
     if (uiStyle === "catcafe") {
-      const p = findCatCafePreset(presets, selectedHarness.id);
+      const p = findCatCafePreset(presets, selectedCLI.id);
       if (p?.nickname) return p.nickname;
     }
-    return selectedHarness.label;
+    return selectedCLI.label;
   })();
 
   const handleApply = async (role: RoleTemplate) => {
-    if (!selectedHarness || submitting) return;
+    if (!selectedCLI || submitting) return;
     const raw = customName.trim() || `${baseLabel} ${role.shortLabel || role.label}`.trim();
     const displayName = pickUniqueTemplateName(raw, existingNames);
     setSubmitting(true);
@@ -76,7 +83,8 @@ export function AddMemberTemplateModal({
       const created = await api.createAgent({
         name: displayName,
         displayName,
-        adapter: selectedHarness.id,
+        adapter: selectedCLI.id,
+        accountId: selectedCLI.accountId,
         customName: true,
         available: true,
         profile: {
@@ -106,26 +114,30 @@ export function AddMemberTemplateModal({
           </button>
         </div>
         <div className="tpl-modal-body">
-          {!selectedHarness ? (
+          {!selectedCLI ? (
             <div className="tpl-error">
-              {L("当前没有已就绪的 CLI，请先前往设置安装或登录。", "No ready CLI found. Install or sign in via Settings first.")}
+              <div>{L("当前没有已就绪的 CLI 或可用绑定账号。", "No ready CLI or active linked account found.")}</div>
+              {onOpenSettingsTab && (
+                <div className="tpl-error-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => { onClose(); onOpenSettingsTab("cli"); }}>
+                    {L("去安装 CLI", "Install CLI")}
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => { onClose(); onOpenSettingsTab("accounts"); }}>
+                    {L("去配置账号", "Configure accounts")}
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>
               <div className="tpl-field-row">
-                <HarnessGlyph adapter={selectedHarness.id} size={16} />
-                <select
-                  className="tpl-select"
-                  aria-label="CLI"
-                  value={selectedHarness.id}
-                  onChange={(e) => setAdapter(e.target.value)}
-                >
-                  {readyHarnesses.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.label}
-                    </option>
-                  ))}
-                </select>
+                <SelectField
+                  variant="field"
+                  ariaLabel="CLI"
+                  value={selectedCLI.id}
+                  options={cliOptions}
+                  onChange={setAdapter}
+                />
                 <input
                   type="text"
                   className="tpl-input"
@@ -135,6 +147,14 @@ export function AddMemberTemplateModal({
                   aria-label={L("成员名称", "Member name")}
                 />
               </div>
+              {selectedCLI.viaBoundAccount && (
+                <p className="tpl-note">
+                  {L(
+                    `将复用已就绪成员绑定的账号${selectedCLI.accountLabel ? `（${selectedCLI.accountLabel}）` : ""}。`,
+                    `Will reuse the active linked account${selectedCLI.accountLabel ? ` (${selectedCLI.accountLabel})` : ""}.`,
+                  )}
+                </p>
+              )}
               <RoleTemplatePicker
                 submitLabel={L("创建成员", "Create member")}
                 submitting={submitting}

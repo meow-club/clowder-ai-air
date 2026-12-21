@@ -418,9 +418,11 @@ function AppNewTopicDraftSlot({
       onAgentsChanged={workspace.refreshAgents}
       onOpenMemberSettings={() => {
         modals.setSettingsFocusMemberAdd(false);
+        modals.setSettingsMemberOpenTemplates(false);
         modals.setSettingsInitialTab("members");
         modals.setSettingsOpen(true);
       }}
+      onOpenMemberTemplates={(memberId) => modals.openMemberTemplates(memberId)}
       onOpenSettingsTab={(tab, focusAdapter) => modals.openSettingsTab(tab, focusAdapter)}
       onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}

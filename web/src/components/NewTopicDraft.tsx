@@ -48,6 +48,7 @@ interface NewTopicDraftProps {
   onDeleteProject?: (project: Project) => Promise<void>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
+  onOpenMemberTemplates?: (memberId?: string) => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenWork: (workId: string, version?: number | null) => void;
@@ -463,6 +464,7 @@ function DraftStageContent({
   agentMap,
   onMigrationStarted,
   onOpenMemberSettings,
+  onOpenMemberTemplates,
   onOpenTeamModal,
   onDismissStarterTemplates,
   onOpenSettingsTab,
@@ -483,6 +485,7 @@ function DraftStageContent({
   agentMap: Map<string, Agent>;
   onMigrationStarted: (topic: Topic) => void;
   onOpenMemberSettings?: () => void;
+  onOpenMemberTemplates?: () => void;
   onOpenTeamModal: () => void;
   onDismissStarterTemplates: () => void;
   onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
@@ -516,7 +519,7 @@ function DraftStageContent({
         )}
         {readyAgentsCount > 0 && showStarterTemplates && (
           <DraftStarterTemplatesBar
-            onPickRole={onOpenMemberSettings}
+            onPickRole={onOpenMemberTemplates ?? onOpenMemberSettings}
             onBuildTeam={onOpenTeamModal}
             onDismiss={onDismissStarterTemplates}
           />
@@ -599,6 +602,13 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         agentMap={agentMap}
         onMigrationStarted={props.onMigrationStarted}
         onOpenMemberSettings={props.onOpenMemberSettings}
+        onOpenMemberTemplates={() => {
+          if (props.onOpenMemberTemplates) {
+            props.onOpenMemberTemplates(readyAgents[0]?.id);
+          } else {
+            props.onOpenMemberSettings?.();
+          }
+        }}
         onOpenTeamModal={() => setTeamModalOpen(true)}
         onDismissStarterTemplates={() => setStarterDismissed(true)}
         onOpenSettingsTab={props.onOpenSettingsTab}
@@ -612,6 +622,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         agents={agents}
         harnesses={harnesses}
         uiStyle={uiStyle}
+        onOpenSettingsTab={props.onOpenSettingsTab}
         onClose={() => setTeamModalOpen(false)}
         onCompleted={async () => {
           setStarterDismissed(true);

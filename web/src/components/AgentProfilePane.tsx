@@ -39,6 +39,7 @@ interface AgentProfilePaneProps {
   agent: Agent;
   agents?: Agent[];
   companion?: CompanionSnapshot | null;
+  initialOpenRoleTemplates?: boolean;
   onProfileSaved: (updated: Agent) => Promise<void> | void;
   onFeedback?: (fb: AgentProfileSaveFeedback) => void;
   onOrganizeNow?: () => Promise<void> | void;
@@ -347,9 +348,10 @@ function useAgentProfileDraftHandlers({
 }
 
 function useAgentProfileDraft({
-  agent, onProfileSaved, onFeedback,
+  agent, initialOpenRoleTemplates = false, onProfileSaved, onFeedback,
 }: {
   agent: Agent;
+  initialOpenRoleTemplates?: boolean;
   onProfileSaved: (updated: Agent) => Promise<void> | void;
   onFeedback?: (fb: AgentProfileSaveFeedback) => void;
 }) {
@@ -365,7 +367,7 @@ function useAgentProfileDraft({
   const [editingEmpty, setEditingEmpty] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [templateOpen, setTemplateOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(initialOpenRoleTemplates);
   const [applyingTemplate, setApplyingTemplate] = useState(false);
 
   const summaryInputRef = useRef<HTMLInputElement | null>(null);
@@ -420,11 +422,11 @@ function useAgentProfileDraft({
 }
 
 export function AgentProfilePane({
-  agent, agents, companion, onProfileSaved, onFeedback,
+  agent, agents, companion, initialOpenRoleTemplates, onProfileSaved, onFeedback,
   onOrganizeNow, onEnableAutoOrganize, onOpenCompanionSettings,
 }: AgentProfilePaneProps) {
   const { L, resolvedLocale } = useI18n();
-  const d = useAgentProfileDraft({ agent, onProfileSaved, onFeedback });
+  const d = useAgentProfileDraft({ agent, initialOpenRoleTemplates, onProfileSaved, onFeedback });
   const currentProfile: AgentProfile = {
     summary: d.summary, strengths: d.strengths, cautions: d.cautions,
     personality: d.personality, moments: d.moments,

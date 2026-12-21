@@ -341,10 +341,10 @@ func (s *Server) handleGetAgentTemplates(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if rawLoc := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("locale"))); rawLoc != "" {
-		switch {
-		case rawLoc == "zh" || rawLoc == "zh-cn":
+		switch rawLoc {
+		case "zh", "zh-cn", "zh-sg", "zh-tw", "zh-hk":
 			loc = i18n.LocaleZhCN
-		case rawLoc == "en" || strings.HasPrefix(rawLoc, "en-"):
+		case "en", "en-us", "en-gb", "en-au", "en-ca":
 			loc = i18n.LocaleEn
 		default:
 			writeErr(w, http.StatusBadRequest, errInvalidTemplateParam("locale"))

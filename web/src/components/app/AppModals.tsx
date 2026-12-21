@@ -93,6 +93,7 @@ function AppSettingsModalSlot({
       }
       initialMemberId={modals.settingsMemberId}
       initialFocusMemberAdd={modals.settingsFocusMemberAdd}
+      initialOpenRoleTemplates={modals.settingsMemberOpenTemplates}
       harnessesRefreshTick={extras.harnessesRefreshTick}
       onChangeTheme={prefs.setThemePref}
       onChangeUIStyle={prefs.handleChangeUIStyle}
