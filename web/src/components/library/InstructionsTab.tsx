@@ -343,6 +343,9 @@ function InstructionsSetsCard({
   const [confirmResetSetId, setConfirmResetSetId] = useState<string | null>(null);
   const isMac =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const defaultOffIds = new Set(
+    (data.builtinInstrTemplates ?? []).filter((tpl) => tpl.defaultOn === false).map((tpl) => tpl.id),
+  );
 
   return (
     <div className="lib-card lib-sets">
@@ -359,6 +362,7 @@ function InstructionsSetsCard({
           draft={setDrafts[s.id] ?? { name: s.name, text: s.text }}
           isOpen={openSetId === s.id}
           busy={busy}
+          defaultOff={defaultOffIds.has(s.id)}
           enabledInstrTargets={enabledInstrTargets}
           confirmRemove={confirmRemoveSetId === s.id}
           confirmReset={confirmResetSetId === s.id}

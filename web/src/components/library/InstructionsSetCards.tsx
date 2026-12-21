@@ -113,6 +113,7 @@ export interface InstrSetRowProps {
   draft: { name: string; text: string };
   isOpen: boolean;
   busy: boolean;
+  defaultOff?: boolean;
   enabledInstrTargets: LibraryTargetInfo[];
   confirmRemove: boolean;
   confirmReset: boolean;
@@ -128,6 +129,7 @@ interface InstrSetDetailProps {
   set: LibraryInstrSet;
   draft: { name: string; text: string };
   busy: boolean;
+  defaultOff?: boolean;
   enabledInstrTargets: LibraryTargetInfo[];
   given: string[];
   coversAllEnabled: boolean;
@@ -146,6 +148,7 @@ function InstrSetDetail({
   set: s,
   draft,
   busy,
+  defaultOff,
   enabledInstrTargets,
   given,
   coversAllEnabled,
@@ -175,6 +178,20 @@ function InstrSetDetail({
         )}
         {s.id !== "default" && <span className="lib-lab">{L(`${s.lines} 行`, `${s.lines} lines`)}</span>}
       </div>
+
+      {defaultOff && (
+        <div className="lib-aside">
+          {s.on
+            ? L(
+                "已开启：对猫咖对话与已开启同步的 Agent 生效。",
+                "Enabled: applies to Clowder chats and agents with instruction sync enabled.",
+              )
+            : L(
+                "默认关闭，避免干扰单成员对话；开启后对猫咖对话与已开启同步的 Agent 生效。",
+                "Off by default to avoid affecting single-member chats. When enabled, it applies to Clowder chats and agents with instruction sync enabled.",
+              )}
+        </div>
+      )}
 
       <textarea
         className="lib-textarea"
@@ -396,26 +413,30 @@ export function AddInstrSetControl({
       {missingBuiltinTemplates.length > 0 && (
         <div className="lib-setadd-presets">
           <span className="lib-setadd-presets-label">{L("内置模板：", "Built-in templates:")}</span>
-          {missingBuiltinTemplates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              className="lib-action-link is-preset"
-              disabled={busy}
-              title={tpl.summary}
-              onClick={async () => {
-                const res = await runMutation(
-                  () => api.restoreLibraryBuiltinInstrSet(tpl.id),
-                  L(`已添加内置指令集「${tpl.name}」`, `Added built-in instruction set "${tpl.name}"`),
-                  { resetDrafts: true },
-                );
-                if (res) onCreated(tpl.id);
-              }}
-            >
-              <RotateCcw size={12} />
-              <span>{tpl.name}</span>
-            </button>
-          ))}
+          {missingBuiltinTemplates.map((tpl) => {
+            const tplName = L(tpl.name, tpl.nameEn || tpl.name);
+            const tplSummary = L(tpl.summary, tpl.summaryEn || tpl.summary);
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                className="lib-action-link is-preset"
+                disabled={busy}
+                title={tplSummary}
+                onClick={async () => {
+                  const res = await runMutation(
+                    () => api.restoreLibraryBuiltinInstrSet(tpl.id),
+                    L(`已添加内置指令集「${tplName}」`, `Added built-in instruction set "${tplName}"`),
+                    { resetDrafts: true },
+                  );
+                  if (res) onCreated(tpl.id);
+                }}
+              >
+                <RotateCcw size={12} />
+                <span>{tplName}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
@@ -139,6 +140,7 @@ func pluginHTTPJSON(method, url string, body any, dst any) error {
 func newOfflinePluginManager(dataPath string) *plugins.Manager {
 	pm := plugins.NewManager(plugins.DefaultPluginsDir(dataPath), nil)
 	lib := library.NewManager(library.DefaultDirForDB(dataPath))
+	lib.SetLocaleResolver(i18n.DetectCLILocale)
 	pm.SetLibrarySyncer(func(bundled plugins.BundledLibrary) {
 		skills := make([]library.PluginBundledSkill, 0, len(bundled.Skills))
 		for _, sk := range bundled.Skills {
