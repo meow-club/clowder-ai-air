@@ -604,3 +604,4 @@ if [ "${IS_PRERELEASE}" -eq 1 ]; then
 fi
 echo ""
 echo "RELEASE PUBLISHED (${CHANNEL_LABEL}): ${TAG} (${REMOTE_COUNT} assets, upload ${UPLOAD_SEC}s, total ${TOTAL_SEC}s) -> https://github.com/${REPO}/releases/tag/${TAG}"
+echo "Post-release anonymous verification: node scripts/verify-public-release.mjs --tag ${TAG}"

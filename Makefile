@@ -1,4 +1,4 @@
-.PHONY: test test-fmt test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
+.PHONY: test test-fmt test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local verify-release deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -18,6 +18,7 @@ LINUX_ARCH ?= amd64
 
 test: health-check test-fmt test-web test-windows-compile
 	node --test scripts/health/check.test.mjs
+	node --test scripts/verify-public-release.test.mjs
 	go vet ./cmd/clowder ./internal/...
 	go test -race -parallel 4 ./...
 
@@ -195,6 +196,11 @@ desktop-linux: $(WEB_BUILD_DEP)
 release-local:
 	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 [FLAGS='--dry-run']" >&2; exit 1)
 	bash scripts/release-local.sh "$(TAG)" $(if $(NOTES_FILE),--notes-file "$(NOTES_FILE)") $(FLAGS)
+
+# Verify a published GitHub Release anonymously (checksums + isolated install/serve/restart persistence).
+# Usage: make verify-release [TAG=v2.0.47]   (omit TAG to verify the latest public release)
+verify-release:
+	node scripts/verify-public-release.mjs $(if $(TAG),--tag "$(TAG)")
 
 # Cross-compile linux/amd64 clowder (with embedded webdist) and deploy to the official relay host.
 # Usage: make deploy-relay [RELAY_HOST=shanghaigo] [SKIP_WEB_BUILD=1]
