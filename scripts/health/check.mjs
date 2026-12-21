@@ -34,6 +34,92 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, "../..");
 const DEFAULT_RATCHET_PATH = path.join(__dirname, "ratchet.json");
 
+export const DOC_LINK_CHECK_FILES = new Set([
+  "AGENTS.md",
+  "DESIGN.md",
+  "docs/ui-review-cases.md",
+]);
+
+const DOC_EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:|tel:|data:|file:|clowder:)/i;
+const DOC_FENCE_RE = /^\s*(```|~~~)/;
+const DOC_INLINE_CODE_RE = /`[^`]*`/g;
+const DOC_MD_LINK_RE = /!?\[[^\]]*\]\(([^)\r\n]+)\)/g;
+const DOC_LINK_TITLE_RE = /\s+(?:"[^"]*"|'[^']*')\s*$/;
+
+function isDocLinkCheckFile(rel) {
+  const norm = rel.replace(/\\/g, "/");
+  return DOC_LINK_CHECK_FILES.has(norm) || /^docs\/postmortem\/.+\.md$/.test(norm);
+}
+
+function normalizeDocLinkTarget(raw) {
+  let target = raw.trim();
+  if (target.startsWith("<") && target.endsWith(">")) {
+    target = target.slice(1, -1).trim();
+  } else {
+    target = target.replace(DOC_LINK_TITLE_RE, "").trim();
+  }
+  if (!target || target.startsWith("#") || DOC_EXTERNAL_SCHEME_RE.test(target)) {
+    return null;
+  }
+  if (/<[^>]+>/.test(target) || target.includes("${") || /\{[^}]+\}/.test(target) || target.includes("...")) {
+    return null;
+  }
+  let clean = target.split("#", 1)[0].split("?", 1)[0];
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    // Keep raw target if percent-decoding fails.
+  }
+  return clean ? { raw: target, clean } : null;
+}
+
+/**
+ * Validate relative local file links in core governance Markdown docs.
+ * Skips fenced code blocks, inline code, external URLs, anchors, and placeholders.
+ */
+export function scanDocLinks(rootDir, files) {
+  const issues = [];
+  for (const rel of files) {
+    const normRel = rel.replace(/\\/g, "/");
+    if (!isDocLinkCheckFile(normRel)) continue;
+    const abs = path.join(rootDir, normRel);
+    let stat;
+    try {
+      stat = fs.statSync(abs);
+      if (!stat.isFile()) continue;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      continue;
+    }
+    const lines = fs.readFileSync(abs, "utf8").replace(/\r\n/g, "\n").split("\n");
+    let fence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const fenceMatch = line.match(DOC_FENCE_RE);
+      if (fenceMatch) {
+        if (!fence) fence = fenceMatch[1];
+        else if (line.trimStart().startsWith(fence)) fence = null;
+        continue;
+      }
+      if (fence) continue;
+      const stripped = line.replace(DOC_INLINE_CODE_RE, "");
+      DOC_MD_LINK_RE.lastIndex = 0;
+      let match;
+      while ((match = DOC_MD_LINK_RE.exec(stripped)) !== null) {
+        const parsed = normalizeDocLinkTarget(match[1]);
+        if (!parsed) continue;
+        const resolved = path.resolve(rootDir, path.dirname(normRel), parsed.clean);
+        const relFromRoot = path.relative(rootDir, resolved);
+        const escapesRoot = relFromRoot === ".." || relFromRoot.startsWith(".." + path.sep) || path.isAbsolute(relFromRoot);
+        if (escapesRoot || !fs.existsSync(resolved)) {
+          issues.push({ file: normRel, line: i + 1, target: parsed.raw });
+        }
+      }
+    }
+  }
+  return issues;
+}
+
 export const HARD_GO_PERF_RULES = new Set([
   "loop-regexp-compile",
   "ticker-no-stop",
@@ -227,6 +313,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const dupSummary = dupTracker.getSummary();
   const goHardPerfIssues = goPerfIssues.filter((i) => HARD_GO_PERF_RULES.has(i.rule));
   const goLoopStringConcat = goPerfIssues.filter((i) => i.rule === "loop-string-concat").length;
+  const docLinkIssues = scanDocLinks(rootDir, files);
 
   return {
     summary: {
@@ -248,6 +335,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       debtMarkers,
       goHardPerfIssues: goHardPerfIssues.length,
       goLoopStringConcat,
+      docLinkIssues: docLinkIssues.length,
       bizFileCount: bizFiles.size,
       bizLoc: locSum,
       dupRate: dupSummary.dupRate,
@@ -257,6 +345,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     goFuncs,
     webFuncs,
     goPerfIssues,
+    docLinkIssues,
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
@@ -572,6 +661,17 @@ export function evaluateRatchet(scan, ratchet) {
     });
   } else if (typeof lim.maxGoLoopStringConcat === "number" && loopConcatCount < lim.maxGoLoopStringConcat) {
     improvements.push(`Go 循环内 string += 拼接减少 ${lim.maxGoLoopStringConcat} -> ${loopConcatCount}`);
+  }
+
+  // 6. Governance doc broken relative link gate (hard limit: 0)
+  for (const issue of scan.docLinkIssues || []) {
+    violations.push({
+      rule: "doc-broken-link",
+      target: `${issue.file}:${issue.line}`,
+      actual: 1,
+      limit: 0,
+      message: `${issue.file}:${issue.line} 引用了不存在的仓内路径 ${issue.target}`,
+    });
   }
 
   return {

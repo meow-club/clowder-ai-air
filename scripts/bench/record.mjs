@@ -8,6 +8,7 @@
  *   node scripts/bench/record.mjs --history bench-history.json --go-file before.txt --web-file web.json
  *   node scripts/bench/record.mjs --history bench-history.json --run-go --skip-if-present
  */
+import { check, sidecar, goErrors } from "./contract.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -40,8 +41,8 @@ export function goSummaryToMap(text) {
     const key = fullName.replace(/^Benchmark/, "");
     out[key] = {
       ns: Math.round(s.ns),
-      bytes: s.bytes !== null ? Math.round(s.bytes) : 0,
-      allocs: s.allocs !== null ? Math.round(s.allocs) : 0,
+      ...(s.bytes !== null ? { bytes: Math.round(s.bytes) } : {}),
+      ...(s.allocs !== null ? { allocs: Math.round(s.allocs) } : {}),
       ...(s.mbps !== null ? { mbps: Number(s.mbps.toFixed(2)) } : {}),
     };
   }
@@ -79,14 +80,14 @@ export function mergeBenchRecord(history, entry) {
 
 function readGitCommitMeta(ref = "HEAD") {
   const raw = execFileSync("git", ["show", "-s", "--format=%H%n%h%n%ct%n%s", ref], {
-    cwd: REPO_ROOT,
+    cwd: REPO_ROOT, windowsHide: true,
     encoding: "utf8",
   }).trim();
   const [fullHash = "", hash = "", ct = "0", msg = ""] = raw.split(/\r?\n/);
   let tag = "";
   try {
     tag = execFileSync("git", ["describe", "--tags", "--exact-match", ref], {
-      cwd: REPO_ROOT,
+      cwd: REPO_ROOT, windowsHide: true,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
@@ -133,6 +134,31 @@ function parseArgs(argv) {
   return opts;
 }
 
+function readGo(file) {
+  const report = sidecar(file);
+  check(report);
+  const raw = fs.readFileSync(file, "utf8");
+  const errors = goErrors(parseBenchText(raw), report.meta?.params.count);
+  if (errors.length) throw Error(errors.join(", "));
+  return goSummaryToMap(raw);
+}
+
+function readWeb(file) {
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  check(raw);
+  return Object.fromEntries(Object.entries(raw.metrics || raw).filter(([,v]) => Number.isFinite(v)));
+}
+
+function collect(res, file, read) {
+  try {
+    if (res.status !== 0) throw res.error || Error("benchmark exit " + res.status);
+    return read(file);
+  } finally {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(file + ".meta.json", { force: true });
+  }
+}
+
 function runGoBenchToTemp(count, benchtime) {
   const tmpFile = path.join(os.tmpdir(), `clowder-go-bench-${Date.now()}.txt`);
   const res = spawnSync(
@@ -146,15 +172,9 @@ function runGoBenchToTemp(count, benchtime) {
       "--save",
       tmpFile,
     ],
-    { cwd: REPO_ROOT, stdio: "inherit" },
+    { windowsHide: true, cwd: REPO_ROOT, stdio: "inherit" },
   );
-  if (res.status !== 0) {
-    try { fs.rmSync(tmpFile, { force: true }); } catch {}
-    process.exit(res.status ?? 1);
-  }
-  const text = fs.readFileSync(tmpFile, "utf8");
-  try { fs.rmSync(tmpFile, { force: true }); } catch {}
-  return goSummaryToMap(text);
+  return collect(res, tmpFile, readGo);
 }
 
 function runWebBenchToTemp() {
@@ -162,15 +182,9 @@ function runWebBenchToTemp() {
   const res = spawnSync(
     process.execPath,
     [path.join(__dirname, "web_perf.mjs"), "--save", tmpFile],
-    { cwd: REPO_ROOT, stdio: "inherit" },
+    { windowsHide: true, cwd: REPO_ROOT, stdio: "inherit" },
   );
-  if (res.status !== 0) {
-    try { fs.rmSync(tmpFile, { force: true }); } catch {}
-    process.exit(res.status ?? 1);
-  }
-  const json = JSON.parse(fs.readFileSync(tmpFile, "utf8"));
-  try { fs.rmSync(tmpFile, { force: true }); } catch {}
-  return json.metrics || {};
+  return collect(res, tmpFile, readWeb);
 }
 
 function main() {
@@ -192,15 +206,14 @@ function main() {
 
   let goMetrics = {};
   if (opts.goFile) {
-    goMetrics = goSummaryToMap(fs.readFileSync(opts.goFile, "utf8"));
+    goMetrics = readGo(opts.goFile);
   } else if (opts.runGo) {
     goMetrics = runGoBenchToTemp(opts.count, opts.benchtime);
   }
 
   let webMetrics = {};
   if (opts.webFile) {
-    const raw = JSON.parse(fs.readFileSync(opts.webFile, "utf8"));
-    webMetrics = raw.metrics || raw || {};
+    webMetrics = readWeb(opts.webFile);
   } else if (opts.runWeb) {
     webMetrics = runWebBenchToTemp();
   }

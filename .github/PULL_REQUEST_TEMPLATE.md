@@ -13,3 +13,11 @@
 ## 验证记录
 
 <!-- 贴出实际运行过的命令与结果（例如 make test、cd web && pnpm typecheck && pnpm test；涉及前端改动请附截图）。 -->
+
+## 性能影响与验证
+
+非热路径写「不涉及」。热路径请列同机、同参数的前后 commit、耗时、峰值和稳态内存，说明退化原因及缺测项。
+
+- `make bench-compare` 的 Go B/op 是每次操作分配量，峰值与稳态另测。
+- `make bench-web-compare` 对照 streamHeapPeakMB 和 streamHeapAfterGcMB。
+- `make bench-runtime` 对照进程树峰值和稳态 WorkingSet（共享页可能重复计入）。

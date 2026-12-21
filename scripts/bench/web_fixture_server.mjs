@@ -269,6 +269,7 @@ export async function startWebFixtureServer(distDir) {
         else if (w % 9 === 0) chunk = `\n- 阶段 **#${w}**：检查 \`layout\` / \`recalcStyle\` 与长列表渲染节流（正常）\n`;
         else chunk = `片段[${w}] 校验流式合批与 Markdown 分段记忆化渲染稳定性。`;
 
+        if (w === waves - 1) chunk += " LAST_TOKEN_MARK_" + a;
         contentByMsg[a] += chunk;
         if (w === 0 && a === 0) firstDeltaSentAt = performance.now();
         publishTopic(topicId, "delta", {
@@ -317,6 +318,10 @@ function handleFixtureAPI(pathname, url, method, res, fx) {
     sendJSON(res, 200, { ok: true });
     return;
   }
+  if (/^\/api\/v1\/works\/bench-\d+\/versions\/1\/raw$/.test(pathname)) {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end("<!doctype html><h1>Benchmark preview</h1>");
+  }
   switch (pathname) {
     case "/api/v1/health":
       return sendJSON(res, 200, { ok: true, version: "bench" });
@@ -336,7 +341,12 @@ function handleFixtureAPI(pathname, url, method, res, fx) {
     case "/api/v1/ui-style":
       return sendJSON(res, 200, { style: "classic", locale: "zh-CN" });
     case "/api/v1/works":
-      return sendJSON(res, 200, { works: [] });
+      return sendJSON(res, 200, { works: Array.from({ length: 80 }, (_, i) => {
+        const id = "bench-" + i, createdAt = new Date().toISOString();
+        return { id, slug: id, title: id, kind: "html", createdAt, updatedAt: createdAt, versionCount: 1,
+          latest: { id: id + "-1", workId: id, version: 1, fileName: "index.html",
+            mimeType: "text/html", sizeBytes: 41, createdAt } };
+      }) });
     case "/api/v1/schedules":
       return sendJSON(res, 200, { schedules: [] });
     case "/api/v1/approvals":
