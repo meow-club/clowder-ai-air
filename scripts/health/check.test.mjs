@@ -21,6 +21,7 @@ import {
   buildInitialRatchet,
   computeRatcheted,
   evaluateRatchet,
+  scanDocLinks,
   scanWorkspace,
 } from "./check.mjs";
 import {
@@ -923,4 +924,87 @@ test("collect.mjs normalizes bench-history geometric-mean indices and handles mi
 
   const html = fs.readFileSync(path.join(repo.dir, "dist/health/index.html"), "utf8");
   assert.ok(html.includes('id="structCabin"') && html.includes('id="perfCabin"'));
+});
+
+test("scanDocLinks validates governance doc relative links, ignores non-paths, and blocks missing/escaping targets", (t) => {
+  // 1) Valid relative paths, images, #section and ?raw=1 pass
+  const validRepo = makeTempRepo({
+    "AGENTS.md": [
+      "[design](DESIGN.md)",
+      "[postmortem](docs/postmortem/README.md#section)",
+      "[ui](docs/ui-review-cases.md?raw=1)",
+    ].join("\n"),
+    "DESIGN.md": "[engine](internal/engine/engine.go#L99999)\n![pic](docs/assets/demo.png)\n",
+    "docs/ui-review-cases.md": "[agents](../AGENTS.md)\n",
+    "docs/postmortem/README.md": "[case](pr1.md)\n",
+    "docs/postmortem/pr1.md": "[eng](../../internal/engine/engine.go#L12345)\n",
+    "docs/assets/demo.png": "png",
+    "internal/engine/engine.go": "package engine\n",
+  });
+  t.after(validRepo.cleanup);
+  const validScan = scanWorkspace(validRepo.dir, { files: validRepo.files });
+  assert.deepEqual(validScan.docLinkIssues, []);
+  assert.equal(evaluateRatchet(validScan, {}).passed, true);
+
+  // 2) Missing target path and missing image fail with doc-broken-link and exact file:line
+  const brokenRepo = makeTempRepo({
+    "docs/postmortem/bad.md": [
+      "# Bad",
+      "[missing](../../internal/engine/missing.go)",
+      "![missing-img](../../docs/assets/missing.png)",
+    ].join("\n"),
+  });
+  t.after(brokenRepo.cleanup);
+  const brokenScan = scanWorkspace(brokenRepo.dir, { files: brokenRepo.files });
+  assert.equal(brokenScan.docLinkIssues.length, 2);
+  const brokenRes = evaluateRatchet(brokenScan, {});
+  assert.equal(brokenRes.passed, false);
+  assert.deepEqual(
+    brokenRes.violations.filter((v) => v.rule === "doc-broken-link").map((v) => v.target),
+    ["docs/postmortem/bad.md:2", "docs/postmortem/bad.md:3"]
+  );
+
+  // 3) Fragile line anchors (#L99999) are NOT validated when target file exists
+  assert.deepEqual(scanDocLinks(validRepo.dir, ["DESIGN.md"]), []);
+
+  // 4) External URLs, anchors, fenced code blocks, inline code, and placeholders are ignored
+  const ignoreRepo = makeTempRepo({
+    "AGENTS.md": [
+      "[gh](https://github.com/meow-club/clowder-ai-air)",
+      "[mail](mailto:test@example.invalid)",
+      "[anchor](#local-heading)",
+      "[tpl](<placeholder>.md)",
+      "[dyn](docs/${name}.md)",
+      "[br](docs/{file}.md)",
+      "[dots](docs/.../foo.md)",
+      "inline `[fake](nope.md)` should be ignored",
+      "```markdown",
+      "[fenced](also-nope.md)",
+      "```",
+      "~~~md",
+      "[tilde](tilde-nope.md)",
+      "~~~",
+    ].join("\n"),
+  });
+  t.after(ignoreRepo.cleanup);
+  assert.deepEqual(scanDocLinks(ignoreRepo.dir, ignoreRepo.files), []);
+
+  // 5) Path escaping repository root is blocked
+  const escapeRepo = makeTempRepo({
+    "docs/postmortem/escape.md": "[escape](../../../../etc/passwd)\n",
+  });
+  t.after(escapeRepo.cleanup);
+  const escapeIssues = scanDocLinks(escapeRepo.dir, escapeRepo.files);
+  assert.equal(escapeIssues.length, 1);
+  assert.equal(escapeIssues[0].file, "docs/postmortem/escape.md");
+  assert.equal(escapeIssues[0].line, 1);
+  assert.equal(escapeIssues[0].target, "../../../../etc/passwd");
+
+  // 6) Temp repo without governance docs returns empty issues cleanly
+  const noDocRepo = makeTempRepo({
+    "internal/a/a.go": "package a\nfunc OK() int { return 1 }\n",
+  });
+  t.after(noDocRepo.cleanup);
+  const noDocScan = scanWorkspace(noDocRepo.dir, { files: noDocRepo.files });
+  assert.deepEqual(noDocScan.docLinkIssues, []);
 });
