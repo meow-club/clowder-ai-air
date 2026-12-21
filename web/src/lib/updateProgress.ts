@@ -151,7 +151,7 @@ export function formatUpdateProgressHeadline(
     case "downloading":
       if (pct !== null) {
         return {
-          title: tr(`正在下载${targetLabel}`, `Downloading ${targetLabel}`, locale),
+          title: tr(`正在下载 ${targetLabel}`, `Downloading ${targetLabel}`, locale),
           pillLabel:
             status.runtimeKind === "server"
               ? tr(`${targetShort} ${pct}%`, `${targetShort} ${pct}%`, locale)
@@ -165,7 +165,7 @@ export function formatUpdateProgressHeadline(
         };
       }
       return {
-        title: tr(`正在下载${targetLabel}`, `Downloading ${targetLabel}`, locale),
+        title: tr(`正在下载 ${targetLabel}`, `Downloading ${targetLabel}`, locale),
         pillLabel:
           p.downloadedBytes > 0
             ? tr(`已下 ${formatUpdateBytes(p.downloadedBytes)}`, `${formatUpdateBytes(p.downloadedBytes)}`, locale)

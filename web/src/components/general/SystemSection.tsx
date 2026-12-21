@@ -274,13 +274,20 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
       ? L("查看并重试", "Retry")
       : L("查看更新", "View update");
 
+  const isStalled = Boolean(prog?.tone === "warn");
+  const hintColor = isError
+    ? "var(--danger)"
+    : isStalled
+      ? "var(--amber)"
+      : undefined;
+
   return (
     <div className="general-inset-row">
       <div className="general-row-copy" title={title}>
         <div className="general-row-inline">
           <span className="general-row-title">Clowder AI {versionLabel}</span>
           {isPrereleaseVersion(currentVersion) && <span className="general-beta-tag">Beta</span>}
-          <span className="general-row-hint" style={{ fontVariantNumeric: "tabular-nums" }}>{hint}</span>
+          <span className="general-row-hint" style={{ fontVariantNumeric: "tabular-nums", ...(hintColor ? { color: hintColor } : {}) }}>{hint}</span>
         </div>
         {updateState.checkError && <div className="general-row-feedback">{updateState.checkError}</div>}
       </div>

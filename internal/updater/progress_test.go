@@ -3,6 +3,7 @@ package updater
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +184,41 @@ func TestDownloadToFileWithProgressStallAbortAndTotalTimeout(t *testing.T) {
 	err = DownloadToFileWithProgress(context.Background(), dripSrv.URL, dest2, "v2.0.0", DownloadOptions{Target: UpdateTargetDesktop})
 	if !errors.Is(err, ErrDownloadTimeout) {
 		t.Fatalf("expected ErrDownloadTimeout, got %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected wrapped context.DeadlineExceeded, got %v", err)
+	}
+}
+
+func TestUpdateProgressEventJSONUnder200Bytes(t *testing.T) {
+	ev := UpdateProgressEvent{
+		Progress: &UpdateProgress{
+			Phase:           UpdatePhaseDownloading,
+			Target:          UpdateTargetDesktop,
+			DownloadedBytes: 17825792,
+			TotalBytes:      42362470,
+			BytesPerSecond:  2516582,
+			ElapsedMs:       12345,
+			IdleMs:          12345,
+			Stalled:         true,
+		},
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if len(b) >= 200 {
+		t.Fatalf("expected lightweight update_progress payload < 200B, got %dB: %s", len(b), string(b))
+	}
+}
+
+func TestClassifyDownloadErrPreservesBothSentinelAndCause(t *testing.T) {
+	cause := context.Canceled
+	err := classifyDownloadErr("pkg.zip", cause, context.Background(), true)
+	if !errors.Is(err, ErrDownloadStalled) {
+		t.Fatalf("missing ErrDownloadStalled sentinel: %v", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("missing underlying cause in error chain: %v", err)
 	}
 }

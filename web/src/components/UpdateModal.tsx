@@ -191,10 +191,11 @@ function useUpdateModalState(update: AppUpdateViewState) {
       void refreshAppUpdateStatus();
       return;
     }
-    if (status.available) {
+    if (status.state === "available" && status.available) {
       void refreshAppUpdateIfStale();
     }
-  }, [modalOpen, isHistory, status.available, status.state]);
+    // Only run once per modal open/mode switch so status transitions never trigger redundant fetches or wipe errors.
+  }, [modalOpen, isHistory]);
 
   useEffect(() => {
     if (!modalOpen) return;

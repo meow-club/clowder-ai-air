@@ -89,6 +89,35 @@ func (cw *progressCountingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// ShouldEmitProgress decides whether an incoming progress snapshot should be emitted
+// as a full update_state event, a lightweight update_progress frame, or deduplicated.
+func ShouldEmitProgress(prev, last *UpdateProgress, next UpdateProgress, stateChanged bool) (emitFull, emitLite bool) {
+	edgeChanged := prev == nil || prev.Phase != next.Phase || prev.Target != next.Target || prev.Stalled != next.Stalled
+	if stateChanged || edgeChanged {
+		return true, false
+	}
+	same := last != nil &&
+		last.Phase == next.Phase &&
+		last.Target == next.Target &&
+		last.DownloadedBytes == next.DownloadedBytes &&
+		last.TotalBytes == next.TotalBytes &&
+		last.BytesPerSecond == next.BytesPerSecond &&
+		last.Stalled == next.Stalled &&
+		last.IdleMs/1000 == next.IdleMs/1000
+	if same {
+		return false, false
+	}
+	return false, true
+}
+
+// StateForProgressPhase maps a progress sub-phase to its parent UpdateState.
+func StateForProgressPhase(phase UpdateProgressPhase) UpdateState {
+	if phase == UpdatePhaseInstalling {
+		return UpdateStateInstalling
+	}
+	return UpdateStateDownloading
+}
+
 func emitPhaseProgress(cb func(UpdateProgress), target UpdateTarget, phase UpdateProgressPhase, startedAt time.Time, downloaded, total int64) {
 	if cb == nil {
 		return
@@ -276,10 +305,6 @@ func DownloadToFileWithProgress(ctx context.Context, urlStr, destPath, currentVe
 		totalBytes.Store(resp.ContentLength)
 	}
 	inBody.Store(true)
-	lastByteNano.Store(time.Now().UnixNano())
-	if stalledFlag.Swap(false) {
-		emitSnapshot(time.Now(), false, 0)
-	}
 
 	f, err := os.Create(destPath)
 	if err != nil {
@@ -351,10 +376,10 @@ func downloadChecksumFile(
 func classifyDownloadErr(destPath string, err error, dlCtx context.Context, stalledAbort bool) error {
 	base := filepath.Base(destPath)
 	if stalledAbort {
-		return fmt.Errorf("download %s: %w: %v", base, ErrDownloadStalled, err)
+		return fmt.Errorf("download %s: %w: %w", base, ErrDownloadStalled, err)
 	}
 	if errors.Is(dlCtx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("download %s: %w: %v", base, ErrDownloadTimeout, err)
+		return fmt.Errorf("download %s: %w: %w", base, ErrDownloadTimeout, err)
 	}
 	return fmt.Errorf("download %s: %w", base, err)
 }

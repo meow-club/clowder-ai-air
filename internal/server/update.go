@@ -527,22 +527,10 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 			mgr.mu.Unlock()
 			return
 		}
-		nextState := updater.UpdateStateDownloading
-		if p.Phase == updater.UpdatePhaseInstalling {
-			nextState = updater.UpdateStateInstalling
-		}
-		prev := mgr.status.Progress
+		nextState := updater.StateForProgressPhase(p.Phase)
 		stateChanged := mgr.status.State != nextState
-		edgeChanged := prev == nil || prev.Phase != p.Phase || prev.Target != p.Target || prev.Stalled != p.Stalled
-		same := lastEmitted != nil &&
-			lastEmitted.Phase == p.Phase &&
-			lastEmitted.Target == p.Target &&
-			lastEmitted.DownloadedBytes == p.DownloadedBytes &&
-			lastEmitted.TotalBytes == p.TotalBytes &&
-			lastEmitted.BytesPerSecond == p.BytesPerSecond &&
-			lastEmitted.Stalled == p.Stalled &&
-			lastEmitted.IdleMs/1000 == p.IdleMs/1000
-		if !stateChanged && !edgeChanged && same {
+		emitFull, emitLite = updater.ShouldEmitProgress(mgr.status.Progress, lastEmitted, p, stateChanged)
+		if !emitFull && !emitLite {
 			mgr.mu.Unlock()
 			return
 		}
@@ -550,16 +538,10 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		lastEmitted = &cp
 		mgr.status.State = nextState
 		mgr.status.Progress = &cp
-		if stateChanged || edgeChanged {
-			emitFull = true
+		if emitFull {
 			fullSnap = copyUpdateStatus(mgr.status)
 		} else {
-			emitLite = true
-			liteEv = updater.UpdateProgressEvent{
-				State:         nextState,
-				LatestVersion: mgr.status.LatestVersion,
-				Progress:      &cp,
-			}
+			liteEv = updater.UpdateProgressEvent{Progress: &cp}
 		}
 		mgr.mu.Unlock()
 		if emitFull {
@@ -583,10 +565,15 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		OnProgress:     onProgress,
 	})
 	if err != nil {
+		loc := s.store.GetResolvedLocale(context.Background())
 		mgr.mu.Lock()
+		var failedPhase updater.UpdateProgressPhase
+		if mgr.status.Progress != nil {
+			failedPhase = mgr.status.Progress.Phase
+		}
 		mgr.status.State = updater.UpdateStateError
 		mgr.status.Progress = nil
-		mgr.status.Error = err.Error()
+		mgr.status.Error = formatServerUpdateError(loc, failedPhase, err)
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
 		s.publishUpdateState(snap)
@@ -669,3 +656,38 @@ func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag
 }
 
 var errNoUpdateAvailable = errors.New("no update available")
+
+func formatServerUpdateError(loc i18n.Locale, phase updater.UpdateProgressPhase, err error) string {
+	switch {
+	case errors.Is(err, updater.ErrDownloadStalled):
+		return i18n.Pick(
+			loc,
+			"下载中断：超过 60 秒未收到新数据，可点击重试",
+			"Download stalled: no new data received for over 60 seconds. Click retry to try again.",
+		)
+	case errors.Is(err, updater.ErrDownloadTimeout):
+		return i18n.Pick(
+			loc,
+			"下载超时：已超过 15 分钟总时长上限，请检查网络后重试",
+			"Download timed out after 15 minutes. Check your network and retry.",
+		)
+	}
+	stageZH, stageEN := "更新", "Update"
+	switch phase {
+	case updater.UpdatePhaseRelease:
+		stageZH, stageEN = "获取发布信息", "Fetching release info"
+	case updater.UpdatePhaseChecksum:
+		stageZH, stageEN = "下载校验文件", "Downloading checksum"
+	case updater.UpdatePhaseConnecting, updater.UpdatePhaseDownloading:
+		stageZH, stageEN = "下载安装包", "Downloading package"
+	case updater.UpdatePhaseVerifying:
+		stageZH, stageEN = "校验安装包", "Verifying package"
+	case updater.UpdatePhaseInstalling:
+		stageZH, stageEN = "安装更新", "Installing update"
+	}
+	return i18n.Pick(
+		loc,
+		fmt.Sprintf("%s失败：%v", stageZH, err),
+		fmt.Sprintf("%s failed: %v", stageEN, err),
+	)
+}

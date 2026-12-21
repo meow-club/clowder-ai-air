@@ -5,6 +5,7 @@ import {
   applyAppUpdate,
   checkForAppUpdate,
   getAppUpdateState,
+  refreshAppUpdateIfStale,
   resetAppUpdateForTest,
   startAppUpdateMonitor,
   type AppUpdateViewState,
@@ -61,6 +62,7 @@ test("formatUpdateProgressHeadline distinguishes known vs unknown total and stal
   assert.equal(known.tone, "info");
   assert.equal(known.pillLabel, "CLI 40%");
   assert.equal(known.pillShort, "40%");
+  assert.equal(known.title, "正在下载 CLI 更新包");
   assert.ok(known.stats.includes("8.0 MB / 20.0 MB"));
   assert.ok(known.stats.includes("2.0 MB/s"));
 
@@ -117,10 +119,14 @@ test("formatUpdateProgressHeadline distinguishes known vs unknown total and stal
   }))?.tone, "warn");
 });
 
-test("shouldShowAppCornerPill includes error state even without available flag or autoCheck", () => {
+test("shouldShowAppCornerPill includes error state when not dismissed and hides after dismiss or on desktop", () => {
   assert.equal(
     shouldShowAppCornerPill(makeState({ state: "error", available: false, error: "download stalled" }), false),
     true,
+  );
+  assert.equal(
+    shouldShowAppCornerPill(makeState({ state: "error", available: false, error: "download stalled" }, { dismissed: true }), false),
+    false,
   );
   assert.equal(
     shouldShowAppCornerPill(makeState({ state: "error", available: false, error: "download stalled" }), true),
@@ -207,11 +213,9 @@ test("applyAppUpdate in browser mode does not arm premature reload timer during 
     const initialReleases = getAppUpdateState().status.releases;
     assert.ok(initialReleases);
 
-    // Emit lightweight update_progress: releases reference must remain identical
+    // Emit lightweight update_progress (no duplicate state/latestVersion): releases reference must remain identical
     const es = MockEventSource.instances[0];
     es.emit("update_progress", {
-      state: "downloading",
-      latestVersion: "v2.0.40",
       progress: {
         phase: "downloading",
         target: "cli",
@@ -224,14 +228,26 @@ test("applyAppUpdate in browser mode does not arm premature reload timer during 
     assert.equal(getAppUpdateState().status.releases, initialReleases);
     assert.equal(getAppUpdateState().status.progress?.downloadedBytes, 1024);
 
+    // Switch target cli -> desktop keeps cumulative elapsedMs
+    es.emit("update_progress", {
+      progress: {
+        phase: "downloading",
+        target: "desktop",
+        downloadedBytes: 256,
+        totalBytes: 8192,
+        bytesPerSecond: 256,
+        elapsedMs: 2500,
+      },
+    });
+    assert.equal(getAppUpdateState().status.progress?.target, "desktop");
+    assert.equal(getAppUpdateState().status.progress?.elapsedMs, 2500);
+
     // Entering restarting starts reload poll timer
     es.emit("update_state", { ...BASE_STATUS, state: "restarting", releases: initialReleases });
     assert.equal(scheduled.length, 1);
 
     // Late downloading progress event must not overwrite restarting state
     es.emit("update_progress", {
-      state: "downloading",
-      latestVersion: "v2.0.40",
       progress: {
         phase: "downloading",
         target: "cli",
@@ -242,6 +258,170 @@ test("applyAppUpdate in browser mode does not arm premature reload timer during 
       },
     });
     assert.equal(getAppUpdateState().status.state, "restarting");
+    stop();
+  } finally {
+    resetGlobalEventsForTest();
+    resetAppUpdateForTest();
+    (globalThis as Record<string, unknown>).window = origWindow;
+    (globalThis as Record<string, unknown>).document = origDoc;
+    (globalThis as Record<string, unknown>).EventSource = origES;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("in-flight health request cannot resurrect reload timer after switching to waiting_idle", async () => {
+  const scheduled: Array<() => void> = [];
+  let resolveHealth: ((r: Response) => void) | null = null;
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDoc = (globalThis as Record<string, unknown>).document;
+  const origFetch = globalThis.fetch;
+  const origES = (globalThis as Record<string, unknown>).EventSource;
+
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    listeners = new Map<string, Array<(e: Event) => void>>();
+    constructor() { MockEventSource.instances.push(this); }
+    addEventListener(name: string, cb: (e: Event) => void) {
+      const list = this.listeners.get(name) ?? [];
+      list.push(cb);
+      this.listeners.set(name, list);
+    }
+    emit(name: string, data: unknown) {
+      for (const cb of this.listeners.get(name) ?? []) {
+        cb({ data: JSON.stringify(data) } as MessageEvent<string>);
+      }
+    }
+    close() {}
+  }
+
+  (globalThis as Record<string, unknown>).window = {
+    location: { reload: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    setTimeout: (fn: () => void) => {
+      scheduled.push(fn);
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).document = {
+    visibilityState: "visible",
+    documentElement: { dataset: {}, style: { setProperty: () => {}, removeProperty: () => {} } },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).EventSource = MockEventSource;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/health")) {
+      return new Promise<Response>((resolve) => { resolveHealth = resolve; });
+    }
+    return Response.json({ enabled: false, channel: "stable", version: "v2.0.39" });
+  }) as typeof fetch;
+
+  try {
+    setDesktopBridgeForTest(null);
+    resetAppUpdateForTest();
+    resetGlobalEventsForTest();
+    MockEventSource.instances = [];
+    const stop = startAppUpdateMonitor();
+    const es = MockEventSource.instances[0];
+    scheduled.length = 0;
+
+    es.emit("update_state", { ...BASE_STATUS, state: "restarting" });
+    assert.equal(scheduled.length, 1);
+
+    // Fire the scheduled tick so getHealth() is now in flight.
+    scheduled[0]();
+    assert.ok(resolveHealth, "expected in-flight health request");
+
+    // Cancel reload watch by transitioning to waiting_idle BEFORE health resolves.
+    es.emit("update_state", { ...BASE_STATUS, state: "waiting_idle" });
+    resolveHealth(Response.json({ version: "v2.0.39" }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(scheduled.length, 1, "canceled reload watch must not reschedule after late health response");
+    stop();
+  } finally {
+    resetGlobalEventsForTest();
+    resetAppUpdateForTest();
+    (globalThis as Record<string, unknown>).window = origWindow;
+    (globalThis as Record<string, unknown>).document = origDoc;
+    (globalThis as Record<string, unknown>).EventSource = origES;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("refreshAppUpdateIfStale skips error state so modal errors are never clobbered", async () => {
+  let checkCalls = 0;
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDoc = (globalThis as Record<string, unknown>).document;
+  const origFetch = globalThis.fetch;
+  const origES = (globalThis as Record<string, unknown>).EventSource;
+
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    listeners = new Map<string, Array<(e: Event) => void>>();
+    constructor() { MockEventSource.instances.push(this); }
+    addEventListener(name: string, cb: (e: Event) => void) {
+      const list = this.listeners.get(name) ?? [];
+      list.push(cb);
+      this.listeners.set(name, list);
+    }
+    emit(name: string, data: unknown) {
+      for (const cb of this.listeners.get(name) ?? []) {
+        cb({ data: JSON.stringify(data) } as MessageEvent<string>);
+      }
+    }
+    close() {}
+  }
+
+  (globalThis as Record<string, unknown>).window = {
+    location: { reload: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).document = {
+    visibilityState: "visible",
+    documentElement: { dataset: {}, style: { setProperty: () => {}, removeProperty: () => {} } },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).EventSource = MockEventSource;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/update/check")) {
+      checkCalls += 1;
+      return Response.json({ ...BASE_STATUS, state: "available" });
+    }
+    if (url.endsWith("/update/auto-check")) return Response.json({ enabled: true });
+    return Response.json({ channel: "stable", version: "v2.0.39" });
+  }) as typeof fetch;
+
+  try {
+    setDesktopBridgeForTest(null);
+    resetAppUpdateForTest();
+    resetGlobalEventsForTest();
+    MockEventSource.instances = [];
+    const stop = startAppUpdateMonitor();
+    await Promise.resolve();
+    const es = MockEventSource.instances[0];
+    es.emit("update_state", { ...BASE_STATUS, state: "error", error: "下载中断" });
+
+    const res = await refreshAppUpdateIfStale(0);
+    assert.equal(res, null);
+    assert.equal(checkCalls, 0);
+    assert.equal(getAppUpdateState().status.state, "error");
+    assert.equal(getAppUpdateState().status.error, "下载中断");
     stop();
   } finally {
     resetGlobalEventsForTest();

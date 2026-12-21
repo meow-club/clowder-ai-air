@@ -50,10 +50,9 @@ type UpdateProgress struct {
 }
 
 // UpdateProgressEvent is the lightweight SSE payload emitted for high-frequency progress updates.
+// State and version transitions still use the full update_state event, keeping this frame < 200 bytes.
 type UpdateProgressEvent struct {
-	State         UpdateState     `json:"state"`
-	LatestVersion string          `json:"latestVersion,omitempty"`
-	Progress      *UpdateProgress `json:"progress"`
+	Progress *UpdateProgress `json:"progress"`
 }
 
 // CloneProgress returns a shallow copy of p (or nil if p is nil).

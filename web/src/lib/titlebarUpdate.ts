@@ -132,7 +132,7 @@ export function shouldShowAppCornerPill(update: AppUpdateViewState, hideAppCorne
     reloadNeeded ||
     busy ||
     status.state === "waiting_idle" ||
-    status.state === "error" ||
+    (status.state === "error" && !dismissed) ||
     Boolean(autoCheck && status.available && !dismissed)
   );
 }

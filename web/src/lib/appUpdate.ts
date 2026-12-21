@@ -98,6 +98,8 @@ let stopMonitorFn: (() => void) | null = null;
 let initialServerVersion = "";
 let lastCheckedAtMs = 0;
 let reloadPollingTimer: number | undefined;
+let reloadWatchGen = 0;
+let statusFetchSeq = 0;
 
 function emit(): void {
   for (const fn of [...listeners]) fn();
@@ -113,6 +115,7 @@ function isBusyState(s: UpdateStatus["state"]): boolean {
 }
 
 function clearReloadWatch(): void {
+  reloadWatchGen += 1;
   if (reloadPollingTimer !== undefined) {
     if (typeof window !== "undefined") window.clearTimeout(reloadPollingTimer);
     reloadPollingTimer = undefined;
@@ -120,12 +123,16 @@ function clearReloadWatch(): void {
 }
 
 function applyIncomingStatus(next: UpdateStatus): void {
+  statusFetchSeq += 1;
   const prevState = state.status.state;
   const latest = (next.latestVersion || "").trim();
   const dismissedVer = loadDismissedVersion();
-  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || next.state === "error";
+  const isNewError = next.state === "error" && (prevState !== "error" || next.error !== state.status.error);
+  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || isNewError;
+  const keepErrorDismissed = next.state === "error" && !isNewError && state.dismissed;
   const dismissed = Boolean(
-    !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
+    keepErrorDismissed ||
+      (!forceVisible && next.available && latest && dismissedVer && dismissedVer === latest),
   );
 
   if (next.state !== "restarting") {
@@ -159,20 +166,20 @@ function applyIncomingStatus(next: UpdateStatus): void {
 function applyIncomingProgress(ev: UpdateProgressEvent): void {
   if (!ev || !ev.progress) return;
   const curState = state.status.state;
-  const incomingBusy = ev.state === "downloading" || ev.state === "installing";
   // Do not let a late progress event overwrite a terminal or restarting state.
-  if (incomingBusy && (curState === "restarting" || curState === "waiting_idle" || curState === "error")) {
+  if (curState === "restarting" || curState === "waiting_idle" || curState === "error") {
     return;
   }
-  const latestVersion = ev.latestVersion || state.status.latestVersion;
+  statusFetchSeq += 1;
+  const nextState: UpdateStatus["state"] =
+    ev.progress.phase === "installing" ? "installing" : "downloading";
   setState({
     dismissed: false,
     checking: false,
     actionError: "",
     status: {
       ...state.status,
-      state: ev.state || curState,
-      latestVersion,
+      state: nextState,
       progress: ev.progress,
     },
   });
@@ -378,8 +385,10 @@ export async function refreshAppUpdateStatus(): Promise<void> {
 }
 
 async function fetchStatusOnce(): Promise<void> {
+  const seq = ++statusFetchSeq;
   if (useDesktopBridgeUpdates()) {
     const desk = await fetchDesktopUpdateStatus();
+    if (seq !== statusFetchSeq) return;
     if (desk) {
       applyIncomingStatus(desk);
       return;
@@ -387,6 +396,7 @@ async function fetchStatusOnce(): Promise<void> {
   }
   try {
     const srv = await api.getUpdateStatus();
+    if (seq !== statusFetchSeq) return;
     applyIncomingStatus(srv);
   } catch {
     // ignore transient offline/startup errors
@@ -417,12 +427,15 @@ async function checkServerVersionDrift(): Promise<void> {
 function startReloadWatch(targetVersion: string): void {
   if (typeof window === "undefined") return;
   clearReloadWatch();
+  const gen = reloadWatchGen;
   const deadline = Date.now() + RELOAD_TIMEOUT_MS;
   let sawDowntime = false;
 
   const tick = async () => {
+    if (gen !== reloadWatchGen) return;
     try {
       const health = await api.getHealth();
+      if (gen !== reloadWatchGen) return;
       const ver = (health.version || "").trim();
       const switched =
         (targetVersion && ver && ver === targetVersion) ||
@@ -433,8 +446,10 @@ function startReloadWatch(targetVersion: string): void {
         return;
       }
     } catch {
+      if (gen !== reloadWatchGen) return;
       sawDowntime = true;
     }
+    if (gen !== reloadWatchGen) return;
     if (Date.now() < deadline) {
       reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
     } else {
@@ -510,7 +525,8 @@ export async function refreshAppUpdateIfStale(
     state.checking ||
     state.reloadNeeded ||
     isBusyState(state.status.state) ||
-    state.status.state === "waiting_idle"
+    state.status.state === "waiting_idle" ||
+    state.status.state === "error"
   ) {
     return null;
   }

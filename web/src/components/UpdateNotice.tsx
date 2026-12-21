@@ -76,9 +76,11 @@ function resolveAppUpdateLabel(
       ? L(`新版本 ${latestTag} 已就绪`, `${latestTag} is ready`)
       : L("新版本已就绪", "Update ready");
   } else if (status.state === "error") {
-    label = latestTag
-      ? L(`更新 ${latestTag} 失败`, `Failed to update to ${latestTag}`)
-      : L("更新失败", "Update failed");
+    label = status.available
+      ? latestTag
+        ? L(`更新 ${latestTag} 失败`, `Failed to update to ${latestTag}`)
+        : L("更新失败", "Update failed")
+      : L("检查更新失败", "Update check failed");
   } else if (latestTag) {
     const isBeta = Boolean(status.latestPrerelease) || isPrereleaseVersion(latestTag);
     label = isBeta
