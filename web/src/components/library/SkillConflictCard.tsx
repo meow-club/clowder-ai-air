@@ -9,6 +9,7 @@ import { useI18n } from "../../lib/i18n";
 import { AgentBrandIcon } from "../LibraryAgentIcons";
 import { SelectField } from "../SelectField";
 import { libraryProblemKey, libraryProblemTargetAgents } from "./helpers";
+import "./SkillConflictCard.css";
 
 export interface SkillConflictEntry {
   key: string;

@@ -183,6 +183,20 @@ func (e *SkillResolveError) Unwrap() error {
 	return e.Err
 }
 
+// SkillResolveBadRequestError marks caller validation errors so HTTP handlers return 400
+// while reserving 500 for load, filesystem, and persistence failures.
+type SkillResolveBadRequestError struct {
+	Err error
+}
+
+func (e *SkillResolveBadRequestError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *SkillResolveBadRequestError) Unwrap() error {
+	return e.Err
+}
+
 // SkillExistsError is returned when importing skills that already exist in the library
 // without explicit replacement authorization.
 type SkillExistsError struct {

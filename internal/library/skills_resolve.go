@@ -41,7 +41,10 @@ func (m *Manager) ListUnmanagedSkillConflicts() ([]SkillConflictItem, error) {
 			}
 			dst := filepath.Join(g.primary.SkillsDir, sk.Name)
 			if _, lerr := os.Lstat(dst); lerr != nil {
-				continue
+				if os.IsNotExist(lerr) {
+					continue
+				}
+				return nil, fmt.Errorf("inspect skill %q at %s: %w", sk.Name, dst, lerr)
 			}
 			if m.isManagedSkillEntry(dst, sk.Name) {
 				continue
@@ -66,17 +69,23 @@ func (m *Manager) ListUnmanagedSkillConflicts() ([]SkillConflictItem, error) {
 func (m *Manager) ResolveSkillConflicts(action string, items []SkillConflictItem) ([]SkillBackup, []SkillConflictResolution, SyncResult, error) {
 	action = strings.TrimSpace(action)
 	if action != SkillResolveActionTakeover && action != SkillResolveActionStop {
-		return nil, nil, SyncResult{}, fmt.Errorf("invalid resolve action %q (expected %q or %q)", action, SkillResolveActionTakeover, SkillResolveActionStop)
+		return nil, nil, SyncResult{}, &SkillResolveBadRequestError{
+			Err: fmt.Errorf("invalid resolve action %q (expected %q or %q)", action, SkillResolveActionTakeover, SkillResolveActionStop),
+		}
 	}
 	if len(items) == 0 {
-		return nil, nil, SyncResult{}, errors.New("at least one conflict item is required")
+		return nil, nil, SyncResult{}, &SkillResolveBadRequestError{
+			Err: errors.New("at least one conflict item is required"),
+		}
 	}
 	for _, item := range items {
 		if err := validateSkillName(item.Name); err != nil {
-			return nil, nil, SyncResult{}, err
+			return nil, nil, SyncResult{}, &SkillResolveBadRequestError{Err: err}
 		}
 		if len(uniqueSortedStrings(item.Agents)) == 0 {
-			return nil, nil, SyncResult{}, fmt.Errorf("skill %q requires at least one agent", item.Name)
+			return nil, nil, SyncResult{}, &SkillResolveBadRequestError{
+				Err: fmt.Errorf("skill %q requires at least one agent", item.Name),
+			}
 		}
 	}
 
@@ -90,18 +99,20 @@ func (m *Manager) ResolveSkillConflicts(action string, items []SkillConflictItem
 	targets := m.targets()
 	groups := groupSkillTargets(targets)
 	groupByAgent := buildGroupByAgent(groups)
+	skillByName := buildSkillIndex(lib)
 	tasks, results := normalizeConflictTasks(items, groupByAgent)
 
 	if action == SkillResolveActionTakeover {
-		return m.resolveTakeoverLocked(lib, isFresh, targets, tasks, results)
+		return m.resolveTakeoverLocked(lib, isFresh, targets, skillByName, tasks, results)
 	}
-	return m.resolveStopLocked(lib, isFresh, targets, groups, tasks, results)
+	return m.resolveStopLocked(lib, isFresh, targets, groups, skillByName, tasks, results)
 }
 
 func (m *Manager) resolveTakeoverLocked(
 	lib *Library,
 	isFresh bool,
 	targets []*Target,
+	skillByName map[string]int,
 	tasks []resolvedConflictTask,
 	results []SkillConflictResolution,
 ) ([]SkillBackup, []SkillConflictResolution, SyncResult, error) {
@@ -114,35 +125,23 @@ func (m *Manager) resolveTakeoverLocked(
 	takeoverProblems := map[string]Problem{}
 
 	for _, task := range tasks {
-		sk := findSkillByName(lib, task.name)
-		if sk == nil {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped,
-				Error: "skill not found in library",
-			})
+		idx, ok := skillByName[task.name]
+		if !ok {
+			results = append(results, skippedResult(task, "skill not found in library"))
 			continue
 		}
-		if !skillAssignedToGroup(*sk, task.group) {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped,
-				Error: "skill is not assigned to this agent group",
-			})
+		if !skillAssignedToGroup(lib.Skills[idx], task.group) {
+			results = append(results, skippedResult(task, "skill is not assigned to this agent group"))
 			continue
 		}
 		src := m.skillPath(task.name)
 		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusFailed,
-				Error: "skill folder missing from library",
-			})
+			results = append(results, failedResult(task, "skill folder missing from library"))
 			continue
 		}
-		dst := filepath.Join(task.group.primary.SkillsDir, task.name)
-		if _, err := os.Lstat(dst); os.IsNotExist(err) || (err == nil && m.isManagedSkillEntry(dst, task.name)) {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped,
-				Error: "no unmanaged conflict remaining",
-			})
+		status, errMsg := m.inspectConflictEntry(task)
+		if status != "" {
+			results = append(results, SkillConflictResolution{Name: task.name, Agents: task.agents, Status: status, Error: errMsg})
 			continue
 		}
 		if backupRoot == "" {
@@ -151,10 +150,7 @@ func (m *Manager) resolveTakeoverLocked(
 		backup, prob := m.takeoverSkillGroup(task.group, task.name, src, backupRoot, copyMode)
 		if prob != nil {
 			takeoverProblems[task.group.primary.ID+"\x00"+task.name] = *prob
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusFailed,
-				Error: prob.Error,
-			})
+			results = append(results, failedResult(task, prob.Error))
 			continue
 		}
 		if backup != nil {
@@ -190,6 +186,7 @@ func (m *Manager) resolveStopLocked(
 	isFresh bool,
 	targets []*Target,
 	groups []*skillDirGroup,
+	skillByName map[string]int,
 	tasks []resolvedConflictTask,
 	results []SkillConflictResolution,
 ) ([]SkillBackup, []SkillConflictResolution, SyncResult, error) {
@@ -201,22 +198,22 @@ func (m *Manager) resolveStopLocked(
 	}
 	allSkillTargetIDs := collectSkillTargetIDs(groups)
 	mutated := false
+	plannedIdx := make([]int, 0, len(tasks))
 
 	for _, task := range tasks {
-		sk := findSkillByName(lib, task.name)
-		if sk == nil {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped,
-				Error: "skill not found in library",
-			})
+		idx, ok := skillByName[task.name]
+		if !ok {
+			results = append(results, skippedResult(task, "skill not found in library"))
 			continue
 		}
+		sk := &lib.Skills[idx]
 		removeIDs := toStringSet(task.agents)
 		if !sk.AllAgents && !containsAnyString(sk.Agents, removeIDs) {
-			results = append(results, SkillConflictResolution{
-				Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped,
-				Error: "skill is not assigned to this agent group",
-			})
+			results = append(results, skippedResult(task, "skill is not assigned to this agent group"))
+			continue
+		}
+		if status, errMsg := m.inspectConflictEntry(task); status != "" {
+			results = append(results, SkillConflictResolution{Name: task.name, Agents: task.agents, Status: status, Error: errMsg})
 			continue
 		}
 		base := sk.Agents
@@ -232,17 +229,21 @@ func (m *Manager) resolveStopLocked(
 		sk.AllAgents = false
 		sk.Agents = uniqueSortedStrings(remaining)
 		mutated = true
+		plannedIdx = append(plannedIdx, len(results))
 		results = append(results, SkillConflictResolution{
 			Name: task.name, Agents: task.agents, Status: SkillResolveStatusOK,
 		})
 	}
 
 	if !mutated {
-		res := SyncResult{Problems: slices.Clone(m.problems)}
-		return nil, results, res, nil
+		return nil, results, SyncResult{Problems: slices.Clone(m.problems)}, nil
 	}
 	// Phase 1: persist updated distribution scope before touching local directories.
 	if err := m.saveLocked(lib); err != nil {
+		for _, i := range plannedIdx {
+			results[i].Status = SkillResolveStatusFailed
+			results[i].Error = "distribution scope save failed (not executed)"
+		}
 		return nil, results, SyncResult{}, &SkillResolveError{
 			Err:     fmt.Errorf("分发范围保存失败，未执行停止分发。已备份 0 个目录: %w", err),
 			Results: results,
@@ -261,6 +262,41 @@ func (m *Manager) resolveStopLocked(
 		}
 	}
 	return nil, results, res, nil
+}
+
+func (m *Manager) inspectConflictEntry(task resolvedConflictTask) (status, errMsg string) {
+	dst := filepath.Join(task.group.primary.SkillsDir, task.name)
+	_, err := os.Lstat(dst)
+	if os.IsNotExist(err) {
+		return SkillResolveStatusSkipped, "no unmanaged conflict remaining"
+	}
+	if err != nil {
+		return SkillResolveStatusFailed, fmt.Sprintf("inspect failed: %v", err)
+	}
+	if m.isManagedSkillEntry(dst, task.name) {
+		return SkillResolveStatusSkipped, "no unmanaged conflict remaining"
+	}
+	return "", ""
+}
+
+func skippedResult(task resolvedConflictTask, reason string) SkillConflictResolution {
+	return SkillConflictResolution{
+		Name: task.name, Agents: task.agents, Status: SkillResolveStatusSkipped, Error: reason,
+	}
+}
+
+func failedResult(task resolvedConflictTask, reason string) SkillConflictResolution {
+	return SkillConflictResolution{
+		Name: task.name, Agents: task.agents, Status: SkillResolveStatusFailed, Error: reason,
+	}
+}
+
+func buildSkillIndex(lib *Library) map[string]int {
+	index := make(map[string]int, len(lib.Skills))
+	for i := range lib.Skills {
+		index[lib.Skills[i].Name] = i
+	}
+	return index
 }
 
 func normalizeConflictTasks(items []SkillConflictItem, groupByAgent map[string]*skillDirGroup) ([]resolvedConflictTask, []SkillConflictResolution) {

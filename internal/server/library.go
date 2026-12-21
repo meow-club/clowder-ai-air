@@ -419,6 +419,11 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 	}
 	backups, results, res, err := s.libMgr().ResolveSkillConflicts(body.Action, body.Items)
 	if err != nil {
+		var badReqErr *library.SkillResolveBadRequestError
+		if errors.As(err, &badReqErr) {
+			writeLibError(w, http.StatusBadRequest, badReqErr.Error())
+			return
+		}
 		var resolveErr *library.SkillResolveError
 		if errors.As(err, &resolveErr) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
@@ -429,7 +434,7 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 			})
 			return
 		}
-		writeLibError(w, http.StatusBadRequest, err.Error())
+		writeLibError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	view, err := s.libMgr().View()

@@ -15,6 +15,11 @@ import {
   type SkillConflictRowGroup,
 } from "./SkillConflictCard";
 import {
+  collectFailedConflictMap,
+  nextConflictRetryState,
+  type ConflictRetryState,
+} from "./conflictResolveState";
+import {
   PROBLEM_CODE_SKILL_UNMANAGED,
   libraryBackupHint,
   type LibraryNotice,
@@ -117,22 +122,6 @@ function groupConflictRows(entries: SkillConflictEntry[]): SkillConflictRowGroup
   return [...map.entries()].map(([skillName, list]) => ({ skillName, entries: list }));
 }
 
-function collectFailedMap(
-  entries: SkillConflictEntry[],
-  results: LibrarySkillConflictResolution[],
-  fallbackMsg: string,
-): Record<string, string> {
-  const nextFailed: Record<string, string> = {};
-  for (const r of results) {
-    if (r.status === "failed") {
-      const rKey = [...r.agents].sort().join(",");
-      const match = entries.find((e) => e.skillName === r.name && e.groupKey === rKey);
-      if (match) nextFailed[match.key] = r.error || fallbackMsg;
-    }
-  }
-  return nextFailed;
-}
-
 function toggleKeyInSet(prev: Set<string>, key: string): Set<string> {
   const next = new Set(prev);
   if (next.has(key)) next.delete(key);
@@ -157,8 +146,7 @@ export function LibrarySyncBanner({
   const [filterAgent, setFilterAgent] = useState<string>("all");
   const [filterNotice, setFilterNotice] = useState<string>("");
   const [openSkills, setOpenSkills] = useState<Set<string>>(() => new Set());
-  const [failedByKey, setFailedByKey] = useState<Record<string, string>>({});
-  const [lastAction, setLastAction] = useState<LibrarySkillConflictAction | null>(null);
+  const [retryState, setRetryState] = useState<ConflictRetryState | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
 
   const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
@@ -215,7 +203,6 @@ export function LibrarySyncBanner({
     setPendingCount(entries.length);
     setNotice(null);
     setFilterNotice("");
-    setLastAction(action);
     try {
       const res = await api.resolveLibrarySkillConflicts(
         action,
@@ -224,7 +211,8 @@ export function LibrarySyncBanner({
       const nextProblems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
       applyView({ ...res.view, problems: nextProblems });
       const results = res.results ?? [];
-      setFailedByKey(collectFailedMap(entries, results, L("操作失败", "Operation failed")));
+      const failedByKey = collectFailedConflictMap(entries, results, L("操作失败", "Operation failed"));
+      setRetryState(nextConflictRetryState({ ok: true, action, failedByKey }));
       setSelectedKeys(new Set());
       setFilterAgent("all");
       setOpenSkills(new Set());
@@ -233,6 +221,7 @@ export function LibrarySyncBanner({
       const backupPaths = [...new Set(backups.map((b) => b.path).filter(Boolean))];
       setNotice(summarizeBatchResolve(action, results, backups.length, backupPaths, remainingConflicts, formatAgentsLabel, L));
     } catch (e) {
+      setRetryState(nextConflictRetryState({ ok: false }));
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
@@ -253,8 +242,8 @@ export function LibrarySyncBanner({
           filterNotice={filterNotice}
           selectedKeys={selectedKeys}
           openSkills={openSkills}
-          failedByKey={failedByKey}
-          lastAction={lastAction}
+          failedByKey={retryState?.failedByKey ?? {}}
+          lastAction={retryState?.action ?? null}
           allAgentsSelectedCount={allAgentsSelectedCount}
           hasSharedDir={hasSharedDir}
           backupPath={backupPath}

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  collectFailedConflictMap,
+  nextConflictRetryState,
+} from "../src/components/library/conflictResolveState.ts";
+import {
   PROBLEM_CODE_SKILL_UNMANAGED,
   libraryProblemKey,
   pruneDismissedProblemKeys,
@@ -53,4 +57,32 @@ test("libraryProblemKey ignores error message text for skill_unmanaged conflicts
   const err1 = { scope: "codex", kind: "mcp", item: "m", error: "err A" };
   const err2 = { scope: "codex", kind: "mcp", item: "m", error: "err B" };
   assert.notEqual(libraryProblemKey(err1), libraryProblemKey(err2));
+});
+
+test("collectFailedConflictMap matches single-sided SameAs twins in O(N)", () => {
+  const entries = [
+    { key: "review|agy", skillName: "review", agents: ["agy"] },
+    { key: "review|codex", skillName: "review", agents: ["codex"] },
+  ];
+  const results = [
+    { name: "review", agents: ["agy", "antigravity"], status: "failed", error: "permission denied" },
+    { name: "review", agents: ["codex"], status: "ok" },
+  ];
+  const map = collectFailedConflictMap(entries, results, "fallback");
+  assert.deepEqual(map, { "review|agy": "permission denied" });
+});
+
+test("nextConflictRetryState clears stale retry state on HTTP/network failure", () => {
+  const failed = nextConflictRetryState({
+    ok: true,
+    action: "takeover",
+    failedByKey: { "a|codex": "busy" },
+  });
+  assert.deepEqual(failed, { action: "takeover", failedByKey: { "a|codex": "busy" } });
+
+  // After a subsequent 500 or network error, retry state must be cleared completely.
+  assert.equal(nextConflictRetryState({ ok: false }), null);
+
+  // When all items succeed, retry state must also be cleared.
+  assert.equal(nextConflictRetryState({ ok: true, action: "stop", failedByKey: {} }), null);
 });

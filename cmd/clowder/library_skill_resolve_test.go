@@ -80,4 +80,23 @@ func TestCLILibrarySkillResolveAllAndFlags(t *testing.T) {
 	if !strings.Contains(buf.String(), `"status": "failed"`) {
 		t.Fatalf("expected JSON failed output before returning error, got: %s", buf.String())
 	}
+
+	// Regression: --agents none / - / "" and --all + explicit names must fail with zero side effects.
+	badArgsCases := [][]string{
+		{"skill", "resolve", "takeover", "--all", "--agents", "none", "--json"},
+		{"skill", "resolve", "takeover", "--all", "--agents", "-", "--json"},
+		{"skill", "resolve", "takeover", "--all", "--agents", "", "--json"},
+		{"skill", "resolve", "takeover", "--all", "ghost", "--json"},
+		{"skill", "resolve", "stop", "--all", "--agents", "none"},
+	}
+	for _, argv := range badArgsCases {
+		buf.Reset()
+		if err := runLibraryWithManager(mgr, argv, nil, &buf); err == nil {
+			t.Fatalf("expected error for invalid args %v, got nil (out=%s)", argv, buf.String())
+		}
+	}
+	// Verify unmanaged ghost directory is untouched after rejected commands.
+	if b, err := os.ReadFile(filepath.Join(ghostDir, "SKILL.md")); err != nil || string(b) != "user-ghost" {
+		t.Fatalf("rejected commands must have zero side effects: err=%v body=%q", err, string(b))
+	}
 }

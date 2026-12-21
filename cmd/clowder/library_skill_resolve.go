@@ -38,8 +38,14 @@ func runLibrarySkillResolve(mgr *library.Manager, args []string, out io.Writer) 
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
+	agentsProvided := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "agents" {
+			agentsProvided = true
+		}
+	})
 
-	items, err := buildSkillResolveItems(mgr, *allFlag, fs.Args(), *agentsFlag)
+	items, err := buildSkillResolveItems(mgr, *allFlag, fs.Args(), *agentsFlag, agentsProvided)
 	if err != nil {
 		return err
 	}
@@ -72,14 +78,23 @@ func runLibrarySkillResolve(mgr *library.Manager, args []string, out io.Writer) 
 	return nil
 }
 
-func buildSkillResolveItems(mgr *library.Manager, all bool, names []string, agentsRaw string) ([]library.SkillConflictItem, error) {
-	filterAgents := explicitAgentIDs(agentsRaw)
+func buildSkillResolveItems(mgr *library.Manager, all bool, names []string, agentsRaw string, agentsProvided bool) ([]library.SkillConflictItem, error) {
+	if all && len(names) > 0 {
+		return nil, fmt.Errorf("cannot combine --all with explicit skill name(s)")
+	}
+	var filterAgents []string
+	if agentsProvided {
+		filterAgents = explicitAgentIDs(agentsRaw)
+		if len(filterAgents) == 0 {
+			return nil, fmt.Errorf("--agents requires at least one agent ID (cannot be empty or \"none\")")
+		}
+	}
 	if all {
 		conflicts, err := mgr.ListUnmanagedSkillConflicts()
 		if err != nil {
 			return nil, err
 		}
-		if len(filterAgents) == 0 {
+		if !agentsProvided {
 			return conflicts, nil
 		}
 		filterSet := make(map[string]bool, len(filterAgents))

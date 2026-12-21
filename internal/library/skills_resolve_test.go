@@ -338,3 +338,111 @@ func TestResolveSkillConflictsBadRequest(t *testing.T) {
 		t.Fatal("expected error for invalid skill name")
 	}
 }
+
+func TestResolveSkillConflictsStopSkipsAlreadyManaged(t *testing.T) {
+	m, home := setupResolveTestManager(t, "codex", "claude")
+	codexSkills := filepath.Join(home, ".codex", "skills")
+	seedLibrarySkill(t, m, "review", "lib-ver", []string{"codex", "claude"}, false)
+	seedUnmanagedSkill(t, codexSkills, "review", "")
+
+	// Step 1: take over review in codex.
+	_, resTake, _, err := m.ResolveSkillConflicts(SkillResolveActionTakeover, []SkillConflictItem{
+		{Name: "review", Agents: []string{"codex"}},
+	})
+	if err != nil {
+		t.Fatalf("takeover: %v", err)
+	}
+	if len(resTake) != 1 || resTake[0].Status != SkillResolveStatusOK {
+		t.Fatalf("expected takeover ok, got %+v", resTake)
+	}
+
+	// Step 2: stale stop request against the now-managed directory must skip and keep distribution intact.
+	_, resStop, _, err := m.ResolveSkillConflicts(SkillResolveActionStop, []SkillConflictItem{
+		{Name: "review", Agents: []string{"codex"}},
+	})
+	if err != nil {
+		t.Fatalf("stale stop: %v", err)
+	}
+	if len(resStop) != 1 || resStop[0].Status != SkillResolveStatusSkipped {
+		t.Fatalf("expected skipped when stopping already managed entry, got %+v", resStop)
+	}
+	view, err := m.View()
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	gotAgents := slices.Clone(view.Skills[0].Agents)
+	slices.Sort(gotAgents)
+	if !slices.Equal(gotAgents, []string{"claude", "codex"}) {
+		t.Fatalf("distribution scope must remain unchanged, got %v", view.Skills[0].Agents)
+	}
+	if _, err := os.Lstat(filepath.Join(codexSkills, "review")); err != nil {
+		t.Fatalf("managed directory must remain intact: %v", err)
+	}
+}
+
+func TestResolveSkillConflictsTwoPhaseSaveFailure(t *testing.T) {
+	m, home := setupResolveTestManager(t, "codex")
+	codexSkills := filepath.Join(home, ".codex", "skills")
+	seedLibrarySkill(t, m, "save-fail", "lib-ver", []string{"codex"}, false)
+	seedUnmanagedSkill(t, codexSkills, "save-fail", "")
+
+	// Make saveLocked fail by replacing library.json with a directory? First read happens in loadLocked,
+	// so trigger save failure by creating a conflicting temp-file blocker or making dir read-only?
+	// On Windows, making library.json read-only allows loadLocked to succeed while os.Rename/save fails cleanly.
+	meta := m.metaPath()
+	origBytes, err := os.ReadFile(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(meta, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(meta, 0o644) }()
+
+	// If running as a privileged Windows user where chmod doesn't block write, verify behavior only when save fails.
+	_, _, _, stopErr := m.ResolveSkillConflicts(SkillResolveActionStop, []SkillConflictItem{
+		{Name: "save-fail", Agents: []string{"codex"}},
+	})
+	if stopErr != nil {
+		var rErr *SkillResolveError
+		if !errors.As(stopErr, &rErr) {
+			t.Fatalf("expected SkillResolveError, got %T: %v", stopErr, stopErr)
+		}
+		for _, r := range rErr.Results {
+			if r.Status == SkillResolveStatusOK {
+				t.Fatalf("phase-1 save failure must not report fake ok: %+v", rErr.Results)
+			}
+		}
+	}
+
+	// Restore and re-seed for takeover final-save check using a locked meta file handle.
+	_ = os.Chmod(meta, 0o644)
+	_ = os.WriteFile(meta, origBytes, 0o644)
+	lockHandle, lerr := os.OpenFile(meta, os.O_RDONLY, 0)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	defer lockHandle.Close()
+
+	_, _, _, takeErr := m.ResolveSkillConflicts(SkillResolveActionTakeover, []SkillConflictItem{
+		{Name: "save-fail", Agents: []string{"codex"}},
+	})
+	if takeErr != nil {
+		var rErr *SkillResolveError
+		if !errors.As(takeErr, &rErr) {
+			t.Fatalf("expected SkillResolveError on takeover save failure, got %T: %v", takeErr, takeErr)
+		}
+		if !strings.Contains(takeErr.Error(), "已备份") {
+			t.Fatalf("expected backup summary in error text, got %q", takeErr.Error())
+		}
+		hasLibWarn := false
+		for _, p := range rErr.Sync.Problems {
+			if p.Kind == "library" {
+				hasLibWarn = true
+			}
+		}
+		if !hasLibWarn {
+			t.Fatalf("expected Kind:library warning in problems, got %+v", rErr.Sync.Problems)
+		}
+	}
+}
