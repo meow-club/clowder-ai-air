@@ -355,7 +355,14 @@
   max-width: 78px;
 }
 
-.m-mention-count { display: none; }
+.m-mention-count {
+  display: none;
+  color: var(--ink-2);
+}
+
+.m-mention-trigger.is-explicit .m-mention-count {
+  color: var(--blue);
+}
 
 @media (max-width: 320px) {
   .m-composer-bar.is-busy .m-mention-trigger {
@@ -482,7 +489,9 @@
   color: var(--ink-2);
 }
 
+.m-mention-count,
 .m-stop-cnt {
+  font-variant-numeric: tabular-nums;
   font-size: 0.82143rem;
   font-weight: 700;
 }
