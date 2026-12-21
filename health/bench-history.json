@@ -104,6 +104,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "588ec83",
+      "fullHash": "588ec8319a595294cb83525f46cc2612f0c111b0",
+      "tag": "",
+      "ts": 1797821492,
+      "msg": "fix(profile): preserve role summary on agent auto-updates and tighten organizer prompts (#78)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 22315236,
+          "bytes": 5166241,
+          "allocs": 5799,
+          "mbps": 125.11
+        },
+        "ClaudeParserLongReply": {
+          "ns": 11474470,
+          "bytes": 4327366,
+          "allocs": 5582,
+          "mbps": 223.68
+        },
+        "CodexParserLongReply": {
+          "ns": 18176610,
+          "bytes": 3359514,
+          "allocs": 4070,
+          "mbps": 140.78
+        },
+        "StreamBufferLongTurn": {
+          "ns": 2534973,
+          "bytes": 2501483,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 922841,
+          "bytes": 369223,
+          "allocs": 4024
+        },
+        "BuildSystemPrompt": {
+          "ns": 93914,
+          "bytes": 113903,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 205914,
+          "bytes": 296516,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 5659740,
+          "bytes": 1077668,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 392098,
+          "bytes": 27248,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 10568260,
+          "bytes": 11082905,
+          "allocs": 1789
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4948535,
+          "bytes": 190608,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 116109,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 407532,
+          "bytes": 285086,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 37086963,
+          "bytes": 9174597,
+          "allocs": 73474
+        },
+        "HTTPListTopics300": {
+          "ns": 6009448,
+          "bytes": 1765127,
+          "allocs": 13705
+        },
+        "HTTPInbox300": {
+          "ns": 654945,
+          "bytes": 44927,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 12842349,
+          "bytes": 13828693,
+          "allocs": 971
+        },
+        "SSEStream200Deltas": {
+          "ns": 750526,
+          "bytes": 269317,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
