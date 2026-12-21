@@ -437,7 +437,7 @@ function DraftStarterTemplatesBar({
         </button>
         {onPickRole && (
           <button type="button" className="btn" onClick={onPickRole}>
-            {L("单猫选角色参考", "Browse roles for one member")}
+            {L("单成员选角色参考", "Browse roles for one member")}
           </button>
         )}
         <button
@@ -577,8 +577,8 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
   const [starterDismissed, setStarterDismissed] = useState(false);
   const showStarterTemplates = !starterDismissed && !hasDraft && shouldShowDraftCollabGuide(agents);
   const arrangeRoles = () => composerRef.current?.replaceText(L(
-    "先用 clowder agent profile list --json 查看现有成员和画像，不新建成员、不写指令集。请建议分工与交接方式，等我确认后再用 clowder agent profile set <id> --json 只填写允许自动更新且职责、擅长、注意事项都为空的画像。逐只回读核对，说明写入、跳过或失败的结果。",
-    "Read existing profiles with clowder agent profile list --json. Do not create members or write instruction sets. Propose roles and handoffs and wait for my confirmation. Then use clowder agent profile set <id> --json only for unlocked profiles with blank summary, strengths and cautions. Read each back and report changes, skips and failures.",
+    "帮我看看现有成员，建议一套日常协作的分工与交接方式（不新建成员、也不改动指令集）。先给我看方案，等我确认后再只写入空白且未锁定的成员画像，写完逐个核对并告诉我哪些已更新、跳过或失败。",
+    "Look at my existing members and suggest a practical role and handoff setup for everyday collaboration (don't create new members or change instruction sets). Show me the plan first; after I confirm, only fill blank, unlocked member profiles, then verify each one and let me know what was updated, skipped, or failed.",
   ));
 
   const handleSend = async (content: string, attachmentIds: string[]) => {
