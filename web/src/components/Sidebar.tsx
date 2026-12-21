@@ -174,7 +174,6 @@ function SidebarTopNav({
           <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
             {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
           </span>
-          <span className="sb-right-slot" aria-hidden="true" />
         </span>
       </button>
     </div>
