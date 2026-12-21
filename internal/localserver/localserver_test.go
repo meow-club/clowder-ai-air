@@ -72,7 +72,8 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatalf("decode agents: %v", err)
 	}
-	want := []string{"claude", "codex", "deepseek"}
+	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
+	want := []string{"deepseek", "claude", "codex"}
 	if len(out.Agents) != len(want) {
 		t.Fatalf("expected %d auto-provisioned agents (%v), got %+v", len(want), want, out.Agents)
 	}

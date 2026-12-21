@@ -457,6 +457,7 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -718,6 +719,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -750,7 +752,8 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	if len(r1.Created) != 3 || len(r1.Agents) != 3 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 1 || r1.SkippedUnauthenticated[0] != "grok" {
 		t.Fatalf("expected 3 ready synced agents and 1 skipped (grok), got %+v", r1)
 	}
-	if r1.Created[0].Adapter != "claude" || r1.Created[1].Adapter != "codex" || r1.Created[2].Adapter != "deepseek" {
+	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
+	if r1.Created[0].Adapter != "deepseek" || r1.Created[1].Adapter != "claude" || r1.Created[2].Adapter != "codex" {
 		t.Fatalf("unexpected adapter order: %+v", r1.Created)
 	}
 

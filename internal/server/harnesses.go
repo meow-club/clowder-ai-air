@@ -232,6 +232,9 @@ func (s *Server) maybeAutoProvisionAgentsWithAccounts(ctx context.Context, ready
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return 0
+	}
 	s.autoProvisionMu.Lock()
 	defer s.autoProvisionMu.Unlock()
 	created, err := s.store.AutoProvisionAgentsWithAccounts(ctx, readyAdapters, accountByAdapter)
