@@ -21,6 +21,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 )
 
 // resolveDefaultCLIDBPath prefers CLOWDER_DATA_PATH injected by a running
@@ -229,6 +230,9 @@ func runServer(args []string, defaultDB string) error {
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if storage.FactoryResetPending(*dataPath) {
+		return fmt.Errorf("factory reset in progress")
 	}
 	if closeLog, logErr := applog.InitFile(localserver.LogPath(*dataPath)); logErr == nil {
 		defer closeLog()
