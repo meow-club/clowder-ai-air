@@ -3328,6 +3328,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "48f99f2",
+      "fullHash": "48f99f27a49677e89a7ab6494b38d3c810e461f4",
+      "tag": "",
+      "ts": 1797855321,
+      "msg": "fix: ignore stale project IDs on topic creation to avoid SQLite FK 787",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 10483947,
+          "bytes": 5165033,
+          "allocs": 5795,
+          "mbps": 266.3
+        },
+        "ClaudeParserLongReply": {
+          "ns": 5861829,
+          "bytes": 4327090,
+          "allocs": 5581,
+          "mbps": 437.85
+        },
+        "CodexParserLongReply": {
+          "ns": 9392355,
+          "bytes": 3359518,
+          "allocs": 4070,
+          "mbps": 272.45
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1180982,
+          "bytes": 2501500,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 492828,
+          "bytes": 368690,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 38499,
+          "bytes": 113913,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 118792,
+          "bytes": 296820,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 3093113,
+          "bytes": 1077634,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 141363,
+          "bytes": 27246,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 5688115,
+          "bytes": 11084345,
+          "allocs": 1792
+        },
+        "SearchFTS3000Messages": {
+          "ns": 2686805,
+          "bytes": 190602,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 68707,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 139549,
+          "bytes": 285198,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 21379524,
+          "bytes": 9167425,
+          "allocs": 73472
+        },
+        "HTTPListTopics300": {
+          "ns": 3121310,
+          "bytes": 1727196,
+          "allocs": 13703
+        },
+        "HTTPInbox300": {
+          "ns": 243860,
+          "bytes": 44839,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 6851231,
+          "bytes": 15760085,
+          "allocs": 977
+        },
+        "SSEStream200Deltas": {
+          "ns": 395749,
+          "bytes": 269228,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
