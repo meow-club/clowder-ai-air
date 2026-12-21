@@ -27,6 +27,9 @@ export const FAMILY_AVATAR_SUBGROUPS: readonly FamilyAvatarSubgroup[] = [
     title: "布偶猫 · 宪宪",
     titleEn: "Ragdoll · Clover",
     items: [
+      { id: "clover-pm", label: "宪宪 PM", labelEn: "Clover PM", src: "/avatars/family/clover-pm.png" },
+      { id: "clover-ux", label: "宪宪 UX", labelEn: "Clover UX", src: "/avatars/family/clover-ux.png" },
+      { id: "clover-rd", label: "宪宪 RD", labelEn: "Clover RD", src: "/avatars/family/clover-rd.png" },
       { id: "opus55", label: "宪宪 5.5", labelEn: "Clover 5.5", src: "/avatars/family/opus55.png" },
       { id: "opus5", label: "宪宪 5", labelEn: "Clover 5", src: "/avatars/family/opus5.png" },
       { id: "opus-47", label: "宪宪 4.7", labelEn: "Clover 4.7", src: "/avatars/family/opus-47.png" },
@@ -42,6 +45,9 @@ export const FAMILY_AVATAR_SUBGROUPS: readonly FamilyAvatarSubgroup[] = [
     title: "缅因猫 · 砚砚",
     titleEn: "Maine Coon · Inky",
     items: [
+      { id: "inky-se", label: "砚砚 SE", labelEn: "Inky SE", src: "/avatars/family/inky-se.png" },
+      { id: "inky-ux", label: "砚砚 UX", labelEn: "Inky UX", src: "/avatars/family/inky-ux.png" },
+      { id: "inky-rd", label: "砚砚 RD", labelEn: "Inky RD", src: "/avatars/family/inky-rd.png" },
       { id: "codex61-sol", label: "小太阳 6.1", labelEn: "Sol 6.1", src: "/avatars/family/codex61-sol.png" },
       { id: "codex6-sol", label: "小太阳 6", labelEn: "Sol 6", src: "/avatars/family/codex6-sol.png" },
       { id: "codex-sol", label: "小太阳", labelEn: "Sol", src: "/avatars/family/codex-sol.png" },
@@ -57,10 +63,24 @@ export const FAMILY_AVATAR_SUBGROUPS: readonly FamilyAvatarSubgroup[] = [
     ],
   },
   {
+    id: "little-whale",
+    title: "小肥鱼 · 鲸鲸",
+    titleEn: "Little Whale · Finn",
+    items: [
+      { id: "dsh-pm", label: "鲸鲸 PM", labelEn: "Finn PM", src: "/avatars/family/dsh-pm.png" },
+      { id: "dsh-se", label: "鲸鲸 SE", labelEn: "Finn SE", src: "/avatars/family/dsh-se.png" },
+      { id: "dsh-ux", label: "鲸鲸 UX", labelEn: "Finn UX", src: "/avatars/family/dsh-ux.png" },
+      { id: "dsh-rd", label: "鲸鲸 RD", labelEn: "Finn RD", src: "/avatars/family/dsh-rd.png" },
+      { id: "dsh-official", label: "鲸鲸 官服", labelEn: "Finn Official", src: "/avatars/family/dsh-official.png" },
+      { id: "dsh", label: "鲸鲸 简标", labelEn: "Finn Logo", src: "/avatars/family/dsh.png" },
+    ],
+  },
+  {
     id: "siamese",
     title: "暹罗猫 · 烁烁",
     titleEn: "Siamese · Lumi",
     items: [
+      { id: "pi-se", label: "烁烁 SE", labelEn: "Lumi SE", src: "/avatars/family/pi-se.png" },
       { id: "gemini38", label: "烁烁 3.8", labelEn: "Lumi 3.8", src: "/avatars/family/gemini38.png" },
       { id: "gemini", label: "烁烁 初代", labelEn: "Lumi Classic", src: "/avatars/family/gemini.png" },
       { id: "gemini25", label: "烁烁 2.5", labelEn: "Lumi 2.5", src: "/avatars/family/gemini25.png" },
@@ -72,13 +92,14 @@ export const FAMILY_AVATAR_SUBGROUPS: readonly FamilyAvatarSubgroup[] = [
     title: "其他猫猫",
     titleEn: "Other Cats",
     items: [
+      { id: "claude-se", label: "红队猫 SE", labelEn: "Red-Team SE", src: "/avatars/family/claude-se.png" },
+      { id: "swe-rd", label: "金哥 RD", labelEn: "Goldie RD", src: "/avatars/family/swe-rd.png" },
       { id: "kimi", label: "墨墨", labelEn: "Smudge", src: "/avatars/family/kimi.png" },
       { id: "glm52", label: "小狸花", labelEn: "Dragon Li", src: "/avatars/family/glm52.png" },
       { id: "antigravity", label: "斑斑", labelEn: "Spots", src: "/avatars/family/antigravity.png" },
       { id: "antig-opus", label: "斑斑 Opus", labelEn: "Spots Opus", src: "/avatars/family/antig-opus.png" },
       { id: "opencode", label: "金哥", labelEn: "Goldie", src: "/avatars/family/opencode.png" },
       { id: "keeper", label: "三猫合影", labelEn: "Keeper Trio", src: "/avatars/family/keeper.png" },
-      { id: "dsh", label: "鲸鲸", labelEn: "Finn", src: "/avatars/family/dsh.png" },
     ],
   },
 ];

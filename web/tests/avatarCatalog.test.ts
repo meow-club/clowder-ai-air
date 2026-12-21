@@ -96,3 +96,23 @@ test("getInitialAvatarGroup selects family tab for family avatars and builtin ot
   assert.equal(getInitialAvatarGroup("glyph:"), "builtin");
   assert.equal(getInitialAvatarGroup(undefined), "builtin");
 });
+
+test("role avatars and the original Finn logo open in their family groups", () => {
+  const expected = {
+    "ragdoll": ["clover-pm", "clover-ux", "clover-rd"],
+    "maine-coon": ["inky-se", "inky-ux", "inky-rd"],
+    "little-whale": ["dsh-pm", "dsh-se", "dsh-ux", "dsh-rd", "dsh-official", "dsh"],
+    "siamese": ["pi-se"],
+    "other": ["claude-se", "swe-rd"],
+  };
+  for (const [groupId, ids] of Object.entries(expected)) {
+    const group = FAMILY_AVATAR_SUBGROUPS.find((entry) => entry.id === groupId);
+    assert.ok(group, groupId);
+    for (const id of ids) {
+      const src = `/avatars/family/${id}.png`;
+      assert.equal(group.items.find((item) => item.id === id)?.src, src);
+      assert.equal(isFamilyAvatar(src), true);
+      assert.equal(getInitialAvatarGroup(src), "family");
+    }
+  }
+});
