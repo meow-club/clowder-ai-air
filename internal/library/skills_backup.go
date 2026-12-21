@@ -150,7 +150,7 @@ func removeAllForce(path string) error {
 // or copy in a sibling path next to dst.
 func stageSkillEntry(src, staged string, asCopy bool) error {
 	if !asCopy {
-		if err := procutil.LinkDir(src, staged); err == nil {
+		if err := linkSkillDirFn(src, staged); err == nil {
 			return nil
 		}
 		// Fall back to copy if both symlink and NTFS junction fail.

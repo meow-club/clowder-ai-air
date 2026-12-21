@@ -74,13 +74,13 @@ func normalizeWindowsLinkTarget(target string) string {
 	if t == "" {
 		return ""
 	}
-	for _, uncPrefix := range []string{`\??\UNC\`, `\\?\UNC\`} {
+	for _, uncPrefix := range []string{`\??\UNC\`, `\\?\UNC\`, `\??\Global\UNC\`, `\\?\Global\UNC\`} {
 		if len(t) > len(uncPrefix) && strings.EqualFold(t[:len(uncPrefix)], uncPrefix) {
 			return `\\` + t[len(uncPrefix):]
 		}
 	}
-	for _, devPrefix := range []string{`\??\`, `\\?\`} {
-		if strings.HasPrefix(t, devPrefix) {
+	for _, devPrefix := range []string{`\??\Global\`, `\\?\Global\`, `\??\`, `\\?\`} {
+		if len(t) > len(devPrefix) && strings.EqualFold(t[:len(devPrefix)], devPrefix) {
 			rest := t[len(devPrefix):]
 			if len(rest) >= 2 && rest[1] == ':' && isASCIIAlpha(rest[0]) {
 				return rest

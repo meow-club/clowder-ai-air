@@ -57,10 +57,15 @@ async function submitSkillImport(
         kind: "ok",
         text:
           replaceNames && replaceNames.length > 0
-            ? deps.L(
-                `库内 ${replaceNames.join("、")} 已备份并更新，分发范围未变。`,
-                `Backed up and updated ${replaceNames.join(", ")}. Distribution scope unchanged.`,
-              )
+            ? replaceNames.length > 3
+              ? deps.L(
+                  `已备份并更新 ${replaceNames.length} 个技能，分发范围未变。`,
+                  `Backed up and updated ${replaceNames.length} skill(s). Distribution scopes unchanged.`,
+                )
+              : deps.L(
+                  `库内 ${replaceNames.join("、")} 已备份并更新，分发范围未变。`,
+                  `Backed up and updated ${replaceNames.join(", ")}. Distribution scope unchanged.`,
+                )
             : deps.L("技能导入并同步完成", "Skill imported and synced"),
       });
     }
@@ -81,20 +86,30 @@ async function submitSkillImport(
   }
 }
 
+function describeExistingSkillScopeItems(
+  skills: LibrarySkill[],
+  targetById: Map<string, LibraryTargetInfo>,
+  names: string[],
+  L: <T>(zh: T, en: T) => T,
+) {
+  return names.map((name) => {
+    const sk = skills.find((s) => s.name === name);
+    let scope: string;
+    if (!sk) scope = L("默认", "default");
+    else if (sk.allAgents) scope = L("全部", "All");
+    else if (!sk.agents?.length) scope = L("无", "None");
+    else scope = sk.agents.map((id) => targetById.get(id)?.name ?? id).join("、");
+    return { name, scope };
+  });
+}
+
 function describeExistingSkillScope(
   skills: LibrarySkill[],
   targetById: Map<string, LibraryTargetInfo>,
   names: string[],
   L: <T>(zh: T, en: T) => T,
 ) {
-  const parts = names.map((name) => {
-    const sk = skills.find((s) => s.name === name);
-    if (!sk) return L("默认", "default");
-    if (sk.allAgents) return L("全部", "All");
-    if (!sk.agents?.length) return L("无", "None");
-    return sk.agents.map((id) => targetById.get(id)?.name ?? id).join("、");
-  });
-  return [...new Set(parts)].join("；");
+  return [...new Set(describeExistingSkillScopeItems(skills, targetById, names, L).map((x) => x.scope))].join("；");
 }
 
 function SkillsToolbar({
@@ -400,6 +415,7 @@ export function SkillsTab({
           backupPath={backupPath}
           busy={busy}
           existingScopeText={pendingReplace ? describeExistingSkillScope(data.skills, targetById, pendingReplace.existing, L) : ""}
+          existingScopeItems={pendingReplace ? describeExistingSkillScopeItems(data.skills, targetById, pendingReplace.existing, L) : undefined}
           onSourceChange={(value) => {
             setSkillSource(value);
             if (pendingReplace) setPendingReplace(null);

@@ -8,6 +8,7 @@ interface SkillImportPanelProps {
   backupPath: string;
   busy: boolean;
   existingScopeText: string;
+  existingScopeItems?: { name: string; scope: string }[];
   onSourceChange: (value: string) => void;
   onImport: (source: string, replaceNames?: string[]) => void;
   onCancelPending: () => void;
@@ -20,12 +21,14 @@ export function SkillImportPanel({
   backupPath,
   busy,
   existingScopeText,
+  existingScopeItems,
   onSourceChange,
   onImport,
   onCancelPending,
   onClose,
 }: SkillImportPanelProps) {
   const { L } = useI18n();
+  const isLongExisting = Boolean(pendingReplace && pendingReplace.existing.length > 3);
 
   return (
     <div className="lib-card lib-import-card">
@@ -77,18 +80,41 @@ export function SkillImportPanel({
       {pendingReplace && (
         <div className="lib-banner is-warn is-stack lib-import-confirm">
           <b>
-            {L(
-              `库内已有 ${pendingReplace.existing.join("、")}，本批尚未导入`,
-              `${pendingReplace.existing.join(", ")} already exist in the library; nothing was imported`,
-            )}
+            {isLongExisting
+              ? L(
+                  `库内已有 ${pendingReplace.existing.length} 个同名技能，本批尚未导入`,
+                  `${pendingReplace.existing.length} skills already exist in the library; nothing was imported`,
+                )
+              : L(
+                  `库内已有 ${pendingReplace.existing.join("、")}，本批尚未导入`,
+                  `${pendingReplace.existing.join(", ")} already exist in the library; nothing was imported`,
+                )}
           </b>
+          {isLongExisting && (
+            <details className="lib-conflict-details">
+              <summary>{L("查看名称和原分发范围", "Show names and scopes")}</summary>
+              <div className="lib-conflict-list lib-import-list">
+                {(existingScopeItems ?? []).map((item) => (
+                  <div key={item.name} className="lib-import-list-row">
+                    <span>{item.name}</span>
+                    <span className="lib-conflict-hint">{item.scope}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
           <div className="lib-conflict-desc">
             {L("旧版将备份到 ", "Existing version will be backed up to ")}
             <code>{backupPath}</code>
-            {L(
-              `，保留原分发范围（${existingScopeText}）。只替换库内版本，不接管 CLI 里的同名目录。`,
-              `, keeping its distribution scope (${existingScopeText}). Only replaces the library copy — CLI unmanaged folders stay untouched.`,
-            )}
+            {isLongExisting
+              ? L(
+                  "，保留原分发范围。只替换库内版本，不接管 CLI 里的同名目录。",
+                  ", keeping their distribution scopes. Only replaces library copies — CLI unmanaged folders stay untouched.",
+                )
+              : L(
+                  `，保留原分发范围（${existingScopeText}）。只替换库内版本，不接管 CLI 里的同名目录。`,
+                  `, keeping its distribution scope (${existingScopeText}). Only replaces the library copy — CLI unmanaged folders stay untouched.`,
+                )}
           </div>
           <div className="lib-banner-line lib-conflict-actions">
             <button

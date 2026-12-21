@@ -228,6 +228,25 @@ export interface LibrarySkillBackup {
   path: string;
 }
 
+export type LibrarySkillConflictAction = "takeover" | "stop";
+
+export interface LibrarySkillConflictItem {
+  name: string;
+  agents: string[];
+}
+
+export interface LibrarySkillConflictResolution {
+  name: string;
+  agents: string[];
+  status: "ok" | "failed" | "skipped" | string;
+  error?: string;
+}
+
+export interface LibraryResolveSkillConflictsResponse extends LibraryMutationResponse {
+  backups?: LibrarySkillBackup[];
+  results?: LibrarySkillConflictResolution[];
+}
+
 export interface LibrarySyncResult {
   syncedAt: string;
   changed: number;
@@ -370,6 +389,14 @@ export const libraryApi = {
         body: JSON.stringify({ agents }),
       },
     ),
+  resolveLibrarySkillConflicts: (
+    action: LibrarySkillConflictAction,
+    items: LibrarySkillConflictItem[],
+  ) =>
+    req<LibraryResolveSkillConflictsResponse>("/api/v1/library/skills/resolve-conflicts", {
+      method: "POST",
+      body: JSON.stringify({ action, items }),
+    }),
   setLibrarySkillAgents: (name: string, agents: string[], allAgents = false) =>
     req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}/agents`, {
       method: "POST",

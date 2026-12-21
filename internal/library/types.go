@@ -18,6 +18,13 @@ const (
 	ProblemCodeSkillUnmanaged = "skill_unmanaged"
 	ErrCodeSkillExists        = "skill_exists"
 
+	SkillResolveActionTakeover = "takeover"
+	SkillResolveActionStop     = "stop"
+
+	SkillResolveStatusOK      = "ok"
+	SkillResolveStatusFailed  = "failed"
+	SkillResolveStatusSkipped = "skipped"
+
 	AgentRouterModeOnDemand    = "ondemand"
 	AgentRouterModePassthrough = "passthrough"
 	AgentRouterModeDirect      = "direct"
@@ -143,6 +150,37 @@ type SkillBackup struct {
 	Agent  string   `json:"agent"`
 	Agents []string `json:"agents,omitempty"`
 	Path   string   `json:"path"`
+}
+
+// SkillConflictItem identifies one skill and target agent IDs to resolve.
+type SkillConflictItem struct {
+	Name   string   `json:"name"`
+	Agents []string `json:"agents"`
+}
+
+// SkillConflictResolution reports the per-directory-group outcome of a batch resolve.
+type SkillConflictResolution struct {
+	Name   string   `json:"name"`
+	Agents []string `json:"agents"`
+	Status string   `json:"status"` // "ok" | "failed" | "skipped"
+	Error  string   `json:"error,omitempty"`
+}
+
+// SkillResolveError wraps a fatal persistence error during batch resolve while
+// preserving backup and per-directory results produced before the failure.
+type SkillResolveError struct {
+	Err     error
+	Backups []SkillBackup
+	Results []SkillConflictResolution
+	Sync    SyncResult
+}
+
+func (e *SkillResolveError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *SkillResolveError) Unwrap() error {
+	return e.Err
 }
 
 // SkillExistsError is returned when importing skills that already exist in the library

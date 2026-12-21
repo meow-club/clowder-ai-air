@@ -408,6 +408,44 @@ func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action string                      `json:"action"`
+		Items  []library.SkillConflictItem `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	backups, results, res, err := s.libMgr().ResolveSkillConflicts(body.Action, body.Items)
+	if err != nil {
+		var resolveErr *library.SkillResolveError
+		if errors.As(err, &resolveErr) {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":   resolveErr.Error(),
+				"backups": resolveErr.Backups,
+				"results": resolveErr.Results,
+				"sync":    resolveErr.Sync,
+			})
+			return
+		}
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"backups": backups,
+		"results": results,
+		"sync":    res,
+		"view":    view,
+	})
+}
+
 func (s *Server) handleTakeoverLibrarySkill(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var body struct {

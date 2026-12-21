@@ -465,11 +465,13 @@ func mergeTakeoverProblems(current []Problem, takeoverProblems map[string]Proble
 	merged := make([]Problem, 0, len(current)+len(takeoverProblems))
 	replaced := map[string]bool{}
 	for _, p := range current {
-		key := p.Scope + "\x00" + p.Item
-		if tp, ok := takeoverProblems[key]; ok {
-			merged = append(merged, tp)
-			replaced[key] = true
-			continue
+		if p.Kind == "skill" {
+			key := p.Scope + "\x00" + p.Item
+			if tp, ok := takeoverProblems[key]; ok {
+				merged = append(merged, tp)
+				replaced[key] = true
+				continue
+			}
 		}
 		merged = append(merged, p)
 	}

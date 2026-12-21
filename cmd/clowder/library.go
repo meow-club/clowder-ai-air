@@ -124,6 +124,7 @@ MCP 服务器 (mcp):
   clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all]
   clowder library skill agents <name> <a,b...|all|none>
   clowder library skill how <link|copy>
+  clowder library skill resolve <takeover|stop> <--all|name...> [--agents a,b] [--json]
   clowder library skill rm <name> [--no-backup]
 
 项目级配置 (project):
@@ -162,6 +163,7 @@ Skills:
   clowder library skill add <local-dir | owner/repo | git-url> [--agents a,b...|all]
   clowder library skill agents <name> <a,b...|all|none>
   clowder library skill how <link|copy>
+  clowder library skill resolve <takeover|stop> <--all|name...> [--agents a,b] [--json]
   clowder library skill rm <name> [--no-backup]
 
 Project Overrides:
@@ -245,7 +247,7 @@ func printSyncResult(out io.Writer, res library.SyncResult, asJSON bool) error {
 			if target == "" {
 				target = p.Item
 			}
-			fmt.Fprintf(out, "  ! [%s/%s] %s: 已有未托管同名技能（原文件已保留：%s）。可在资源库界面选择「备份并覆盖」或「停止分发」。\n", p.Scope, p.Kind, p.Item, target)
+			fmt.Fprintf(out, "  ! [%s/%s] %s: 已有未托管同名技能（原文件已保留：%s）。可在资源库界面处理，或运行 clowder library skill resolve takeover|stop --all。\n", p.Scope, p.Kind, p.Item, target)
 			continue
 		}
 		fmt.Fprintf(out, "  ! [%s/%s] %s: %s\n", p.Scope, p.Kind, p.Item, p.Error)
@@ -819,6 +821,8 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 		return printSyncResult(out, res, false)
 	case "router":
 		return runLibraryMCPRouter(mgr, rest, out)
+	case "resolve":
+		return runLibrarySkillResolve(mgr, rest, out)
 	case "rm", "delete":
 		fs := flag.NewFlagSet("library skill rm", flag.ContinueOnError)
 		noBackup := fs.Bool("no-backup", false, "Delete without backup")

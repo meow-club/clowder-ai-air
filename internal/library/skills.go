@@ -30,7 +30,10 @@ const (
 	legacyMagpieCopyMark = ".magpie-library"
 )
 
-var skillNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	skillNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	linkSkillDirFn = procutil.LinkDir
+)
 
 func validateSkillName(name string) error {
 	name = strings.TrimSpace(name)
@@ -310,10 +313,31 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 				return false, nil
 			}
 			_ = procutil.Remove(dst)
+		} else if !asCopy && fi.IsDir() && !isLink {
+			// In link mode, encountering a managed copy (e.g. from a prior Windows fallback):
+			// probe creating a sibling link first so users can switch back to links once allowed;
+			// if linking still fails, reuse the copy when its hash matches to avoid full recopies.
+			tmpLink := filepath.Join(filepath.Dir(dst), ".clowder-link-"+name+"-"+generateShortID())
+			if lerr := linkSkillDirFn(src, tmpLink); lerr == nil {
+				if rerr := removeSkillEntry(dst); rerr != nil {
+					_ = procutil.Remove(tmpLink)
+					return false, rerr
+				}
+				if rerr := procutil.RenameWithRetry(tmpLink, dst); rerr != nil {
+					_ = procutil.Remove(tmpLink)
+					return false, rerr
+				}
+				return true, nil
+			}
+			asCopy = true
+			if skillCopyMatchesHash(src, dst) {
+				return false, nil
+			}
+			if err := removeSkillEntry(dst); err != nil {
+				return false, err
+			}
 		} else if asCopy && fi.IsDir() && !isLink {
-			// Check hash marker to avoid redundant recopies
-			wantHash, _ := hashDir(src)
-			if curMark, rerr := os.ReadFile(filepath.Join(dst, skillCopyMarker)); rerr == nil && strings.Contains(string(curMark), "hash "+wantHash) {
+			if skillCopyMatchesHash(src, dst) {
 				return false, nil
 			}
 			if err := removeSkillEntry(dst); err != nil {
@@ -327,7 +351,7 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 	}
 
 	if !asCopy {
-		if err := procutil.LinkDir(src, dst); err != nil {
+		if err := linkSkillDirFn(src, dst); err != nil {
 			// Fall back to copy if symlink and NTFS junction both fail (e.g. non-NTFS or UNC).
 			asCopy = true
 		} else {
@@ -344,6 +368,15 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func skillCopyMatchesHash(src, dst string) bool {
+	wantHash, err := hashDir(src)
+	if err != nil || wantHash == "" {
+		return false
+	}
+	curMark, rerr := os.ReadFile(filepath.Join(dst, skillCopyMarker))
+	return rerr == nil && strings.Contains(string(curMark), "hash "+wantHash)
 }
 
 func readDirLink(dir string) (string, bool) {

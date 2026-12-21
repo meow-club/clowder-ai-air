@@ -2,17 +2,21 @@ import { useMemo, useState } from "react";
 import {
   api,
   type LibraryProblem,
-  type LibrarySkillBackup,
+  type LibrarySkillConflictAction,
+  type LibrarySkillConflictResolution,
   type LibraryViewData,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { OtherSyncErrorsCard } from "./OtherSyncErrorsCard";
-import { SkillConflictCard, type SkillConflictGroup } from "./SkillConflictCard";
+import {
+  SkillConflictBatchCard,
+  buildConflictEntry,
+  type SkillConflictEntry,
+  type SkillConflictRowGroup,
+} from "./SkillConflictCard";
 import {
   PROBLEM_CODE_SKILL_UNMANAGED,
   libraryBackupHint,
-  libraryProblemKey,
-  libraryProblemTargetAgents,
   type LibraryNotice,
   type RunLibraryMutation,
 } from "./helpers";
@@ -30,63 +34,110 @@ interface LibrarySyncBannerProps {
   runMutation: RunLibraryMutation;
 }
 
-function groupLibraryProblems(problems: LibraryProblem[]) {
-  const conflictMap = new Map<string, LibraryProblem[]>();
+function splitLibraryProblems(problems: LibraryProblem[]) {
+  const conflicts: SkillConflictEntry[] = [];
   const otherProblems: LibraryProblem[] = [];
   for (const p of problems) {
     if (p.code === PROBLEM_CODE_SKILL_UNMANAGED && p.item) {
-      const list = conflictMap.get(p.item) ?? [];
-      list.push(p);
-      conflictMap.set(p.item, list);
+      conflicts.push(buildConflictEntry(p));
     } else {
       otherProblems.push(p);
     }
   }
-  const skillConflicts: SkillConflictGroup[] = [];
-  for (const [skillName, items] of conflictMap.entries()) {
-    skillConflicts.push({ skillName, items });
-  }
-  return { skillConflicts, otherProblems };
+  return { conflicts, otherProblems };
 }
 
-function summarizeTakeoverResult(
-  backups: LibrarySkillBackup[],
-  failedCount: number,
-  backupFallback: string,
+function summarizeBatchResolve(
+  action: LibrarySkillConflictAction,
+  results: LibrarySkillConflictResolution[],
+  backupCount: number,
+  backupPaths: string[],
+  remainingCount: number,
   formatAgents: (ids: string[]) => string,
   L: <T>(zh: T, en: T) => T,
-): { msg?: string; notice?: LibraryNotice } {
-  const okLabels = backups.map((b) => formatAgents(b.agents?.length ? b.agents : [b.agent]));
-  const actualPaths = [...new Set(backups.map((b) => b.path).filter(Boolean))];
-  if (failedCount > 0 && backups.length > 0) {
-    return {
-      msg: L(
-        `已接管 ${backups.length} 项（${okLabels.join("、")}），本次有 ${failedCount} 项未完成，请查看下方原因。`,
-        `Took over ${backups.length} target(s) (${okLabels.join(", ")}); ${failedCount} selected target(s) failed — see below.`,
-      ),
-    };
+): LibraryNotice {
+  const okCount = results.filter((r) => r.status === "ok").length;
+  const failedCount = results.filter((r) => r.status === "failed").length;
+  const skipped = results.filter((r) => r.status === "skipped");
+  const verb = action === "stop" ? L("已停止分发", "Stopped distributing") : L("已备份并覆盖", "Backed up & overwrote");
+  const parts = [L(`${verb} ${okCount} 个目录`, `${verb} ${okCount} dir(s)`)];
+  if (action === "stop" && okCount > 0) {
+    parts.push(L("原目录已保留", "local dirs kept"));
+  }
+  if (action === "takeover" && backupCount > 0 && backupPaths.length > 0) {
+    const sample = backupPaths[0].replace(/\\/g, "/");
+    parts.push(L(`备份 ${backupCount} 处（${sample}）`, `${backupCount} backup(s) (${sample})`));
   }
   if (failedCount > 0) {
-    return {
-      msg: L(
-        `本次有 ${failedCount} 项接管未完成，原文件已保留，请查看下方原因。`,
-        `${failedCount} selected target(s) failed to take over. Original files are kept — see below.`,
+    parts.push(L(`失败 ${failedCount}`, `failed ${failedCount}`));
+  }
+  if (skipped.length > 0) {
+    const first = skipped[0];
+    parts.push(
+      L(
+        `跳过 ${skipped.length}（${first.name} / ${formatAgents(first.agents)}）`,
+        `skipped ${skipped.length} (${first.name} / ${formatAgents(first.agents)})`,
       ),
-    };
+    );
   }
-  if (backups.length > 0) {
-    const pathSummary = actualPaths.length > 0 ? actualPaths.join("、") : backupFallback;
-    return {
-      notice: {
-        kind: "ok",
-        text: L(
-          `${okLabels.join("、")} 已由猫咖托管。备份保存在 ${pathSummary}`,
-          `${okLabels.join(", ")} now managed by Clowder. Backed up to ${pathSummary}`,
-        ),
-      },
-    };
+  if (remainingCount === 0 && failedCount === 0) {
+    parts.push(L("冲突已全部处理", "all conflicts resolved"));
   }
-  return {};
+  return {
+    kind: failedCount > 0 ? "warn" : "ok",
+    text: parts.join(" · "),
+  };
+}
+
+function buildConflictFilterOptions(
+  conflicts: SkillConflictEntry[],
+  targetById: Map<string, { name?: string }>,
+  L: <T>(zh: T, en: T) => T,
+) {
+  const seen = new Map<string, string>();
+  for (const entry of conflicts) {
+    if (!seen.has(entry.groupKey)) {
+      const label = entry.agents.map((id) => targetById.get(id)?.name ?? id).join(" / ");
+      seen.set(entry.groupKey, label);
+    }
+  }
+  return [
+    { value: "all", label: L("全部 CLI", "All CLIs") },
+    ...[...seen.entries()].map(([value, label]) => ({ value, label })),
+  ];
+}
+
+function groupConflictRows(entries: SkillConflictEntry[]): SkillConflictRowGroup[] {
+  const map = new Map<string, SkillConflictEntry[]>();
+  for (const entry of entries) {
+    const list = map.get(entry.skillName) ?? [];
+    list.push(entry);
+    map.set(entry.skillName, list);
+  }
+  return [...map.entries()].map(([skillName, list]) => ({ skillName, entries: list }));
+}
+
+function collectFailedMap(
+  entries: SkillConflictEntry[],
+  results: LibrarySkillConflictResolution[],
+  fallbackMsg: string,
+): Record<string, string> {
+  const nextFailed: Record<string, string> = {};
+  for (const r of results) {
+    if (r.status === "failed") {
+      const rKey = [...r.agents].sort().join(",");
+      const match = entries.find((e) => e.skillName === r.name && e.groupKey === rKey);
+      if (match) nextFailed[match.key] = r.error || fallbackMsg;
+    }
+  }
+  return nextFailed;
+}
+
+function toggleKeyInSet(prev: Set<string>, key: string): Set<string> {
+  const next = new Set(prev);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
 }
 
 export function LibrarySyncBanner({
@@ -102,116 +153,129 @@ export function LibrarySyncBanner({
   runMutation,
 }: LibrarySyncBannerProps) {
   const { L } = useI18n();
-  const [selectedBySkill, setSelectedBySkill] = useState<Record<string, string[]>>({});
-  const [pathsOpenBySkill, setPathsOpenBySkill] = useState<Record<string, boolean>>({});
-  const [lastTakeoverMsgBySkill, setLastTakeoverMsgBySkill] = useState<Record<string, string>>({});
-  const [failedKeysBySkill, setFailedKeysBySkill] = useState<Record<string, string[]>>({});
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [filterAgent, setFilterAgent] = useState<string>("all");
+  const [filterNotice, setFilterNotice] = useState<string>("");
+  const [openSkills, setOpenSkills] = useState<Set<string>>(() => new Set());
+  const [failedByKey, setFailedByKey] = useState<Record<string, string>>({});
+  const [lastAction, setLastAction] = useState<LibrarySkillConflictAction | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
 
   const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
   const skillByName = useMemo(() => new Map(data.skills.map((s) => [s.name, s])), [data.skills]);
-  const allSkillTargetIds = useMemo(
-    () => data.targets.filter((t) => t.canSkills).map((t) => t.id),
-    [data.targets],
-  );
-  const { skillConflicts, otherProblems } = useMemo(
-    () => groupLibraryProblems(problems),
-    [problems],
-  );
+  const { conflicts, otherProblems } = useMemo(() => splitLibraryProblems(problems), [problems]);
   const backupPath = libraryBackupHint(data.dir);
+
+  const filterOptions = useMemo(
+    () => buildConflictFilterOptions(conflicts, targetById, L),
+    [conflicts, targetById, L],
+  );
+  const effectiveFilter = filterOptions.some((o) => o.value === filterAgent) ? filterAgent : "all";
+  const visibleEntries = useMemo(
+    () => (effectiveFilter === "all" ? conflicts : conflicts.filter((e) => e.groupKey === effectiveFilter)),
+    [conflicts, effectiveFilter],
+  );
+  const rowGroups = useMemo(() => groupConflictRows(visibleEntries), [visibleEntries]);
+  const totalSkills = useMemo(() => new Set(conflicts.map((e) => e.skillName)).size, [conflicts]);
+  const hasSharedDir = useMemo(() => visibleEntries.some((e) => e.agents.length > 1), [visibleEntries]);
+  const allAgentsSelectedCount = useMemo(() => {
+    const names = new Set<string>();
+    for (const entry of visibleEntries) {
+      if (selectedKeys.has(entry.key) && skillByName.get(entry.skillName)?.allAgents) names.add(entry.skillName);
+    }
+    return names.size;
+  }, [visibleEntries, selectedKeys, skillByName]);
+
   const formatAgentsLabel = (ids: string[]) =>
     ids.map((id) => targetById.get(id)?.name ?? id).join(" / ");
 
-  const handleToggleItem = (skillName: string, key: string) => {
-    setSelectedBySkill((prev) => {
-      const cur = prev[skillName] ?? [];
-      return { ...prev, [skillName]: cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key] };
-    });
+  const handleFilterChange = (nextAgent: string) => {
+    const hadSelection = selectedKeys.size > 0;
+    setFilterAgent(nextAgent);
+    setSelectedKeys(new Set());
+    setOpenSkills(new Set());
+    setFilterNotice(hadSelection ? L("已切换筛选，勾选已清空", "Filter changed; selection cleared") : "");
   };
 
-  const handleToggleAll = (group: SkillConflictGroup) => {
-    const allKeys = group.items.map(libraryProblemKey);
-    setSelectedBySkill((prev) => {
-      const cur = (prev[group.skillName] ?? []).filter((k) => allKeys.includes(k));
-      return { ...prev, [group.skillName]: cur.length === allKeys.length ? [] : allKeys };
-    });
-  };
-
-  const handleTakeover = async (group: SkillConflictGroup, selectedItems: LibraryProblem[]) => {
-    const reqAgents = [...new Set(selectedItems.flatMap(libraryProblemTargetAgents))];
-    if (reqAgents.length === 0) return;
-    const requestedKeys = new Set(selectedItems.map(libraryProblemKey));
-    setBusy(true);
-    setNotice(null);
-    setLastTakeoverMsgBySkill((prev) => {
-      const next = { ...prev };
-      delete next[group.skillName];
+  const handleToggleSkill = (_skillName: string, entries: SkillConflictEntry[], checked: boolean) => {
+    setFilterNotice("");
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      for (const entry of entries) {
+        if (checked) next.add(entry.key);
+        else next.delete(entry.key);
+      }
       return next;
     });
+  };
+
+  const handleExecute = async (action: LibrarySkillConflictAction, entries: SkillConflictEntry[]) => {
+    if (entries.length === 0 || busy) return;
+    setBusy(true);
+    setPendingCount(entries.length);
+    setNotice(null);
+    setFilterNotice("");
+    setLastAction(action);
     try {
-      const res = await api.takeoverLibrarySkill(group.skillName, reqAgents);
+      const res = await api.resolveLibrarySkillConflicts(
+        action,
+        entries.map((e) => ({ name: e.skillName, agents: e.agents })),
+      );
       const nextProblems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
       applyView({ ...res.view, problems: nextProblems });
-      const failed = (nextProblems ?? []).filter(
-        (p) =>
-          p.code === PROBLEM_CODE_SKILL_UNMANAGED &&
-          p.item === group.skillName &&
-          requestedKeys.has(libraryProblemKey(p)),
-      );
-      setSelectedBySkill((prev) => ({ ...prev, [group.skillName]: [] }));
-      setFailedKeysBySkill((prev) => ({ ...prev, [group.skillName]: failed.map(libraryProblemKey) }));
-      const outcome = summarizeTakeoverResult(res.backups ?? [], failed.length, backupPath, formatAgentsLabel, L);
-      if (outcome.msg) setLastTakeoverMsgBySkill((prev) => ({ ...prev, [group.skillName]: outcome.msg! }));
-      if (outcome.notice) setNotice(outcome.notice);
+      const results = res.results ?? [];
+      setFailedByKey(collectFailedMap(entries, results, L("操作失败", "Operation failed")));
+      setSelectedKeys(new Set());
+      setFilterAgent("all");
+      setOpenSkills(new Set());
+      const remainingConflicts = (nextProblems ?? []).filter((p) => p.code === PROBLEM_CODE_SKILL_UNMANAGED && p.item).length;
+      const backups = res.backups ?? [];
+      const backupPaths = [...new Set(backups.map((b) => b.path).filter(Boolean))];
+      setNotice(summarizeBatchResolve(action, results, backups.length, backupPaths, remainingConflicts, formatAgentsLabel, L));
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
+      setPendingCount(0);
     }
   };
 
-  const handleStopDistribute = async (group: SkillConflictGroup, selectedItems: LibraryProblem[]) => {
-    const skill = skillByName.get(group.skillName);
-    if (!skill) return;
-    const removeIds = new Set(selectedItems.flatMap(libraryProblemTargetAgents));
-    const removedLabels = selectedItems.map((p) => formatAgentsLabel(libraryProblemTargetAgents(p)));
-    const remaining = (skill.allAgents ? allSkillTargetIds : (skill.agents ?? [])).filter((id) => !removeIds.has(id));
-    setSelectedBySkill((prev) => ({ ...prev, [group.skillName]: [] }));
-    await runMutation(
-      () => api.setLibrarySkillAgents(group.skillName, remaining, false),
-      L(`${removedLabels.join("、")} 已停止分发，原目录已保留。`, `Stopped distributing to ${removedLabels.join(", ")}. Local directories kept.`),
-    );
-  };
-
-  if (isSkillsTab && skillConflicts.length > 0) {
+  if (isSkillsTab && conflicts.length > 0) {
     return (
       <div className="lib-conflict-stack">
-        {skillConflicts.map((group) => {
-          const allKeys = group.items.map(libraryProblemKey);
-          const selectedKeys = (selectedBySkill[group.skillName] ?? []).filter((k) => allKeys.includes(k));
-          return (
-            <SkillConflictCard
-              key={group.skillName}
-              group={group}
-              targetById={targetById}
-              selectedKeys={selectedKeys}
-              failedKeys={failedKeysBySkill[group.skillName] ?? []}
-              takeoverMsg={lastTakeoverMsgBySkill[group.skillName]}
-              pathsOpen={Boolean(pathsOpenBySkill[group.skillName])}
-              isAllAgents={Boolean(skillByName.get(group.skillName)?.allAgents)}
-              backupPath={backupPath}
-              busy={busy}
-              bannerRef={bannerRef}
-              onDismiss={onDismiss}
-              onToggleItem={(key) => handleToggleItem(group.skillName, key)}
-              onToggleAll={() => handleToggleAll(group)}
-              onTogglePaths={() =>
-                setPathsOpenBySkill((prev) => ({ ...prev, [group.skillName]: !prev[group.skillName] }))
-              }
-              onTakeover={(items) => void handleTakeover(group, items)}
-              onStopDistribute={(items) => void handleStopDistribute(group, items)}
-            />
-          );
-        })}
+        <SkillConflictBatchCard
+          totalSkills={totalSkills}
+          totalDirs={conflicts.length}
+          visibleEntries={visibleEntries}
+          rowGroups={rowGroups}
+          filterAgent={effectiveFilter}
+          filterOptions={filterOptions}
+          filterNotice={filterNotice}
+          selectedKeys={selectedKeys}
+          openSkills={openSkills}
+          failedByKey={failedByKey}
+          lastAction={lastAction}
+          allAgentsSelectedCount={allAgentsSelectedCount}
+          hasSharedDir={hasSharedDir}
+          backupPath={backupPath}
+          busy={busy}
+          pendingCount={pendingCount}
+          targetById={targetById}
+          bannerRef={bannerRef}
+          onDismiss={onDismiss}
+          onFilterChange={handleFilterChange}
+          onToggleAllVisible={(checked) => {
+            setFilterNotice("");
+            setSelectedKeys(checked ? new Set(visibleEntries.map((e) => e.key)) : new Set());
+          }}
+          onToggleSkill={handleToggleSkill}
+          onToggleEntry={(key) => {
+            setFilterNotice("");
+            setSelectedKeys((prev) => toggleKeyInSet(prev, key));
+          }}
+          onTogglePaths={(name) => setOpenSkills((prev) => toggleKeyInSet(prev, name))}
+          onExecute={(action, entries) => void handleExecute(action, entries)}
+        />
         <OtherSyncErrorsCard problems={otherProblems} targetById={targetById} busy={busy} onDismiss={onDismiss} runMutation={runMutation} />
       </div>
     );
