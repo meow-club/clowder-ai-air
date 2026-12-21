@@ -69,7 +69,7 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 		t.Fatal("changed HEAD allowed")
 	}
 	var branch storage.BranchResult
-	if err := removeWorktree(ctx, repo, "main", wt, &branch); err != nil || branch.BranchStatus != "deleted" {
+	if err := removeWorktree(ctx, repo, "main", wt, &branch, nil); err != nil || branch.BranchStatus != "deleted" {
 		t.Fatal(err, branch)
 	}
 	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {

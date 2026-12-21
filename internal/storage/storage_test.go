@@ -251,7 +251,7 @@ func TestWorktreeLinksAndNonblockingClean(t *testing.T) {
 		if m.Snapshot().Bytes == 0 {
 			t.Error("snapshot lost during delete")
 		}
-		if _, err := m.Clean(ctx, Sources{}, target); !errors.Is(err, ErrUnsafe) {
+		if _, err := m.Clean(ctx, Sources{}, target); !errors.Is(err, ErrBusy) {
 			t.Error("parallel cleanup accepted")
 		}
 		return nil
@@ -287,7 +287,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 	var published Snapshot
 	m := &Manager{last: v, current: v, notify: func(s Snapshot) { published = s }}
 	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry, _ *BranchResult) error {
-		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrUnsafe) {
+		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrBusy) {
 			t.Fatal("parallel cleanup accepted")
 		}
 		if e.CleanTargetID == targets[0].TargetID {
@@ -541,5 +541,62 @@ func TestStorageUntrackedLinkAndBudget(t *testing.T) {
 		if e.Name == "left" && e.SizeState != SizeUnmeasured {
 			t.Fatal(v)
 		}
+	}
+}
+
+func TestWorktreeDirtySnapshotAndDisconnect(t *testing.T) {
+	for _, reason := range []string{"partial_removed", "remove_timeout", "remove_failed", "junction_blocked"} {
+		t.Run(reason, func(t *testing.T) {
+			root := t.TempDir()
+			file(t, filepath.Join(root, "file"))
+			v := scanRoots(t.Context(), Sources{}, []Entry{{Group: "worktrees", Path: root, CleanKind: "merged_worktree", ProjectID: "p"}}, 100, nil)
+			m := &Manager{last: v, current: v, notify: func(Snapshot) {}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			entered, release := make(chan struct{}), make(chan struct{})
+			s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(run context.Context, _ Entry, _ *BranchResult) error {
+				close(entered)
+				<-release
+				if run.Err() != nil {
+					t.Error(run.Err())
+				}
+				return &WorktreeError{WorktreeResult: WorktreeResult{Reason: reason}, Err: ErrUnsafe}
+			}}
+			done := make(chan BatchResult, 1)
+			go func() {
+				r, err := m.CleanWorktrees(ctx, s, []Target{{Kind: "merged_worktree", TargetID: v.Entries[0].CleanTargetID, ProjectID: "p"}})
+				if err != nil {
+					t.Error(err)
+				}
+				done <- r
+			}()
+			select {
+			case <-entered:
+			case <-done:
+				t.Fatal("removal did not start")
+			}
+			cancel()
+			closed := make(chan struct{})
+			go func() { m.Close(); close(closed) }()
+			select {
+			case <-closed:
+				t.Error("closed during removal")
+			default:
+			}
+			close(release)
+			r := <-done
+			<-closed
+			got := m.Snapshot()
+			if r.FreedBytes != 0 || !r.Results[0].PathExists || got.CleanBytes != 0 {
+				t.Fatal(r, got)
+			}
+			if reason == "junction_blocked" {
+				if got.Bytes != v.Bytes {
+					t.Fatal(got)
+				}
+			} else if got.Counts != (Counts{}) || got.Entries[0].SizeState != SizeUnmeasured || got.Entries[0].Bytes != 0 {
+				t.Fatal(got)
+			}
+		})
 	}
 }

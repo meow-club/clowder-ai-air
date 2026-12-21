@@ -3,6 +3,7 @@ import type { StorageEntry } from "./api";
 type StorageRow = StorageEntry & { canReveal?: boolean };
 
 export function canRevealStorage(e: StorageRow) {
+  if (e.pathExists === false) return false;
   return e.canReveal ?? (!e.unreadableCount || !!e.dirs);
 }
 
@@ -73,5 +74,5 @@ export function storageRepos(items: StorageEntry[]) {
 }
 
 export function canPrioritize(e: StorageEntry) {
-  return e.group !== "untracked" && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+  return e.pathExists !== false && e.group !== "untracked" && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
 }

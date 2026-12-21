@@ -39,6 +39,9 @@ func TestStorageEndpoints(t *testing.T) {
 		t.Fatal("accepted remote batch")
 	}
 	const batchItem = `{"kind":"merged_worktree","targetId":"a","projectId":"p"}`
+	if request("POST", "clean-worktrees", `{"targets":[`+batchItem+`]}`, local) != 409 {
+		t.Fatal("stale cleanup accepted")
+	}
 	for _, body := range []string{"{}", `{"targets":[` + batchItem + "," + batchItem + `]}`, `{"targets":[` + batchItem + `,{"kind":"rotated_log"}]}`, `{"targets":[` + batchItem + `],"path":"outside"}`} {
 		if request("POST", "clean-worktrees", body, local) != 400 {
 			t.Fatal(body)
@@ -182,5 +185,16 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	}
 	if _, err := os.Stat(tree); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestStorageConflictCodes(t *testing.T) {
+	for code, err := range map[string]error{"cleaning_busy": storage.ErrBusy, "scanning_busy": storage.ErrScanning, "stale_target": storage.ErrUnsafe} {
+		w := httptest.NewRecorder()
+		storageConflict(w, err)
+		var body map[string]string
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["code"] != code {
+			t.Fatal(w.Code, w.Body)
+		}
 	}
 }

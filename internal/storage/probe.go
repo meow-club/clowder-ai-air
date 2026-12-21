@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -9,6 +11,12 @@ import (
 
 // DiagnoseRemoval only runs after Git failed. Never infer occupancy from a generic permission error.
 func DiagnoseRemoval(ctx context.Context, root string, cause error) error {
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return &WorktreeError{WorktreeResult: WorktreeResult{Reason: "remove_timeout"}, Err: cause}
+	}
+	start := time.Now()
+	defer func() { log.Printf("storage diagnose elapsed=%s", time.Since(start)) }()
+	var shell string
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	r := WorktreeResult{Reason: "remove_failed"}
@@ -18,6 +26,9 @@ func DiagnoseRemoval(ctx context.Context, root string, cause error) error {
 	visit = func(path string, fi os.FileInfo) {
 		remaining--
 		if link(fi) {
+			if shell == "" {
+				shell, _ = filepath.Rel(root, path)
+			}
 			return
 		}
 		paths = append(paths, path)
@@ -59,6 +70,9 @@ func DiagnoseRemoval(ctx context.Context, root string, cause error) error {
 				r.File = rel
 			}
 		}
+	}
+	if r.File == "" {
+		r.File = shell
 	}
 	return &WorktreeError{WorktreeResult: r, Err: cause}
 }

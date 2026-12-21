@@ -11,7 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func link(fi os.FileInfo) bool {
+func link(fi os.FileInfo) bool { return IsLink(fi) }
+
+func IsLink(fi os.FileInfo) bool {
 	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 	return !ok || d == nil || d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }

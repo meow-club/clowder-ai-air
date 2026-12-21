@@ -1,0 +1,153 @@
+package server
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
+	"golang.org/x/sys/windows"
+)
+
+func junctionFixture(t *testing.T) (string, string, worktreeEntryView) {
+	t.Helper()
+	repo, tree := t.TempDir(), filepath.Join(t.TempDir(), "feature")
+	mustRunGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("bin/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, repo, "add", ".gitignore")
+	mustRunGit(t, repo, "commit", "-m", "base")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", tree)
+	_, list, err := listProjectGitWorktrees(t.Context(), repo)
+	if err != nil || len(list) != 2 {
+		t.Fatal(err, list)
+	}
+	return repo, tree, worktreeEntryView{Head: list[1].Head, Branch: "feature", Path: list[1].Path, Removable: true}
+}
+func makeJunction(t *testing.T, path, target string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := procutil.Command("cmd", "/c", "mklink", "/J", path, target).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestWorktreeJunctionRemoval(t *testing.T) {
+	repo, tree, w := junctionFixture(t)
+	shared := t.TempDir()
+	sentinel := filepath.Join(shared, "sentinel")
+	if err := os.WriteFile(sentinel, []byte("safe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	makeJunction(t, filepath.Join(tree, "bin", "w3", "base", "web", "node_modules"), shared)
+	dangling := filepath.Join(tree, "bin", "broken")
+	dest := t.TempDir()
+	makeJunction(t, dangling, dest)
+	if err := procutil.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	p, err := windows.UTF16PtrFromString(dangling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetFileAttributes(p, windows.FILE_ATTRIBUTE_READONLY); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(dangling)
+	if err != nil || fi.Mode().Perm()&0200 != 0 {
+		t.Fatal(err, fi)
+	}
+	var branch storage.BranchResult
+	if err := removeWorktree(t.Context(), repo, "main", w, &branch, nil); err != nil {
+		t.Fatalf("%#v %v", err, err)
+	}
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) || branch.BranchStatus != "deleted" {
+		t.Fatal(err, branch)
+	}
+	data, err := os.ReadFile(sentinel)
+	items, listErr := os.ReadDir(shared)
+	if err != nil || string(data) != "safe" || listErr != nil || len(items) != 1 {
+		t.Fatal(err, listErr, items)
+	}
+}
+func TestWorktreeJunctionBlocked(t *testing.T) {
+	_, tree, _ := junctionFixture(t)
+	first := filepath.Join(tree, "bin", "first")
+	makeJunction(t, first, t.TempDir())
+	makeJunction(t, filepath.Join(tree, "unignored"), t.TempDir())
+	check := func() {
+		changed, err := unlinkJunctions(t.Context(), tree, func() error { return nil })
+		var failure *storage.WorktreeError
+		if changed || !errors.As(err, &failure) || failure.Reason != "junction_blocked" || failure.File == "" || strings.Contains(removalMessage(err), tree) {
+			t.Fatal(changed, err)
+		}
+		if _, err := os.Lstat(first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	if err := procutil.Remove(filepath.Join(tree, "unignored")); err != nil {
+		t.Fatal(err)
+	}
+	makeJunction(t, filepath.Join(tree, "bin", "tracked"), t.TempDir())
+	oid, err := runGit(t.Context(), tree, "rev-parse", "HEAD:.gitignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, tree, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(oid))+",bin/tracked")
+	check()
+}
+
+func TestWorktreeJunctionTags(t *testing.T) {
+	for _, tc := range []struct {
+		tag    uint32
+		target string
+	}{
+		{windows.IO_REPARSE_TAG_SYMLINK, "\\??\\C:\\shared"},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\Volume{12345678-1234-1234-1234-123456789012}\\"},
+		{windows.IO_REPARSE_TAG_MOUNT_POINT, "\\??\\UNC\\server\\share"},
+		{0x9000001a, "\\??\\C:\\cloud"},
+	} {
+		name, err := windows.UTF16FromString(tc.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, 16+2*len(name))
+		binary.LittleEndian.PutUint32(data, tc.tag)
+		binary.LittleEndian.PutUint16(data[4:], uint16(len(data)-8))
+		binary.LittleEndian.PutUint16(data[10:], uint16(len(data)-18))
+		for i, u := range name {
+			binary.LittleEndian.PutUint16(data[16+i*2:], u)
+		}
+		if localMount(data) {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestWorktreePartialRemoval(t *testing.T) {
+	repo, tree, w := junctionFixture(t)
+	mustRunGit(t, repo, "worktree", "remove", tree)
+	if err := os.Mkdir(tree, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cause  error
+		reason string
+	}{{nil, "partial_removed"}, {context.DeadlineExceeded, "remove_timeout"}} {
+		var failure *storage.WorktreeError
+		err := confirmRemoval(t.Context(), repo, "main", w, &storage.BranchResult{}, tc.cause)
+		if !errors.As(err, &failure) || failure.Reason != tc.reason || removalMessage(err) == err.Error() {
+			t.Fatal(err)
+		}
+		mustRunGit(t, repo, "show-ref", "--verify", "refs/heads/feature")
+	}
+}

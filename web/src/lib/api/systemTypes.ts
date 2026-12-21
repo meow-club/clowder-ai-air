@@ -418,6 +418,7 @@ export interface PRHint {
   prUnverifiedCount?: number;
 }
 export interface WorktreeCleanupResult extends BranchResult {
+  pathExists?: boolean;
   targetId: string;
   removed: boolean;
   reason?: string;
@@ -431,6 +432,7 @@ export interface WorktreeCleanupResult extends BranchResult {
 
 export type StorageSizeState = "complete" | "partial" | "unmeasured";
 export interface StorageEntry {
+  pathExists?: boolean;
   prNumber?: number;
   sizeState?: StorageSizeState;
   orphan?: boolean;

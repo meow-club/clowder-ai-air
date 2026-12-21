@@ -118,10 +118,7 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 					}
 					return &storage.WorktreeError{WorktreeResult: r, Err: storage.ErrUnsafe}
 				}
-				if err := removeWorktree(ctx, main, v.MainBranch, wt, branch); err != nil {
-					return storage.DiagnoseRemoval(ctx, e.Path, err)
-				}
-				return nil
+				return removeWorktree(ctx, main, v.MainBranch, wt, branch, batch.recheck(e, wt, v.MainBranch, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID}))
 			}
 		}
 		return storage.ErrUnsafe
@@ -185,7 +182,7 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, storage.ErrInvalidTargets) {
 			writeErr(w, 400, err)
 		} else if err != nil {
-			writeErr(w, 409, err)
+			storageConflict(w, err)
 		} else {
 			writeJSON(w, 200, result)
 		}
@@ -214,11 +211,23 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, storage.ErrUnsafe) {
-			status = http.StatusConflict
+		if errors.Is(err, storage.ErrUnsafe) || errors.Is(err, storage.ErrBusy) || errors.Is(err, storage.ErrScanning) {
+			storageConflict(w, err)
+			return
 		}
 		writeErr(w, status, err)
 		return
 	}
 	writeJSON(w, 200, map[string]int64{"freedBytes": freed})
+}
+
+func storageConflict(w http.ResponseWriter, err error) {
+	code, msg := "stale_target", "清理目标已失效，请重新扫描"
+	if errors.Is(err, storage.ErrBusy) {
+		code, msg = "cleaning_busy", "正在清理，请稍后再试"
+	}
+	if errors.Is(err, storage.ErrScanning) {
+		code, msg = "scanning_busy", "正在扫描，请稍后再试"
+	}
+	writeJSON(w, 409, map[string]string{"code": code, "error": msg})
 }

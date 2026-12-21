@@ -44,6 +44,7 @@ const (
 )
 
 type Entry struct {
+	PathExists    *bool    `json:"pathExists,omitempty"`
 	PRKey         PRKey    `json:"-"`
 	PRNumber      int      `json:"prNumber,omitempty"`
 	MergeOID      string   `json:"-"`

@@ -59,6 +59,9 @@ function buildStorageCopy(L: BilingualFn) {
     dirty: L("有未提交改动", "Uncommitted or untracked files"),
     unmerged: L("未合并", "Not merged into the main worktree"),
     in_use: L("文件被占用，目录可能已部分移除。关闭相关程序后重新扫描", "File in use. Folder may be partially removed. Close the program and rescan"),
+    junction_blocked: L("发现无法安全解除的链接，已停止清理。", "Cleanup stopped at an unsafe link."),
+    remove_timeout: L("移除超时，请重新扫描确认结果。", "Removal timed out. Rescan to confirm."),
+    partial_removed: L("Git 工位登记已移除，目录仍有残留，本地分支已保留。", "Git registration removed. Files remain and the local branch was kept."),
     remove_failed: L("移除失败，未能确定占用者。目录可能已部分移除，请重新扫描。", "Removal failed. Owner unknown. The folder may be partially removed. Rescan to check."),
   };
   const warnings: Record<string, string> = {
