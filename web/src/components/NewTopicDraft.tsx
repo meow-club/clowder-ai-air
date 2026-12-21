@@ -4,13 +4,14 @@ import { isOnboardingStarterBlank } from "../lib/agentTemplates";
 import {
   isAgentReady,
   type Agent,
+  type DeliveryMode,
   type DetectedHarness,
   type Project,
   type Topic,
   type Work,
 } from "../lib/api";
 import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../lib/desktopBridge";
-import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
+import { NEW_TOPIC_DRAFT_KEY, type TopicDraft } from "../lib/draftStore";
 import { useI18n } from "../lib/i18n";
 import {
   resolveEffectiveNewTopicProjectId,
@@ -63,6 +64,7 @@ interface NewTopicDraftProps {
     agentEfforts?: Record<string, string>;
     firstMessage: string;
     attachmentIds: string[];
+    snapshot: TopicDraft;
   }) => Promise<void>;
 }
 
@@ -260,7 +262,7 @@ interface DraftBottomDockProps {
   onSelectLead: (nextId: string) => void;
   onToggleEndless: (enabled: boolean) => void;
   onChangeEfforts: (next: Record<string, string>) => void;
-  onSend: (content: string, attachmentIds: string[]) => Promise<void>;
+  onSend: (content: string, attachmentIds: string[], _delivery: DeliveryMode, snapshot: TopicDraft) => Promise<void>;
 }
 
 function DraftBottomDock(d: DraftBottomDockProps) {
@@ -578,13 +580,13 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
     [starterDismissed, agents],
   );
 
-  const handleSend = async (content: string, attachmentIds: string[]) => {
+  const handleSend = async (content: string, attachmentIds: string[], _delivery: DeliveryMode, snapshot: TopicDraft) => {
     writeLastNewTopicProjectId(effectiveProjectId);
     writeLastNewTopicLeadAgentId(sel.leadAgentId);
     await onCreateAndSend({
       title: "", projectId: effectiveProjectId, leadAgentId: sel.leadAgentId,
       endlessMode: Boolean(sel.leadAgentId && sel.endlessMode),
-      agentEfforts: sel.agentEfforts, firstMessage: content, attachmentIds,
+      agentEfforts: sel.agentEfforts, firstMessage: content, attachmentIds, snapshot,
     });
     sel.setEndlessMode(false);
     sel.setAgentEfforts({});

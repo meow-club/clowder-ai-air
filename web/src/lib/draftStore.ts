@@ -1,4 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { tr } from "./i18n.ts";
+import { ApiError, isBackendReachabilityError } from "./api/client.ts";
+import { isUncertainSendError } from "./mobileSheet.ts";
 import type { Attachment } from "./api.ts";
 import { appendInlineTokensToDraftText } from "./composerHighlight.ts";
 
@@ -14,6 +17,7 @@ export interface DraftAttachment {
   error?: string;
   previewUrl?: string;
   server?: Attachment;
+  preserveOnRemove?: boolean;
   pastedText?: string;
 }
 
@@ -91,7 +95,7 @@ function serializeDraftEntry(
   if (!draft) return null;
   const readyAtts = draft.attachments
     .filter((a) => a.status === "ready" && a.server?.id)
-    .map(({ pastedText: _omit, ...rest }) => rest);
+    .map(({ pastedText: _omit, preserveOnRemove: _memory, ...rest }) => rest);
   if (!draft.text && readyAtts.length === 0) return null;
   return { text: draft.text, attachments: readyAtts, updatedAt };
 }
@@ -362,6 +366,7 @@ export function insertDraftInlineTokens(key: string, tokens: readonly string[]):
 }
 
 export function deleteTopicDraft(key: string): void {
+  if (sends.delete(key)) notifyKey(key);
   if (!key) return;
   const map = ensureDraftsMap();
   if (!(key in map)) return;
@@ -410,6 +415,7 @@ export function useTopicDraft(
 }
 
 export function resetDraftStoreForTest(): void {
+  sends.clear();
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -429,4 +435,101 @@ export function resetDraftStoreForTest(): void {
   dirtyKeys.clear();
   listenersByKey.clear();
   inlineInsertersByKey.clear();
+}
+
+interface SendState {
+  sending: boolean;
+  recovery: { message: string; draft?: TopicDraft } | null;
+}
+
+const idle: SendState = { sending: false, recovery: null };
+const sends = new Map<string, SendState>();
+
+export function getDraftSend(key: string): SendState {
+  return sends.get(key) ?? idle;
+}
+
+export function useDraftSend(key: string) {
+  return useSyncExternalStore(
+    useCallback((listener) => subscribeTopicDraft(key, listener), [key]),
+    () => getDraftSend(key),
+    () => idle,
+  );
+}
+
+function setSend(key: string, state: SendState) {
+  if (state.sending || state.recovery) sends.set(key, state);
+  else sends.delete(key);
+  notifyKey(key);
+}
+
+export function reportTopicRefreshFailure(key: string, error: unknown) {
+  const state = getDraftSend(key);
+  if (state.recovery) return;
+  const detail = error instanceof Error ? error.message : String(error);
+  setSend(key, { ...state, recovery: {
+    message: tr("话题列表刷新失败：", "Topic list refresh failed: ") + detail,
+  } });
+}
+
+export function dismissRecovery(key: string) {
+  setSend(key, { sending: getDraftSend(key).sending, recovery: null });
+}
+
+export function mergeRestoredDraft(current: TopicDraft, restored: TopicDraft): TopicDraft {
+  const attachments = [...current.attachments];
+  for (const a of restored.attachments) {
+    const i = attachments.findIndex(b => a.localId === b.localId || (a.server?.id && a.server.id === b.server?.id));
+    if (i < 0) attachments.push(a);
+    else if (a.preserveOnRemove) attachments[i] = { ...attachments[i], preserveOnRemove: true };
+  }
+  return { text: [current.text, restored.text].filter(Boolean).join("\n"), attachments };
+}
+
+export function recoverFailedSend(key: string, draft: TopicDraft, error: unknown) {
+  const state = getDraftSend(key);
+  const message = error instanceof Error ? error.message : String(error);
+  const apiError = error instanceof ApiError ? error : undefined;
+  const saved = apiError?.data?.messageSaved;
+  if (saved === true) {
+    setSend(key, { ...state, recovery: { message: tr("消息已发出，但成员未能接单。", "Message saved, but delivery failed. ") + message } });
+    return;
+  }
+  if (saved !== false && (isBackendReachabilityError(error) || isUncertainSendError(message) ||
+      apiError?.status === 429 || (apiError?.status ?? 0) >= 500)) {
+    const attachments = draft.attachments.map(a => ({ ...a, preserveOnRemove: true }));
+    setSend(key, { ...state, recovery: {
+      message: tr("发送结果未知，请先核对消息和队列。", "Check messages and the queue before retrying."), draft: { ...draft, attachments },
+    } });
+  } else if (getTopicDraft(key) === EMPTY_DRAFT) {
+    updateTopicDraft(key, draft);
+    if (!state.recovery?.draft) setSend(key, { ...state, recovery: { message } });
+  } else {
+    setSend(key, { ...state, recovery: { message, draft } });
+  }
+}
+
+export async function sendDraft(key: string, draft: TopicDraft, send: () => Promise<void>) {
+  const state = getDraftSend(key);
+  if (state.sending) return;
+  setSend(key, { sending: true, recovery: state.recovery?.draft ? state.recovery : null });
+  updateTopicDraft(key, EMPTY_DRAFT);
+  try {
+    await send();
+  } catch (error) {
+    if (getDraftSend(key).sending) recoverFailedSend(key, draft, error);
+  } finally {
+    setSend(key, { ...getDraftSend(key), sending: false });
+  }
+}
+
+export function draftForCreatedTopic(id: string, draft: TopicDraft): TopicDraft {
+  return {
+    ...draft,
+    attachments: draft.attachments.map(a => {
+      if (!a.server) return a;
+      const url = "/api/v1/topics/" + encodeURIComponent(id) + "/attachments/" + encodeURIComponent(a.server.id);
+      return { ...a, server: { ...a.server, url }, previewUrl: a.isImage ? url : a.previewUrl };
+    }),
+  };
 }

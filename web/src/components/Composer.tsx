@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { X } from "lucide-react";
 import {
   forwardRef,
@@ -27,7 +28,7 @@ import {
 } from "../lib/composerHighlight";
 import {
   EMPTY_DRAFT,
-  useTopicDraft,
+  useTopicDraft, updateTopicDraft, useDraftSend, sendDraft, mergeRestoredDraft, dismissRecovery,
   type DraftAttachment,
   type TopicDraft,
 } from "../lib/draftStore";
@@ -91,7 +92,7 @@ interface ComposerProps {
   endlessMode?: boolean;
   queue?: TopicQueueSnapshot | null;
   onQueueChange?: (next: TopicQueueSnapshot) => void;
-  onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
+  onSend: (content: string, attachmentIds: string[], delivery: DeliveryMode, snapshot: TopicDraft) => Promise<void>;
   onCancel?: (keepQueue?: boolean, agentId?: string) => Promise<void>;
   leftSlot?: ReactNode;
   autoFocus?: boolean;
@@ -274,6 +275,7 @@ interface ComposerBoxContentProps {
   sending: boolean;
   hasUploading: boolean;
   sendError: string;
+  recoveryAction?: ReactNode;
   lightboxImg: LightboxOpenRequest | null;
   presentation: ReturnType<typeof resolveComposerPresentation>;
   onTextChange: (next: string) => void;
@@ -289,6 +291,7 @@ function ComposerFeedbackAndLightbox({
   fileInputRef,
   onEnqueueFiles,
   feedbackText,
+  recoveryAction,
   lightboxImg,
   onClearFeedback,
   onCloseLightbox,
@@ -296,6 +299,7 @@ function ComposerFeedbackAndLightbox({
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   onEnqueueFiles: (files: File[]) => void;
   feedbackText: string;
+  recoveryAction?: ReactNode;
   lightboxImg: LightboxOpenRequest | null;
   onClearFeedback: () => void;
   onCloseLightbox: () => void;
@@ -316,6 +320,7 @@ function ComposerFeedbackAndLightbox({
       {feedbackText && (
         <div className="composer-feedback">
           <span>{feedbackText}</span>
+          {recoveryAction}
           <button type="button" className="composer-feedback-close" onClick={onClearFeedback}>
             <X size={12} />
           </button>
@@ -417,6 +422,7 @@ function ComposerBoxContent(c: ComposerBoxContentProps) {
       <ComposerFeedbackAndLightbox
         fileInputRef={c.fileInputRef}
         onEnqueueFiles={attachments.enqueueFiles}
+        recoveryAction={c.recoveryAction}
         feedbackText={c.sendError || props.notice || ""}
         lightboxImg={c.lightboxImg}
         onClearFeedback={c.onClearFeedback}
@@ -435,9 +441,7 @@ function useComposerSubmitState({
   loopTitles,
   effectiveRoutingPreview,
   sending,
-  setSending,
-  setSendError,
-  onDraftChange,
+  setSelection,
 }: {
   props: ComposerProps;
   draft: TopicDraft;
@@ -447,9 +451,7 @@ function useComposerSubmitState({
   loopTitles?: ReadonlyMap<string, string>;
   effectiveRoutingPreview: RoutingDecision | null;
   sending: boolean;
-  setSending: (v: boolean) => void;
-  setSendError: (v: string) => void;
-  onDraftChange: (next: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
+  setSelection: (range: { start: number; end: number }) => void;
 }) {
   const { uiStyle } = useUIStyle();
   const { resolvedLocale, L } = useI18n();
@@ -483,20 +485,13 @@ function useComposerSubmitState({
 
   const handleSubmit = async (explicitDelivery?: DeliveryMode) => {
     if (!canSend) return;
-    setSending(true);
-    setSendError("");
-    try {
-      await onSend(
-        draft.text.trim(),
-        readyAttachments.map((a) => a.server!.id),
-        explicitDelivery ?? "auto",
-      );
-      onDraftChange({ text: "", attachments: [] });
-    } catch (e) {
-      setSendError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
+    setSelection({ start: 0, end: 0 });
+    await sendDraft(props.draftKey, draft, () => onSend(
+      draft.text.trim(),
+      readyAttachments.map((a) => a.server!.id),
+      explicitDelivery ?? "auto",
+      draft,
+    ));
   };
 
   const presentation = resolveComposerPresentation({
@@ -516,7 +511,7 @@ function useComposerSubmitState({
 
 function useComposerEditorState(draftKey: string, topicId?: string) {
   const [draft, onDraftChange] = useTopicDraft(draftKey);
-  const [sending, setSending] = useState(false);
+  const { sending, recovery } = useDraftSend(draftKey);
   const [sendError, setSendError] = useState("");
   const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [isFocused, setIsFocused] = useState(false);
@@ -548,7 +543,7 @@ function useComposerEditorState(draftKey: string, topicId?: string) {
   }, []);
 
   return {
-    draft, onDraftChange, sending, setSending, sendError, setSendError, clearSendError,
+    draft, onDraftChange, sending, recovery, sendError, setSendError, clearSendError,
     selection, setSelection, isFocused, setIsFocused, lightboxImg, setLightboxImg,
     editorRef, fileInputRef, draftRef, isFocusedRef, composingRef, justEndedCompositionRef,
     setText, handleSelectionChange,
@@ -589,14 +584,14 @@ function useComposerController(props: ComposerProps) {
   const submitState = useComposerSubmitState({
     props, draft: ed.draft, availAgents, presets, effectiveTopicTitles,
     loopTitles: topicLinkCtx.loopTitles, effectiveRoutingPreview, sending: ed.sending,
-    setSending: ed.setSending, setSendError: ed.setSendError, onDraftChange: ed.onDraftChange,
+    setSelection: ed.setSelection,
   });
 
   return {
     draft: ed.draft, availAgents, presets, effectiveTopicTitles, loopTitles: topicLinkCtx.loopTitles,
     editorRef: ed.editorRef, fileInputRef: ed.fileInputRef, composingRef: ed.composingRef,
     justEndedCompositionRef: ed.justEndedCompositionRef, attachments, completion,
-    activeAgentItems, effectiveRoutingPreview, sending: ed.sending, sendError: ed.sendError,
+    activeAgentItems, effectiveRoutingPreview, sending: ed.sending, recovery: ed.recovery, sendError: ed.sendError,
     setSendError: ed.setSendError, lightboxImg: ed.lightboxImg, setLightboxImg: ed.setLightboxImg,
     setText: ed.setText, handleSelectionChange: ed.handleSelectionChange,
     setIsFocused: ed.setIsFocused, ...submitState,
@@ -606,6 +601,7 @@ function useComposerController(props: ComposerProps) {
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
   const { variant = "chat", topicId, agents, activeAgents = [], queue = null, onQueueChange } = props;
   const ctrl = useComposerController(props);
+  const { L } = useI18n();
 
   useImperativeHandle(
     ref,
@@ -620,6 +616,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [ctrl.attachments, ctrl.editorRef],
   );
 
+  const restored = ctrl.recovery?.draft;
+  const restore = () => {
+    if (!restored) return;
+    const next = mergeRestoredDraft(ctrl.draft, restored);
+    flushSync(() => updateTopicDraft(props.draftKey, next));
+    dismissRecovery(props.draftKey);
+    ctrl.editorRef.current?.setSelectionRange(next.text.length, next.text.length, { focus: true });
+  };
   const inner = (
     <ComposerBoxContent
       props={props}
@@ -640,7 +644,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       canSend={ctrl.canSend}
       sending={ctrl.sending}
       hasUploading={ctrl.hasUploading}
-      sendError={ctrl.sendError}
+      sendError={ctrl.sendError || ctrl.recovery?.message || ""}
+      recoveryAction={!ctrl.sendError && restored && (
+        <button type="button" className="btn ghost" onClick={restore}>
+          {ctrl.draft === EMPTY_DRAFT ? L("恢复草稿", "Restore draft") : L("追加上条草稿", "Append draft")}
+        </button>
+      )}
       lightboxImg={ctrl.lightboxImg}
       presentation={ctrl.presentation}
       onTextChange={ctrl.setText}
@@ -648,6 +657,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       onFocusChange={ctrl.setIsFocused}
       onSubmit={ctrl.handleSubmit}
       onClearFeedback={() => {
+        if (!ctrl.sendError) dismissRecovery(props.draftKey);
         ctrl.setSendError("");
         props.onClearNotice?.();
       }}

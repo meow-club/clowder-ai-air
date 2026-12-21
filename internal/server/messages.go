@@ -137,6 +137,14 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
+	var res engine.PostResult
+	fail := func(status int, err error) {
+		body := map[string]any{"error": err.Error(), "messageSaved": res.Message.ID != ""}
+		if res.Message.ID != "" {
+			body["messageId"] = res.Message.ID
+		}
+		writeJSON(w, status, body)
+	}
 	topicID := r.PathValue("id")
 	var body struct {
 		SenderName    string              `json:"senderName"`
@@ -145,23 +153,23 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		Delivery      engine.DeliveryMode `json:"delivery"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		fail(http.StatusBadRequest, err)
 		return
 	}
 	var attachments []store.Attachment
 	if len(body.AttachmentIDs) > 0 {
 		if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusNotFound, err)
+				fail(http.StatusNotFound, err)
 				return
 			}
-			writeErr(w, http.StatusInternalServerError, err)
+			fail(http.StatusInternalServerError, err)
 			return
 		}
 		var aErr error
 		attachments, aErr = s.resolveAndCommitAttachments(topicID, body.AttachmentIDs)
 		if aErr != nil {
-			writeErr(w, http.StatusBadRequest, aErr)
+			fail(http.StatusBadRequest, aErr)
 			return
 		}
 	}
@@ -173,15 +181,15 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		Delivery:    body.Delivery,
 	})
 	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
+		fail(http.StatusNotFound, err)
 		return
 	}
 	if errors.Is(err, engine.ErrQueueFull) {
-		writeErr(w, http.StatusTooManyRequests, err)
+		fail(http.StatusTooManyRequests, err)
 		return
 	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		fail(http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)

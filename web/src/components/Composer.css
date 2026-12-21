@@ -642,6 +642,16 @@
   font-size: 0.85714rem;
 }
 
+.composer-feedback span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+
+.composer-feedback button {
+  flex: none;
+}
+
 .composer-feedback-close {
   width: 18px;
   height: 18px;
