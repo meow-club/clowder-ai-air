@@ -131,9 +131,10 @@ function useAppNavigationActions(params: AppNavigationActionsParams) {
   );
 
   const openLibraryView = useCallback((focusInstrSetId?: string) => {
+    setInboxOpen(false);
     setLibraryFocusInstrSetId(typeof focusInstrSetId === "string" && focusInstrSetId.trim() ? focusInstrSetId.trim() : null);
     openSimpleView(setLibraryOpen);
-  }, [openSimpleView, setLibraryOpen, setLibraryFocusInstrSetId]);
+  }, [openSimpleView, setInboxOpen, setLibraryOpen, setLibraryFocusInstrSetId]);
   const openUsageView = useCallback(() => openSimpleView(setUsageOpen), [openSimpleView, setUsageOpen]);
   const openDataView = useCallback(() => openSimpleView(setDataOpen), [openSimpleView, setDataOpen]);
   const returnToChatView = useCallback(() => {
