@@ -250,32 +250,15 @@
   opacity: 0.42;
 }
 
-.tg-section.is-drop-before::before,
-.tg-section.is-drop-after::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--blue);
-  pointer-events: none;
-  z-index: 2;
-}
-
-.tg-section.is-drop-before::before {
-  top: -1px;
-}
-
-.tg-section.is-drop-after::after {
-  bottom: -1px;
-}
-
-.tg-section.is-drop-into > .tg-head,
 .tg-section.is-drop-into,
 .sb-ungrouped-drop-wrap.is-drop-into {
   border-radius: 6px;
-  background: color-mix(in srgb, var(--blue) 9%, transparent);
+  background: var(--blue-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 42%, transparent);
+}
+
+.tg-section.is-drop-into > .tg-head .tg-name {
+  color: var(--blue);
 }
 
 .sb-ungrouped-drop-wrap {
@@ -296,6 +279,7 @@
 }
 
 .tg-ungrouped-drop.is-drop-into {
+  border-style: solid;
   background: var(--blue-tint);
   border-color: var(--blue);
   color: var(--blue);

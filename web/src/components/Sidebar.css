@@ -655,25 +655,32 @@
   background: var(--selected);
 }
 
-.topic-row.is-drop-before::before,
-.topic-row.is-drop-after::after {
+/* Keep the marker inside the row's content-visibility paint boundary. */
+:is(.topic-row, .sb-drag-unit, .sb-proj-group, .tg-section).is-drop-before::before,
+:is(.topic-row, .sb-drag-unit, .sb-proj-group, .tg-section).is-drop-after::after {
   content: "";
   position: absolute;
-  left: 8px;
+  left: 6px;
   right: 8px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--blue);
+  height: 6px;
+  background:
+    radial-gradient(circle closest-side, var(--blue) 88%, transparent 100%) 0 center / 6px 6px no-repeat,
+    linear-gradient(var(--blue), var(--blue)) 4px center / calc(100% - 4px) 2px no-repeat;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
 }
 
-.topic-row.is-drop-before::before {
-  top: -2px;
+:is(.sb-proj-group, .tg-section).is-drop-before::before,
+:is(.sb-proj-group, .tg-section).is-drop-after::after {
+  right: 6px;
 }
 
-.topic-row.is-drop-after::after {
-  bottom: -2px;
+:is(.topic-row, .sb-drag-unit, .sb-proj-group, .tg-section).is-drop-before::before {
+  top: 0;
+}
+
+:is(.topic-row, .sb-drag-unit, .sb-proj-group, .tg-section).is-drop-after::after {
+  bottom: 0;
 }
 
 body.is-dragging-topic,
@@ -959,31 +966,6 @@ body.is-dragging-topic .topic-ctx-toast {
 
 .sb-drag-unit.is-dragging {
   opacity: 0.42;
-}
-
-.sb-drag-unit.is-drop-before::before,
-.sb-drag-unit.is-drop-after::after,
-.sb-proj-group.is-drop-before::before,
-.sb-proj-group.is-drop-after::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--blue);
-  pointer-events: none;
-  z-index: 2;
-}
-
-.sb-drag-unit.is-drop-before::before,
-.sb-proj-group.is-drop-before::before {
-  top: -2px;
-}
-
-.sb-drag-unit.is-drop-after::after,
-.sb-proj-group.is-drop-after::after {
-  bottom: -2px;
 }
 
 /* Project grouping view */
