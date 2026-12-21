@@ -7,7 +7,10 @@
  * Usage:
  *   node scripts/bench/runtime_profile.mjs [--bin /path/to/clowder] [--idle-sec 6] [--inspect-live]
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { sampler } from "./process_sample.mjs";
+import { snapshot, finish } from "./contract.mjs";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -22,7 +25,8 @@ function parseArgs(argv) {
   const opts = { bin: "", idleSec: 6, inspectLive: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--bin" && argv[i + 1]) opts.bin = path.resolve(argv[++i]);
+    if (a === "--save") opts.save = argv[++i];
+    else if (a === "--bin" && argv[i + 1]) opts.bin = path.resolve(argv[++i]);
     else if (a === "--idle-sec" && argv[i + 1]) opts.idleSec = Math.max(2, Number(argv[++i]) || 6);
     else if (a === "--inspect-live") opts.inspectLive = true;
   }
@@ -45,42 +49,23 @@ function getFreePort() {
   });
 }
 
-function sampleProcess(pid) {
-  if (process.platform === "win32") {
-    return { cpuPct: 0, rssMB: 0, threads: 0 };
-  }
-  try {
-    const psOut = execFileSync("ps", ["-o", "%cpu=,rss=", "-p", String(pid)], {
-      encoding: "utf8",
-    }).trim();
-    const parts = psOut.split(/\s+/);
-    const cpuPct = Number(parts[0]) || 0;
-    const rssKB = Number(parts[1]) || 0;
-
-    let threads = 0;
-    if (process.platform === "darwin") {
-      const mOut = execFileSync("ps", ["-M", "-p", String(pid)], { encoding: "utf8" }).trim();
-      threads = Math.max(0, mOut.split(/\r?\n/).length - 1);
-    } else {
-      const nlwp = execFileSync("ps", ["-o", "nlwp=", "-p", String(pid)], { encoding: "utf8" }).trim();
-      threads = Number(nlwp) || 0;
-    }
-    return { cpuPct, rssMB: rssKB / 1024, threads };
-  } catch {
-    return { cpuPct: 0, rssMB: 0, threads: 0 };
-  }
-}
-
-async function sampleWindow(pid, seconds) {
+async function sampleWindow(meter, child, seconds) {
+  let prev = await meter.sample(child.pid);
   const samples = [];
-  for (let i = 0; i < seconds; i += 1) {
+  for (let i = 0; i < seconds; i++) {
     await sleep(1000);
-    samples.push(sampleProcess(pid));
+    if (child.exitCode !== null || child.signalCode) throw Error("process exited during sample");
+    const next = await meter.sample(child.pid, prev);
+    if (next) samples.push(next);
+    prev = next;
   }
-  const avgCpu = samples.reduce((s, x) => s + x.cpuPct, 0) / samples.length;
-  const maxRss = Math.max(...samples.map((x) => x.rssMB));
-  const maxThreads = Math.max(...samples.map((x) => x.threads));
-  return { avgCpu, maxRss, maxThreads };
+  const cpu = samples.map(s => s.cpu).filter(Number.isFinite);
+  return {
+    avgCpu: cpu.length ? cpu.reduce((a,b) => a+b) / cpu.length : null,
+    maxRss: samples.length ? Math.max(...samples.map(s => s.rss)) : null,
+    steadyRss: samples.at(-1)?.rss ?? null,
+    maxThreads: samples.length ? Math.max(...samples.map(s => s.threads)) : null,
+  };
 }
 
 async function waitForHealth(port, timeoutMs = 15000) {
@@ -103,19 +88,23 @@ async function waitForHealth(port, timeoutMs = 15000) {
   throw new Error(`clowder serve failed to become healthy within ${timeoutMs}ms`);
 }
 
-function openSSE(port, topicId) {
-  const req = http.get(
-    { host: "127.0.0.1", port, path: `/api/v1/topics/${topicId}/events`, agent: false },
-    (res) => {
-      res.on("data", () => {});
-    },
-  );
-  req.on("error", () => {});
-  return req;
+function openSSE(port, topicId, requests) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: "127.0.0.1", port, path: "/api/v1/topics/" + topicId + "/events", agent: false }, res => {
+      req.setTimeout(0);
+      if (res.statusCode !== 200 || !res.headers["content-type"]?.startsWith("text/event-stream"))
+        return reject(Error("invalid SSE " + res.statusCode));
+      res.resume();
+      resolve(res);
+    });
+    requests.push(req);
+    req.on("error", reject);
+    req.setTimeout(5000, () => req.destroy(Error("SSE timeout")));
+  });
 }
 
 async function stopChild(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((resolve) => child.once("exit", resolve));
   child.kill("SIGTERM");
   await Promise.race([exited, sleep(500)]);
@@ -125,17 +114,14 @@ async function stopChild(child) {
   }
 }
 
-async function measureMCPSubprocess(binPath, subcmd, tmpHome) {
-  const start = performance.now();
+async function measureMCPSubprocess(binPath, subcmd, env, meter) {
   const child = spawn(binPath, ["mcp", subcmd], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, HOME: tmpHome },
+    windowsHide: true, stdio: ["pipe", "ignore", "ignore"], env,
   });
   try {
+    await once(child, "spawn");
     await sleep(1500);
-    const startupReady = performance.now() - start;
-    const stats = await sampleWindow(child.pid, 2);
-    return { subcmd, startupMs: Math.round(startupReady), ...stats };
+    return { subcmd, ...await sampleWindow(meter, child, 2) };
   } finally {
     child.stdin.end();
     await stopChild(child);
@@ -237,60 +223,55 @@ function inspectLiveDogfood() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clowder-perf-"));
+  const meter = sampler();
+  const metrics = {}, errors = [];
   let binPath = opts.bin;
 
   try {
     if (!binPath) {
       binPath = path.join(tmpDir, process.platform === "win32" ? "clowder.exe" : "clowder");
       const build = spawnSync("go", ["build", "-o", binPath, "./cmd/clowder"], {
-        cwd: ROOT,
+        windowsHide: true, cwd: ROOT,
         stdio: "inherit",
       });
-      if (build.status !== 0) process.exit(build.status ?? 1);
+      if (build.status !== 0) throw build.error || Error("build failed");
     }
 
     const port = await getFreePort();
     const dbPath = path.join(tmpDir, "bench.db");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^CLOWDER_/i.test(key)));
+    Object.assign(env, { HOME: tmpDir, USERPROFILE: tmpDir, CLOWDER_DATA_PATH: dbPath,
+      CLOWDER_API_URL: "http://127.0.0.1:" + port });
+    const requests = [];
     const srv = spawn(binPath, ["serve", "--addr", `127.0.0.1:${port}`, "--data", dbPath], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, HOME: tmpDir },
+      windowsHide: true, stdio: "ignore", env,
     });
-
     try {
-      const coldStartMs = await waitForHealth(port);
-      const idle = await sampleWindow(srv.pid, opts.idleSec);
-
-      // Open 10 concurrent SSE streams (simulating 10 active/waiting topic views).
-      const sseReqs = Array.from({ length: 10 }, (_, idx) => openSSE(port, `bench-topic-${idx}`));
-      await sleep(500);
-      const sseWait = await sampleWindow(srv.pid, opts.idleSec);
-      for (const req of sseReqs) req.destroy();
-
-      const mcpBrowser = await measureMCPSubprocess(binPath, "browser", tmpDir);
-      const mcpSearch = await measureMCPSubprocess(binPath, "web-search", tmpDir);
-
-      console.log("\n=== Clowder Background Process Profile (Isolated Temp Workspace) ===");
-      console.log(`Cold startup -> /api/v1/health 200 : ${coldStartMs.toFixed(0)} ms`);
-      console.log(
-        `Idle server (${opts.idleSec}s avg)              : CPU ${idle.avgCpu.toFixed(2)}% | RSS ${idle.maxRss.toFixed(1)} MB | Threads ${idle.maxThreads}`,
-      );
-      console.log(
-        `10x SSE waiting (${opts.idleSec}s avg)          : CPU ${sseWait.avgCpu.toFixed(2)}% | RSS ${sseWait.maxRss.toFixed(1)} MB | Threads ${sseWait.maxThreads}`,
-      );
-      for (const m of [mcpBrowser, mcpSearch]) {
-        console.log(
-          `MCP ${m.subcmd.padEnd(10)} subprocess        : CPU ${m.avgCpu.toFixed(2)}% | RSS ${m.maxRss.toFixed(1)} MB | Threads ${m.maxThreads}`,
-        );
-      }
+      await once(srv, "spawn");
+      metrics.coldStartMs = await waitForHealth(port);
+      metrics.idle = await sampleWindow(meter, srv, opts.idleSec);
+      const streams = await Promise.all(Array.from({ length: 10 }, (_, i) => openSSE(port, "bench-topic-" + i, requests)));
+      metrics.sseWait = await sampleWindow(meter, srv, opts.idleSec);
+      if (streams.some(s => s.destroyed || s.readableEnded)) throw Error("SSE disconnected");
+      for (const req of requests) req.destroy();
+      for (const cmd of ["browser", "web-search"])
+        metrics[cmd] = await measureMCPSubprocess(binPath, cmd, env, meter);
     } finally {
+      for (const req of requests) req.destroy();
       await stopChild(srv);
     }
 
     if (opts.inspectLive) {
       inspectLiveDogfood();
     }
+  } catch (err) {
+    errors.push(err.message);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    meter.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 });
+    const report = snapshot(metrics, { idleSec: opts.idleSec }, errors, meter.reasons);
+    console.log(report);
+    finish(report, opts.save);
   }
 }
 

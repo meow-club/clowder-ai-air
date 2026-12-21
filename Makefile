@@ -17,7 +17,7 @@ WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
 test: health-check test-fmt test-web test-windows-compile
-	node --test scripts/health/check.test.mjs
+	node --test scripts/health/check.test.mjs scripts/bench/contract.test.mjs
 	go vet ./cmd/clowder ./internal/...
 	go test -race -parallel 4 ./...
 

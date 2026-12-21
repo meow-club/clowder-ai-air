@@ -14,7 +14,9 @@
  *   node scripts/bench/web_perf.mjs [--dist web/dist] [--chrome /path/to/chrome] [--save web-before.json]
  *   node scripts/bench/web_perf.mjs --compare web-before.json web-after.json
  */
-import { execFileSync, spawn } from "node:child_process";
+import { sampler } from "./process_sample.mjs";
+import { comparable, delta, snapshot, finish, webErrors } from "./contract.mjs";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -108,7 +110,14 @@ class CDPClient {
     await this.ready;
     const id = this.seq++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(Error("CDP timeout: " + method));
+      }, 20000);
+      this.pending.set(id, {
+        resolve(value) { clearTimeout(timer); resolve(value); },
+        reject(err) { clearTimeout(timer); reject(err); },
+      });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -130,6 +139,8 @@ class CDPClient {
     return map;
   }
   close() {
+    for (const request of this.pending.values()) request.reject(Error("CDP closed"));
+    this.pending.clear();
     try { this.ws.close(); } catch {}
   }
 }
@@ -149,74 +160,33 @@ async function launchChrome(chromeBin, profileDir) {
       `--user-data-dir=${profileDir}`,
       "about:blank",
     ],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
   );
 
-  const wsURL = await new Promise((resolve, reject) => {
-    let stderr = "";
-    const timer = setTimeout(() => reject(new Error(`Chrome DevTools startup timeout:\n${stderr}`)), 15_000);
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString("utf8");
-      const m = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    proc.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}):\n${stderr}`));
-    });
-  });
-
-  const debugPort = new URL(wsURL).port;
-  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-  const pageTarget = targets.find((t) => t.type === "page") || targets[0];
-  return { proc, pageWsURL: pageTarget.webSocketDebuggerUrl };
-}
-
-function parsePsElapsedSeconds(raw) {
-  // Parses POSIX/macOS ps `time=` formats: MM:SS.cc, HH:MM:SS, or D-HH:MM:SS.
-  let days = 0;
-  let rest = raw.trim();
-  const dash = rest.indexOf("-");
-  if (dash >= 0) {
-    days = Number(rest.slice(0, dash)) || 0;
-    rest = rest.slice(dash + 1);
-  }
-  const parts = rest.split(":").map(Number);
-  if (parts.some((n) => !Number.isFinite(n))) return 0;
-  let secs = 0;
-  if (parts.length === 2) secs = parts[0] * 60 + parts[1];
-  else if (parts.length === 3) secs = parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return days * 86400 + secs;
-}
-
-function sampleProcessTreeCpuSeconds(rootPid) {
-  if (process.platform === "win32") return 0;
   try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid=,time="], { encoding: "utf8" });
-    const rows = out
-      .trim()
-      .split(/\r?\n/)
-      .map((l) => l.trim().split(/\s+/))
-      .filter((p) => p.length >= 3)
-      .map((p) => ({ pid: Number(p[0]), ppid: Number(p[1]), secs: parsePsElapsedSeconds(p[2]) }));
-    const family = new Set([rootPid]);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const r of rows) {
-        if (family.has(r.ppid) && !family.has(r.pid)) {
-          family.add(r.pid);
-          changed = true;
+    const wsURL = await new Promise((resolve, reject) => {
+      proc.once("error", err => { clearTimeout(timer); reject(err); });
+      let stderr = "";
+      const timer = setTimeout(() => reject(new Error(`Chrome DevTools startup timeout:\n${stderr}`)), 15_000);
+      proc.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+        const m = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
         }
-      }
-    }
-    return rows.filter((r) => family.has(r.pid)).reduce((s, r) => s + r.secs, 0);
-  } catch {
-    return 0;
-  }
+      });
+      proc.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (${code}):\n${stderr}`));
+      });
+    });
+
+    const debugPort = new URL(wsURL).port;
+    const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+    const pageTarget = targets.find((t) => t.type === "page") || targets[0];
+    return { proc, pageWsURL: pageTarget.webSocketDebuggerUrl };
+  } catch (err) { proc.kill(); throw err; }
 }
 
 const FRAME_TRACKER_INIT = `
@@ -284,13 +254,16 @@ async function waitForSelector(cdp, selector, timeoutMs = 15_000) {
 }
 
 async function runBenchmarks(distDir, chromeBin) {
-  const fx = await startWebFixtureServer(distDir);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "clowder-web-bench-"));
-  const { proc, pageWsURL } = await launchChrome(chromeBin, profileDir);
-  const cdp = new CDPClient(pageWsURL);
-  const pageErrors = [];
-
+  const meter = sampler();
+  const pageErrors = [], frames = [], heap = [];
+  let fx, proc, cdp, heapSampler, browser;
   try {
+    fx = await startWebFixtureServer(distDir);
+    const launched = await launchChrome(chromeBin, profileDir);
+    proc = launched.proc;
+    cdp = new CDPClient(launched.pageWsURL);
+    browser = (await cdp.send("Browser.getVersion")).product;
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
     await cdp.send("Performance.enable");
@@ -330,6 +303,7 @@ async function runBenchmarks(distDir, chromeBin) {
       switchTimes.push(performance.now() - t0);
       const swFrame = await cdp.evalJS("window.__bench.stop()");
       const m1 = await cdp.getMetrics();
+      frames.push(swFrame.frameCount);
       switchTbt.push(swFrame.tbtMs);
       switchLayouts.push((m1.LayoutCount || 0) - (m0.LayoutCount || 0));
       switchStyles.push((m1.RecalcStyleCount || 0) - (m0.RecalcStyleCount || 0));
@@ -338,7 +312,7 @@ async function runBenchmarks(distDir, chromeBin) {
 
     // 3. Timeline Scroll Jank (10 steps across heavy topic)
     await cdp.evalJS("window.__bench.start()");
-    await cdp.evalJS(`
+    const moved = await cdp.evalJS(`
       (async () => {
         const anchor = document.querySelector('[data-scroll-anchor]');
         let scroller = anchor?.parentElement;
@@ -348,12 +322,16 @@ async function runBenchmarks(distDir, chromeBin) {
           scroller = scroller.parentElement;
         }
         if (!scroller || scroller === document.body) return;
+        const initial = scroller.scrollTop;
+        let moved = false;
         const maxTop = scroller.scrollHeight - scroller.clientHeight;
         for (let i = 0; i < 10; i++) {
           scroller.scrollTop = i % 2 === 0 ? Math.round((maxTop * i) / 10) : Math.round(maxTop * (1 - i / 10));
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          moved ||= initial !== scroller.scrollTop;
         }
         scroller.scrollTop = maxTop;
+        return moved;
       })()
     `);
     const scrollStats = await cdp.evalJS("window.__bench.stop()");
@@ -361,20 +339,24 @@ async function runBenchmarks(distDir, chromeBin) {
     // 4. 4-Way Concurrent Streaming Burst on active topic (tp-heavy-b)
     for (let i = 0; i < 40 && !fx.hasTopicSubscriber("tp-heavy-b"); i += 1) await sleep(50);
     await cdp.send("HeapProfiler.collectGarbage");
+    if (!fx.hasTopicSubscriber('tp-heavy-b')) throw Error('missing subscriber');
     const preStream = await cdp.getMetrics();
     await cdp.evalJS("window.__bench.start()");
 
     let peakHeapBytes = preStream.JSHeapUsedSize || 0;
-    const heapSampler = setInterval(async () => {
+    heapSampler = setInterval(async () => {
       try {
         const m = await cdp.getMetrics();
+        heap.push(m.JSHeapUsedSize);
         if ((m.JSHeapUsedSize || 0) > peakHeapBytes) peakHeapBytes = m.JSHeapUsedSize;
-      } catch {}
+      } catch (err) { pageErrors.push(err.message); }
     }, 250);
 
     const ttftPromise = cdp.evalJS(`
       new Promise((resolve) => {
+        const end = performance.now() + 10000;
         const check = () => {
+          if (performance.now() > end) return resolve(null);
           if (document.body.innerText.includes("FIRST_TOKEN_MARK_0")) {
             resolve(performance.now());
             return;
@@ -384,6 +366,7 @@ async function runBenchmarks(distDir, chromeBin) {
         requestAnimationFrame(check);
       })
     `);
+    ttftPromise.catch(err => pageErrors.push(err.message));
     const browserNowBefore = await cdp.evalJS("performance.now()");
     const hostNowBefore = performance.now();
     const burstRes = await fx.runFourWayStreamBurst("tp-heavy-b", { waves: 160, intervalMs: 25 });
@@ -404,24 +387,42 @@ async function runBenchmarks(distDir, chromeBin) {
 
     // 5. Post-Stream Idle 5s (NO rAF loop running, delta cputime over exact 5s window)
     await cdp.evalJS("window.__bench.longTasks = []; window.__bench.passiveLongTasks = true;");
+    const base = await meter.sample(proc.pid);
     const idle0 = await cdp.getMetrics();
-    const cpuSecs0 = sampleProcessTreeCpuSeconds(proc.pid);
-    const wall0 = performance.now();
     await sleep(5000);
-    const wallSecs = Math.max(0.1, (performance.now() - wall0) / 1000);
-    const cpuSecs1 = sampleProcessTreeCpuSeconds(proc.pid);
     const idleLongTasks = await cdp.evalJS("window.__bench.passiveLongTasks = false; window.__bench.longTasks.length;");
     const idle1 = await cdp.getMetrics();
-    const idleCpuPct = Math.max(0, ((cpuSecs1 - cpuSecs0) / wallSecs) * 100);
+    const idle = await meter.sample(proc.pid, base);
+    const markers = await cdp.evalJS(`[0,1,2,3].every(i =>
+      document.body.innerText.includes("FIRST_TOKEN_MARK_" + i) &&
+      document.body.innerText.includes("LAST_TOKEN_MARK_" + i))`);
 
-    return {
-      meta: {
-        timestamp: new Date().toISOString(),
-        platform: `${process.platform}/${process.arch}`,
-        node: process.version,
-        pageErrors,
-      },
-      metrics: {
+    // 6. Scroll the real Works library and check that offscreen previews unmount.
+    await cdp.evalJS(`document.querySelector('.nav-rail-btn[title^="作品"],.nav-rail-btn[title^="Works"]').click()`);
+    await waitForSelector(cdp, ".work-html-thumb-frame");
+    const works = await cdp.evalJS(`(async () => {
+      const active = () => document.querySelectorAll(".work-html-thumb-frame");
+      const first = active()[0];
+      let box = first.parentElement;
+      while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)))
+        box = box.parentElement;
+      if (!box) throw Error("missing works scroller");
+      const start = performance.now();
+      let peak = active().length;
+      for (let i = 1; i <= 12; i++) {
+        box.scrollTop = (box.scrollHeight - box.clientHeight) * i / 12;
+        await new Promise(r => setTimeout(r, 100));
+        peak = Math.max(peak, active().length);
+      }
+      const ms = performance.now() - start;
+      await new Promise(r => setTimeout(r, 500));
+      return { ms, peak, steady: active().length, moved: box.scrollTop > 0, unloaded: !first.isConnected };
+    })()`);
+    const errors = webErrors({ switches: switchTimes.length, moved,
+      frames: [...frames, scrollStats.frameCount, streamStats.frameCount], token: firstTokenBrowserMs, markers,
+      heap: [bootMetrics.JSHeapUsedSize, preStream.JSHeapUsedSize, postGC.JSHeapUsedSize, ...heap],
+      works: works.moved && works.peak && works.steady && works.unloaded });
+    return snapshot({
         bootInteractiveMs: Number(bootInteractiveMs.toFixed(1)),
         bootDomNodes: Math.round(bootMetrics.Nodes || 0),
         bootHeapMB: Number(((bootMetrics.JSHeapUsedSize || 0) / 1048576).toFixed(2)),
@@ -447,16 +448,25 @@ async function runBenchmarks(distDir, chromeBin) {
         idleScriptMs: Number((((idle1.ScriptDuration || 0) - (idle0.ScriptDuration || 0)) * 1000).toFixed(1)),
         idleLayouts: Math.round((idle1.LayoutCount || 0) - (idle0.LayoutCount || 0)),
         idleLongTasks,
-        idleCpuPct: Number(idleCpuPct.toFixed(2)),
-      },
-    };
+        idleCpuPct: idle?.cpu ?? null,
+        idleRssMB: idle?.rss ?? null,
+        idleThreads: idle?.threads ?? null,
+        sampleMs: idle?.costMs ?? null,
+        worksScrollMs: works.ms,
+        worksIframePeak: works.peak,
+        worksIframeSteady: works.steady,
+    }, { waves: 160, intervalMs: 25 }, errors, meter.reasons, browser, pageErrors);
+  } catch (err) {
+    return snapshot({}, {}, [err.message], meter.reasons, browser, pageErrors);
   } finally {
-    cdp.close();
-    proc.kill("SIGTERM");
+    clearInterval(heapSampler);
+    meter.close();
+    cdp?.close();
+    proc?.kill("SIGTERM");
     await sleep(250);
-    if (proc.exitCode === null) proc.kill("SIGKILL");
-    await fx.close();
-    fs.rmSync(profileDir, { recursive: true, force: true });
+    if (proc?.exitCode === null) proc.kill("SIGKILL");
+    await fx?.close();
+    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -483,6 +493,12 @@ const METRIC_LABELS = [
   ["idleScriptMs", "Post-Stream Idle 5s Script Time", "ms", "lower"],
   ["idleLayouts", "Post-Stream Idle 5s Layouts", "ops", "lower"],
   ["idleLongTasks", "Post-Stream Idle 5s LongTasks", "cnt", "lower"],
+  ["idleRssMB", "Chrome tree WorkingSet", "MiB", "lower"],
+  ["idleThreads", "Chrome tree threads", "", "lower"],
+  ["sampleMs", "Chrome tree sample", "ms", "lower"],
+  ["worksScrollMs", "Works scroll", "ms", "lower"],
+  ["worksIframePeak", "Works iframe peak", "", "lower"],
+  ["worksIframeSteady", "Works iframe steady", "", "lower"],
   ["idleCpuPct", "Post-Stream Idle 5s Chrome CPU", "%", "lower"],
 ];
 
@@ -498,19 +514,10 @@ function printReport(report) {
 }
 
 function compareReports(beforePath, afterPath) {
-  const b = JSON.parse(fs.readFileSync(beforePath, "utf8")).metrics;
-  const a = JSON.parse(fs.readFileSync(afterPath, "utf8")).metrics;
-  console.log(`\n=== Web Perf Delta: ${beforePath} -> ${afterPath} ===`);
-  const header = `${"Metric".padEnd(36)}  ${"Old -> New".padStart(26)}  ${"Delta".padStart(9)}`;
-  console.log(header);
-  console.log("-".repeat(header.length));
-  for (const [key, label, unit] of METRIC_LABELS) {
-    const oldVal = b[key];
-    const newVal = a[key];
-    if (typeof oldVal !== "number" || typeof newVal !== "number") continue;
-    const delta = oldVal === 0 ? (newVal === 0 ? "0.0%" : "+inf") : `${newVal - oldVal > 0 ? "+" : ""}${(((newVal - oldVal) / oldVal) * 100).toFixed(1)}%`;
-    console.log(`${label.padEnd(36)}  ${`${oldVal} -> ${newVal} ${unit}`.padStart(26)}  ${delta.padStart(9)}`);
-  }
+  const [a,b] = [beforePath,afterPath].map(file => JSON.parse(fs.readFileSync(file,"utf8")));
+  comparable(a,b);
+  for (const [key,label,unit,direction] of METRIC_LABELS)
+    console.log(label, a.metrics[key] ?? "N/A", "->", b.metrics[key] ?? "N/A", unit, delta(a.metrics[key],b.metrics[key],direction));
 }
 
 async function main() {
@@ -519,17 +526,16 @@ async function main() {
     compareReports(opts.compare[0], opts.compare[1]);
     return;
   }
-  const distDir = resolveDistDir(opts.dist);
-  const chromeBin = findChromeBinary(opts.chrome);
-  console.log(`Using web bundle: ${distDir}`);
-  console.log(`Using browser   : ${chromeBin}`);
-  const report = await runBenchmarks(distDir, chromeBin);
-  printReport(report);
-  if (opts.save) {
-    fs.mkdirSync(path.dirname(opts.save), { recursive: true });
-    fs.writeFileSync(opts.save, JSON.stringify(report, null, 2) + "\n", "utf8");
-    console.log(`\nSaved web benchmark snapshot to ${opts.save}`);
+  let report;
+  try {
+    const distDir = resolveDistDir(opts.dist);
+    const chromeBin = findChromeBinary(opts.chrome);
+    report = await runBenchmarks(distDir, chromeBin);
+  } catch (err) {
+    report = snapshot({}, {}, [err.message]);
   }
+  finish(report, opts.save);
+  printReport(report);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

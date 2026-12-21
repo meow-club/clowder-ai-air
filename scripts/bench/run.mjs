@@ -7,6 +7,7 @@
  *   node scripts/bench/run.mjs [--count 5] [--bench .] [--benchtime 500ms] [--save before.txt]
  *   node scripts/bench/run.mjs --compare before.txt after.txt
  */
+import { comparable, sidecar, delta as fmtDelta, goErrors, snapshot, finish } from "./contract.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -103,12 +104,6 @@ function fmtAllocs(a) {
   return Math.round(a).toLocaleString("en-US");
 }
 
-function fmtDelta(before, after) {
-  if (before === null || after === null || before === 0) return "-";
-  const pct = ((after - before) / before) * 100;
-  const sign = pct > 0 ? "+" : "";
-  return `${sign}${pct.toFixed(1)}%`;
-}
 
 function printSummaryTable(summary) {
   console.log("\n=== Clowder Go Hot-Path Benchmark Summary (Median) ===");
@@ -139,6 +134,10 @@ function printSummaryTable(summary) {
 function runCompare(beforePath, afterPath) {
   const before = parseBenchText(fs.readFileSync(beforePath, "utf8"));
   const after = parseBenchText(fs.readFileSync(afterPath, "utf8"));
+  const left = sidecar(beforePath), right = sidecar(afterPath);
+  comparable(left, right);
+  const errors = [...goErrors(before, left.meta?.params.count), ...goErrors(after, right.meta?.params.count)];
+  if (errors.length) throw Error(errors.join(", "));
   const names = [...new Set([...before.keys(), ...after.keys()])];
 
   console.log(`\n=== Benchmark Delta: ${beforePath} -> ${afterPath} ===`);
@@ -156,7 +155,7 @@ function runCompare(beforePath, afterPath) {
   for (const name of names) {
     const b = before.get(name);
     const a = after.get(name);
-    if (!b || !a) continue;
+    if (!b || !a) { console.log(name, "N/A (missing)"); continue; }
     const short = name.replace(/^Benchmark/, "");
     console.log(
       [
@@ -190,7 +189,7 @@ async function main() {
   console.log(`> go ${args.join(" ")}`);
   let stdout = "";
   const code = await new Promise((resolve, reject) => {
-    const child = spawn("go", args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("go", args, { windowsHide: true, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", (chunk) => {
       const text = chunk.toString("utf8");
       stdout += text;
@@ -202,9 +201,10 @@ async function main() {
     child.on("error", reject);
     child.on("close", (status) => resolve(status ?? 1));
   });
-  if (code !== 0) {
-    process.exit(code);
-  }
+  const { count, bench, benchtime } = opts;
+  const errors = goErrors(parseBenchText(stdout), count);
+  if (code) errors.push("go test exit " + code);
+  const report = snapshot({}, { count, bench, benchtime }, errors);
 
   if (opts.save) {
     const outPath = path.resolve(opts.save);
@@ -212,6 +212,7 @@ async function main() {
     fs.writeFileSync(outPath, stdout, "utf8");
     console.log(`\nSaved raw benchmark output to ${outPath}`);
   }
+  finish(report, opts.save && opts.save + ".meta.json");
   printSummaryTable(parseBenchText(stdout));
 }
 
