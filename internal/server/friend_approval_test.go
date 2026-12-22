@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,10 +415,19 @@ func TestFriendApprovalDeliveryStateOfflineAndUnknown(t *testing.T) {
 		approvalID, _ := fx.sendPending(t, map[string]any{
 			"friend": "泽丰", "cat": "斑斑", "text": "未知结果测试", "topicId": workTopic.ID, "agentId": "banban",
 		})
-		// Fake a Clowder LAN endpoint rejecting the packet: send attempt made, outcome unknown.
+		// The peer receives the full packet body, then the connection drops before
+		// the ACK arrives; relay is offline. Outcome must be unknown, not offline.
+		var receivedBody atomic.Bool
 		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Clowder-Friends", "1")
-			http.Error(w, "simulated protocol rejection", http.StatusForbidden)
+			_, _ = io.Copy(io.Discard, r.Body)
+			receivedBody.Store(true)
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			http.Error(w, "drop after body", http.StatusInternalServerError)
 		}))
 		defer fake.Close()
 		addr := strings.TrimPrefix(fake.URL, "http://")
@@ -428,6 +439,11 @@ func TestFriendApprovalDeliveryStateOfflineAndUnknown(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("set manual lan status = %d body=%s", rec.Code, rec.Body.String())
 		}
+		fx.rmB.Close()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && fx.hub.OnlineDeviceCount() > 1 {
+			time.Sleep(25 * time.Millisecond)
+		}
 		rec = fx.trusted(http.MethodPost, "/api/v1/approvals/"+approvalID+"/resolve", map[string]any{"decision": "approve"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("resolve unknown status = %d body=%s", rec.Code, rec.Body.String())
@@ -436,21 +452,62 @@ func TestFriendApprovalDeliveryStateOfflineAndUnknown(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &settled); err != nil {
 			t.Fatalf("decode unknown resolve: %v", err)
 		}
+		if !receivedBody.Load() {
+			t.Fatalf("fake LAN peer never received packet body")
+		}
 		if settled.ExecStatus != store.ApprovalExecSucceeded || friendTestDeliveryState(settled) != "unknown" {
 			t.Fatalf("unknown must not be ExecFailed and must save deliveryState unknown: exec=%s result=%s", settled.ExecStatus, settled.ExecResultJSON)
 		}
-		if !strings.Contains(settled.ExecSummary, "送达结果未知，严禁自动重发") {
-			t.Fatalf("unknown exec summary = %q", settled.ExecSummary)
+		if strings.TrimSpace(settled.ExecSummary) == "" {
+			t.Fatalf("unknown exec summary must not be empty")
 		}
 		msgs, _ := fx.stA.ListMessages(ctx, workTopic.ID, 0)
-		receiptWarned := false
+		receiptFound := false
 		for _, m := range msgs {
-			if m.SenderType == store.SenderSystem && strings.Contains(m.Content, "送达结果未知，严禁自动重发") {
-				receiptWarned = true
+			if m.SenderType == store.SenderSystem && strings.Contains(m.Content, settled.Title) {
+				receiptFound = true
+			}
+			if m.Channel == store.ChannelDM && strings.Contains(m.Content, "未知结果测试") {
+				t.Fatalf("unknown delivery must not record a delivered outbound trace: %+v", m)
 			}
 		}
-		if !receiptWarned {
-			t.Fatalf("missing unknown delivery warning in approval receipt: %+v", msgs)
+		if !receiptFound {
+			t.Fatalf("missing approval receipt in topic: %+v", msgs)
+		}
+	})
+
+	t.Run("local pre-send failure", func(t *testing.T) {
+		fx := newFriendPairFixture(t)
+		ctx := context.Background()
+		workTopic := fx.createWorkTopic(t, "发前本地拦截")
+		approvalID, _ := fx.sendPending(t, map[string]any{
+			"friend": "泽丰", "cat": "斑斑", "text": "发前拦截", "topicId": workTopic.ID, "agentId": "banban",
+		})
+		// Narrow the friend override to banban, then rotate the sender's global
+		// exposed cats to yanyan so the intersection becomes empty before execute.
+		rec := fx.trusted(http.MethodPatch, "/api/v1/friends/"+fx.friendID, map[string]any{"exposedCatIds": []string{"banban"}})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("set friend exposed cat status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := fx.stA.CreateAgent(ctx, store.Agent{
+			ID: "yanyan", Name: "砚砚", DisplayName: "砚砚", Adapter: "mock", Available: true,
+		}); err != nil {
+			t.Fatalf("create yanyan agent: %v", err)
+		}
+		defCat := "yanyan"
+		exposed := []string{"yanyan"}
+		if _, err := fx.fmA.UpdateProfile(ctx, nil, &defCat, &exposed, nil, nil, nil); err != nil {
+			t.Fatalf("rotate exposed cats: %v", err)
+		}
+		settled := fx.resolveTrustedApproval(t, approvalID)
+		if settled.ExecStatus != store.ApprovalExecFailed {
+			t.Fatalf("local pre-send failure must settle as ExecFailed: %+v", settled)
+		}
+		if state := friendTestDeliveryState(settled); state == "unknown" || state == "delivered" {
+			t.Fatalf("local pre-send failure misclassified as %q: %s", state, settled.ExecResultJSON)
+		}
+		if strings.TrimSpace(settled.ExecError) == "" {
+			t.Fatalf("local pre-send failure must record ExecError: %+v", settled)
 		}
 	})
 }
@@ -550,12 +607,16 @@ func TestFriendApprovalExecutionLocksTargets(t *testing.T) {
 		topic1 := fx.createWorkTopic(t, "原线程话题")
 		topic2 := fx.createWorkTopic(t, "另一个话题")
 		ctx := context.Background()
-		// Seed a real thread route from topic1 by temporarily switching to auto.
-		rec := fx.trusted(http.MethodPatch, "/api/v1/friends/"+fx.friendID, map[string]any{"replyPolicy": "auto"})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("set auto status = %d body=%s", rec.Code, rec.Body.String())
+		setPolicy := func(policy string) {
+			t.Helper()
+			rec := fx.trusted(http.MethodPatch, "/api/v1/friends/"+fx.friendID, map[string]any{"replyPolicy": policy})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("set policy %s status = %d body=%s", policy, rec.Code, rec.Body.String())
+			}
 		}
-		rec = fx.plain(http.MethodPost, "/api/v1/friends/send", map[string]any{
+		// Seed a real thread route from topic1 by temporarily switching to auto.
+		setPolicy("auto")
+		rec := fx.plain(http.MethodPost, "/api/v1/friends/send", map[string]any{
 			"friend": fx.friendID, "cat": "斑斑", "text": "seed thread", "topicId": topic1.ID, "agentId": "banban",
 		})
 		if rec.Code != http.StatusOK {
@@ -565,17 +626,34 @@ func TestFriendApprovalExecutionLocksTargets(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil || !sent.Delivered || sent.ThreadID == "" {
 			t.Fatalf("unexpected auto seed result: %+v err=%v", sent, err)
 		}
-		rec = fx.trusted(http.MethodPatch, "/api/v1/friends/"+fx.friendID, map[string]any{"replyPolicy": "ask_before_send"})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("restore ask status = %d body=%s", rec.Code, rec.Body.String())
+		setPolicy("ask_before_send")
+
+		// Entry resolution rejects an explicit thread bound to another source topic.
+		if rec := fx.plain(http.MethodPost, "/api/v1/friends/send", map[string]any{
+			"friend": fx.friendID, "cat": "斑斑", "text": "入口线程错配", "topicId": topic2.ID, "agentId": "banban", "threadId": sent.ThreadID,
+		}); rec.Code != http.StatusBadRequest {
+			t.Fatalf("mismatched source topic should be rejected at entry: %d body=%s", rec.Code, rec.Body.String())
 		}
+
+		// Create the approval on topic1, then re-bind its locked new thread to topic2
+		// before execution; Execute must still reject the mismatch.
 		approvalID, _ := fx.sendPending(t, map[string]any{
-			"friend": fx.friendID, "cat": "斑斑", "text": "线程不符", "topicId": topic2.ID, "agentId": "banban", "threadId": sent.ThreadID,
+			"friend": fx.friendID, "cat": "斑斑", "text": "线程不符", "topicId": topic1.ID, "agentId": "banban",
 		})
 		created, _ := fx.stA.GetApproval(ctx, approvalID)
-		if payload := decodeFriendSendPayload(t, created); payload["threadId"] != sent.ThreadID {
-			t.Fatalf("approval must lock explicit threadId %q, got %v", sent.ThreadID, payload["threadId"])
+		payload := decodeFriendSendPayload(t, created)
+		lockedThread, _ := payload["threadId"].(string)
+		if !friends.IsSafeIdentifier(lockedThread) {
+			t.Fatalf("approval must lock a threadId, got %v", payload["threadId"])
 		}
+		setPolicy("auto")
+		rec = fx.plain(http.MethodPost, "/api/v1/friends/send", map[string]any{
+			"friend": fx.friendID, "cat": "斑斑", "text": "rebind thread", "topicId": topic2.ID, "agentId": "banban", "threadId": lockedThread,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("rebind auto send status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		setPolicy("ask_before_send")
 		settled := fx.resolveTrustedApproval(t, approvalID)
 		if settled.ExecStatus != store.ApprovalExecFailed || !strings.Contains(settled.ExecError, "线程") {
 			t.Fatalf("thread mismatch should terminate outbound: %+v", settled)

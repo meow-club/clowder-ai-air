@@ -333,10 +333,11 @@ func matchRemoteApprovalRoute(method string, rest []string) bool {
 	}
 }
 
-// matchRemoteFriendRoute allows only the owner-channel friend endpoints needed by
-// the paired mobile UI: viewing friends, editing local privacy policy, and
-// sending/submitting outbound messages (gated server-side by reply policy).
-// Friend management mutations (invite/add/probe/delete) stay blocked remotely.
+// matchRemoteFriendRoute allows only the minimal owner-channel friend endpoints
+// needed by the paired mobile UI: viewing friends, editing local privacy policy,
+// and opening the dedicated friend topic. Outbound sends are initiated locally
+// and approved over the existing POST /api/v1/approvals/{id}/resolve route.
+// Friend management mutations (invite/add/probe/delete/send) stay blocked remotely.
 func matchRemoteFriendRoute(method string, rest []string) bool {
 	switch len(rest) {
 	case 1:
@@ -345,8 +346,8 @@ func matchRemoteFriendRoute(method string, rest []string) bool {
 		switch rest[1] {
 		case "profile":
 			return method == http.MethodPatch
-		case "send":
-			return method == http.MethodPost
+		case "invite", "add", "send", "probe":
+			return false
 		}
 		return method == http.MethodPatch
 	case 3:

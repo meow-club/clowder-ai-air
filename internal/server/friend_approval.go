@@ -211,6 +211,9 @@ func (h *friendSendApprovalHandler) Execute(ctx context.Context, a store.Approva
 	if !friendCatExists(f, p.TargetCat) {
 		return nil, "", fmt.Errorf("目标猫 %q 已失效，终止本次外发", p.TargetCat)
 	}
+	if exposed, _ := s.friends.ExposedCatsForFriend(ctx, p.FriendDeviceID); len(exposed) == 0 && len(f.ExposedCatIDs) > 0 {
+		return nil, "", fmt.Errorf("%w: 当前未向 %s 开放任何接待猫，请主人重新选择开放猫", friends.ErrNoExposedCat, f.Name)
+	}
 	if err := h.checkLocalAgent(ctx, p.AgentID); err != nil {
 		return nil, "", fmt.Errorf("%w，终止本次外发", err)
 	}
@@ -281,6 +284,13 @@ func (h *friendSendApprovalHandler) Execute(ctx context.Context, a store.Approva
 		return result, "好友当前离线，消息未送达", fmt.Errorf("%s（%w）", errText, sendErr)
 	}
 
+	// Only genuinely ambiguous transport outcomes are recorded as unknown. Local
+	// pre-send validation failures and explicit peer rejections surface as errors
+	// so the approval settles as ExecFailed instead of hiding behind "unknown".
+	if sendErr != nil && !errors.Is(sendErr, friends.ErrDeliveryUnknown) && !errors.Is(sendErr, friends.ErrInvalidReply) {
+		return nil, "", sendErr
+	}
+
 	errText := ""
 	if sendErr != nil {
 		errText = sendErr.Error()
@@ -317,14 +327,14 @@ func formatFriendDeliveredSummary(res friends.SendResult, targetCat string) stri
 
 func (s *Server) executeFriendSend(ctx context.Context, in friendSendExecution) (friends.SendResult, error) {
 	res, err := s.friends.SendMessage(ctx, friends.SendRequest{
-		FriendQuery:   in.FriendDeviceID,
-		TargetCat:     in.TargetCat,
-		Text:          in.Text,
-		ThreadID:      in.ThreadID,
-		LocalTopicID:  in.TopicID,
-		LocalAgentID:  in.AgentID,
-		LocalCatName:  in.FromCatName,
-		IsFriendTopic: in.IsFriendTopic,
+		FriendDeviceID: in.FriendDeviceID,
+		TargetCat:      in.TargetCat,
+		Text:           in.Text,
+		ThreadID:       in.ThreadID,
+		LocalTopicID:   in.TopicID,
+		LocalAgentID:   in.AgentID,
+		LocalCatName:   in.FromCatName,
+		IsFriendTopic:  in.IsFriendTopic,
 	})
 	if s.engine != nil && strings.TrimSpace(in.TopicID) != "" && (err == nil || errors.Is(err, friends.ErrFriendOffline)) {
 		friendDeviceID := strings.TrimSpace(res.FriendDeviceID)

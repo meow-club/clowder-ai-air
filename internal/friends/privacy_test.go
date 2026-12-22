@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -329,6 +330,9 @@ func TestLockedThreadHelpers(t *testing.T) {
 	if err := fm.ValidateLockedThread("ft_locked", "peer-thread", "topic-2"); err == nil {
 		t.Fatalf("thread from another topic must be rejected")
 	}
+	if _, err := fm.ResolveOutgoingThread("peer-thread", SendRequest{ThreadID: "ft_locked", LocalTopicID: "topic-2"}); err == nil {
+		t.Fatalf("resolving a thread from another source topic must fail")
+	}
 	if err := fm.ValidateLockedThread("ft_brand_new", "peer-thread", "topic-2"); err != nil {
 		t.Fatalf("new locked thread id should be allowed: %v", err)
 	}
@@ -340,5 +344,75 @@ func TestLockedThreadHelpers(t *testing.T) {
 	}
 	if tid, err := fm.ResolveOutgoingThread("peer-thread", SendRequest{ThreadID: "ft_locked", LocalTopicID: "topic-1"}); err != nil || tid != "ft_locked" {
 		t.Fatalf("resolve locked thread = (%q,%v)", tid, err)
+	}
+}
+
+func TestExposedCatsForFriendSingleDefaultWhenGlobalDefaultUncallable(t *testing.T) {
+	fm, _ := setupPrivacyTestHost(t)
+	ctx := context.Background()
+	// Global default cat hidden is exposed but not callable.
+	defCat := "hidden"
+	if _, err := fm.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil); err != nil {
+		t.Fatalf("set global default: %v", err)
+	}
+	if err := fm.store.upsertFriend(Friend{DeviceID: "peer-def", Name: "默认兜底好友"}); err != nil {
+		t.Fatalf("seed friend: %v", err)
+	}
+	override := []string{"hidden", "yanyan"}
+	if _, err := fm.UpdateFriendPolicy(ctx, "peer-def", nil, nil, &override); err != nil {
+		t.Fatalf("set override: %v", err)
+	}
+	exposed, defID := fm.ExposedCatsForFriend(ctx, "peer-def")
+	if defID != "yanyan" || len(exposed) != 2 {
+		t.Fatalf("expected callable yanyan as default, got exposed=%+v def=%q", exposed, defID)
+	}
+	defaults := 0
+	for _, c := range exposed {
+		if c.IsDefault {
+			defaults++
+			if c.ID != "yanyan" {
+				t.Fatalf("unexpected default cat %q", c.ID)
+			}
+		}
+	}
+	if defaults != 1 || exposed[0].ID != "yanyan" || !exposed[0].IsDefault {
+		t.Fatalf("subset must expose exactly one default cat, got %+v", exposed)
+	}
+	for _, c := range exposed[1:] {
+		if c.IsDefault {
+			t.Fatalf("non-selected cat %q leaked IsDefault=true: %+v", c.ID, exposed)
+		}
+	}
+}
+
+func TestSendMessageCanonicalDeviceIDIgnoresNameCollision(t *testing.T) {
+	fm, _ := setupPrivacyTestHost(t)
+	ctx := context.Background()
+	targetKey, err := relay.GenerateIdentityKey()
+	if err != nil {
+		t.Fatalf("generate target key: %v", err)
+	}
+	decoyKey, err := relay.GenerateIdentityKey()
+	if err != nil {
+		t.Fatalf("generate decoy key: %v", err)
+	}
+	targetID := targetKey.DeviceID()
+	// Seed target first; upsert prepends, so the decoy is checked first by findFriend.
+	if err := fm.store.upsertFriend(Friend{
+		DeviceID: targetID, SignPub: relay.B64U(targetKey.PublicBytes()), Name: "目标好友", AddedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	if err := fm.store.upsertFriend(Friend{
+		DeviceID: "decoy-peer", SignPub: relay.B64U(decoyKey.PublicBytes()), Name: targetID, AddedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("seed decoy: %v", err)
+	}
+	res, err := fm.SendMessage(ctx, SendRequest{FriendDeviceID: targetID, Text: "locked send", LocalTopicID: "topic-canonical"})
+	if !errors.Is(err, ErrFriendOffline) {
+		t.Fatalf("expected offline result with disconnected relay, got res=%+v err=%v", res, err)
+	}
+	if res.FriendDeviceID != targetID || res.FriendName != "目标好友" {
+		t.Fatalf("canonical device ID send routed to wrong friend: %+v", res)
 	}
 }

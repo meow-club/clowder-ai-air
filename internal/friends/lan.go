@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -285,39 +286,65 @@ func rankReachableLANAddrs(ctx context.Context, addrs []string) []string {
 // the encrypted packet sequentially to ONE address at a time (never fanning out live
 // payloads to multiple addresses). Responses must pass verifyResp (signature + reqId
 // binding) before being accepted; unauthenticated 200/404 responses fall through to
-// the next address or blind relay.
-func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyResp func([]byte) error) ([]byte, time.Duration, string, error) {
+// the next address or blind relay. The returned uncertain flag reports whether any
+// attempt may have transmitted the packet without a verifiable acknowledgement.
+func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyResp func([]byte) error) ([]byte, time.Duration, string, bool, error) {
 	if len(addrs) == 0 {
-		return nil, 0, "", errors.New("no lan addresses")
+		return nil, 0, "", false, errors.New("no lan addresses")
 	}
 	candidates := rankReachableLANAddrs(ctx, addrs)
 	if len(candidates) == 0 {
-		return nil, 0, "", errors.New("no reachable lan addresses")
+		return nil, 0, "", false, errors.New("no reachable lan addresses")
 	}
 
 	var lastErr error
+	uncertain := false
 	for _, addr := range candidates {
 		resp, dur, err := sendLANPacket(ctx, addr, rawPacket)
 		if err != nil {
 			var httpErr *lanHTTPError
 			// Only abort fallback on explicit protocol rejections emitted by a real Clowder friend endpoint.
 			if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
-				return nil, dur, addr, err
+				return nil, dur, addr, false, err
+			}
+			if lanSendMayHaveReachedPeer(err) {
+				uncertain = true
 			}
 			lastErr = err
 			continue
 		}
 		if verifyResp != nil {
 			if verr := verifyResp(resp); verr != nil {
-				// Unrelated HTTP 200 (wrong service on stale LAN IP) — try next candidate or relay.
+				// A response arrived but could not be authenticated; the packet may
+				// still have been processed. Try the next candidate or relay.
+				uncertain = true
 				lastErr = verr
 				continue
 			}
 		}
-		return resp, dur, addr, nil
+		return resp, dur, addr, false, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("lan delivery failed")
 	}
-	return nil, 0, "", lastErr
+	return nil, 0, "", uncertain, lastErr
+}
+
+// lanSendMayHaveReachedPeer distinguishes dial failures (nothing was sent) from
+// failures after the connection was established or after an HTTP response that
+// could not be verified.
+func lanSendMayHaveReachedPeer(err error) bool {
+	var httpErr *lanHTTPError
+	if errors.As(err, &httpErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		var opErr *net.OpError
+		if errors.As(urlErr.Err, &opErr) && opErr.Op == "dial" {
+			return false
+		}
+		return true
+	}
+	return false
 }

@@ -23,9 +23,21 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	if text == "" {
 		return SendResult{}, errors.New("消息内容不能为空")
 	}
-	f, ok := m.store.findFriend(req.FriendQuery)
+	var f Friend
+	var ok bool
+	if deviceID := strings.TrimSpace(req.FriendDeviceID); deviceID != "" {
+		// Canonical lookup for locked sends (e.g. approval execution): never
+		// resolve through nickname/prefix matching that can collide with IDs.
+		f, ok = m.store.getFriend(deviceID)
+	} else {
+		f, ok = m.store.findFriend(req.FriendQuery)
+	}
 	if !ok {
-		return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
+		query := strings.TrimSpace(req.FriendDeviceID)
+		if query == "" {
+			query = req.FriendQuery
+		}
+		return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, query)
 	}
 	if exposed, _ := m.ExposedCatsForFriend(ctx, f.DeviceID); len(exposed) == 0 && len(f.ExposedCatIDs) > 0 {
 		return SendResult{}, fmt.Errorf("%w: 当前未向 %s 开放任何接待猫，请主人重新选择开放猫", ErrNoExposedCat, f.Name)
@@ -91,6 +103,9 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 		if existing, found := m.store.findThread(threadID); found {
 			if existing.FriendDeviceID != "" && existing.FriendDeviceID != friendDeviceID {
 				return "", 0, false, errors.New("线程归属与该好友不一致")
+			}
+			if existing.LocalTopicID != "" && req.LocalTopicID != "" && existing.LocalTopicID != req.LocalTopicID {
+				return "", 0, false, errors.New("线程来源话题与当前话题不一致")
 			}
 			if hop <= 0 {
 				hop = existing.LastHop + 1
@@ -250,8 +265,11 @@ func (m *Manager) dispatchPacket(
 	verifyResp func([]byte) error,
 ) ([]byte, TransportVia, time.Duration, string, error) {
 	st := m.store.snapshot()
+	lanUncertain := false
+	lanDur := time.Duration(0)
+	lanAddr := ""
 	if st.Profile.LANEnabled && len(lanAddrs) > 0 {
-		resp, dur, addr, err := tryLANAddrs(ctx, lanAddrs, rawPacket, verifyResp)
+		resp, dur, addr, uncertain, err := tryLANAddrs(ctx, lanAddrs, rawPacket, verifyResp)
 		if err == nil {
 			return resp, ViaLAN, dur, addr, nil
 		}
@@ -259,9 +277,19 @@ func (m *Manager) dispatchPacket(
 		if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
 			return nil, ViaLAN, dur, addr, err
 		}
+		if uncertain {
+			// The packet may have reached the peer; a later relay failure must not
+			// downgrade this into a certain "offline" that triggers a resend.
+			lanUncertain = true
+			lanDur = dur
+			lanAddr = addr
+		}
 	}
 
 	if m.relayMgr == nil {
+		if lanUncertain {
+			return nil, ViaLAN, lanDur, lanAddr, fmt.Errorf("%w: relay manager unavailable", ErrDeliveryUnknown)
+		}
 		return nil, ViaOffline, 0, "", ErrFriendOffline
 	}
 	if waitForRelay && !m.relayMgr.Status().Connected {
@@ -281,13 +309,24 @@ func (m *Manager) dispatchPacket(
 	dur := time.Since(start)
 	if err != nil {
 		if errors.Is(err, relay.ErrPeerOffline) || errors.Is(err, relay.ErrRelayDisconnected) {
+			if lanUncertain {
+				return nil, ViaLAN, lanDur, lanAddr, fmt.Errorf("%w: relay unavailable after uncertain LAN attempt", ErrDeliveryUnknown)
+			}
 			return nil, ViaOffline, 0, "", ErrFriendOffline
 		}
-		return nil, ViaRelay, dur, "", err
+		if lanUncertain {
+			return nil, ViaLAN, lanDur, lanAddr, fmt.Errorf("%w: %v", ErrDeliveryUnknown, err)
+		}
+		// The relay request failed without an explicit peer/relay-offline verdict;
+		// the packet may already have been forwarded.
+		return nil, ViaRelay, dur, "", fmt.Errorf("%w: %v", ErrDeliveryUnknown, err)
 	}
 	if verifyResp != nil {
 		if verr := verifyResp([]byte(resp)); verr != nil {
-			return nil, ViaRelay, dur, "", verr
+			if lanUncertain {
+				return nil, ViaLAN, lanDur, lanAddr, fmt.Errorf("%w: %v", ErrDeliveryUnknown, verr)
+			}
+			return nil, ViaRelay, dur, "", fmt.Errorf("%w: %v", ErrDeliveryUnknown, verr)
 		}
 	}
 	return []byte(resp), ViaRelay, dur, "", nil

@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 )
 
@@ -161,5 +164,93 @@ func TestDesktopFriendBridgeCapabilitiesAndTrustedForwarding(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("detached bridge PATCH status = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestDesktopFriendBridgeForwardsFriendPatchAndApprovalResolve(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLOWDER_HOST_HOME", t.TempDir())
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+	rawState, err := json.Marshal(friends.FileState{
+		Profile: friends.ProfileConfig{DisplayName: "桥测本机"},
+		Friends: []friends.Friend{{
+			DeviceID:    "peer-bridge-1",
+			Name:        "桥测好友",
+			AddedAt:     "2026-01-01T00:00:00Z",
+			ReplyPolicy: friends.ReplyPolicyAskBeforeSend,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal friends.json: %v", err)
+	}
+	if err := os.WriteFile(friends.DefaultConfigPathForDB(dbPath), rawState, 0o600); err != nil {
+		t.Fatalf("seed friends.json: %v", err)
+	}
+
+	inst, err := localserver.Start(context.Background(), localserver.Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "test-1.0",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("start embedded localserver: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = inst.Close(ctx)
+	}()
+
+	br, err := startDesktopBridge("http://127.0.0.1:3030", &fakeNotifier{perm: permDefault}, nil)
+	if err != nil {
+		t.Fatalf("startDesktopBridge: %v", err)
+	}
+	defer func() { _ = br.Close() }()
+	br.SetFriendBackend(inst)
+
+	do := func(method, path string, body any, withToken bool) *http.Response {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, err := http.NewRequest(method, br.baseURL+path, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Origin", "http://127.0.0.1:3030")
+		req.Header.Set("Content-Type", "application/json")
+		if withToken {
+			req.Header.Set(desktopBridgeTokenHdr, br.token)
+		}
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	// PATCH /api/v1/friends/{id} through the authenticated bridge reaches the trusted backend path.
+	resp := do(http.MethodPatch, "/api/v1/friends/peer-bridge-1", map[string]any{"replyPolicy": "auto"}, true)
+	var snap friends.SnapshotView
+	_ = json.NewDecoder(resp.Body).Decode(&snap)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(snap.Friends) != 1 || snap.Friends[0].ReplyPolicy != friends.ReplyPolicyAuto {
+		t.Fatalf("bridge friend PATCH status=%d snapshot=%+v", resp.StatusCode, snap)
+	}
+
+	// POST /api/v1/approvals/{id}/resolve through the bridge reaches the backend (missing id -> 404).
+	resp = do(http.MethodPost, "/api/v1/approvals/apr_missing/resolve", map[string]any{"decision": "approve"}, true)
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bridge approval resolve status=%d body=%s, want 404 from backend", resp.StatusCode, string(bodyBytes))
+	}
+	if resp = do(http.MethodPost, "/api/v1/approvals/apr_missing/resolve", map[string]any{"decision": "approve"}, false); resp.StatusCode != http.StatusUnauthorized {
+		resp.Body.Close()
+		t.Fatalf("bridge approval resolve without token status=%d, want 401", resp.StatusCode)
+	} else {
+		resp.Body.Close()
 	}
 }

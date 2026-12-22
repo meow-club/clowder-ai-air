@@ -487,6 +487,7 @@ func (m *Manager) ExposedCatsForFriend(ctx context.Context, deviceID string) ([]
 	out = append(out, defCat)
 	for _, c := range inter {
 		if c.ID != defID {
+			c.IsDefault = false
 			out = append(out, c)
 		}
 	}

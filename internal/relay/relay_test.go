@@ -839,7 +839,6 @@ func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/friends"},
 		{http.MethodPatch, "/api/v1/friends/profile"},
 		{http.MethodPatch, "/api/v1/friends/f1"},
-		{http.MethodPost, "/api/v1/friends/send"},
 		{http.MethodPost, "/api/v1/friends/f1/topic"},
 		{http.MethodPost, "/api/v1/attachments"},
 		{http.MethodGet, "/api/v1/attachments/att-1"},
@@ -944,6 +943,9 @@ func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
 		// friend endpoints above are allowlisted.
 		{http.MethodPost, "/api/v1/friends/invite"},
 		{http.MethodPost, "/api/v1/friends/add"},
+		{http.MethodPost, "/api/v1/friends/send"},
+		{http.MethodPatch, "/api/v1/friends/invite"},
+		{http.MethodPatch, "/api/v1/friends/add"},
 		{http.MethodPost, "/api/v1/friends/f1/probe"},
 		{http.MethodDelete, "/api/v1/friends/f1"},
 		{http.MethodPost, "/api/v1/friends/f1"},

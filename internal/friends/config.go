@@ -527,6 +527,43 @@ func (fs *fileStore) updateFriendPolicy(deviceID string, replyPolicy *string, sh
 	return Friend{}, false, nil
 }
 
+// updateFriendFields applies metadata and local privacy policy changes for one
+// friend under a single lock and a single disk write.
+func (fs *fileStore) updateFriendFields(deviceID string, name *string, manualLANAddrs *[]string, replyPolicy *string, shareNote *string, exposedCatIDs *[]string) (Friend, bool, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i := range fs.state.Friends {
+		if fs.state.Friends[i].DeviceID != deviceID {
+			continue
+		}
+		f := &fs.state.Friends[i]
+		if name != nil {
+			if trimmed := strings.TrimSpace(*name); trimmed != "" {
+				f.Name = trimmed
+			}
+		}
+		if manualLANAddrs != nil {
+			f.ManualLANAddrs = cleanAddrList(*manualLANAddrs)
+		}
+		if replyPolicy != nil {
+			f.ReplyPolicy = strings.TrimSpace(*replyPolicy)
+		}
+		if shareNote != nil {
+			f.ShareNote = strings.TrimSpace(*shareNote)
+		}
+		if exposedCatIDs != nil {
+			if len(*exposedCatIDs) == 0 {
+				f.ExposedCatIDs = nil
+			} else {
+				f.ExposedCatIDs = append([]string(nil), *exposedCatIDs...)
+			}
+		}
+		out := *f
+		return out, true, fs.saveLocked()
+	}
+	return Friend{}, false, nil
+}
+
 func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAddrs *[]string, topicID *string, lastContact *string) (Friend, bool, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

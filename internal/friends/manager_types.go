@@ -18,6 +18,7 @@ var (
 	ErrSelfFriend          = errors.New("cannot add this device as a friend")
 	ErrRelayNotReady       = errors.New("relay manager unavailable")
 	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")
+	ErrDeliveryUnknown     = errors.New("friend delivery outcome unknown")
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
 )
@@ -88,15 +89,16 @@ type SnapshotView struct {
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.
 type SendRequest struct {
-	FriendQuery   string `json:"friend"`
-	TargetCat     string `json:"cat,omitempty"`
-	Text          string `json:"text"`
-	ThreadID      string `json:"threadId,omitempty"`
-	LocalTopicID  string `json:"topicId,omitempty"`
-	LocalAgentID  string `json:"agentId,omitempty"`
-	LocalCatName  string `json:"catName,omitempty"`
-	IsFriendTopic bool   `json:"isFriendTopic,omitempty"`
-	Hop           int    `json:"hop,omitempty"`
+	FriendQuery    string `json:"friend,omitempty"`
+	FriendDeviceID string `json:"friendDeviceId,omitempty"`
+	TargetCat      string `json:"cat,omitempty"`
+	Text           string `json:"text"`
+	ThreadID       string `json:"threadId,omitempty"`
+	LocalTopicID   string `json:"topicId,omitempty"`
+	LocalAgentID   string `json:"agentId,omitempty"`
+	LocalCatName   string `json:"catName,omitempty"`
+	IsFriendTopic  bool   `json:"isFriendTopic,omitempty"`
+	Hop            int    `json:"hop,omitempty"`
 }
 
 // SendResult reports synchronous delivery outcome.

@@ -209,21 +209,10 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 		writeFriendOwnerForbidden(w)
 		return
 	}
-	var snap friends.SnapshotView
-	var err error
-	if sensitive {
-		snap, err = s.friends.UpdateFriendPolicy(r.Context(), id, body.ReplyPolicy, body.ShareNote, body.ExposedCatIDs)
-		if err != nil {
-			writeFriendUpdateError(w, err)
-			return
-		}
-	}
-	if body.Name != nil || body.ManualLANAddrs != nil || !sensitive {
-		snap, err = s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
-		if err != nil {
-			writeFriendUpdateError(w, err)
-			return
-		}
+	snap, err := s.friends.UpdateFriendFields(r.Context(), id, body.Name, body.ManualLANAddrs, body.ReplyPolicy, body.ShareNote, body.ExposedCatIDs)
+	if err != nil {
+		writeFriendUpdateError(w, err)
+		return
 	}
 	// If friend already has a dedicated topic, keep its title synced when renamed.
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {

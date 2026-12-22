@@ -296,9 +296,21 @@ func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *strin
 // UpdateFriendPolicy validates and updates one or more local-only privacy fields
 // for a friend. Only trusted owner channels may call this via the HTTP API.
 func (m *Manager) UpdateFriendPolicy(ctx context.Context, deviceID string, replyPolicy *string, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
+	return m.UpdateFriendFields(ctx, deviceID, nil, nil, replyPolicy, shareNote, exposedCatIDs)
+}
+
+// UpdateFriendFields validates and updates a friend's local metadata and privacy
+// policy in one atomic write and one update broadcast.
+func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string, replyPolicy *string, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
 	cleanID := strings.TrimSpace(deviceID)
 	if _, ok := m.store.getFriend(cleanID); !ok {
 		return SnapshotView{}, ErrFriendNotFound
+	}
+
+	var cleanName *string
+	if name != nil {
+		v := sanitizeDisplayLabel(*name, 48)
+		cleanName = &v
 	}
 
 	var nextReply *string
@@ -348,7 +360,7 @@ func (m *Manager) UpdateFriendPolicy(ctx context.Context, deviceID string, reply
 		nextExposed = &clean
 	}
 
-	_, ok, err := m.store.updateFriendPolicy(cleanID, nextReply, nextNote, nextExposed)
+	_, ok, err := m.store.updateFriendFields(cleanID, cleanName, manualLANAddrs, nextReply, nextNote, nextExposed)
 	if err != nil {
 		return SnapshotView{}, err
 	}

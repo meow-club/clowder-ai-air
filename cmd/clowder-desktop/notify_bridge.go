@@ -240,6 +240,9 @@ type desktopBridge struct {
 	pluginAuthMu   sync.RWMutex
 	pluginAuthCtrl desktopPluginAuthHandler
 
+	friendBackendMu sync.RWMutex
+	friendBackend   desktopFriendBridgeBackend
+
 	mu             sync.Mutex
 	clients        map[chan bridgeSSEEvent]struct{}
 	pendingUpdates map[chan bridgeSSEEvent]bridgeSSEEvent
@@ -611,6 +614,7 @@ func (b *desktopBridge) Close() error {
 		}
 	}
 	b.mu.Unlock()
+	b.SetFriendBackend(nil)
 	if b.server == nil {
 		return nil
 	}

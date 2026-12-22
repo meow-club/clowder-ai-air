@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"sync"
 
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 )
@@ -11,25 +10,23 @@ type desktopFriendBridgeBackend interface {
 	ServeTrustedDesktopBridge(w http.ResponseWriter, r *http.Request)
 }
 
-var desktopFriendBackends sync.Map // map[*desktopBridge]*localserver.Instance
-
 // SetFriendBackend attaches or detaches the embedded localserver used by the
 // authenticated desktop bridge for owner-only friend privacy/approval actions.
 func (b *desktopBridge) SetFriendBackend(inst *localserver.Instance) {
+	b.friendBackendMu.Lock()
 	if inst == nil {
-		desktopFriendBackends.Delete(b)
+		b.friendBackend = nil
+		b.friendBackendMu.Unlock()
 		return
 	}
-	desktopFriendBackends.Store(b, inst)
+	b.friendBackend = inst
+	b.friendBackendMu.Unlock()
 }
 
 func (b *desktopBridge) getFriendBackend() desktopFriendBridgeBackend {
-	v, ok := desktopFriendBackends.Load(b)
-	if !ok {
-		return nil
-	}
-	backend, _ := v.(desktopFriendBridgeBackend)
-	return backend
+	b.friendBackendMu.RLock()
+	defer b.friendBackendMu.RUnlock()
+	return b.friendBackend
 }
 
 func (b *desktopBridge) canApproveFriendActions() bool {

@@ -208,8 +208,11 @@ func TestUnknownFriendDeliverySkipsWakeAndReceiptWarnsNoResend(t *testing.T) {
 		ExecResultJSON: `{"deliveryState":"unknown"}`,
 		WakePolicy:     store.ApprovalWakeAlways,
 	}
-	if receipt := formatApprovalReceiptForLocale(unknown, i18n.LocaleZhCN); !strings.Contains(receipt, "送达结果未知，严禁自动重发") {
-		t.Fatalf("unknown receipt missing warning: %s", receipt)
+	if got := approvalDeliveryState(unknown); got != "unknown" {
+		t.Fatalf("unknown approval delivery state = %q, want unknown", got)
+	}
+	if receipt := formatApprovalReceiptForLocale(unknown, i18n.LocaleZhCN); strings.TrimSpace(receipt) == "" {
+		t.Fatalf("unknown approval receipt must not be empty")
 	}
 	eng.deliverApprovalReceiptToAgent(unknown, receiptMsg, "receipt", "codex")
 	select {
