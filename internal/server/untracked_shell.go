@@ -82,3 +82,27 @@ func (s *Server) verifyUntrackedShellTarget(ctx context.Context, e storage.Entry
 	}
 	return nil
 }
+
+func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entry) error {
+	if err := s.verifyUntrackedShellTarget(ctx, e); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(e.Path)
+	if err != nil {
+		return storage.ErrUnsafe
+	}
+	if e.Category == storage.UntrackedEmptyDir {
+		if storage.IsLink(fi) || !fi.IsDir() {
+			return storage.ErrUnsafe
+		}
+		items, err := os.ReadDir(e.Path)
+		if err != nil || len(items) != 0 {
+			return storage.ErrUnsafe
+		}
+		return procutil.Remove(e.Path)
+	}
+	if e.Category != storage.UntrackedLinkShell {
+		return storage.ErrUnsafe
+	}
+	return removeUntrackedLinkShell(ctx, e.Path, fi)
+}

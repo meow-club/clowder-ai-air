@@ -10,34 +10,14 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 )
 
-func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entry) error {
-	if err := s.verifyUntrackedShellTarget(ctx, e); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(e.Path)
-	if err != nil {
-		return storage.ErrUnsafe
-	}
-	if e.Category == storage.UntrackedEmptyDir {
-		if storage.IsLink(fi) || !fi.IsDir() {
-			return storage.ErrUnsafe
-		}
-		items, err := os.ReadDir(e.Path)
-		if err != nil || len(items) != 0 {
-			return storage.ErrUnsafe
-		}
-		return os.Remove(e.Path)
-	}
-	if e.Category != storage.UntrackedLinkShell {
-		return storage.ErrUnsafe
-	}
+func removeUntrackedLinkShell(ctx context.Context, path string, fi os.FileInfo) error {
 	if storage.IsLink(fi) {
-		return os.Remove(e.Path)
+		return os.Remove(path)
 	}
 	if !fi.IsDir() {
 		return storage.ErrUnsafe
 	}
-	items, err := os.ReadDir(e.Path)
+	items, err := os.ReadDir(path)
 	if err != nil || len(items) != 1 {
 		return removalFailure("junction_blocked", ".", storage.ErrUnsafe)
 	}
@@ -45,10 +25,10 @@ func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entr
 	var emptyDirs []string
 	switch items[0].Name() {
 	case "node_modules":
-		linkPath = filepath.Join(e.Path, "node_modules")
-		emptyDirs = []string{e.Path}
+		linkPath = filepath.Join(path, "node_modules")
+		emptyDirs = []string{path}
 	case "web":
-		webDir := filepath.Join(e.Path, "web")
+		webDir := filepath.Join(path, "web")
 		wfi, err := os.Lstat(webDir)
 		if err != nil || storage.IsLink(wfi) || !wfi.IsDir() {
 			return removalFailure("junction_blocked", "web", storage.ErrUnsafe)
@@ -58,7 +38,7 @@ func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entr
 			return removalFailure("junction_blocked", "web", storage.ErrUnsafe)
 		}
 		linkPath = filepath.Join(webDir, "node_modules")
-		emptyDirs = []string{webDir, e.Path}
+		emptyDirs = []string{webDir, path}
 	default:
 		return removalFailure("junction_blocked", items[0].Name(), storage.ErrUnsafe)
 	}

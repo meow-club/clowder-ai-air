@@ -253,19 +253,7 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 	return scanRootsWithVerify(ctx, s, entries, nil, limit, nil, progress)
 }
 
-func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownOnly []Entry, limit int, done chan Verification, progress func(Snapshot)) Snapshot {
-	w := walker{ctx: ctx, sources: s, limit: limit, full: s.Full, progress: progress, roots: map[string]bool{}, volumes: map[string]bool{}}
-	// Register cross-group known roots for overlap protection without measuring them.
-	for _, e := range knownOnly {
-		if !filepath.IsAbs(e.Path) {
-			continue
-		}
-		if p, err := resolveRoot(e.Path); err == nil {
-			w.roots[procutil.PathKey(p)] = true
-		} else {
-			w.roots[procutil.PathKey(e.Path)] = true
-		}
-	}
+func prepareScanRoots(ctx context.Context, w *walker, entries []Entry) []Entry {
 	var roots []Entry
 	for _, e := range entries {
 		if ctx.Err() != nil {
@@ -336,6 +324,23 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 		e.SizeState = SizeUnmeasured
 		roots = append(roots, e)
 	}
+	return roots
+}
+
+func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownOnly []Entry, limit int, done chan Verification, progress func(Snapshot)) Snapshot {
+	w := walker{ctx: ctx, sources: s, limit: limit, full: s.Full, progress: progress, roots: map[string]bool{}, volumes: map[string]bool{}}
+	// Register cross-group known roots for overlap protection without measuring them.
+	for _, e := range knownOnly {
+		if !filepath.IsAbs(e.Path) {
+			continue
+		}
+		if p, err := resolveRoot(e.Path); err == nil {
+			w.roots[procutil.PathKey(p)] = true
+		} else {
+			w.roots[procutil.PathKey(e.Path)] = true
+		}
+	}
+	roots := prepareScanRoots(ctx, &w, entries)
 	priority := RootKey(s.PriorityPath)
 	verifiedMerged := map[PRKey]Proof{}
 	rank := func(e Entry) int {

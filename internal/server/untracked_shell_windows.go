@@ -15,39 +15,19 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 )
 
-func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entry) error {
-	if err := s.verifyUntrackedShellTarget(ctx, e); err != nil {
-		return err
-	}
-	fi, err := os.Lstat(e.Path)
-	if err != nil {
-		return storage.ErrUnsafe
-	}
-	if e.Category == storage.UntrackedEmptyDir {
-		if storage.IsLink(fi) || !fi.IsDir() {
-			return storage.ErrUnsafe
-		}
-		items, err := os.ReadDir(e.Path)
-		if err != nil || len(items) != 0 {
-			return storage.ErrUnsafe
-		}
-		return procutil.Remove(e.Path)
-	}
-	if e.Category != storage.UntrackedLinkShell {
-		return storage.ErrUnsafe
-	}
+func removeUntrackedLinkShell(ctx context.Context, path string, fi os.FileInfo) error {
 	if storage.IsLink(fi) {
-		h, err := junctionHandle(e.Path)
+		h, err := junctionHandle(path)
 		if err != nil {
-			return removalFailure("junction_blocked", filepath.Base(e.Path), err)
+			return removalFailure("junction_blocked", filepath.Base(path), err)
 		}
 		defer windows.CloseHandle(h)
-		return deletePinnedLink(h, filepath.Base(e.Path))
+		return deletePinnedLink(h, filepath.Base(path))
 	}
 	if !fi.IsDir() {
 		return storage.ErrUnsafe
 	}
-	return removeLinkShellDirWindows(ctx, e.Path)
+	return removeLinkShellDirWindows(ctx, path)
 }
 
 func deletePinnedLink(h windows.Handle, rel string) error {
