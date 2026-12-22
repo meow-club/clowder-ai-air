@@ -636,13 +636,14 @@ function useTimelineFocusAndFollow({
 
 function useTimelineVisibleWindow(
   topicId: string,
+  topicExternalKey: string | undefined,
   messages: Message[],
   windowState: { topicId: string; count: number },
 ) {
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const { items: timelineItems, redirects } = useMemo(
-    () => groupTimelineItems(orderedMessages),
-    [orderedMessages],
+    () => groupTimelineItems(orderedMessages, topicExternalKey),
+    [orderedMessages, topicExternalKey],
   );
   const activeWindowCount =
     windowState.topicId === topicId ? windowState.count : HISTORY_WINDOW_INITIAL;
@@ -659,6 +660,7 @@ function useTimelineVisibleWindow(
 
 export function useChatTimelineScroll({
   topicId,
+  topicExternalKey,
   topicIdRef,
   messages,
   messagesLoaded,
@@ -670,6 +672,7 @@ export function useChatTimelineScroll({
   onFocusMessageHandled,
 }: {
   topicId: string;
+  topicExternalKey?: string;
   topicIdRef: MutableRefObject<string>;
   messages: Message[];
   messagesLoaded: boolean;
@@ -697,7 +700,7 @@ export function useChatTimelineScroll({
   const onEnsureAllMessagesLoadedRef = useRef(onEnsureAllMessagesLoaded);
   onEnsureAllMessagesLoadedRef.current = onEnsureAllMessagesLoaded;
 
-  const win = useTimelineVisibleWindow(topicId, messages, windowState);
+  const win = useTimelineVisibleWindow(topicId, topicExternalKey, messages, windowState);
   const refs = useTimelineScrollRefs(topicId, win.timelineItems, win.activeWindowCount);
 
   useEffect(() => {

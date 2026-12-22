@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, type Agent, type Approval } from "../../lib/api";
 import { classifyApprovalState } from "../../lib/approvalCard";
+import { resolveFriendApprovalDeliveryState } from "../../lib/friendPrivacy";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import { ApprovalHistoryWorks } from "../ApprovalWorks";
 import { InlineApprovalCard } from "../InlineApprovalCard";
@@ -32,7 +33,13 @@ type InboxResolveBody = {
 function formatApprovalStateLabel(apr: Approval, L: (zh: string, en: string) => string): string {
   if (apr.chosenOption) return apr.chosenOption;
   const st = classifyApprovalState(apr);
-  if (st === "approved") return L("已通过", "Approved");
+  if (st === "approved") {
+    const fd = resolveFriendApprovalDeliveryState(apr);
+    if (fd === "delivered") return L("已送达", "Delivered");
+    if (fd === "offline") return L("好友离线", "Offline");
+    if (fd === "unknown") return L("结果未知", "Unknown");
+    return L("已通过", "Approved");
+  }
   if (st === "custom_reply") return L("已回复", "Responded");
   if (st === "skipped") return L("已跳过", "Skipped");
   if (st === "rejected") return L("已拒绝", "Rejected");

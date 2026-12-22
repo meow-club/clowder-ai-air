@@ -1,6 +1,6 @@
 import { relayClient } from "../relayClient.ts";
 import { tr } from "../i18n.ts";
-import { req } from "./client.ts";
+import { req, reqOwnerSensitive } from "./client.ts";
 import type {
   ActiveAgentState,
   Agent,
@@ -492,10 +492,11 @@ export const topicsApi = {
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string; decidedBy?: string },
   ) =>
-    req<Approval>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+    reqOwnerSensitive<Approval>(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`,
+      "POST",
+      body,
+    ),
 
   cancelApproval: (approvalId: string, reason?: string) =>
     req<Approval>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/cancel`, {

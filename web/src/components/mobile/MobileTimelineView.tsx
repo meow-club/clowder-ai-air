@@ -291,6 +291,7 @@ function MobileTimelineMessages({
             runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
             agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
             topicId={activeTopic.id}
+            topicExternalKey={activeTopic.externalKey}
             agents={agents}
             agentById={agentById}
             worksById={worksById}

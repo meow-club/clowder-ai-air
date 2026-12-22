@@ -1,4 +1,4 @@
-import { Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
+import { AlertTriangle, Check, CheckSquare, Pencil, ShieldCheck, X } from "lucide-react";
 import {
   useContext,
   useEffect,
@@ -18,9 +18,16 @@ import {
 } from "../lib/approvalCard";
 
 type ApprovalState = ReturnType<typeof classifyApprovalState>;
+import {
+  isFriendSendApproval,
+  parseFriendDeliveryResult,
+  resolveFriendApprovalDeliveryState,
+} from "../lib/friendPrivacy";
+import { useFriendOwnerTrust } from "../lib/useFriendOwnerTrust";
 import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { ApprovalPreview, ApprovalWorks, InboxFeedback } from "./ApprovalWorks";
+import { FriendTrustBanner } from "./friends/FriendTrustBanner";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import "./InlineApprovalCard.css";
 
@@ -30,6 +37,7 @@ type Props = (
   | { hostId?: never; hostName?: never; onFillComposer?: (text: string) => void }
 ) & {
   onOpenWork?: OpenWork;
+  onSelectTopic?: (topicId: string) => void;
   approval: Approval;
   agents: Agent[];
   onResolve: (
@@ -55,6 +63,28 @@ function ApprovalStatusChip({
 }) {
   const { L } = useI18n();
   if (approvalState === "approved") {
+    const friendDelivery = resolveFriendApprovalDeliveryState(approval);
+    if (friendDelivery === "delivered") {
+      return (
+        <span className="inline-apr-chip is-approved">
+          <Check size={11} /> {L("已送达", "Delivered")}
+        </span>
+      );
+    }
+    if (friendDelivery === "offline") {
+      return (
+        <span className="inline-apr-chip is-failed">
+          <X size={11} /> {L("好友离线 · 未送达", "Offline · Not delivered")}
+        </span>
+      );
+    }
+    if (friendDelivery === "unknown") {
+      return (
+        <span className="inline-apr-chip is-unknown">
+          <AlertTriangle size={11} /> {L("结果未知 · 勿重发", "Unknown · Do not resend")}
+        </span>
+      );
+    }
     if (approval.execStatus === "failed") {
       return (
         <span className="inline-apr-chip is-failed">
@@ -317,6 +347,8 @@ function ApprovalDecisionFooter({
 
 function ApprovalActionFooter({
   targetName,
+  isFriendSend,
+  lockedByTrust,
   submitting,
   submittingAction,
   rejectOpen,
@@ -326,6 +358,8 @@ function ApprovalActionFooter({
   onRunResolve,
 }: {
   targetName: string;
+  isFriendSend: boolean;
+  lockedByTrust: boolean;
   submitting: boolean;
   submittingAction: SubmittingAction;
   rejectOpen: boolean;
@@ -335,6 +369,7 @@ function ApprovalActionFooter({
   onRunResolve: (body: { decision: "approve" | "reject" | "choose"; reason?: string }) => void;
 }) {
   const { L } = useI18n();
+  const controlsDisabled = submitting || lockedByTrust;
   return (
     <>
       {rejectOpen && (
@@ -346,7 +381,7 @@ function ApprovalActionFooter({
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && !controlsDisabled) {
                 onRunResolve({ decision: "reject", reason: rejectReason });
               } else if (e.key === "Escape") {
                 setRejectOpen(false);
@@ -356,12 +391,12 @@ function ApprovalActionFooter({
               `写一句拒绝理由（可选，会回传给${targetName}）`,
               `Optional reason for rejecting (sent to ${targetName})`,
             )}
-            disabled={submitting}
+            disabled={controlsDisabled}
           />
           <button
             type="button"
             className="btn danger"
-            disabled={submitting}
+            disabled={controlsDisabled}
             onClick={() => onRunResolve({ decision: "reject", reason: rejectReason })}
           >
             {L("确认拒绝", "Reject")}
@@ -378,14 +413,16 @@ function ApprovalActionFooter({
       )}
       <div className="inline-apr-foot">
         <span className="inline-apr-gate-hint">
-          {L("服务端门禁 · 批准前不产生副作用", "Server-gated · No side effects until approved")}
+          {isFriendSend
+            ? L("服务端门禁 · 批准前不会发给好友", "Server-gated · Nothing is sent until approved")
+            : L("服务端门禁 · 批准前不产生副作用", "Server-gated · No side effects until approved")}
         </span>
         <div className="inline-apr-btns">
           {!rejectOpen && (
             <button
               type="button"
               className="btn"
-              disabled={submitting}
+              disabled={controlsDisabled}
               onClick={() => setRejectOpen(true)}
             >
               {L("拒绝", "Reject")}
@@ -394,12 +431,18 @@ function ApprovalActionFooter({
           <button
             type="button"
             className="btn primary"
-            disabled={submitting}
+            disabled={controlsDisabled}
             onClick={() => onRunResolve({ decision: "approve" })}
           >
             <Check size={13} />
             <span>
-              {submittingAction === "approve" ? L("执行中…", "Running…") : L("批准并执行", "Approve & run")}
+              {submittingAction === "approve"
+                ? isFriendSend
+                  ? L("发送中…", "Sending…")
+                  : L("执行中…", "Running…")
+                : isFriendSend
+                  ? L("批准并发送", "Approve & send")
+                  : L("批准并执行", "Approve & run")}
             </span>
           </button>
         </div>
@@ -417,13 +460,24 @@ function ApprovalSettledSummary({
 }) {
   const { L } = useI18n();
   const hasCustomReply = approvalState === "custom_reply";
+  const friendDelivery = resolveFriendApprovalDeliveryState(approval);
+  const deliveryResult = isFriendSendApproval(approval)
+    ? parseFriendDeliveryResult(approval.execResultJson)
+    : null;
+
   return (
     <div className="inline-apr-settled">
       <div className="inline-apr-settled-main">
         {approvalState === "approved"
-          ? approval.chosenOption
-            ? L(`已拍板：${approval.chosenOption}`, `Decided: ${approval.chosenOption}`)
-            : L("已批准", "Approved")
+          ? friendDelivery === "delivered"
+            ? L("已送达好友", "Delivered to friend")
+            : friendDelivery === "offline"
+              ? L("好友离线 · 未送达", "Friend offline · Not delivered")
+              : friendDelivery === "unknown"
+                ? L("送达结果未知 · 切勿自动重发", "Delivery outcome unknown · Do not auto-resend")
+                : approval.chosenOption
+                  ? L(`已拍板：${approval.chosenOption}`, `Decided: ${approval.chosenOption}`)
+                  : L("已批准", "Approved")
           : approvalState === "custom_reply"
             ? L("自定义回复", "Custom response")
             : approvalState === "skipped"
@@ -432,13 +486,28 @@ function ApprovalSettledSummary({
                 ? L("已拒绝", "Rejected")
                 : L("已撤回", "Canceled")}
       </div>
-      {approval.execStatus === "succeeded" && approval.execSummary && (
-        <div className="inline-apr-settled-sub">{approval.execSummary}</div>
-      )}
-      {approval.execStatus === "failed" && approval.execError && (
-        <div className="inline-apr-settled-err">
-          {L(`执行失败：${approval.execError}`, `Execution failed: ${approval.execError}`)}
+      {friendDelivery === "unknown" ? (
+        <div className="inline-apr-settled-warn">
+          {L(
+            "网络在确认前断开，对方可能已收到该消息。请先与好友确认，切勿自动重发。",
+            "Connection dropped before confirmation — the friend may have received it. Check with them before resending.",
+          )}
         </div>
+      ) : friendDelivery === "offline" ? (
+        <div className="inline-apr-settled-err">
+          {deliveryResult?.error || approval.execError || L("好友当前离线，消息未送达。", "Friend is currently offline; message was not delivered.")}
+        </div>
+      ) : (
+        <>
+          {approval.execStatus === "succeeded" && approval.execSummary && (
+            <div className="inline-apr-settled-sub">{approval.execSummary}</div>
+          )}
+          {approval.execStatus === "failed" && approval.execError && (
+            <div className="inline-apr-settled-err">
+              {L(`执行失败：${approval.execError}`, `Execution failed: ${approval.execError}`)}
+            </div>
+          )}
+        </>
       )}
       {approval.decisionReason && (
         <div className="inline-apr-settled-sub">
@@ -453,18 +522,48 @@ function ApprovalSettledSummary({
   );
 }
 
-function ApprovalPreviewRows({ rows }: { rows: NonNullable<Approval["preview"]> }) {
+function ApprovalPreviewRows({
+  rows,
+  isFriendSend,
+  topicId,
+  onSelectTopic,
+}: {
+  rows: NonNullable<Approval["preview"]>;
+  isFriendSend?: boolean;
+  topicId?: string;
+  onSelectTopic?: (topicId: string) => void;
+}) {
   if (rows.length === 0) return null;
   return (
     <div className="inline-apr-kv">
-      {rows.map((row, idx) => (
-        <div className="inline-apr-kv-row" key={`${row.label}-${idx}`}>
-          <span className="inline-apr-kv-k">{row.label}</span>
-          <span className="inline-apr-kv-v">
-            {row.mono ? <span className="inline-apr-mono">{row.value}</span> : row.value}
-          </span>
-        </div>
-      ))}
+      {rows.map((row, idx) => {
+        // Backend friend.send preview contract order:
+        // [0] device, [1] target cat, [2] source topic, [3] plain-text draft.
+        const isDraftRow = Boolean(isFriendSend && idx === 3);
+        const isSourceTopicRow = Boolean(isFriendSend && idx === 2 && onSelectTopic && topicId);
+        return (
+          <div className="inline-apr-kv-row" key={`${row.label}-${idx}`}>
+            <span className="inline-apr-kv-k">{row.label}</span>
+            <span className="inline-apr-kv-v">
+              {isDraftRow ? (
+                <pre className="inline-apr-draft">{row.value}</pre>
+              ) : isSourceTopicRow ? (
+                <button
+                  type="button"
+                  className="inline-apr-topic-link"
+                  onClick={() => onSelectTopic!(topicId!)}
+                >
+                  {row.value}
+                </button>
+              ) : row.mono ? (
+                <span className="inline-apr-mono">{row.value}</span>
+              ) : (
+                row.value
+              )}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -562,6 +661,8 @@ function ApprovalCardFooter({
   approval,
   approvalState,
   isPending,
+  isFriendSend,
+  lockedByTrust,
   targetName,
   decisionForm,
   excess,
@@ -571,6 +672,8 @@ function ApprovalCardFooter({
   approval: Approval;
   approvalState: ApprovalState;
   isPending: boolean;
+  isFriendSend: boolean;
+  lockedByTrust: boolean;
   targetName: string;
   decisionForm: ReturnType<typeof resolveDecisionForm>;
   excess: number;
@@ -599,6 +702,8 @@ function ApprovalCardFooter({
   return (
     <ApprovalActionFooter
       targetName={targetName}
+      isFriendSend={isFriendSend}
+      lockedByTrust={lockedByTrust}
       submitting={ctrl.submitting}
       submittingAction={ctrl.submittingAction}
       rejectOpen={ctrl.rejectOpen}
@@ -618,11 +723,15 @@ function ApprovalCard({
   hostName,
   onFillComposer,
   onOpenWork,
+  onSelectTopic,
 }: Props) {
   const { L } = useI18n();
+  const ownerTrust = useFriendOwnerTrust();
   const ctrl = useApprovalCardController({ approval, agents, onResolve });
   const approvalState = classifyApprovalState(approval);
   const isPending = approvalState === "pending";
+  const isFriendSend = isFriendSendApproval(approval);
+  const lockedByTrust = isFriendSend && isPending && !ownerTrust.trusted;
   const decisionForm = resolveDecisionForm({
     options: approval.options ?? [],
     allowNote: approval.allowNote,
@@ -650,6 +759,8 @@ function ApprovalCard({
         <ApprovalStatusChip approval={approval} approvalState={approvalState} label={label} />
       </div>
 
+      {lockedByTrust && <FriendTrustBanner trust={ownerTrust} compact />}
+
       {approval.summary && <div className="inline-apr-summary">{approval.summary}</div>}
       <ApprovalWorks
         approval={approval}
@@ -672,7 +783,12 @@ function ApprovalCard({
         />
       )}
 
-      <ApprovalPreviewRows rows={approval.preview ?? []} />
+      <ApprovalPreviewRows
+        rows={approval.preview ?? []}
+        isFriendSend={isFriendSend}
+        topicId={approval.topicId}
+        onSelectTopic={onSelectTopic}
+      />
 
       <ApprovalDecisionOptions
         approval={approval}
@@ -692,6 +808,8 @@ function ApprovalCard({
         approval={approval}
         approvalState={approvalState}
         isPending={isPending}
+        isFriendSend={isFriendSend}
+        lockedByTrust={lockedByTrust}
         targetName={targetName}
         decisionForm={decisionForm}
         excess={excess}

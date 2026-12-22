@@ -31,6 +31,7 @@ export interface DesktopBridgeInfo {
   supportsEmbeddedBrowser?: boolean;
   supportsSystemControls?: boolean;
   supportsPluginAuth?: boolean;
+  canApproveFriendActions?: boolean;
   customTitlebar?: boolean;
 }
 
@@ -43,6 +44,7 @@ export interface DesktopSystemState {
   autostartEnabled: boolean;
   supportsHotHandover: boolean;
   canRestart: boolean;
+  canApproveFriendActions?: boolean;
   canFactoryReset?: boolean;
   resetDisabledReason?: string;
   pendingIdleRestart?: boolean;
@@ -146,6 +148,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   }
   if (typeof obj.supportsPluginAuth === "boolean") {
     out.supportsPluginAuth = obj.supportsPluginAuth;
+  }
+  if (typeof obj.canApproveFriendActions === "boolean") {
+    out.canApproveFriendActions = obj.canApproveFriendActions;
   }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
@@ -310,14 +315,14 @@ export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
 
 export async function desktopBridgeFetch(
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "PATCH"; body?: unknown } = {},
 ): Promise<Response | null> {
   return bridgeFetch(path, init);
 }
 
 async function bridgeFetch(
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "PATCH"; body?: unknown } = {},
 ): Promise<Response | null> {
   const info = getDesktopBridgeInfo();
   if (!info) return null;

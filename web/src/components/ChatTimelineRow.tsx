@@ -8,15 +8,21 @@ import {
   Users,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type {
-  ActiveAgentState,
-  Agent,
-  Approval,
-  Message,
-  Topic,
-  Work,
-  WorkCardRef,
+import {
+  api,
+  type ActiveAgentState,
+  type Agent,
+  type Approval,
+  type Message,
+  type Topic,
+  type Work,
+  type WorkCardRef,
 } from "../lib/api";
+import {
+  isFlatFriendTopicMessage,
+  isFriendDMMessage,
+  parseFriendDeviceIdFromPeerTopic,
+} from "../lib/friendPrivacy";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useI18n } from "../lib/i18n";
 import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
@@ -116,9 +122,7 @@ function resolveDmGroupSummary(
   const lastDM = messages[messages.length - 1];
   const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
   const hasCrossTopic = peerTopicLabels.length > 0;
-  const isFriendGroup = messages.some(
-    (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
-  );
+  const isFriendGroup = messages.some((dm) => isFriendDMMessage(dm));
   const foldTitle = isFriendGroup
     ? peerTopicLabels.length === 1
       ? L(
@@ -138,6 +142,140 @@ function resolveDmGroupSummary(
           `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
         );
   return { streaming, preview, isFriendGroup, foldTitle };
+}
+
+function FriendPeerTopicChip({
+  peerTopicId,
+  peerLabel,
+  onSelectTopic,
+}: {
+  peerTopicId: string;
+  peerLabel: string;
+  onSelectTopic?: (topicId: string) => void;
+}) {
+  const { L } = useI18n();
+  const [opening, setOpening] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const deviceId = parseFriendDeviceIdFromPeerTopic(peerTopicId);
+
+  if (removed) {
+    return (
+      <span
+        className="dm-peer-topic is-removed"
+        title={L("该好友已移除，无法打开话题", "Friend removed — topic unavailable")}
+      >
+        {peerLabel} · {L("已移除", "Removed")}
+      </span>
+    );
+  }
+
+  if (!onSelectTopic || !deviceId) {
+    return <span className="dm-peer-topic">{peerLabel}</span>;
+  }
+
+  return (
+    <button
+      type="button"
+      className="dm-peer-topic"
+      disabled={opening}
+      title={L(`打开好友「${peerLabel}」的独立话题`, `Open friend topic "${peerLabel}"`)}
+      onClick={() => {
+        if (opening) return;
+        setOpening(true);
+        void api
+          .ensureFriendTopic(deviceId)
+          .then((tp) => {
+            onSelectTopic(tp.id);
+          })
+          .catch(() => {
+            setRemoved(true);
+          })
+          .finally(() => {
+            setOpening(false);
+          });
+      }}
+    >
+      {peerLabel}
+    </button>
+  );
+}
+
+function FriendGlassBoxRow({
+  m,
+  topicId,
+  agents,
+  agentMap,
+  isHighlighted,
+  onOpenFile,
+  onOpenWork,
+  onFillComposer,
+}: {
+  m: Message;
+  topicId: string;
+  agents: Agent[];
+  agentMap: Map<string, Agent>;
+  isHighlighted: boolean;
+  onOpenFile: (fileRef: string) => void;
+  onOpenWork?: OpenWork;
+  onFillComposer: (text: string) => void;
+}) {
+  const { L } = useI18n();
+  const isIncoming = m.peerDirection === "in";
+  const fromName =
+    (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) ??
+    m.senderName ??
+    m.agentId ??
+    L("成员", "Member");
+  const toName = m.recipientAgentId
+    ? agentMap.get(m.recipientAgentId)?.displayName ?? m.recipientAgentId
+    : "";
+  const peerLabel = m.peerTopicTitle || "";
+  const dirLabel = isIncoming ? L("来信", "Inbound") : L("外发", "Outbound");
+  const statusLabel =
+    m.status === "streaming"
+      ? L("传输中…", "Sending…")
+      : m.status === "error"
+        ? L("未送达", "Failed")
+        : "";
+
+  return (
+    <div
+      className={`friend-glass-row ${isIncoming ? "is-in" : "is-out"}${isHighlighted ? " is-jump-highlight" : ""}`}
+      id={`msg-${m.id}`}
+      data-scroll-anchor={m.id}
+    >
+      <div className="friend-glass-head">
+        <span className={`friend-glass-dir ${isIncoming ? "is-in" : "is-out"}`}>
+          {dirLabel}
+        </span>
+        <span className="friend-glass-who">
+          {fromName}
+          {toName ? ` → ${toName}` : !isIncoming && peerLabel ? ` → ${peerLabel}` : ""}
+        </span>
+        {statusLabel && (
+          <span className={`friend-glass-status${m.status === "error" ? " is-error" : ""}`}>
+            {statusLabel}
+          </span>
+        )}
+        <span className="friend-glass-time">{formatTime(m.createdAt)}</span>
+      </div>
+      {m.content && (
+        <div className="friend-glass-body">
+          <MarkdownContent
+            content={m.content}
+            topicId={topicId}
+            agents={agents}
+            streaming={m.status === "streaming"}
+            compact
+            onOpenFile={onOpenFile}
+            onOpenWork={onOpenWork}
+            onFillComposer={onFillComposer}
+          />
+        </div>
+      )}
+      {m.errorText && <div className="msg-error">{m.errorText}</div>}
+    </div>
+  );
 }
 
 function TimelineDmItem({
@@ -173,10 +311,16 @@ function TimelineDmItem({
     ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
     : "";
   const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
-  const isFriendDM = dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
+  const isFriendDM = isFriendDMMessage(dm);
   const peerChip =
     dm.peerTopicId && peerLabel ? (
-      onSelectTopic && !isFriendDM ? (
+      isFriendDM ? (
+        <FriendPeerTopicChip
+          peerTopicId={dm.peerTopicId}
+          peerLabel={peerLabel}
+          onSelectTopic={onSelectTopic}
+        />
+      ) : onSelectTopic ? (
         <button
           type="button"
           className="dm-peer-topic"
@@ -427,6 +571,7 @@ interface TimelineMessageRowProps {
   message: Message;
   workRefs?: WorkCardRef[];
   topicId: string;
+  topicExternalKey?: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
   runtimeModelLine?: string;
@@ -648,11 +793,27 @@ function AgentMessageRow({
 
 export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
   const m = props.message;
-  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const isFlatFriend = isFlatFriendTopicMessage(m, props.topicExternalKey);
+  const isAgentStreaming = !isFlatFriend && m.senderType === "agent" && m.status === "streaming";
   const agentLastEventMs = isAgentStreaming
     ? resolveAgentLastEventMs(props.agentRuntimeState, m)
     : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
+
+  if (isFlatFriend) {
+    return (
+      <FriendGlassBoxRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        agentMap={props.agentMap}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onFillComposer={props.onFillComposer}
+      />
+    );
+  }
 
   if (m.senderType === "user") {
     return (

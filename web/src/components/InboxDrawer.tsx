@@ -10,6 +10,7 @@ import {
 } from "../lib/inbox";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { classifyApprovalState } from "../lib/approvalCard";
+import { resolveFriendApprovalDeliveryState } from "../lib/friendPrivacy";
 import { tr, useI18n } from "../lib/i18n";
 import type { Locale } from "../lib/api";
 import "./InboxDrawer.css";
@@ -285,14 +286,30 @@ function InboxHandledRow({
   const { L, resolvedLocale } = useI18n();
   const key = `apr:${a.id}`;
   const settledState = classifyApprovalState(a);
-  const isPositive = settledState === "approved" || settledState === "custom_reply";
+  const friendDelivery = resolveFriendApprovalDeliveryState(a);
+  const isPositive =
+    settledState === "custom_reply" ||
+    (settledState === "approved" && friendDelivery !== "offline" && friendDelivery !== "unknown");
   const isSkipped = settledState === "skipped";
-  const chipClass = isPositive ? "is-approved" : "is-rejected";
+  const chipClass =
+    friendDelivery === "unknown"
+      ? "is-error"
+      : friendDelivery === "offline"
+        ? "is-error"
+        : isPositive
+          ? "is-approved"
+          : "is-rejected";
   const chipText =
     settledState === "approved"
-      ? a.kind === "decision"
-        ? L("已拍板", "Decided")
-        : L("已批准", "Approved")
+      ? friendDelivery === "delivered"
+        ? L("已送达", "Delivered")
+        : friendDelivery === "offline"
+          ? L("好友离线", "Offline")
+          : friendDelivery === "unknown"
+            ? L("结果未知", "Unknown")
+            : a.kind === "decision"
+              ? L("已拍板", "Decided")
+              : L("已批准", "Approved")
       : settledState === "custom_reply"
         ? L("已回复", "Responded")
         : isSkipped

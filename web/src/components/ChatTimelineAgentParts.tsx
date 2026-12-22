@@ -353,6 +353,7 @@ export function AgentMessageAttachmentsAndErrors(props: AgentMessageExtrasProps)
         <InlineApprovalCard
           onOpenWork={props.onOpenWork}
           onFillComposer={props.onFillComposer}
+          onSelectTopic={props.onSelectTopic}
           approval={props.approval}
           agents={props.agents}
           onResolve={props.onResolveApproval}

@@ -394,3 +394,61 @@
   -webkit-user-select: text;
   cursor: auto;
 }
+
+.inline-apr-chip.is-unknown {
+  background: rgba(217, 119, 6, 0.13);
+  color: #b45309;
+}
+
+:root[data-theme="dark"] .inline-apr-chip.is-unknown {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.inline-apr-draft {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--subtle);
+  border: 1px solid var(--hairline);
+  font-family: inherit;
+  font-size: 0.89286rem;
+  line-height: 1.5;
+  color: var(--ink-strong);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+  max-height: 220px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.inline-apr-topic-link {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.inline-apr-topic-link:hover {
+  text-decoration: underline;
+}
+
+.inline-apr-settled-warn {
+  font-size: 0.85714rem;
+  color: #b45309;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
+:root[data-theme="dark"] .inline-apr-settled-warn {
+  color: #fbbf24;
+}

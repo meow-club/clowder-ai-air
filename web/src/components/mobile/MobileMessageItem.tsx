@@ -10,6 +10,11 @@ import {
   type Work,
 } from "../../lib/api";
 import { resolveAgentLastEventMs } from "../../lib/agentSilence";
+import {
+  isFlatFriendTopicMessage,
+  isFriendDMMessage,
+  parseFriendDeviceIdFromPeerTopic,
+} from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";
 import { copyUserMessageToClipboard, writeTextToClipboard } from "../../lib/messageCopy";
 import { useAgentSilenceHint } from "../../lib/useAgentSilenceHint";
@@ -35,10 +40,15 @@ export type MobileTimelineItem =
   | { kind: "message"; message: Message }
   | { kind: "dm_group"; id: string; messages: Message[] };
 
-export function groupMobileTimelineItems(messages: Message[]): MobileTimelineItem[] {
+export function groupMobileTimelineItems(
+  messages: Message[],
+  topicExternalKey?: string,
+): MobileTimelineItem[] {
   const items: MobileTimelineItem[] = [];
   for (const m of messages) {
-    if (m.channel === "dm") {
+    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
+      items.push({ kind: "message", message: m });
+    } else if (m.channel === "dm") {
       const prev = items[items.length - 1];
       if (prev && prev.kind === "dm_group") {
         prev.messages.push(m);
@@ -65,6 +75,7 @@ export interface MobileMessageItemProps {
   runtimeMeta?: AgentRuntimeBadgeMeta;
   agentRuntimeState?: ActiveAgentState;
   topicId: string;
+  topicExternalKey?: string;
   agents: Agent[];
   agentById: Map<string, Agent>;
   worksById?: Map<string, Work>;
@@ -116,12 +127,93 @@ function MobileWorkPreviewModal({
   );
 }
 
+function MobileFriendGlassBoxRow({
+  msg,
+  topicId,
+  agents,
+  agentById,
+  onOpenFile,
+  onFillComposer,
+}: {
+  msg: Message;
+  topicId: string;
+  agents: Agent[];
+  agentById: Map<string, Agent>;
+  onOpenFile: (path: string) => void;
+  onFillComposer: (text: string) => void;
+}) {
+  const { L } = useI18n();
+  const isIncoming = msg.peerDirection === "in";
+  const fromName =
+    (msg.agentId ? agentById.get(msg.agentId)?.displayName : undefined) ??
+    msg.senderName ??
+    msg.agentId ??
+    L("成员", "Member");
+  const toName = msg.recipientAgentId
+    ? agentById.get(msg.recipientAgentId)?.displayName ?? msg.recipientAgentId
+    : "";
+  const peerLabel = msg.peerTopicTitle || "";
+  const dirLabel = isIncoming ? L("来信", "In") : L("外发", "Out");
+  const statusLabel =
+    msg.status === "streaming"
+      ? L("传输中…", "Sending…")
+      : msg.status === "error"
+        ? L("未送达", "Failed")
+        : "";
+
+  return (
+    <div className={`m-friend-glass-row ${isIncoming ? "is-in" : "is-out"}`}>
+      <div className="m-friend-glass-head">
+        <span className={`m-friend-glass-dir ${isIncoming ? "is-in" : "is-out"}`}>
+          {dirLabel}
+        </span>
+        <span className="m-friend-glass-who">
+          {fromName}
+          {toName ? ` → ${toName}` : !isIncoming && peerLabel ? ` → ${peerLabel}` : ""}
+        </span>
+        {statusLabel && (
+          <span className={`m-friend-glass-status${msg.status === "error" ? " is-error" : ""}`}>
+            {statusLabel}
+          </span>
+        )}
+        <span className="m-friend-glass-time">{formatMsgTime(msg.createdAt)}</span>
+      </div>
+      {msg.content && (
+        <div className="m-friend-glass-body">
+          <MarkdownContent
+            content={msg.content}
+            topicId={topicId}
+            agents={agents}
+            streaming={msg.status === "streaming"}
+            compact
+            onOpenFile={onOpenFile}
+            onFillComposer={onFillComposer}
+          />
+        </div>
+      )}
+      {msg.errorText && <div className="msg-error">{msgErrorText(msg.errorText)}</div>}
+    </div>
+  );
+}
+
 export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMessageItemProps) {
   const {
-    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, agents, agentById,
+    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, topicExternalKey, agents, agentById,
     worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
+  if (isFlatFriendTopicMessage(msg, topicExternalKey)) {
+    return (
+      <MobileFriendGlassBoxRow
+        msg={msg}
+        topicId={topicId}
+        agents={agents}
+        agentById={agentById}
+        onOpenFile={onOpenFile}
+        onFillComposer={onFillComposer}
+      />
+    );
+  }
   const { L } = useI18n();
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -262,6 +354,50 @@ function buildDmGroupSummary(
   return { foldTitle, streaming, preview };
 }
 
+function MobileFriendPeerChip({
+  peerTopicId,
+  peerLabel,
+  onSelectTopic,
+}: {
+  peerTopicId: string;
+  peerLabel: string;
+  onSelectTopic: (topicId: string) => void;
+}) {
+  const { L } = useI18n();
+  const [opening, setOpening] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const deviceId = parseFriendDeviceIdFromPeerTopic(peerTopicId);
+
+  if (removed) {
+    return (
+      <span className="m-dm-peer-btn is-removed">
+        {peerLabel} · {L("已移除", "Removed")}
+      </span>
+    );
+  }
+  if (!deviceId) {
+    return <span className="m-dm-peer-btn">{peerLabel}</span>;
+  }
+  return (
+    <button
+      type="button"
+      className="m-dm-peer-btn"
+      disabled={opening}
+      onClick={() => {
+        if (opening) return;
+        setOpening(true);
+        void api
+          .ensureFriendTopic(deviceId)
+          .then((tp) => onSelectTopic(tp.id))
+          .catch(() => setRemoved(true))
+          .finally(() => setOpening(false));
+      }}
+    >
+      {peerLabel}
+    </button>
+  );
+}
+
 function MobileDmEntryCard({
   dm,
   topicId,
@@ -289,24 +425,30 @@ function MobileDmEntryCard({
     ? (agentById.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId)
     : "";
   const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+  const isFriendDM = isFriendDMMessage(dm);
+  const peerChip = dm.peerTopicId ? (
+    isFriendDM ? (
+      <MobileFriendPeerChip
+        peerTopicId={dm.peerTopicId}
+        peerLabel={peerLabel}
+        onSelectTopic={onSelectTopic}
+      />
+    ) : (
+      <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
+        {peerLabel}
+      </button>
+    )
+  ) : null;
   return (
     <div className="m-dm-item">
       <div className="m-dm-item-head">
         <span className="m-dm-item-who">
-          {dm.peerDirection === "in" && dm.peerTopicId && (
-            <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
-              {peerLabel}
-            </button>
-          )}
+          {dm.peerDirection === "in" && peerChip}
           <span>
             {fromName}
             {toName ? ` → ${toName}` : ""}
           </span>
-          {dm.peerDirection === "out" && dm.peerTopicId && (
-            <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
-              {peerLabel}
-            </button>
-          )}
+          {dm.peerDirection === "out" && peerChip}
         </span>
         <span className="m-msg-agent-time">{formatMsgTime(dm.createdAt)}</span>
       </div>

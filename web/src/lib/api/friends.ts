@@ -1,4 +1,4 @@
-import { req } from "./client.ts";
+import { req, reqOwnerSensitive } from "./client.ts";
 import type { Topic } from "./topics.ts";
 
 export interface RelayPairedClient {
@@ -33,6 +33,9 @@ export interface FriendProfileConfig {
 export interface FriendView {
   deviceId: string;
   fingerprint: string;
+  replyPolicy?: "ask_before_send" | "auto" | string;
+  shareNote?: string;
+  exposedCatIds?: string[];
   name: string;
   deviceName?: string;
   relayUrl?: string;
@@ -154,11 +157,21 @@ export const friendsApi = {
     lanEnabled?: boolean;
     lanPort?: number;
     extraLanAddrs?: string[];
-  }) =>
-    req<FriendsSnapshot>("/api/v1/friends/profile", {
+  }) => {
+    const sensitive =
+      patch.defaultCatId !== undefined || patch.exposedCatIds !== undefined;
+    if (sensitive) {
+      return reqOwnerSensitive<FriendsSnapshot>(
+        "/api/v1/friends/profile",
+        "PATCH",
+        patch,
+      );
+    }
+    return req<FriendsSnapshot>("/api/v1/friends/profile", {
       method: "PATCH",
       body: JSON.stringify(patch),
-    }),
+    });
+  },
   createFriendInvite: () =>
     req<FriendActiveInvite>("/api/v1/friends/invite", {
       method: "POST",
@@ -174,12 +187,27 @@ export const friendsApi = {
     ),
   updateFriend: (
     deviceId: string,
-    patch: { name?: string; manualLanAddrs?: string[] },
-  ) =>
-    req<FriendsSnapshot>(`/api/v1/friends/${encodeURIComponent(deviceId)}`, {
+    patch: {
+      name?: string;
+      manualLanAddrs?: string[];
+      replyPolicy?: "ask_before_send" | "auto";
+      shareNote?: string;
+      exposedCatIds?: string[];
+    },
+  ) => {
+    const sensitive =
+      patch.replyPolicy !== undefined ||
+      patch.shareNote !== undefined ||
+      patch.exposedCatIds !== undefined;
+    const path = `/api/v1/friends/${encodeURIComponent(deviceId)}`;
+    if (sensitive) {
+      return reqOwnerSensitive<FriendsSnapshot>(path, "PATCH", patch);
+    }
+    return req<FriendsSnapshot>(path, {
       method: "PATCH",
       body: JSON.stringify(patch),
-    }),
+    });
+  },
   removeFriend: (deviceId: string) =>
     req<FriendsSnapshot>(`/api/v1/friends/${encodeURIComponent(deviceId)}`, {
       method: "DELETE",

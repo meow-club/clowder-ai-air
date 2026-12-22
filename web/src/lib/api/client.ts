@@ -1,3 +1,4 @@
+import { desktopBridgeFetch, isDesktopApp } from "../desktopBridge.ts";
 import { relayClient } from "../relayClient.ts";
 import { tr } from "../i18n.ts";
 
@@ -217,6 +218,51 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/**
+ * Routes owner-sensitive mutations (friend privacy policy / approval resolve)
+ * through the authenticated desktop bridge when running inside the desktop app,
+ * through the paired E2EE relay tunnel on mobile, or via normal HTTP otherwise
+ * (where the server enforces 403 for untrusted browsers/agents).
+ */
+export async function reqOwnerSensitive<T>(
+  path: string,
+  method: "POST" | "PATCH",
+  body: unknown,
+): Promise<T> {
+  if (!relayClient.isRemoteMode() && isDesktopApp()) {
+    const res = await desktopBridgeFetch(path, { method, body });
+    if (!res) {
+      throw new ApiError(
+        0,
+        tr("无法连接桌面端本地桥，请重启桌面端后重试", "Cannot reach desktop bridge — please restart Clowder"),
+        "network_error",
+      );
+    }
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      let code: string | undefined;
+      let payloadData: Record<string, unknown> | undefined;
+      try {
+        const data = (await res.json()) as Record<string, unknown>;
+        if (data && typeof data === "object") {
+          payloadData = data;
+          if (typeof data.error === "string" && data.error) msg = data.error;
+          if (typeof data.code === "string" && data.code) code = data.code;
+        }
+      } catch {
+        // ignore non-JSON
+      }
+      throw new ApiError(res.status, msg, code, undefined, undefined, payloadData);
+    }
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+  return req<T>(path, {
+    method,
+    body: JSON.stringify(body),
+  });
 }
 
 export async function fetchAttachment(

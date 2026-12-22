@@ -508,3 +508,92 @@
   color: var(--ink-3);
   font-size: 0.82143rem;
 }
+
+/* Mobile dedicated friend topic glass-box row */
+.m-friend-glass-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--subtle);
+  border: 1px solid var(--hairline);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.m-friend-glass-row.is-out {
+  background: var(--subtle);
+}
+
+.m-friend-glass-row.is-in {
+  background: var(--canvas);
+}
+
+.m-friend-glass-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82143rem;
+  color: var(--ink-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.m-friend-glass-dir {
+  font-size: 0.75rem;
+  font-weight: 550;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.m-friend-glass-dir.is-out {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.m-friend-glass-dir.is-in {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.m-friend-glass-who {
+  font-weight: 550;
+  color: var(--ink-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-friend-glass-status {
+  font-size: 0.75rem;
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.m-friend-glass-status.is-error {
+  color: var(--danger);
+}
+
+.m-friend-glass-time {
+  margin-left: auto;
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.m-friend-glass-body {
+  font-size: max(12px, var(--font-size-content) - 1px);
+  line-height: 1.5;
+  color: var(--ink);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.m-dm-peer-btn.is-removed {
+  color: var(--ink-3);
+  background: var(--selected);
+}
