@@ -444,17 +444,26 @@ func (s *Server) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	tzRaw := strings.TrimSpace(in.Timezone)
 	if tzRaw == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("时区不能为空"))
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "时区不能为空",
+			"code":  "timezone_empty",
+		})
 		return
 	}
 	tz, loc, err := scheduler.ValidateTimezone(tzRaw)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": err.Error(),
+			"code":  "timezone_invalid",
+		})
 		return
 	}
 	cron, err := scheduler.ParseCron(in.CronExpr)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, formatScheduleCronErr(err))
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": formatScheduleCronErr(err).Error(),
+			"code":  "cron_invalid",
+		})
 		return
 	}
 	cursor := time.Now().In(loc)
@@ -468,7 +477,10 @@ func (s *Server) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
 		cursor = next
 	}
 	if len(nextRuns) == 0 {
-		writeErr(w, http.StatusBadRequest, formatScheduleCronErr(scheduler.ErrNoNextRun))
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": formatScheduleCronErr(scheduler.ErrNoNextRun).Error(),
+			"code":  "no_next_run",
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

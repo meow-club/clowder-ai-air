@@ -41,19 +41,47 @@ const DOW_NAME_MAP: Record<string, number> = {
   sat: 6,
 };
 
-const DOW_LABELS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
-const DOW_SHORT_ZH = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const DOW_SHORT_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
-const AT_PRESETS: Record<string, { zh: string; en: string }> = {
-  "@hourly": { zh: "每小时", en: "Hourly" },
-  "@daily": { zh: "每天 00:00", en: "Daily 00:00" },
-  "@midnight": { zh: "每天 00:00", en: "Daily 00:00" },
-  "@weekly": { zh: "每周日 00:00", en: "Sun 00:00" },
-  "@monthly": { zh: "每月 1 日 00:00", en: "Monthly on day 1, 00:00" },
-  "@yearly": { zh: "每年 1 月 1 日 00:00", en: "Yearly on Jan 1, 00:00" },
-  "@annually": { zh: "每年 1 月 1 日 00:00", en: "Yearly on Jan 1, 00:00" },
-};
+export function getWeekdayShortLabel(day: number, locale?: Locale): string {
+  switch (day) {
+    case 0:
+      return tr("日", "Sun", locale);
+    case 1:
+      return tr("一", "Mon", locale);
+    case 2:
+      return tr("二", "Tue", locale);
+    case 3:
+      return tr("三", "Wed", locale);
+    case 4:
+      return tr("四", "Thu", locale);
+    case 5:
+      return tr("五", "Fri", locale);
+    case 6:
+      return tr("六", "Sat", locale);
+    default:
+      return "";
+  }
+}
+
+function getAtPresetLabel(expr: string, locale?: Locale): string | null {
+  switch (expr.toLowerCase()) {
+    case "@hourly":
+      return tr("每小时", "Hourly", locale);
+    case "@daily":
+    case "@midnight":
+      return tr("每天 00:00", "Daily 00:00", locale);
+    case "@weekly":
+      return tr("每周日 00:00", "Sun 00:00", locale);
+    case "@monthly":
+      return tr("每月 1 日 00:00", "Monthly on day 1, 00:00", locale);
+    case "@yearly":
+    case "@annually":
+      return tr("每年 1 月 1 日 00:00", "Yearly on Jan 1, 00:00", locale);
+    default:
+      return null;
+  }
+}
 
 export function defaultVisualRule(): VisualRule {
   return {
@@ -252,21 +280,27 @@ function formatWeekdaysLabel(days: readonly number[], locale?: Locale): string {
   if (key === "0,1,2,3,4,5,6") return tr("每周 7 天", "Weekly (all 7 days)", locale);
   if (sorted.length === 1) {
     const d = sorted[0];
-    return locale === "en" ? DOW_SHORT_EN[d] : `每${DOW_LABELS_ZH[d]}`;
+    return locale === "en"
+      ? DOW_SHORT_EN[d]
+      : tr(`每周${getWeekdayShortLabel(d, "zh-CN")}`, DOW_SHORT_EN[d], locale);
   }
   // Display Mon..Sun order when listing multiple days
   const ordered = [...sorted].sort((a, b) => (a === 0 ? 7 : a) - (b === 0 ? 7 : b));
   if (locale === "en") {
     return ordered.map((d) => DOW_SHORT_EN[d]).join(", ");
   }
-  return `周${ordered.map((d) => DOW_SHORT_ZH[d]).join("、")}`;
+  return tr(
+    `周${ordered.map((d) => getWeekdayShortLabel(d, "zh-CN")).join("、")}`,
+    ordered.map((d) => DOW_SHORT_EN[d]).join(", "),
+    locale,
+  );
 }
 
 export function humanizeCron(expr: string, locale?: Locale): string {
   const s = expr.trim();
   if (!s) return tr("未设置周期", "Not set", locale);
-  const preset = AT_PRESETS[s.toLowerCase()];
-  if (preset) return tr(preset.zh, preset.en, locale);
+  const presetLabel = getAtPresetLabel(s, locale);
+  if (presetLabel) return presetLabel;
 
   const rule = parseVisualCron(s);
   if (!rule) return tr("自定义周期", "Custom schedule", locale);
@@ -332,14 +366,24 @@ function getSupportedTimezones(): string[] {
   return cachedSupportedTimezones;
 }
 
-const COMMON_TZ_LABELS: Record<string, { zh: string; en: string }> = {
-  "Asia/Shanghai": { zh: "上海 · Asia/Shanghai", en: "Shanghai · Asia/Shanghai" },
-  UTC: { zh: "协调世界时 · UTC", en: "UTC" },
-  "Asia/Tokyo": { zh: "东京 · Asia/Tokyo", en: "Tokyo · Asia/Tokyo" },
-  "Europe/London": { zh: "伦敦 · Europe/London", en: "London · Europe/London" },
-  "America/New_York": { zh: "纽约 · America/New_York", en: "New York · America/New_York" },
-  "America/Los_Angeles": { zh: "洛杉矶 · America/Los_Angeles", en: "Los Angeles · America/Los_Angeles" },
-};
+function getCommonTimezoneLabel(tz: string, locale?: Locale): string {
+  switch (tz) {
+    case "Asia/Shanghai":
+      return tr("上海 · Asia/Shanghai", "Shanghai · Asia/Shanghai", locale);
+    case "UTC":
+      return tr("协调世界时 · UTC", "UTC", locale);
+    case "Asia/Tokyo":
+      return tr("东京 · Asia/Tokyo", "Tokyo · Asia/Tokyo", locale);
+    case "Europe/London":
+      return tr("伦敦 · Europe/London", "London · Europe/London", locale);
+    case "America/New_York":
+      return tr("纽约 · America/New_York", "New York · America/New_York", locale);
+    case "America/Los_Angeles":
+      return tr("洛杉矶 · America/Los_Angeles", "Los Angeles · America/Los_Angeles", locale);
+    default:
+      return tz;
+  }
+}
 
 export interface TimezoneOption {
   value: string;
@@ -356,20 +400,16 @@ export function getTimezoneOptions(currentTz: string, locale?: Locale): Timezone
     const clean = tz.trim();
     if (!clean || seen.has(clean)) return;
     seen.add(clean);
-    const common = COMMON_TZ_LABELS[clean];
-    const baseLabel = common ? tr(common.zh, common.en, locale) : clean;
     out.push({
       value: clean,
-      label: labelOverride ?? baseLabel,
+      label: labelOverride ?? getCommonTimezoneLabel(clean, locale),
       keywords: clean,
     });
   };
 
   if (localTz) {
     const suffix = tr("（本机）", " (Local)", locale);
-    const common = COMMON_TZ_LABELS[localTz];
-    const base = common ? tr(common.zh, common.en, locale) : localTz;
-    pushTz(localTz, `${base}${suffix}`);
+    pushTz(localTz, `${getCommonTimezoneLabel(localTz, locale)}${suffix}`);
   }
   for (const tz of COMMON_TIMEZONES) pushTz(tz);
 

@@ -4,6 +4,7 @@ import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { SelectField } from "../../ui/SelectField";
 import { ScheduleTimeEditor } from "./ScheduleTimeEditor";
+import type { TimeGateState } from "./scheduleEditorGuards";
 import { tildePath, type DraftState } from "./scheduleUtils";
 
 export interface ScheduleRulesCardProps {
@@ -15,8 +16,8 @@ export interface ScheduleRulesCardProps {
   projects: Project[];
   onOpenCheckSection: () => void;
   onUpdateImmediate: (updater: (prev: DraftState) => DraftState) => void;
-  onCommitTime: (next: { cronExpr?: string; timezone?: string }) => void;
-  onTimeErrorChange: (error: string) => void;
+  onCommitTime: (originScheduleId: string, next: { cronExpr?: string; timezone?: string }) => void;
+  onTimeGateChange: (gate: TimeGateState) => void;
   onRegisterFocusTimeError: (fn: (() => void) | null) => void;
   onPickProjectDir: () => void;
   onJumpToTopic: (topicId: string) => void;
@@ -120,18 +121,19 @@ function ScheduleProjectsRow({
 export function ScheduleRulesCard(props: ScheduleRulesCardProps) {
   const {
     draft, checkSectionOpen, availableAgents,
-    onOpenCheckSection, onUpdateImmediate, onCommitTime, onTimeErrorChange, onRegisterFocusTimeError,
+    onOpenCheckSection, onUpdateImmediate, onCommitTime, onTimeGateChange, onRegisterFocusTimeError,
   } = props;
   const { L } = useI18n();
 
   return (
     <div className="sched-inset-group">
       <ScheduleTimeEditor
+        key={draft.id}
         scheduleId={draft.id}
         cronExpr={draft.cronExpr}
         timezone={draft.timezone}
         onCommitTime={onCommitTime}
-        onTimeErrorChange={onTimeErrorChange}
+        onTimeGateChange={onTimeGateChange}
         onRegisterFocusError={onRegisterFocusTimeError}
       />
 

@@ -539,29 +539,29 @@ func TestSchedulePreviewEndpoint(t *testing.T) {
 
 	t.Run("empty timezone rejected without fallback", func(t *testing.T) {
 		code, raw := postPreview(`{"cronExpr":"0 3 * * *","timezone":"   "}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), "时区不能为空") {
-			t.Fatalf("expected 400 empty tz, got %d: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"timezone_empty"`) {
+			t.Fatalf("expected 400 timezone_empty, got %d: %s", code, raw)
 		}
 	})
 
 	t.Run("invalid timezone rejected", func(t *testing.T) {
 		code, raw := postPreview(`{"cronExpr":"0 3 * * *","timezone":"Mars/Phobos"}`)
-		if code != http.StatusBadRequest {
-			t.Fatalf("expected 400 invalid tz, got %d: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"timezone_invalid"`) {
+			t.Fatalf("expected 400 timezone_invalid, got %d: %s", code, raw)
 		}
 	})
 
 	t.Run("invalid cron rejected", func(t *testing.T) {
 		code, raw := postPreview(`{"cronExpr":"99 * * * *","timezone":"UTC"}`)
-		if code != http.StatusBadRequest {
-			t.Fatalf("expected 400 invalid cron, got %d: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"cron_invalid"`) {
+			t.Fatalf("expected 400 cron_invalid, got %d: %s", code, raw)
 		}
 	})
 
 	t.Run("impossible date returns ErrNoNextRun message", func(t *testing.T) {
 		code, raw := postPreview(`{"cronExpr":"0 0 31 2 *","timezone":"UTC"}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), "未来 5 年内没有可触发的时间") {
-			t.Fatalf("expected 400 impossible date, got %d: %s", code, raw)
+		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"no_next_run"`) {
+			t.Fatalf("expected 400 no_next_run, got %d: %s", code, raw)
 		}
 	})
 

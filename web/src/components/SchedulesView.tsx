@@ -226,7 +226,7 @@ export function SchedulesView({
                 onOpenCheckSection={() => editor.setCheckSectionOpen(true)}
                 onUpdateImmediate={editor.updateDraftImmediate}
                 onCommitTime={editor.commitTime}
-                onTimeErrorChange={editor.setTimeError}
+                onTimeGateChange={editor.setTimeGate}
                 onRegisterFocusTimeError={editor.registerFocusTimeError}
                 onPickProjectDir={() => void editor.handlePickProjectDir()} onJumpToTopic={onJumpToTopic}
               />

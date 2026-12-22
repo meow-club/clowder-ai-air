@@ -36,6 +36,8 @@
   font-size: 1.03571rem;
   font-weight: 600;
   color: var(--ink-strong);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sched-topbar-sub {
@@ -44,13 +46,14 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .sched-topbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .sched-save-pill {
@@ -59,6 +62,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 340px;
 }
 
 .sched-save-pill.is-ok {
@@ -154,6 +159,7 @@
   padding-left: 14px;
   font-size: 0.82143rem;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .sched-rail-avatars {
@@ -971,6 +977,25 @@
 }
 
 @media (max-width: 640px) {
+  .sched-topbar {
+    height: auto;
+    min-height: 46px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .sched-topbar-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
+  }
+
+  .sched-save-pill {
+    max-width: 100%;
+    white-space: normal;
+  }
+
   .sched-layout {
     flex-direction: column;
   }
