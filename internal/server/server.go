@@ -51,6 +51,7 @@ type Server struct {
 	accounts             *accounts.Manager
 	plugins              *plugins.Manager
 	browser              *browser.Relay
+	desktopBrowserToken  string
 	webSearch            *websearch.Service
 	terms                *term.Manager
 	memoryMu             sync.RWMutex
@@ -310,6 +311,9 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 	s.handoverMu.Lock()
 	s.startedAt = startedAt
 	s.handoverMu.Unlock()
+	if err := s.initDesktopBrowser(absData); err != nil {
+		log.Printf("init desktop browser: %v", err)
+	}
 	s.SetFeedbackDataPath(absData)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	s.SetLibraryManager(libMgr)
