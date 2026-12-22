@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -119,13 +120,28 @@ func (s *Store) SetTopicParent(ctx context.Context, topicID, parentTopicID strin
 		}
 	}
 
-	// Propagate recalculated SpawnDepth down to descendants.
-	type qItem struct {
-		id    string
-		depth int
+	if err := propagateSpawnDepthTx(ctx, tx, childrenOf, []spawnDepthSeed{{id: topicID, depth: newDepth}}); err != nil {
+		return Topic{}, err
 	}
-	queue := []qItem{{id: topicID, depth: newDepth}}
-	seen := map[string]bool{topicID: true}
+
+	if err := tx.Commit(); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+type spawnDepthSeed struct {
+	id    string
+	depth int
+}
+
+func propagateSpawnDepthTx(ctx context.Context, tx *sql.Tx, childrenOf map[string][]string, seeds []spawnDepthSeed) error {
+	queue := make([]spawnDepthSeed, 0, len(seeds))
+	seen := make(map[string]bool, len(seeds))
+	for _, seed := range seeds {
+		seen[seed.id] = true
+		queue = append(queue, seed)
+	}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -136,16 +152,56 @@ func (s *Store) SetTopicParent(ctx context.Context, topicID, parentTopicID strin
 			seen[childID] = true
 			childDepth := cur.depth + 1
 			if _, err := tx.ExecContext(ctx, `UPDATE topics SET spawn_depth = ? WHERE id = ?`, childDepth, childID); err != nil {
-				return Topic{}, err
+				return err
 			}
-			queue = append(queue, qItem{id: childID, depth: childDepth})
+			queue = append(queue, spawnDepthSeed{id: childID, depth: childDepth})
 		}
 	}
+	return nil
+}
 
-	if err := tx.Commit(); err != nil {
-		return Topic{}, err
+func loadTopicChildrenMapTx(ctx context.Context, tx *sql.Tx) (map[string][]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, source_topic_id FROM topics WHERE source_topic_id != ''`)
+	if err != nil {
+		return nil, err
 	}
-	return s.GetTopic(ctx, topicID)
+	defer rows.Close()
+	childrenOf := map[string][]string{}
+	for rows.Next() {
+		var childID, parentID string
+		if err := rows.Scan(&childID, &parentID); err != nil {
+			return nil, err
+		}
+		if parentID = strings.TrimSpace(parentID); parentID != "" {
+			childrenOf[parentID] = append(childrenOf[parentID], childID)
+		}
+	}
+	return childrenOf, rows.Err()
+}
+
+func detachDeletedTopicReferencesTx(ctx context.Context, tx *sql.Tx, deletedID string, childrenOf map[string][]string) error {
+	nowRaw := formatSortableTimestamp(time.Now().UTC())
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE topics
+		SET return_topic_id = '', return_agent_id = '', updated_at = ?
+		WHERE return_topic_id = ?`, nowRaw, deletedID); err != nil {
+		return err
+	}
+	directChildren := childrenOf[deletedID]
+	if len(directChildren) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE topics
+		SET source_topic_id = '', source_message_id = '', spawn_depth = 0, updated_at = ?
+		WHERE source_topic_id = ?`, nowRaw, deletedID); err != nil {
+		return err
+	}
+	seeds := make([]spawnDepthSeed, 0, len(directChildren))
+	for _, childID := range directChildren {
+		seeds = append(seeds, spawnDepthSeed{id: childID, depth: 0})
+	}
+	return propagateSpawnDepthTx(ctx, tx, childrenOf, seeds)
 }
 
 // ListSubtreeArchiveTargets collects rootTopicID and all active descendant topics reachable

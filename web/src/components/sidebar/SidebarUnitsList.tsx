@@ -14,6 +14,7 @@ import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import {
   buildTopicDragProps,
   CompactTopicRowActions,
+  handleTopicRowKeyDown,
   MultiProjBadge,
   SidebarTopicRow,
   TopicTitleContent,
@@ -206,19 +207,26 @@ function SidebarTreeTopicRow({
     row.collapsed && ctx.isTopicSelectionAllowed && row.descendantActive && !isSelected;
   const rowDrag = buildTopicDragProps(unitDrag, t, ctx);
   const [hovered, setHovered] = useState(false);
-  const showActions = hovered || isSelected || isCtxOpen;
+  const [focused, setFocused] = useState(false);
+  const isRenaming = ctx.renamingTopicId === t.id;
+  const showActions = !isRenaming && (hovered || focused || isSelected || isCtxOpen);
 
   return (
     <div
       data-topic-id={t.id}
-      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${hasUnread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
+      tabIndex={isRenaming ? -1 : 0}
+      aria-current={isSelected ? "true" : undefined}
+      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${isRenaming ? " is-renaming" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${hasUnread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
       style={{ paddingLeft: `${padLeft}px` }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      onFocus={() => setHovered(true)}
+      onFocus={() => setFocused(true)}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
       }}
+      onKeyDown={(e) =>
+        handleTopicRowKeyDown(e, t, ctx, { hasChildren: row.hasChildren, collapsed: row.collapsed })
+      }
       onPointerDown={rowDrag.onPointerDown}
       onClick={() => {
         if (ctx.suppressClickRef.current) {

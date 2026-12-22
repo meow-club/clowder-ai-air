@@ -16,11 +16,11 @@ func TestDeleteProjectUnbindsTopicsAndClearsIngressDefaultWithoutDataLoss(t *tes
 	defer st.Close()
 
 	ctx := context.Background()
-	pA, err := st.EnsureProject(ctx, "alpha", filepath.Join(t.TempDir(), "alpha"))
+	pA, err := st.EnsureProject(ctx, "alpha", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure project A: %v", err)
 	}
-	pB, err := st.EnsureProject(ctx, "beta", filepath.Join(t.TempDir(), "beta"))
+	pB, err := st.EnsureProject(ctx, "beta", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure project B: %v", err)
 	}

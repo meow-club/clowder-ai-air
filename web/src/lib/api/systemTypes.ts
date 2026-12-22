@@ -94,6 +94,16 @@ export interface PaseoSchedulePreview {
   alreadyImported: boolean;
 }
 
+export interface SchedulePreviewRequest {
+  cronExpr: string;
+  timezone: string;
+}
+
+export interface SchedulePreviewResponse {
+  timezone: string;
+  nextRuns: string[];
+}
+
 export interface ScheduleRunSummary {
   messageId: string;
   topicId: string;

@@ -9,9 +9,9 @@ import { SelectField } from "../ui/SelectField";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
 import {
   buildMemoryProjectMap,
-  errorText,
   findReadyMemoryAgent,
   MEMORY_SCOPES,
+  memoryDreamErrorText,
   memorySummary,
   readyMemoryAgents,
 } from "../lib/memoryViewUtils";
@@ -275,7 +275,7 @@ export function MemoryView({
       await data.runDream();
       setNotice({ kind: "ok", text: L("已整理记忆", "Memories organized") });
     } catch (e) {
-      setNotice({ kind: "err", text: L("整理失败：", "Could not organize memories: ") + errorText(e) });
+      setNotice({ kind: "err", text: L("整理失败：", "Could not organize memories: ") + memoryDreamErrorText(e) });
     }
   };
   const selectView = (next: "items" | "dreams") => { setView(next); setNotice(null); };

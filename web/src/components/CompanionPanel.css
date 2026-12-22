@@ -330,6 +330,10 @@
   background: var(--hover);
 }
 
+.comp-title-input:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+
 .comp-sub-meta {
   font-size: 0.82143rem;
   color: var(--ink-3);

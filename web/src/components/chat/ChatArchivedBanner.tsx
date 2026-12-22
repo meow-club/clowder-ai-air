@@ -37,7 +37,10 @@ export function ChatArchivedBanner({
         {confirmDelete ? (
           <>
             <span className="archived-delete-warn">
-              {L("彻底删除后无法恢复？", "Delete permanently?")}
+              {L(
+                "彻底删除后无法恢复（不会删除本地工作区文件）？",
+                "Delete permanently? (Local workspace files are untouched)",
+              )}
             </span>
             <button
               type="button"

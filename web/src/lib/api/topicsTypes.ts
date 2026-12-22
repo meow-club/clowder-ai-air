@@ -475,6 +475,7 @@ export interface DetectedHarness {
   authStatus?: "logged_in" | "logged_out" | "unknown" | string;
   authAccount?: string;
   authDetail?: string;
+  authProvider?: string;
   canLogin?: boolean;
   loginMethods?: AuthMethodSpec[];
   loginManualHint?: string;

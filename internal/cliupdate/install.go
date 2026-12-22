@@ -636,3 +636,34 @@ func firstNonEmptyStr(vals ...string) string {
 	}
 	return ""
 }
+
+func installUnsupportedMessage(sp Spec, plan *freshInstallPlan) string {
+	if plan != nil && plan.Cap.MissingPrereq != "" {
+		return fmt.Sprintf("安装 %s 需要先安装 %s", sp.Label, plan.Cap.MissingPrereq)
+	}
+	if plan != nil && plan.Cap.Note != "" {
+		return plan.Cap.Note
+	}
+	return fmt.Sprintf("%s 暂不支持自动安装，请按官方说明手动安装", sp.Label)
+}
+
+func resolveInstallCap(ctx context.Context, sp Spec, env installEnv) *InstallCapability {
+	plan := resolveFreshInstallPlanContext(ctx, sp, env)
+	if plan == nil {
+		return nil
+	}
+	cp := plan.Cap
+	return &cp
+}
+
+func effectiveInstallHint(sp Spec, cap *InstallCapability) string {
+	if cap != nil {
+		if strings.TrimSpace(cap.Command) != "" {
+			return cap.Command
+		}
+		if strings.TrimSpace(cap.Note) != "" {
+			return cap.Note
+		}
+	}
+	return sp.InstallHint
+}

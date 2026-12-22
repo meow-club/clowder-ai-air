@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -26,8 +28,11 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 	var repos []discoveredRepo
 	seen := map[string]int{}
 	for _, p := range projects {
+		if procutil.IsUNCOrDevicePath(p.Path) || !filepath.IsAbs(strings.TrimSpace(p.Path)) || procutil.IsFilesystemRoot(p.Path) {
+			continue
+		}
 		add := func(path string, exact bool) bool {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || procutil.IsUNCOrDevicePath(path) {
 				return false
 			}
 			git, list, err := listProjectGitWorktrees(ctx, path)
@@ -73,7 +78,7 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 		if add(p.Path, true) {
 			continue
 		}
-		children, err := os.ReadDir(p.Path)
+		children, err := worktreeReadDir(p.Path)
 		if err != nil {
 			failures = append(failures, err)
 		}
@@ -82,7 +87,7 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 				continue
 			}
 			path := filepath.Join(p.Path, d.Name())
-			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			if _, err := worktreeLstat(filepath.Join(path, ".git")); err == nil {
 				add(path, false)
 			} else if !os.IsNotExist(err) {
 				failures = append(failures, err)

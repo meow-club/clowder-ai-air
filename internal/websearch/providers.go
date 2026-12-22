@@ -15,13 +15,20 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 )
 
+var (
+	// ErrInvalidQuery indicates a search request with an empty or whitespace-only query.
+	ErrInvalidQuery = errors.New("query is required")
+	// ErrUnknownSource indicates a search request targeting an unknown/unconfigured sourceId.
+	ErrUnknownSource = errors.New("unknown search source")
+)
+
 // Search executes a web search across enabled backends in user-configured priority order
 // (defaulting to Codex subscription search -> custom APIs -> Context.dev -> You.com).
 // When req.SourceID is set, only that single source is queried directly (used for per-source testing).
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" {
-		return SearchResponse{}, errors.New("query is required")
+		return SearchResponse{}, ErrInvalidQuery
 	}
 	cfg := s.Config()
 	count := req.Count
@@ -161,7 +168,7 @@ func (s *Service) searchSingleSource(
 	default:
 		apiCfg, ok := apiByID[sourceID]
 		if !ok {
-			return SearchResponse{}, fmt.Errorf("unknown search source: %s", sourceID)
+			return SearchResponse{}, fmt.Errorf("%w: %s", ErrUnknownSource, sourceID)
 		}
 		label = vendorLabel(apiCfg.Vendor)
 		if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {

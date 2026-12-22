@@ -63,44 +63,11 @@ type discoveredPlugin struct {
 	Subpath  string
 }
 
-func normalizeSource(raw string) (sourceType string, normalized string) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", ""
-	}
-	// Existing local path takes precedence.
-	if expanded := expandOSPath(s); expanded != "" {
-		if _, err := os.Stat(expanded); err == nil {
-			if abs, err := filepath.Abs(expanded); err == nil {
-				return "local", abs
-			}
-			return "local", expanded
-		}
-	}
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") || strings.HasSuffix(lower, ".zip") {
-			return "archive", s
-		}
-		return "git", s
-	}
-	if strings.HasPrefix(lower, "git@") || strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "file://") {
-		return "git", s
-	}
-	if strings.HasPrefix(lower, "github.com/") {
-		return "git", "https://" + s
-	}
-	// Shorthand "owner/repo" (no spaces, single slash, not starting with . or /).
-	if !strings.HasPrefix(s, ".") && !strings.HasPrefix(s, "/") && !strings.ContainsAny(s, ` \:`) {
-		if parts := strings.Split(s, "/"); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			return "git", "https://github.com/" + s + ".git"
-		}
-	}
-	return "local", expandOSPath(s)
-}
-
 // Install fetches, validates, installs (or updates) one or more plugins, then reloads active registries.
 func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
+	if procutil.IsUNCOrDevicePath(req.Source) {
+		return InstallResult{}, fmt.Errorf("不支持 UNC、设备或远端 file:// 插件源路径：%s", strings.TrimSpace(req.Source))
+	}
 	srcType, src := normalizeSource(req.Source)
 	if src == "" {
 		return InstallResult{}, errors.New("请提供插件源地址（Git 仓库 URL、压缩包 URL 或本地路径）")

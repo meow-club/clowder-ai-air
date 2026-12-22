@@ -858,3 +858,49 @@ func TestAgyVersionAndExplicitUpdateEnv(t *testing.T) {
 		t.Fatal("missing explicit update")
 	}
 }
+
+func TestManagerRecordErrorGuardsUnknownAndActive(t *testing.T) {
+	var changes atomic.Int32
+	mgr := NewManager(Options{
+		Specs: []Spec{
+			{ID: "demo", Label: "Demo CLI", Binary: "demo", InstallHint: "demo"},
+		},
+		OnChange: func(Snapshot) {
+			changes.Add(1)
+		},
+	})
+
+	// Unknown ID must be a no-op (no dirty entry, no revision bump, no OnChange).
+	rev0 := mgr.Snapshot(context.Background()).Revision
+	mgr.RecordError(context.Background(), "ghost", "boom", "trace")
+	snap := mgr.Snapshot(context.Background())
+	if snap.Revision != rev0 || len(snap.CLIs) != 1 || changes.Load() != 0 {
+		t.Fatalf("unknown RecordError mutated state: rev %d->%d changes=%d clis=%+v", rev0, snap.Revision, changes.Load(), snap.CLIs)
+	}
+
+	// Known idle CLI persists error and emits change.
+	mgr.RecordError(context.Background(), "demo", "upgrade blocked", "stderr tail")
+	snap = mgr.Snapshot(context.Background())
+	if snap.Revision <= rev0 || changes.Load() != 1 {
+		t.Fatalf("expected RecordError to bump revision and emit change: rev %d->%d changes=%d", rev0, snap.Revision, changes.Load())
+	}
+	if snap.CLIs[0].State != "error" || snap.CLIs[0].Error != "upgrade blocked" || snap.CLIs[0].ErrorOutput != "stderr tail" {
+		t.Fatalf("unexpected CLI status after RecordError: %+v", snap.CLIs[0])
+	}
+
+	// Active operation must not be clobbered by RecordError.
+	mgr.mu.Lock()
+	cur := mgr.items["demo"]
+	cur.State = "updating"
+	cur.Step = "升级中…"
+	cur.Error = ""
+	mgr.items["demo"] = cur
+	mgr.mu.Unlock()
+	revActive := mgr.Snapshot(context.Background()).Revision
+
+	mgr.RecordError(context.Background(), "demo", "late error", "")
+	snap = mgr.Snapshot(context.Background())
+	if snap.Revision != revActive || changes.Load() != 1 || snap.CLIs[0].State != "updating" || snap.CLIs[0].Error != "" {
+		t.Fatalf("RecordError clobbered active CLI state: rev %d->%d changes=%d status=%+v", revActive, snap.Revision, changes.Load(), snap.CLIs[0])
+	}
+}

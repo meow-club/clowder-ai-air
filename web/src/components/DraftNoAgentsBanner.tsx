@@ -8,6 +8,7 @@ import {
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import {
+  providerHint,
   canLaunchHarnessLogin,
   classifyOnboardingState,
   type OnboardingSnapshot,
@@ -137,6 +138,7 @@ function DraftOnboardingChips({
 }
 
 function DraftOnboardingActions({
+  missingProvider,
   onboarding,
   harnessById,
   hasDetectError,
@@ -152,6 +154,7 @@ function DraftOnboardingActions({
   harnessById: Map<string, DetectedHarness>;
   hasDetectError: boolean;
   scanningCLIs: boolean;
+  missingProvider: boolean;
   canOpenMembers: boolean;
   openTab: (tab: SettingsTab, focusAdapter?: string) => void;
   onRescanCLIs: () => void;
@@ -189,6 +192,22 @@ function DraftOnboardingActions({
         <button type="button" className="btn" disabled={scanningCLIs} onClick={onRescanCLIs}>
           <RefreshSpinner active={scanningCLIs} size={13} />
           <span>{scanningCLIs ? L("扫描中...", "Scanning…") : L("重新扫描", "Rescan")}</span>
+        </button>
+      </>
+    );
+  }
+
+  if (missingProvider) {
+    const existing = onboarding.state === "members_unavailable";
+    return (
+      <>
+        <button type="button" className="btn primary" disabled={scanningCLIs} onClick={onRetryDetect}>
+          <RefreshSpinner active={scanningCLIs} size={13} />
+          <span>{L("重新检测", "Check again")}</span>
+        </button>
+        <button type="button" className="btn" onClick={() => existing ? openTab("members") : openTab("accounts", firstUnauth?.id)}>
+          <Settings size={13} />
+          <span>{existing ? L("成员设置", "Members") : L("账号设置", "Accounts")}</span>
         </button>
       </>
     );
@@ -332,7 +351,7 @@ export function DraftNoAgentsBanner({
     setCliScanNote("");
     setCliScanIsError(false);
     try {
-      await onRefreshHarnesses?.(true);
+      if (await onRefreshHarnesses?.(true)) await onAgentsChanged?.();
     } finally {
       setScanningCLIs(false);
     }
@@ -375,10 +394,15 @@ export function DraftNoAgentsBanner({
 
   if (onboarding.state === "ready") return null;
 
+  const unavailable = onboarding.unavailableAgents[0];
+  const hint = onboarding.state === "installed_unauth"
+    ? providerHint(onboarding.unauthInstalledHarnesses[0], L)
+    : onboarding.state === "members_unavailable" && unavailable && !unavailable.accountId &&
+      providerHint(harnessById.get(unavailable.adapter), L);
   const { title, defaultSub } = getOnboardingBannerCopy(onboarding, hasDetectError, L);
   const canOpenMembers = Boolean(onOpenSettingsTab || onOpenMemberSettings);
   const displaySub =
-    cliScanNote || (onboarding.state === "no_cli" && hasDetectError ? harnessesError : defaultSub);
+    cliScanNote || hint || (onboarding.state === "no_cli" && hasDetectError ? harnessesError : defaultSub);
   const subIsError = cliScanIsError || (onboarding.state === "no_cli" && hasDetectError && !cliScanNote);
 
   return (
@@ -397,6 +421,7 @@ export function DraftNoAgentsBanner({
       </div>
       <div className="draft-no-agents-actions">
         <DraftOnboardingActions
+          missingProvider={Boolean(hint)}
           onboarding={onboarding}
           harnessById={harnessById}
           hasDetectError={hasDetectError}

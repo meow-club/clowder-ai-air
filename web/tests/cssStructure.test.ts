@@ -1012,3 +1012,65 @@ test("account quota window uses pure white card surface with hairline split (no 
   );
   assert.match(tsx, /haloColor="var\(--card\)"/);
 });
+
+test("chat timeline and composer isolate stacking contexts so composer popovers stay above timeline overlays", () => {
+  const parseNumericZIndex = (ruleBody: string, label: string): number => {
+    const m = ruleBody.match(/\bz-index\s*:\s*(\d+)\b/);
+    assert.ok(m, `${label} must declare a numeric z-index`);
+    return Number(m[1]);
+  };
+
+  const chatPaneCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatPane.css"), "utf8"),
+  );
+  const readingCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/ReadingHandles.css"), "utf8"),
+  );
+  const layoutCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "styles/layout.css"), "utf8"),
+  );
+  const composerCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/Composer.css"), "utf8"),
+  );
+  const qdockCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/QueueDockPanel.css"), "utf8"),
+  );
+  const pluginCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "ui/PluginViewFrame.css"), "utf8"),
+  );
+
+  const timelineRule = chatPaneCss.match(/(?:^|\n)\.timeline-stage\s*\{([\s\S]*?)\}/);
+  const composerStageRule = readingCss.match(/(?:^|\n)\.composer-stage\s*\{([\s\S]*?)\}/);
+  const topbarRule = layoutCss.match(/(?:^|\n)\.chat-topbar\s*\{([\s\S]*?)\}/);
+  assert.ok(timelineRule && composerStageRule && topbarRule);
+
+  const zTimeline = parseNumericZIndex(timelineRule[1], ".timeline-stage");
+  const zComposerStage = parseNumericZIndex(composerStageRule[1], ".composer-stage");
+  const zTopbar = parseNumericZIndex(topbarRule[1], ".chat-topbar");
+  assert.ok(
+    zTimeline < zComposerStage && zComposerStage < zTopbar,
+    `Expected .timeline-stage (${zTimeline}) < .composer-stage (${zComposerStage}) < .chat-topbar (${zTopbar})`,
+  );
+
+  const composerBoxRule = composerCss.match(/(?:^|\n)\.composer-box\s*\{([\s\S]*?)\}/);
+  assert.ok(composerBoxRule, "Composer.css must define .composer-box");
+  assert.doesNotMatch(
+    composerBoxRule[1],
+    /\bz-index\s*:/,
+    ".composer-box must not trap upward popovers (.mention-pop, .member-pop, .topic-effort-pop, .composer-stop-menu, .plugin-popover) in a low stacking context",
+  );
+
+  const qdockRule = qdockCss.match(/(?:^|\n)\.qdock-tray\s*\{([\s\S]*?)\}/);
+  assert.ok(qdockRule, "QueueDockPanel.css must define .qdock-tray");
+  assert.doesNotMatch(
+    qdockRule[1],
+    /\bz-index\s*:/,
+    ".qdock-tray relies on DOM order before .composer-box so neither creates a stacking-context trap",
+  );
+
+  assert.doesNotMatch(
+    pluginCss,
+    /\.composer-box:has\(\.plugin-popover\)/,
+    "PluginViewFrame.css should not need a one-off :has(.plugin-popover) z-index override once .composer-box avoids trapping popovers",
+  );
+});

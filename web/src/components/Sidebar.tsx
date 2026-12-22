@@ -1,5 +1,5 @@
 import { Cat, Inbox, Plus } from "lucide-react";
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAgentReady, type Agent, type CompanionSnapshot, type GroupResult, type Project, type Topic } from "../lib/api";
 import {
   buildCompanionSidebarStatus,
@@ -338,54 +338,37 @@ function useScrollActiveTopicIntoView({
   ]);
 }
 
-function buildSidebarRowContext({
-  activeTopicId,
-  isTopicSelectionAllowed,
-  manuallyUnreadTopicId,
-  ctxMenuTopicId,
-  activeScheduleTopicIds,
-  topicPendingCounts,
-  rename,
-  drag,
-  onReorderTopics,
-  onReorderTopicsRef,
-  onMoveTopicToGroup,
-  onNotifyManualSortNeeded,
-  state,
-  onSelectTopic,
-  onOpenContextMenu,
-  onTogglePin,
-  onArchiveTopic,
-  onUnarchiveTopic,
-  onSpawnSubtopic,
-}: {
-  activeTopicId: string | null;
-  isTopicSelectionAllowed: boolean;
-  manuallyUnreadTopicId: string | null;
-  ctxMenuTopicId: string | null;
-  activeScheduleTopicIds?: Set<string>;
-  topicPendingCounts?: Map<string, number>;
-  rename: ReturnType<typeof useSidebarRename>;
-  drag: ReturnType<typeof useSidebarDrag>;
-  onReorderTopics?: (orderedMainIds: string[]) => void;
-  onReorderTopicsRef: MutableRefObject<((orderedMainIds: string[]) => void) | undefined>;
-  onMoveTopicToGroup: (project: Project, topic: Topic, targetGroup: string) => void;
-  onNotifyManualSortNeeded: () => void;
-  state: ReturnType<typeof useSidebarState>;
-  onSelectTopic: (id: string) => void;
-  onOpenContextMenu: (e: React.MouseEvent, topic: Topic) => void;
-  onTogglePin: (t: Topic) => void;
-  onArchiveTopic: (t: Topic) => void;
-  onUnarchiveTopic?: (t: Topic) => void;
-  onSpawnSubtopic?: (sourceTopic: Topic) => void;
-}): SidebarRowContext {
+type SidebarRowContextCallbacks = Pick<
+  SidebarRowContext,
+  | "activeTopicId"
+  | "isTopicSelectionAllowed"
+  | "manuallyUnreadTopicId"
+  | "ctxMenuTopicId"
+  | "activeScheduleTopicIds"
+  | "topicPendingCounts"
+  | "onReorderTopics"
+  | "onReorderTopicsRef"
+  | "onSelectTopic"
+  | "onOpenContextMenu"
+  | "onOpenContextMenuAt"
+  | "onTogglePin"
+  | "onArchiveTopic"
+  | "onUnarchiveTopic"
+  | "onSpawnSubtopic"
+>;
+
+function buildSidebarRowContext(
+  args: SidebarRowContextCallbacks & {
+    rename: ReturnType<typeof useSidebarRename>;
+    drag: ReturnType<typeof useSidebarDrag>;
+    onMoveTopicToGroup: (project: Project, topic: Topic, targetGroup: string) => void;
+    onNotifyManualSortNeeded: () => void;
+    state: ReturnType<typeof useSidebarState>;
+  },
+): SidebarRowContext {
+  const { rename, drag, state, ...rest } = args;
   return {
-    activeTopicId,
-    isTopicSelectionAllowed,
-    manuallyUnreadTopicId,
-    ctxMenuTopicId,
-    activeScheduleTopicIds,
-    topicPendingCounts,
+    ...rest,
     renamingTopicId: rename.renamingTopicId,
     renameDraft: rename.renameDraft,
     renameInputRef: rename.renameInputRef,
@@ -401,18 +384,8 @@ function buildSidebarRowContext({
     dragStateRef: drag.dragStateRef,
     suppressClickRef: drag.suppressClickRef,
     startZonePointerDrag: drag.startZonePointerDrag,
-    onReorderTopics,
-    onReorderTopicsRef,
-    onMoveTopicToGroup,
-    onNotifyManualSortNeeded,
     viewPrefs: state.viewPrefs,
     dragGuard: state.dragGuard,
-    onSelectTopic,
-    onOpenContextMenu,
-    onTogglePin,
-    onArchiveTopic,
-    onUnarchiveTopic,
-    onSpawnSubtopic,
     onToggleParentCollapsed: state.toggleParentCollapsed,
   };
 }
@@ -486,11 +459,20 @@ function useSidebarController(props: SidebarProps) {
     folderDisplayLimits: state.folderDisplayLimits,
   });
 
-  const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setCtxMenu({ topic, x: e.clientX, y: e.clientY });
-  }, []);
+  const openTopicContextMenuAt = useCallback(
+    (topic: Topic, x: number, y: number, returnFocusEl?: HTMLElement | null) => {
+      setCtxMenu({ topic, x, y, returnFocusEl: returnFocusEl ?? null });
+    },
+    [],
+  );
+  const openTopicContextMenu = useCallback(
+    (e: React.MouseEvent, topic: Topic) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openTopicContextMenuAt(topic, e.clientX, e.clientY, e.currentTarget as HTMLElement);
+    },
+    [openTopicContextMenuAt],
+  );
   const closeTopicContextMenu = useCallback(() => setCtxMenu(null), []);
 
   const manual = useTopicGroups(
@@ -534,6 +516,7 @@ function useSidebarController(props: SidebarProps) {
     state,
     onSelectTopic: props.onSelectTopic,
     onOpenContextMenu: openTopicContextMenu,
+    onOpenContextMenuAt: openTopicContextMenuAt,
     onTogglePin: feedback.handleTogglePinSafe,
     onArchiveTopic: props.onArchiveTopic,
     onUnarchiveTopic: props.onUnarchiveTopic,

@@ -191,6 +191,100 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 	return matched
 }
 
+// OnAgentDeleted cancels any active/queued runs for a deleted agent, stops any
+// disabled endless timers, broadcasts updated topic/queue snapshots, and resumes
+// queue draining for remaining agents.
+func (e *Engine) OnAgentDeleted(ctx context.Context, agentID string, cleanup store.AgentDeleteCleanup) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var canceledTopics []string
+	seenCanceled := map[string]bool{}
+	var remoteTopics []string
+
+	e.mu.Lock()
+	for k, s := range e.slots {
+		if k.agentID != agentID {
+			continue
+		}
+		if s.busy || len(s.queue) > 0 || s.active != nil {
+			if !seenCanceled[k.topicID] {
+				seenCanceled[k.topicID] = true
+				canceledTopics = append(canceledTopics, k.topicID)
+			}
+		}
+		for _, pending := range s.queue {
+			e.finishLocked(pending, store.StatusInterrupted, false)
+		}
+		s.queue = nil
+		if s.active != nil {
+			s.active()
+		}
+	}
+	for k, list := range e.remoteSlots {
+		if k.agentID == agentID && len(list) > 0 {
+			remoteTopics = append(remoteTopics, k.topicID)
+		}
+	}
+	e.mu.Unlock()
+
+	for _, topicID := range remoteTopics {
+		if e.cancelRemote(topicID, agentID) && !seenCanceled[topicID] {
+			seenCanceled[topicID] = true
+			canceledTopics = append(canceledTopics, topicID)
+		}
+	}
+
+	for _, topicID := range cleanup.EndlessDisabledIDs {
+		e.CancelEndlessTimer(topicID)
+	}
+	for _, topicID := range canceledTopics {
+		e.settleWorkingTopicIfIdle(topicID)
+	}
+
+	publishedTopics := map[string]bool{}
+	for _, topicID := range cleanup.UpdatedTopicIDs {
+		if publishedTopics[topicID] {
+			continue
+		}
+		publishedTopics[topicID] = true
+		if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
+			e.publishTopicUpdated(tp)
+		}
+	}
+	for _, aprID := range cleanup.CanceledApprovalIDs {
+		if apr, err := e.store.GetApproval(ctx, aprID); err == nil {
+			e.publishApprovalUpdated(apr)
+		}
+	}
+	reconciledApprovalTopics := map[string]bool{}
+	for _, topicID := range cleanup.UpdatedApprovalTopicIDs {
+		if topicID == "" || reconciledApprovalTopics[topicID] {
+			continue
+		}
+		reconciledApprovalTopics[topicID] = true
+		e.reconcileTopicAfterApprovalChange(ctx, topicID)
+	}
+	for _, topicID := range cleanup.UpdatedQueueTopicIDs {
+		e.publishQueueUpdated(topicID)
+		e.scheduleDrainTopic(topicID)
+	}
+}
+
+func (e *Engine) agentStillExists(agentID string) bool {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" || e.store == nil {
+		return false
+	}
+	_, err := e.store.GetAgent(context.Background(), agentID)
+	return err == nil
+}
+
 // CancelForDrainTimeout interrupts a locally running turn because a hot-handover
 // predecessor exceeded its drain budget. Unlike manual Cancel, it records an explicit
 // timeout reason, preserves EndlessMode and persisted queues (pausing pending queues
@@ -333,7 +427,3 @@ func (e *Engine) cancelTopic(topicID, agentID string, keepQueue bool) {
 func (e *Engine) Cancel(topicID, agentID string) {
 	e.cancelTopic(topicID, agentID, false)
 }
-
-// RetryAgent re-dispatches an idle agent on the latest non-error trigger message
-// in the topic (e.g. immediately after completing an auth sign-in flow) without
-// inserting an extra synthetic human message into the chat timeline.

@@ -260,26 +260,35 @@ func hasImageFileExtension(p string) bool {
 
 func resolveToolImageLocalPath(rawPath, cwd string) string {
 	p := strings.TrimSpace(rawPath)
-	if p == "" {
+	if p == "" || procutil.IsUNCOrDevicePath(p) {
 		return ""
 	}
-	if strings.HasPrefix(p, "file://") {
-		if u, err := url.Parse(p); err == nil && u.Path != "" {
-			p = u.Path
+	if len(p) >= 7 && strings.EqualFold(p[:7], "file://") {
+		localPath, _, ok := procutil.ParseLocalFileURI(p)
+		if !ok {
+			return ""
 		}
+		p = localPath
 	}
-	if strings.HasPrefix(p, "~/") {
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			p = filepath.Join(home, p[2:])
 		}
 	}
+	if procutil.IsUNCOrDevicePath(p) {
+		return ""
+	}
 	if !filepath.IsAbs(p) {
-		if strings.TrimSpace(cwd) == "" {
+		if strings.TrimSpace(cwd) == "" || procutil.IsUNCOrDevicePath(cwd) {
 			return ""
 		}
 		p = filepath.Join(cwd, p)
 	}
-	return filepath.Clean(p)
+	clean := filepath.Clean(p)
+	if procutil.IsUNCOrDevicePath(clean) {
+		return ""
+	}
+	return clean
 }
 
 func loadToolImageBytes(cand runtime.ToolImage, cwd string) ([]byte, string, bool) {

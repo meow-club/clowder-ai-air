@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -135,23 +134,16 @@ func extractReferencedLocalPaths(
 
 func resolveExplicitExistingLocalPath(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsRune(s, 0) {
+	if s == "" || strings.ContainsRune(s, 0) || procutil.IsUNCOrDevicePath(s) {
 		return "", false
 	}
 
-	if strings.HasPrefix(strings.ToLower(s), "file://") {
-		if loc := reRefHashLines.FindStringIndex(s); loc != nil {
-			s = s[:loc[0]]
-		}
-		u, err := url.Parse(s)
-		if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
+		localPath, _, ok := procutil.ParseLocalFileURI(s)
+		if !ok {
 			return "", false
 		}
-		p := u.Path
-		if len(p) >= 3 && p[0] == '/' && reWinDrivePrefix.MatchString(p[1:]) {
-			p = p[1:]
-		}
-		s = p
+		s = localPath
 	} else {
 		if loc := reRefHashLines.FindStringIndex(s); loc != nil {
 			s = s[:loc[0]]
@@ -175,10 +167,13 @@ func resolveExplicitExistingLocalPath(raw string) (string, bool) {
 		s = filepath.Join(home, s[2:])
 	}
 
-	if !filepath.IsAbs(s) {
+	if !filepath.IsAbs(s) || procutil.IsUNCOrDevicePath(s) {
 		return "", false
 	}
 	clean := filepath.Clean(s)
+	if procutil.IsUNCOrDevicePath(clean) {
+		return "", false
+	}
 	// Avoid treating root "/" or bare drive root as an implicit grant.
 	if clean == "/" || clean == `\` || (len(clean) <= 3 && reWinDrivePrefix.MatchString(clean)) {
 		return "", false

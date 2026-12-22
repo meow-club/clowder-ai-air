@@ -33,6 +33,7 @@ type DetectedHarness struct {
 	DefaultEffort       string           `json:"defaultEffort,omitempty"`
 	AuthStatus          string           `json:"authStatus,omitempty"` // "logged_in" | "logged_out" | "unknown"
 	AuthAccount         string           `json:"authAccount,omitempty"`
+	AuthProvider        string           `json:"authProvider,omitempty"`
 	AuthDetail          string           `json:"authDetail,omitempty"`
 	CanLogin            bool             `json:"canLogin,omitempty"`
 	LoginMethods        []AuthMethodSpec `json:"loginMethods,omitempty"`
@@ -232,6 +233,7 @@ func probeSingleLocalHarness(ctx context.Context, sp AdapterSpec, dst *DetectedH
 			dst.AuthStatus = st.State
 			dst.AuthAccount = st.Account
 			dst.AuthDetail = st.Detail
+			dst.AuthProvider = st.Provider
 		}()
 	}
 	innerWG.Wait()

@@ -2,11 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -35,6 +38,27 @@ func shellSleepSec(sec int) string {
 		return "Start-Sleep -Seconds " + itoa(sec)
 	}
 	return "sleep " + itoa(sec)
+}
+
+func shellMarkerSleepHit(marker string, sec int) string {
+	if goruntime.GOOS == "windows" {
+		escaped := strings.ReplaceAll(marker, "'", "''")
+		return "Set-Content -Path '" + escaped + "' -Value '1'; Start-Sleep -Seconds " + itoa(sec) + "; Write-Output 'hit'; exit 0"
+	}
+	escaped := strings.ReplaceAll(marker, "'", "'\\''")
+	return "touch '" + escaped + "'; sleep " + itoa(sec) + "; printf 'hit\\n'; exit 0"
+}
+
+func waitForFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for marker file %s", path)
 }
 
 func itoa(n int) string {
@@ -73,8 +97,9 @@ func TestRunCheckExitCodeContract(t *testing.T) {
 	if res.Status != CheckStatusMatched || res.ExitCode != 0 || res.Stdout != "ALERT: build failed" {
 		t.Fatalf("expected matched exit 0, got %+v", res)
 	}
-	if res.WorkingDir != wd {
-		t.Fatalf("expected workingDir %q, got %q", wd, res.WorkingDir)
+	wantWD := procutil.CanonicalPath(wd)
+	if res.WorkingDir != wantWD {
+		t.Fatalf("expected workingDir %q, got %q", wantWD, res.WorkingDir)
 	}
 
 	// 2. exit 1 -> skipped
@@ -280,4 +305,369 @@ func TestSchedulerConditionalTriggerAndOutputInjection(t *testing.T) {
 	if cur.LastCheckStatus != CheckStatusSkipped || cur.LastRunAt != nil || cur.TopicID != "" {
 		t.Fatalf("expected tick conditional skip with no wake, got %+v", cur)
 	}
+}
+
+func TestValidateProjectPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	subDir := filepath.Join(home, "repo-a")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherDir := t.TempDir()
+	filePath := filepath.Join(otherDir, "not-a-dir.txt")
+	if err := os.WriteFile(filePath, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(otherDir, "no-such-dir-xyz")
+
+	// Empty or whitespace-only -> nil, nil
+	if got, err := ValidateProjectPaths(nil); err != nil || got != nil {
+		t.Fatalf("empty paths: got (%v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := ValidateProjectPaths([]string{"", "   "}); err != nil || got != nil {
+		t.Fatalf("blank paths: got (%v, %v), want (nil, nil)", got, err)
+	}
+
+	// Expands ~, cleans, and deduplicates preserving order
+	got, err := ValidateProjectPaths([]string{"  ", "~/repo-a", subDir + string(filepath.Separator), otherDir})
+	if err != nil {
+		t.Fatalf("expected valid paths, got err: %v", err)
+	}
+	wantSubDir := procutil.CanonicalPath(subDir)
+	wantOtherDir := procutil.CanonicalPath(otherDir)
+	if len(got) != 2 || got[0] != wantSubDir || got[1] != wantOtherDir {
+		t.Fatalf("unexpected normalized paths: %v (want [%q %q])", got, wantSubDir, wantOtherDir)
+	}
+
+	// Missing directory -> error citing path
+	if _, err := ValidateProjectPaths([]string{missingDir}); err == nil || !strings.Contains(err.Error(), "不存在") || !strings.Contains(err.Error(), missingDir) {
+		t.Fatalf("expected missing dir error, got: %v", err)
+	}
+
+	// Mixed valid + missing -> error citing missing dir
+	if _, err := ValidateProjectPaths([]string{subDir, missingDir}); err == nil || !strings.Contains(err.Error(), "不存在") || !strings.Contains(err.Error(), missingDir) {
+		t.Fatalf("expected error on mixed valid+missing paths, got: %v", err)
+	}
+
+	// Regular file -> not a directory error
+	if _, err := ValidateProjectPaths([]string{filePath}); err == nil || !strings.Contains(err.Error(), "不是文件夹") {
+		t.Fatalf("expected not-a-dir error, got: %v", err)
+	}
+
+	// Bare relative dot -> invalid path error
+	if _, err := ValidateProjectPaths([]string{"."}); err == nil || !strings.Contains(err.Error(), "无效") {
+		t.Fatalf("expected invalid dot path error, got: %v", err)
+	}
+}
+
+func TestRunCheckMissingProjectDirDoesNotFallbackToHome(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	missingDir := filepath.Join(t.TempDir(), "no-such-dir-xyz")
+	markerFile := filepath.Join(home, "should-not-exist.marker")
+	touchCmd := "printf ran > '" + markerFile + "'; pwd"
+	if goruntime.GOOS == "windows" {
+		touchCmd = "Set-Content -Path '" + markerFile + "' -Value 'ran'; (Get-Location).Path"
+	}
+
+	// 1. Explicit non-existent projectPath must NOT fall back to home or run the script.
+	res := RunCheck(ctx, store.Schedule{
+		Name:            "missing-dir-check",
+		CheckCmd:        touchCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{missingDir},
+	})
+	if res.Status != CheckStatusError || res.ExitCode != -1 || res.WorkingDir != "" {
+		t.Fatalf("expected error without workingDir, got %+v", res)
+	}
+	if !strings.Contains(res.Summary, "不存在") || !strings.Contains(res.Summary, missingDir) {
+		t.Fatalf("expected summary citing missing dir %q, got %q", missingDir, res.Summary)
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("check script must not execute when configured directory is missing (marker err=%v)", err)
+	}
+
+	// 2. Regular file as projectPath also fails without running script.
+	regularFile := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resFile := RunCheck(ctx, store.Schedule{
+		Name:            "file-dir-check",
+		CheckCmd:        touchCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{regularFile},
+	})
+	if resFile.Status != CheckStatusError || !strings.Contains(resFile.Summary, "不是文件夹") {
+		t.Fatalf("expected not-a-dir check error, got %+v", resFile)
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("check script must not execute when projectPath is a file")
+	}
+
+	// 3. Empty / whitespace-only projectPaths preserves default home-dir fallback.
+	pwdCmd := "pwd"
+	if goruntime.GOOS == "windows" {
+		pwdCmd = "(Get-Location).Path"
+	}
+	resDefault := RunCheck(ctx, store.Schedule{
+		Name:            "default-home-check",
+		CheckCmd:        pwdCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{"", "   "},
+	})
+	if resDefault.Status != CheckStatusMatched || resDefault.WorkingDir != home {
+		t.Fatalf("expected default home dir %q when projectPaths empty, got %+v", home, resDefault)
+	}
+}
+
+func TestRunCheckCancelDistinguishedFromTimeoutAndError(t *testing.T) {
+	wd := t.TempDir()
+	marker := filepath.Join(wd, "started")
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	resCh := make(chan CheckResult, 1)
+	start := time.Now()
+	go func() {
+		resCh <- RunCheck(runCtx, store.Schedule{
+			Name:            "cancel-test",
+			CheckCmd:        shellMarkerSleepHit(marker, 10),
+			CheckTimeoutSec: 20,
+			ProjectPaths:    []string{wd},
+		})
+	}()
+
+	waitForFile(t, marker, 5*time.Second)
+	cancel()
+
+	select {
+	case res := <-resCh:
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected canceled check to terminate promptly, took %v", elapsed)
+		}
+		if res.Status != CheckStatusSkipped || res.TimedOut || res.ExitCode != -1 || !strings.Contains(res.Summary, "已取消") {
+			t.Fatalf("expected skipped canceled check result, got %+v", res)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for canceled RunCheck to return")
+	}
+}
+
+func TestSchedulerCancelDuringCheckBlocksWakeForTickAndManual(t *testing.T) {
+	t.Run("tick delete mid-check cancels process and creates no topic", func(t *testing.T) {
+		st, eng, sched := setupSchedulerTest(t)
+		ctx := context.Background()
+		wd := t.TempDir()
+		marker := filepath.Join(wd, "tick-delete.marker")
+
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		sched.setNowFn(func() time.Time { return now })
+		due := now.Add(-10 * time.Second)
+		sc, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:            "tick-delete-race",
+			CronExpr:        "0 * * * *",
+			Timezone:        "UTC",
+			Prompt:          "should not wake",
+			CheckCmd:        shellMarkerSleepHit(marker, 10),
+			CheckTimeoutSec: 20,
+			AgentIDs:        []string{"mock"},
+			ProjectPaths:    []string{wd},
+			TopicMode:       store.ScheduleTopicNew,
+			Enabled:         true,
+			NextRunAt:       &due,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		start := time.Now()
+		sched.tick(ctx)
+		waitForFile(t, marker, 5*time.Second)
+
+		if err := st.DeleteSchedule(ctx, sc.ID); err != nil {
+			t.Fatal(err)
+		}
+		if !sched.CancelRunningCheck(sc.ID, CheckCancelDeleted) {
+			t.Fatal("expected active running check to be canceled")
+		}
+		sched.waitPendingFires()
+		eng.Wait()
+
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected tick delete cancel to terminate promptly, took %v", elapsed)
+		}
+		topics, err := st.ListTopics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(topics) != 0 {
+			t.Fatalf("expected 0 topics after deleting schedule mid-check, got %+v", topics)
+		}
+		if _, err := st.GetSchedule(ctx, sc.ID); err != store.ErrNotFound {
+			t.Fatalf("expected deleted schedule to remain absent, got err=%v", err)
+		}
+	})
+
+	t.Run("tick disable mid-check cancels process and records skipped", func(t *testing.T) {
+		st, eng, sched := setupSchedulerTest(t)
+		ctx := context.Background()
+		wd := t.TempDir()
+		marker := filepath.Join(wd, "tick-disable.marker")
+
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		sched.setNowFn(func() time.Time { return now })
+		due := now.Add(-10 * time.Second)
+		sc, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:            "tick-disable-race",
+			CronExpr:        "0 * * * *",
+			Timezone:        "UTC",
+			Prompt:          "should not wake",
+			CheckCmd:        shellMarkerSleepHit(marker, 10),
+			CheckTimeoutSec: 20,
+			AgentIDs:        []string{"mock"},
+			ProjectPaths:    []string{wd},
+			TopicMode:       store.ScheduleTopicNew,
+			Enabled:         true,
+			NextRunAt:       &due,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		start := time.Now()
+		sched.tick(ctx)
+		waitForFile(t, marker, 5*time.Second)
+
+		latest, err := st.GetSchedule(ctx, sc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest.Enabled = false
+		latest.NextRunAt = nil
+		if _, err := st.UpdateSchedule(ctx, latest); err != nil {
+			t.Fatal(err)
+		}
+		if !sched.CancelRunningCheck(sc.ID, CheckCancelDisabled) {
+			t.Fatal("expected active running check to be canceled")
+		}
+		sched.waitPendingFires()
+		eng.Wait()
+
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected tick disable cancel to terminate promptly, took %v", elapsed)
+		}
+		topics, err := st.ListTopics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(topics) != 0 {
+			t.Fatalf("expected 0 topics after pausing schedule mid-check, got %+v", topics)
+		}
+		got, err := st.GetSchedule(ctx, sc.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Enabled || got.LastCheckStatus != CheckStatusSkipped || !strings.Contains(got.LastCheckSummary, "已暂停") || got.LastStatus != "" || got.LastTopicID != "" {
+			t.Fatalf("unexpected schedule state after mid-check pause: %+v", got)
+		}
+	})
+
+	t.Run("paused schedule manual RunNow still executes normally", func(t *testing.T) {
+		st, eng, sched := setupSchedulerTest(t)
+		ctx := context.Background()
+		wd := t.TempDir()
+
+		sc, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:            "paused-manual-ok",
+			CronExpr:        "0 * * * *",
+			Timezone:        "UTC",
+			Prompt:          "manual run on paused schedule",
+			CheckCmd:        shellEchoExit("manual-hit", 0),
+			CheckTimeoutSec: 10,
+			AgentIDs:        []string{"mock"},
+			ProjectPaths:    []string{wd},
+			TopicMode:       store.ScheduleTopicNew,
+			Enabled:         false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := sched.RunNowWithOptions(ctx, sc.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+		if !out.Triggered || out.Topic.ID == "" || out.Message.ID == "" {
+			t.Fatalf("expected manual RunNow on already-paused schedule to wake, got %+v", out)
+		}
+	})
+
+	t.Run("no checkCmd still guards against deleted or disabled before wake", func(t *testing.T) {
+		st, eng, sched := setupSchedulerTest(t)
+		ctx := context.Background()
+
+		sc, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:      "no-check-deleted",
+			CronExpr:  "0 * * * *",
+			Timezone:  "UTC",
+			Prompt:    "should not fire after delete",
+			AgentIDs:  []string{"mock"},
+			TopicMode: store.ScheduleTopicNew,
+			Enabled:   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSchedule(ctx, sc.ID); err != nil {
+			t.Fatal(err)
+		}
+		out, err := sched.fireSchedule(ctx, sc, false, false, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+		if out.Triggered || out.CheckResult == nil || out.CheckResult.Status != CheckStatusSkipped || !strings.Contains(out.CheckResult.Summary, "已删除") {
+			t.Fatalf("expected deleted schedule without checkCmd to skip wake, got %+v", out)
+		}
+		if topics, _ := st.ListTopics(ctx); len(topics) != 0 {
+			t.Fatalf("expected 0 topics created, got %d", len(topics))
+		}
+
+		scPaused, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:      "no-check-paused",
+			CronExpr:  "0 * * * *",
+			Timezone:  "UTC",
+			Prompt:    "should not fire on auto tick when paused",
+			AgentIDs:  []string{"mock"},
+			TopicMode: store.ScheduleTopicNew,
+			Enabled:   true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		disabled := scPaused
+		disabled.Enabled = false
+		if _, err := st.UpdateSchedule(ctx, disabled); err != nil {
+			t.Fatal(err)
+		}
+		outPaused, err := sched.fireSchedule(ctx, scPaused, false, true, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+		if outPaused.Triggered || outPaused.CheckResult == nil || outPaused.CheckResult.Status != CheckStatusSkipped || !strings.Contains(outPaused.CheckResult.Summary, "已暂停") {
+			t.Fatalf("expected paused schedule to skip wake, got %+v", outPaused)
+		}
+		if topics, _ := st.ListTopics(ctx); len(topics) != 0 {
+			t.Fatalf("expected 0 topics created for paused schedule, got %d", len(topics))
+		}
+	})
 }

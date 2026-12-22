@@ -19,7 +19,7 @@ func TestSweepAutoArchive_ExemptionsAndThreshold(t *testing.T) {
 	defer st.Close()
 
 	ctx := context.Background()
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder-auto-archive")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

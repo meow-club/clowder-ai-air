@@ -310,6 +310,7 @@ function useAppTopicCoordination(params: {
     setTopics: workspace.setTopics, setExternalTopic: workspace.setExternalTopic,
     setActiveTopicId: nav.setActiveTopicId, updateKnownTopic: workspace.updateKnownTopic,
     refreshTopics: workspace.refreshTopics, refreshProjects: workspace.refreshProjects,
+    removeTopicApprovals: workspace.removeTopicApprovals,
     openTopicById, removeTopicWorkbenchState: workbench.removeTopicWorkbenchState,
     onFocusComposer: handleFocusComposer, onStartNewTopicDraft: () => nav.startNewTopic(),
     onCloseInboxAndSettings: handleCloseInboxAndSettings,

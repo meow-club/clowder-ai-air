@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,10 +115,13 @@ func inspectLocalPaths(rawPaths []string) []LocalPathItem {
 			break
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		if trimmed == "" || strings.ContainsRune(trimmed, 0) || procutil.IsUNCOrDevicePath(trimmed) {
 			continue
 		}
 		clean := filepath.Clean(trimmed)
+		if procutil.IsUNCOrDevicePath(clean) {
+			continue
+		}
 		if abs, err := filepath.Abs(clean); err == nil {
 			clean = abs
 		}
@@ -332,15 +334,8 @@ func parseFileURIList(raw string) []string {
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		u, err := url.Parse(line)
-		if err != nil || !strings.EqualFold(u.Scheme, "file") {
-			continue
-		}
-		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-			continue
-		}
-		p := u.Path
-		if p == "" {
+		p, _, ok := procutil.ParseLocalFileURI(line)
+		if !ok {
 			continue
 		}
 		out = append(out, p)

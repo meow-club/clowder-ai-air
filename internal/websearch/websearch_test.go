@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -600,5 +601,37 @@ func TestMCPWebFetchBlocksAlibabaMetadata(t *testing.T) {
 	}
 	if !rpc.Result.IsError || len(rpc.Result.Content) == 0 || !strings.Contains(rpc.Result.Content[0].Text, "blocked") {
 		t.Fatalf("expected blocked MCP tool error for 100.100.100.200, got %+v", rpc.Result)
+	}
+}
+
+func TestSearchValidationSentinelErrors(t *testing.T) {
+	svc := NewService()
+	svc.SetConfig(Config{
+		CodexEnabled:      false,
+		ContextDevEnabled: false,
+		YouFreeEnabled:    false,
+	})
+
+	for _, q := range []string{"", "   ", "\t\n "} {
+		_, err := svc.Search(context.Background(), SearchRequest{Query: q})
+		if !errors.Is(err, ErrInvalidQuery) {
+			t.Fatalf("Search(query=%q) err = %v, want ErrInvalidQuery", q, err)
+		}
+	}
+
+	_, err := svc.Search(context.Background(), SearchRequest{Query: "golang", SourceID: "api:missing"})
+	if !errors.Is(err, ErrUnknownSource) {
+		t.Fatalf("Search(unknown sourceId) err = %v, want ErrUnknownSource", err)
+	}
+	if !strings.Contains(err.Error(), "unknown search source: api:missing") {
+		t.Fatalf("unexpected error text: %v", err)
+	}
+
+	_, err = svc.Search(context.Background(), SearchRequest{Query: "golang"})
+	if err == nil {
+		t.Fatal("expected error when no backend is enabled")
+	}
+	if errors.Is(err, ErrInvalidQuery) || errors.Is(err, ErrUnknownSource) {
+		t.Fatalf("expected non-validation backend error, got %v", err)
 	}
 }

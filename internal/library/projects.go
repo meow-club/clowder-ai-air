@@ -12,11 +12,109 @@ import (
 )
 
 const (
-	excludeBlockEnd = "# <<< clowder <<<"
+	excludeBlockBeginPrefix = "# >>> clowder: library items placed in "
+	excludeBlockBeginSuffix = " (managed by clowder) >>>"
+	excludeBlockEnd         = "# <<< clowder <<<"
 )
 
 func excludeBlockBegin(projectDir string) string {
-	return fmt.Sprintf("# >>> clowder: library items placed in %s (managed by clowder) >>>", filepath.Clean(projectDir))
+	return excludeBlockBeginPrefix + filepath.Clean(projectDir) + excludeBlockBeginSuffix
+}
+
+type textRange struct {
+	start int
+	end   int
+}
+
+func findExcludeBlockRanges(norm, projectDir string, samePath func(a, b string) bool) []textRange {
+	var ranges []textRange
+	for offset := 0; offset < len(norm); {
+		rel := strings.Index(norm[offset:], excludeBlockBeginPrefix)
+		if rel < 0 {
+			break
+		}
+		start := offset + rel
+		if start > 0 && norm[start-1] != '\n' {
+			offset = start + len(excludeBlockBeginPrefix)
+			continue
+		}
+		lineEnd := strings.IndexByte(norm[start:], '\n')
+		var line string
+		if lineEnd < 0 {
+			line = norm[start:]
+		} else {
+			line = norm[start : start+lineEnd]
+		}
+		if !strings.HasSuffix(line, excludeBlockBeginSuffix) {
+			offset = start + len(excludeBlockBeginPrefix)
+			continue
+		}
+		dirPart := strings.TrimSuffix(strings.TrimPrefix(line, excludeBlockBeginPrefix), excludeBlockBeginSuffix)
+		if !samePath(dirPart, projectDir) {
+			offset = start + len(line)
+			continue
+		}
+		relEnd := strings.Index(norm[start+len(line):], excludeBlockEnd)
+		if relEnd < 0 {
+			offset = start + len(line)
+			continue
+		}
+		end := start + len(line) + relEnd + len(excludeBlockEnd)
+		ranges = append(ranges, textRange{start: start, end: end})
+		offset = end
+	}
+	return ranges
+}
+
+func removeTextRange(norm string, r textRange) string {
+	before := strings.TrimRight(norm[:r.start], "\n")
+	after := strings.TrimLeft(norm[r.end:], "\n")
+	switch {
+	case before != "" && after != "":
+		res := before + "\n\n" + after
+		if !strings.HasSuffix(res, "\n") {
+			res += "\n"
+		}
+		return res
+	case before != "":
+		return before + "\n"
+	case after != "":
+		return after
+	default:
+		return ""
+	}
+}
+
+func replaceGitExcludeBlocks(norm, projectDir, block string, samePath func(a, b string) bool) (string, bool) {
+	ranges := findExcludeBlockRanges(norm, projectDir, samePath)
+	if len(ranges) == 0 {
+		if block == "" {
+			return norm, false
+		}
+		trimmed := strings.TrimRight(norm, "\n")
+		if trimmed == "" {
+			return block + "\n", true
+		}
+		return trimmed + "\n\n" + block + "\n", true
+	}
+
+	next := norm
+	// Remove duplicate trailing blocks from back to front so earlier offsets stay valid.
+	stopIdx := 0
+	if block != "" {
+		stopIdx = 1
+	}
+	for i := len(ranges) - 1; i >= stopIdx; i-- {
+		next = removeTextRange(next, ranges[i])
+	}
+	if block != "" {
+		first := ranges[0]
+		next = next[:first.start] + block + next[first.end:]
+		if !strings.HasSuffix(next, "\n") {
+			next += "\n"
+		}
+	}
+	return next, true
 }
 
 type gitRepoInfo struct {
@@ -120,38 +218,8 @@ func writeProjectGitExclude(projectDir string, relPaths []string) error {
 		block = begin + "\n" + strings.Join(patterns, "\n") + "\n" + excludeBlockEnd
 	}
 
-	var next string
-	if start := strings.Index(norm, begin); start >= 0 {
-		if relEnd := strings.Index(norm[start:], excludeBlockEnd); relEnd >= 0 {
-			end := start + relEnd + len(excludeBlockEnd)
-			if block == "" {
-				before := strings.TrimRight(norm[:start], "\n")
-				after := strings.TrimLeft(norm[end:], "\n")
-				switch {
-				case before != "" && after != "":
-					next = before + "\n\n" + after + "\n"
-				case before != "":
-					next = before + "\n"
-				case after != "":
-					next = after
-				default:
-					next = ""
-				}
-			} else {
-				next = norm[:start] + block + norm[end:]
-				if !strings.HasSuffix(next, "\n") {
-					next += "\n"
-				}
-			}
-		}
-	} else if block != "" {
-		trimmed := strings.TrimRight(norm, "\n")
-		if trimmed == "" {
-			next = block + "\n"
-		} else {
-			next = trimmed + "\n\n" + block + "\n"
-		}
-	} else {
+	next, changed := replaceGitExcludeBlocks(norm, projectDir, block, sameCanonicalProjectPath)
+	if !changed {
 		return nil
 	}
 
@@ -173,19 +241,15 @@ func insideProject(projectDir, target string) bool {
 		base = realBase
 	}
 	abs := filepath.Clean(target)
-	// First verify lexical containment.
-	if rel, err := filepath.Rel(base, abs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		// Also check against un-evaluated projectDir in case projectDir itself sits under a symlink (e.g. /var -> /private/var on macOS).
-		if rel2, err2 := filepath.Rel(filepath.Clean(projectDir), abs); err2 != nil || rel2 == ".." || strings.HasPrefix(rel2, ".."+string(filepath.Separator)) {
-			return false
-		}
+	// First verify lexical containment (case-insensitively on Windows).
+	if !procutil.HasPathPrefix(abs, base) && !procutil.HasPathPrefix(abs, projectDir) {
+		return false
 	}
 	// Resolve symlinks on the nearest existing ancestor directory (NOT the final leaf if the leaf itself is a managed symlink).
 	check := filepath.Dir(abs)
 	for {
 		if realCheck, err := filepath.EvalSymlinks(check); err == nil {
-			rel, rerr := filepath.Rel(base, realCheck)
-			return rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+			return procutil.HasPathPrefix(realCheck, base)
 		}
 		up := filepath.Dir(check)
 		if up == check {
@@ -202,7 +266,13 @@ func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
 }
 
 func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
-	fi, err := os.Stat(p.Dir)
+	if procutil.IsUNCOrDevicePath(p.Dir) {
+		res.Problems = append(res.Problems, Problem{
+			Scope: p.Dir, Kind: "project", Error: "UNC, device, and remote file:// paths are not supported",
+		})
+		return
+	}
+	fi, err := libraryPathStat(p.Dir)
 	if err != nil || !fi.IsDir() {
 		res.Problems = append(res.Problems, Problem{
 			Scope: p.Dir, Kind: "project", Error: "project directory does not exist",
@@ -442,7 +512,7 @@ func tidyEmptyProjectSkillDirs(projectDir string, madeSet map[string]bool) []str
 		if err == nil && len(entries) == 0 {
 			_ = procutil.Remove(abs)
 			parent := filepath.Dir(abs)
-			if parent != filepath.Clean(projectDir) {
+			if !procutil.SamePath(parent, projectDir) {
 				if pe, perr := os.ReadDir(parent); perr == nil && len(pe) == 0 {
 					_ = procutil.Remove(parent)
 				}
@@ -589,11 +659,116 @@ func isEmptyMCPFile(path string) bool {
 	return compact == "{}" || compact == `{"mcpServers":{}}` || compact == `{"mcp":{"servers":{}}}` || compact == `{"mcp":{}}`
 }
 
+func sameCanonicalProjectPath(a, b string) bool {
+	ka := procutil.CanonicalPathKey(a)
+	kb := procutil.CanonicalPathKey(b)
+	return ka != "" && ka == kb
+}
+
+func dedupeProjects(projects []*Project) []*Project {
+	return dedupeProjectsWithKey(projects, procutil.CanonicalPathKey)
+}
+
+func dedupeProjectsWithKey(projects []*Project, keyFn func(string) string) []*Project {
+	if len(projects) == 0 {
+		return []*Project{}
+	}
+	merged := make([]*Project, 0, len(projects))
+	byKey := make(map[string]*Project, len(projects))
+	for _, p := range projects {
+		if p == nil {
+			continue
+		}
+		key := keyFn(p.Dir)
+		if key == "" {
+			merged = append(merged, p)
+			continue
+		}
+		if existing, ok := byKey[key]; ok {
+			mergeDuplicateProject(existing, p, keyFn)
+			continue
+		}
+		byKey[key] = p
+		merged = append(merged, p)
+	}
+	return merged
+}
+
+func mergeDuplicateProject(dst, dup *Project, keyFn func(string) string) {
+	dst.Copy = dst.Copy || dup.Copy
+
+	dstInstr := strings.TrimSpace(dst.Instr)
+	dupInstr := strings.TrimSpace(dup.Instr)
+	switch {
+	case dstInstr == "" && dupInstr != "":
+		dst.Instr = dup.Instr
+	case dstInstr != "" && dupInstr != "" && dstInstr != dupInstr:
+		dst.Instr = strings.TrimRight(dst.Instr, "\n") + "\n\n" + strings.TrimLeft(dup.Instr, "\n")
+	}
+
+	if len(dst.InstrAgents) > 0 || len(dup.InstrAgents) > 0 {
+		dst.InstrAgents = uniqueSortedStrings(append(dst.InstrAgents, dup.InstrAgents...))
+	}
+
+	if len(dup.InstrFiles) > 0 {
+		idxByKey := make(map[string]int, len(dst.InstrFiles))
+		for i, f := range dst.InstrFiles {
+			k := keyFn(f.Rel)
+			if k == "" {
+				k = f.Rel
+			}
+			idxByKey[k] = i
+		}
+		for _, f := range dup.InstrFiles {
+			k := keyFn(f.Rel)
+			if k == "" {
+				k = f.Rel
+			}
+			if i, ok := idxByKey[k]; ok {
+				dst.InstrFiles[i].Created = dst.InstrFiles[i].Created || f.Created
+				if dst.InstrFiles[i].LastHash == "" {
+					dst.InstrFiles[i].LastHash = f.LastHash
+				}
+			} else {
+				idxByKey[k] = len(dst.InstrFiles)
+				dst.InstrFiles = append(dst.InstrFiles, f)
+			}
+		}
+	}
+
+	dst.Skills = mergeStringSliceMap(dst.Skills, dup.Skills)
+	dst.Servers = mergeStringSliceMap(dst.Servers, dup.Servers)
+	dst.WroteMCP = mergeStringSliceMap(dst.WroteMCP, dup.WroteMCP)
+
+	if len(dst.Placed) > 0 || len(dup.Placed) > 0 {
+		dst.Placed = uniqueSortedStrings(append(dst.Placed, dup.Placed...))
+	}
+	if len(dst.MadeDirs) > 0 || len(dup.MadeDirs) > 0 {
+		dst.MadeDirs = uniqueSortedStrings(append(dst.MadeDirs, dup.MadeDirs...))
+	}
+	if len(dst.MadeFiles) > 0 || len(dup.MadeFiles) > 0 {
+		dst.MadeFiles = uniqueSortedStrings(append(dst.MadeFiles, dup.MadeFiles...))
+	}
+}
+
+func mergeStringSliceMap(dst, src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string][]string, len(src))
+	}
+	for k, v := range src {
+		dst[k] = uniqueSortedStrings(append(dst[k], v...))
+	}
+	return dst
+}
+
 func (m *Manager) removeProject(lib *Library, dir string) (SyncResult, error) {
 	dir = filepath.Clean(dir)
 	idx := -1
 	for i, p := range lib.Projects {
-		if filepath.Clean(p.Dir) == dir {
+		if sameCanonicalProjectPath(p.Dir, dir) {
 			idx = i
 			break
 		}
@@ -608,8 +783,10 @@ func (m *Manager) removeProject(lib *Library, dir string) (SyncResult, error) {
 	p.Skills = nil
 	p.Servers = nil
 	res := SyncResult{}
-	if fi, err := os.Stat(p.Dir); err == nil && fi.IsDir() {
-		m.syncProject(lib, p, &res)
+	if !procutil.IsUNCOrDevicePath(p.Dir) {
+		if fi, err := libraryPathStat(p.Dir); err == nil && fi.IsDir() {
+			m.syncProject(lib, p, &res)
+		}
 	}
 	lib.Projects = slices.Delete(lib.Projects, idx, idx+1)
 	return res, nil

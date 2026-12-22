@@ -44,16 +44,24 @@
 }
 
 .topic-ctx-item:hover,
+.topic-ctx-item:focus-visible,
 .topic-ctx-item.is-sub-open {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.topic-ctx-item:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
 }
 
 .topic-ctx-item.is-danger {
   color: var(--danger);
 }
 
-.topic-ctx-item.is-danger:hover {
+.topic-ctx-item.is-danger:hover,
+.topic-ctx-item.is-danger:focus-visible,
+.topic-ctx-item.is-danger.is-confirming {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
 }
@@ -62,12 +70,21 @@
   color: var(--danger);
 }
 
+.topic-ctx-delete-hint {
+  padding: 2px 9px 4px;
+  font-size: 0.78571rem;
+  line-height: 1.35;
+  color: var(--ink-3);
+  white-space: normal;
+}
+
 .topic-ctx-ico {
   flex-shrink: 0;
   color: var(--ink-2);
 }
 
 .topic-ctx-item:hover .topic-ctx-ico,
+.topic-ctx-item:focus-visible .topic-ctx-ico,
 .topic-ctx-item.is-sub-open .topic-ctx-ico {
   color: var(--ink-strong);
 }

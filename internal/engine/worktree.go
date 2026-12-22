@@ -82,29 +82,22 @@ func appendRecentPaths(existing, added []string, limit int) []string {
 	return out
 }
 
-func isUNCOrNetworkPath(p string) bool {
-	if len(p) < 2 {
-		return false
-	}
-	return (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
-}
-
 func resolveCandidatePath(raw, cwd string) string {
 	raw = strings.TrimSpace(raw)
 	raw = strings.Trim(raw, `"'`+"`")
-	if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "://") || isUNCOrNetworkPath(raw) {
+	if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "://") || procutil.IsUNCOrDevicePath(raw) {
 		return ""
 	}
 	if filepath.IsAbs(raw) {
 		cleaned := filepath.Clean(raw)
-		if isUNCOrNetworkPath(cleaned) {
+		if procutil.IsUNCOrDevicePath(cleaned) {
 			return ""
 		}
 		return cleaned
 	}
 	if cwd != "" && (strings.HasPrefix(raw, "../") || strings.HasPrefix(raw, `..\`) || raw == ".." || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, `.\`)) {
 		cleaned := filepath.Clean(filepath.Join(cwd, raw))
-		if isUNCOrNetworkPath(cleaned) {
+		if procutil.IsUNCOrDevicePath(cleaned) {
 			return ""
 		}
 		return cleaned
@@ -232,9 +225,12 @@ func (e *Engine) PrepareWorktreeSignals(ctx context.Context, projectRoots []stri
 func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
 	rootSet := map[string]struct{}{}
 	for _, r := range projectRoots {
+		if procutil.IsUNCOrDevicePath(r) {
+			continue
+		}
 		if c := cleanProjectPath(r); c != "" {
 			rootSet[procutil.PathKey(c)] = struct{}{}
-			if !isUNCOrNetworkPath(c) {
+			if !procutil.IsUNCOrDevicePath(c) {
 				if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
 					rootSet[procutil.PathKey(filepath.Clean(eval))] = struct{}{}
 				}
@@ -251,12 +247,15 @@ func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct
 		topicMap[tp.ID] = tp
 		matched := false
 		for _, p := range tp.Projects {
+			if procutil.IsUNCOrDevicePath(p.Path) {
+				continue
+			}
 			cp := cleanProjectPath(p.Path)
 			if _, ok := rootSet[procutil.PathKey(cp)]; ok {
 				matched = true
 				break
 			}
-			if !isUNCOrNetworkPath(cp) {
+			if !procutil.IsUNCOrDevicePath(cp) {
 				if eval, err := filepath.EvalSymlinks(cp); err == nil {
 					if _, ok := rootSet[procutil.PathKey(filepath.Clean(eval))]; ok {
 						matched = true

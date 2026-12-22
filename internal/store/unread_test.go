@@ -116,3 +116,179 @@ func TestMarkTopicUnreadAndRead(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for missing topic, got %v", err)
 	}
 }
+
+func TestMarkTopicReadClampsToCurrentMaxSeq(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "clamp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// 1. Empty topic: huge upToSeq must clamp to 0 and clear manual_unread; subsequent arrivals must count as unread.
+	emptyTopic, err := s.CreateTopic(ctx, Topic{Title: "空话题防越界"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkTopicUnread(ctx, emptyTopic.ID); err != nil {
+		t.Fatal(err)
+	}
+	clampedEmpty, err := s.MarkTopicRead(ctx, emptyTopic.ID, 999999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clampedEmpty.LastReadSeq != 0 || clampedEmpty.UnreadCount != 0 {
+		t.Fatalf("empty topic: expected lastReadSeq=0 unread=0, got lastReadSeq=%d unread=%d",
+			clampedEmpty.LastReadSeq, clampedEmpty.UnreadCount)
+	}
+
+	for idx, sender := range []SenderType{SenderAgent, SenderEvent, SenderSchedule} {
+		msg := Message{
+			TopicID:    emptyTopic.ID,
+			Channel:    ChannelPublic,
+			SenderType: sender,
+			Content:    "后续到达消息",
+			Status:     StatusComplete,
+		}
+		if sender == SenderAgent {
+			msg.AgentID = "pi"
+		}
+		if _, err := s.CreateMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetTopic(ctx, emptyTopic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantUnread := idx + 1
+		if got.LastReadSeq != 0 || got.UnreadCount != wantUnread {
+			t.Fatalf("after %s message: expected lastReadSeq=0 unread=%d, got lastReadSeq=%d unread=%d",
+				sender, wantUnread, got.LastReadSeq, got.UnreadCount)
+		}
+	}
+
+	// 2. Topic with completed + streaming messages: partial read, monotonic guard, and clamping exclude streaming seq.
+	tp, err := s.CreateTopic(ctx, Topic{Title: "流式与正常已读上界"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "pi",
+		Content:    "消息1",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "pi",
+		Content:    "消息2",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamingMsg, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "pi",
+		Content:    "流式进行中",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Partial read to m1 leaves m2 unread.
+	got, err := s.MarkTopicRead(ctx, tp.ID, m1.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastReadSeq != m1.Seq || got.UnreadCount != 1 {
+		t.Fatalf("partial read: expected lastReadSeq=%d unread=1, got lastReadSeq=%d unread=%d",
+			m1.Seq, got.LastReadSeq, got.UnreadCount)
+	}
+
+	// Huge upToSeq (or streaming seq) must clamp to m2.Seq, not streamingMsg.Seq.
+	for _, attempt := range []int64{streamingMsg.Seq, 999999} {
+		got, err = s.MarkTopicRead(ctx, tp.ID, attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastReadSeq != m2.Seq || got.UnreadCount != 0 {
+			t.Fatalf("clamp attempt %d: expected lastReadSeq=%d unread=0, got lastReadSeq=%d unread=%d",
+				attempt, m2.Seq, got.LastReadSeq, got.UnreadCount)
+		}
+	}
+
+	// Lower upToSeq must stay monotonic (not regress from m2.Seq to m1.Seq).
+	got, err = s.MarkTopicRead(ctx, tp.ID, m1.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastReadSeq != m2.Seq || got.UnreadCount != 0 {
+		t.Fatalf("monotonic guard: expected lastReadSeq=%d unread=0, got lastReadSeq=%d unread=%d",
+			m2.Seq, got.LastReadSeq, got.UnreadCount)
+	}
+
+	// Once streamingMsg finishes, it must become unread.
+	streamingMsg.Content = "流式已完成"
+	streamingMsg.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, streamingMsg); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UnreadCount != 1 {
+		t.Fatalf("after finalizing streaming msg: expected unread=1, got %d (lastReadSeq=%d)", got.UnreadCount, got.LastReadSeq)
+	}
+
+	// 3. Self-heal legacy corrupted DB row where last_read_seq > maxSeq.
+	for _, tc := range []struct {
+		name    string
+		upToSeq int64
+	}{
+		{name: "explicit huge upToSeq", upToSeq: 999999},
+		{name: "default mark all read", upToSeq: 0},
+	} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE topics SET last_read_seq = 999999 WHERE id = ?`, tp.ID); err != nil {
+			t.Fatal(err)
+		}
+		healed, err := s.MarkTopicRead(ctx, tp.ID, tc.upToSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if healed.LastReadSeq != streamingMsg.Seq || healed.UnreadCount != 0 {
+			t.Fatalf("%s: expected healed lastReadSeq=%d unread=0, got lastReadSeq=%d unread=%d",
+				tc.name, streamingMsg.Seq, healed.LastReadSeq, healed.UnreadCount)
+		}
+	}
+
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "pi",
+		Content:    "自愈后的新回复",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterHeal, err := s.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterHeal.UnreadCount != 1 {
+		t.Fatalf("after self-heal new message: expected unread=1, got %d (lastReadSeq=%d)", afterHeal.UnreadCount, afterHeal.LastReadSeq)
+	}
+}

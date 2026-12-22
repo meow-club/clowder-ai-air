@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, LogIn, Plus } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, LogIn, Plus, RefreshCw } from "lucide-react";
 import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
@@ -12,6 +12,7 @@ export interface MemberAccountRowProps {
   openPop: MemberPopover;
   setOpenPop: (pop: MemberPopover) => void;
   updateMemberDraft: (nextDraft: Agent, nextAliasesText: string, immediate?: boolean) => void;
+  onRefresh: () => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenAccountsTab: (adapter: string) => void;
 }
@@ -58,7 +59,8 @@ function buildMemberAccountDisplay(
   const boundAcc = trimmedAccId ? adapterAccounts.find((a) => a.id === trimmedAccId) ?? null : null;
   const boundProvKey = trimmedAccId ? providerKeyOptions.find((k) => k.id === trimmedAccId) ?? null : null;
   const activeHostAcc = adapterAccounts.find((a) => a.active) ?? null;
-  const hostLabel = isBYOK
+  const missingProvider = currentHarness.authProvider && currentHarness.authStatus === "logged_out";
+  const hostLabel = currentHarness.authProvider ? (missingProvider ? "" : currentHarness.authProvider) : isBYOK
     ? syncedProviderCount > 0
       ? L(`已同步 ${syncedProviderCount} 个服务商`, `${syncedProviderCount} providers synced`)
       : activeHostAcc?.alias || (currentHarness.authStatus === "logged_in" ? [L("本机配置", "Local config"), currentHarness.id === "deepseek" && currentHarness.authAccount].filter(Boolean).join(" · ") : "")
@@ -76,6 +78,7 @@ function buildMemberAccountDisplay(
       ? boundAcc.alias
       : isBound
         ? L("绑定凭据已失效", "Bound credential expired")
+        : missingProvider ? (currentHarness.authDetail || L("缺少环境变量", "Missing env var"))
         : hostLabel
           ? isBYOK ? hostLabel : L(`跟随当前 · ${hostLabel}`, `Follow active · ${hostLabel}`)
           : isBYOK ? L("未配密钥", "No key") : L("未登录", "Not signed in");
@@ -96,6 +99,7 @@ interface MemberAccountPopoverProps {
   adapterAccounts: NonNullable<AccountsSnapshot["accounts"]>;
   onSelectAccountId: (id: string) => void;
   onClose: () => void;
+  onRefresh: () => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenAccountsTab: (adapter: string) => void;
 }
@@ -120,7 +124,7 @@ function MemberNativeAccountsSection({
         adapterAccounts.map((acc) => {
           const subText = acc.lapsed
             ? L("凭据已失效，请先重登", "Credentials expired; sign in again")
-            : [acc.email && acc.email !== acc.alias ? acc.email : "", acc.plan || "", acc.active ? L("本机当前", "Active local") : ""]
+            : [acc.email && acc.email !== acc.alias ? acc.email : "", acc.plan || "", acc.active && !currentHarness.authProvider ? L("本机当前", "Active local") : ""]
                 .filter(Boolean).join(" · ");
           return (
             <button
@@ -147,7 +151,7 @@ function MemberNativeAccountsSection({
 function MemberAccountPopover({
   draft, currentHarness, isBYOK, hostLabel, isBound,
   providerKeyOptions, adapterAccounts,
-  onSelectAccountId, onClose, onRequestHarnessLogin, onOpenAccountsTab,
+  onSelectAccountId, onClose, onRefresh, onRequestHarnessLogin, onOpenAccountsTab,
 }: MemberAccountPopoverProps) {
   const { L } = useI18n();
   return (
@@ -156,10 +160,10 @@ function MemberAccountPopover({
         <span className={`member-acct-dot ${hostLabel ? "is-ok" : "is-warn"}`} />
         <span className="member-acct-opt-txt">
           <span className="member-acct-opt-name">
-            {isBYOK ? currentHarness.id === "deepseek" ? L("跟随本机 / 已同步服务商", "Follow local / synced providers") : L("跟随已同步服务商", "Follow synced providers") : L("跟随本机当前账号", "Follow active local account")}
+            {currentHarness.authProvider ? L("跟随本机当前供应商", "Follow local provider") : isBYOK ? currentHarness.id === "deepseek" ? L("跟随本机 / 已同步服务商", "Follow local / synced providers") : L("跟随已同步服务商", "Follow synced providers") : L("跟随本机当前账号", "Follow active local account")}
           </span>
           <span className="member-acct-opt-sub">
-            {hostLabel
+            {currentHarness.authProvider && !hostLabel ? currentHarness.authDetail : hostLabel
               ? L(`当前：${hostLabel}`, `Current: ${hostLabel}`)
               : isBYOK ? L("尚未同步 API 服务商", "No API providers synced yet") : L("当前未登录", "Not signed in")}
           </span>
@@ -200,7 +204,13 @@ function MemberAccountPopover({
       )}
 
       <div className="custom-pop-div" />
-      {currentHarness.authStatus === "logged_out" && currentHarness.canLogin && onRequestHarnessLogin && (
+      {currentHarness.authProvider && currentHarness.authStatus === "logged_out" && (
+        <button type="button" className="custom-pop-item" onClick={() => { onClose(); onRefresh(); }}>
+          <RefreshCw size={13} />
+          <span className="custom-pop-label">{L("重新检测本机配置", "Check local configuration again")}</span>
+        </button>
+      )}
+      {!currentHarness.authProvider && currentHarness.authStatus === "logged_out" && currentHarness.canLogin && onRequestHarnessLogin && (
         <button
           type="button" className="custom-pop-item"
           onClick={() => {
@@ -226,7 +236,7 @@ function MemberAccountPopover({
 
 export function MemberAccountRow({
   draft, aliasesText, currentHarness, accountsSnap, openPop, setOpenPop,
-  updateMemberDraft, onRequestHarnessLogin, onOpenAccountsTab,
+  updateMemberDraft, onRefresh, onRequestHarnessLogin, onOpenAccountsTab,
 }: MemberAccountRowProps) {
   const { L } = useI18n();
   const display = buildMemberAccountDisplay(draft, currentHarness, accountsSnap, L);
@@ -268,7 +278,7 @@ export function MemberAccountRow({
             providerKeyOptions={display.providerKeyOptions} adapterAccounts={display.adapterAccounts}
             onSelectAccountId={(id) => { updateMemberDraft({ ...draft, accountId: id }, aliasesText, true); setOpenPop("none"); }}
             onClose={() => setOpenPop("none")}
-            onRequestHarnessLogin={onRequestHarnessLogin}
+            onRefresh={onRefresh} onRequestHarnessLogin={onRequestHarnessLogin}
             onOpenAccountsTab={onOpenAccountsTab}
           />
         )}

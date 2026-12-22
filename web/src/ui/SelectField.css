@@ -249,6 +249,11 @@
   flex-shrink: 0;
 }
 
+.sf-search:focus-within {
+  border-bottom-color: var(--blue);
+  box-shadow: inset 0 -1px 0 var(--blue);
+}
+
 .sf-search-ic {
   flex-shrink: 0;
 }

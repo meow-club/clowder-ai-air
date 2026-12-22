@@ -367,3 +367,45 @@ func TestLocalServerRejectsFriendsLANPortMatchingMainHTTPPort(t *testing.T) {
 		t.Fatalf("friends LAN listener must not adopt main HTTP port %d: %+v", mainPort, snap)
 	}
 }
+
+func TestStartDoesNotSeedCwdProjectByDefault(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	homeDir := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	t.Setenv("npm_config_cache", "")
+
+	dbPath := filepath.Join(t.TempDir(), "no-seed-cwd.db")
+	inst, err := Start(context.Background(), Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "test",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = inst.Close(context.Background()) }()
+
+	resp, err := http.Get(inst.URL() + "/api/v1/projects")
+	if err != nil {
+		t.Fatalf("GET /api/v1/projects: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/projects status = %d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Projects []store.Project `json:"projects"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode projects: %v", err)
+	}
+	if len(out.Projects) != 0 {
+		t.Fatalf("expected 0 auto-seeded projects on fresh start, got %+v", out.Projects)
+	}
+}

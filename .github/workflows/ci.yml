@@ -150,7 +150,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   web-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -167,10 +171,25 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Lint, typecheck, test, and verify entry bundle budget
+      - name: Lint, typecheck, test, and verify entry bundle budget (Linux)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           (cd web && (pnpm install --frozen-lockfile || pnpm install))
           make test-web
+
+      - name: Run web tests (Windows native)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        working-directory: web
+        run: |
+          $ErrorActionPreference = "Stop"
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) {
+            pnpm install
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   arch-guard:
     if: github.event_name == 'pull_request'

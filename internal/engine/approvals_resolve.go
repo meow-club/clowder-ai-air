@@ -12,6 +12,10 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+// ErrApprovalProposerDeleted is returned when approving or choosing on a pending
+// approval whose proposing agent no longer exists.
+var ErrApprovalProposerDeleted = errors.New("发起该审批的成员已删除，无法批准执行")
+
 // ResolveApproval atomically settles a pending approval, runs its registered server-side
 // executor (if approved), writes a concise structured receipt back to the origin topic,
 // and delivers it via live Steer or agent wake according to wakePolicy.
@@ -40,6 +44,20 @@ func (e *Engine) ResolveApproval(ctx context.Context, in ResolveApprovalInput) (
 	nextStatus, chosenOption, reason, decidedBy, err := parseApprovalResolution(cur, in)
 	if err != nil {
 		return store.Approval{}, err
+	}
+
+	if nextStatus == store.ApprovalApproved {
+		if proposerID := strings.TrimSpace(cur.AgentID); proposerID != "" {
+			if _, gErr := e.store.GetAgent(ctx, proposerID); errors.Is(gErr, store.ErrNotFound) {
+				if canceled, cChanged, cErr := e.store.CancelApprovalCAS(ctx, id, store.ApprovalDeletedAgentCancelReason); cErr == nil && cChanged {
+					e.publishApprovalUpdated(canceled)
+					e.reconcileTopicAfterApprovalChange(ctx, canceled.TopicID)
+				}
+				return store.Approval{}, fmt.Errorf("%w: %s", ErrApprovalProposerDeleted, proposerID)
+			} else if gErr != nil {
+				return store.Approval{}, gErr
+			}
+		}
 	}
 
 	settled, changed, err := e.store.ResolveApprovalCAS(ctx, id, nextStatus, chosenOption, reason, decidedBy)
@@ -286,6 +304,10 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 		shouldWake = false
 	}
 	if !shouldWake {
+		return
+	}
+	// Preserve historical approval attribution and receipt, but skip waking a deleted proposing agent.
+	if !e.agentStillExists(targetAgent) {
 		return
 	}
 	loc := e.resolvedLocale(context.Background())

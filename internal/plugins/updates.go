@@ -143,10 +143,14 @@ func (m *Manager) runUpdates(ctx context.Context, ids []string, apply bool) []*u
 
 func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, apply bool) error {
 	e := group[0].entry
-	root, commit := e.Source, ""
+	source, err := resolveUpdateSource(e.SourceType, e.Source)
+	if err != nil {
+		return err
+	}
+	root, commit := source, ""
 	if e.SourceType == "git" {
 		ref := e.Ref
-		matchedSource, hasMatchedSource := m.matchPluginSourceForURL(e.Source)
+		matchedSource, hasMatchedSource := m.matchPluginSourceForURL(source)
 		if !apply {
 			var (
 				head string
@@ -155,12 +159,12 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 			if hasMatchedSource && matchedSource.HasResolveRefHook() {
 				var rres PluginSourceResolveRefResult
 				rres, err = matchedSource.ResolveRef(ctx, PluginSourceResolveRefRequest{
-					SourceURL: e.Source,
+					SourceURL: source,
 					Ref:       e.Ref,
 				})
 				head = strings.TrimSpace(rres.Commit)
 			} else {
-				head, err = resolveRemoteGitHead(ctx, e.Source, e.Ref)
+				head, err = resolveRemoteGitHead(ctx, source, e.Ref)
 			}
 			if err != nil {
 				return err
@@ -178,7 +182,7 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 			if len(group) == 0 {
 				return nil
 			}
-			if head != "" && (hasMatchedSource || func() bool { _, _, ok := parseGitHubHTTPSRepo(e.Source); return ok }()) {
+			if head != "" && (hasMatchedSource || func() bool { _, _, ok := parseGitHubHTTPSRepo(source); return ok }()) {
 				ref = head
 			}
 		}
@@ -192,10 +196,10 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 			if len(group) == 1 {
 				subpath = group[0].entry.Subpath
 			}
-			root, commit, err = m.fetchFromActivePluginSource(ctx, matchedSource, e.Source, subpath, ref, tmp)
+			root, commit, err = m.fetchFromActivePluginSource(ctx, matchedSource, source, subpath, ref, tmp)
 		} else {
 			root = filepath.Join(tmp, "repo")
-			commit, err = fetchGitSource(ctx, e.Source, ref, root)
+			commit, err = fetchGitSource(ctx, source, ref, root)
 		}
 		if err != nil {
 			for _, c := range group {

@@ -207,13 +207,20 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
 
     const rejectedActionHtml = renderToStaticMarkup(
       createElement(InlineApprovalCard, {
-        approval: makeActionApproval(),
+        approval: makeActionApproval({
+          preview: [
+            { label: "触发周期", value: "0 9 * * * (Asia/Shanghai)", mono: true },
+            { label: "工作目录", value: "/workspace/repo-a\n/workspace/repo-b", mono: true },
+          ],
+        }),
         agents: TEST_AGENTS,
         onResolve: async () => {},
       }),
     );
     assert.match(rejectedActionHtml, /已拒绝/);
     assert.match(rejectedActionHtml, /理由：暂不需要/);
+    assert.match(rejectedActionHtml, /工作目录/);
+    assert.match(rejectedActionHtml, /\/workspace\/repo-a\n\/workspace\/repo-b/);
     assert.doesNotMatch(rejectedActionHtml, /已回复|已跳过/);
 
     const failedActionHtml = renderToStaticMarkup(

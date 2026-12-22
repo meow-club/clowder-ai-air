@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsJunctionUnprivilegedFallbackAndUnicodePaths(t *testing.T) {
@@ -160,5 +162,19 @@ func TestWindowsJunctionRejectsNonLocalAndNonDirTargets(t *testing.T) {
 	}
 	if _, err := os.Lstat(uncLink); !os.IsNotExist(err) {
 		t.Fatalf("expected failed UNC junction to leave no leftover dir, err=%v", err)
+	}
+}
+
+func TestIsWindowsSymlinkPrivilegeErr(t *testing.T) {
+	privErr := &os.LinkError{Op: "symlink", Old: "a", New: "b", Err: windows.ERROR_PRIVILEGE_NOT_HELD}
+	if !IsWindowsSymlinkPrivilegeErr(privErr) {
+		t.Fatalf("expected IsWindowsSymlinkPrivilegeErr=true for ERROR_PRIVILEGE_NOT_HELD")
+	}
+	deniedErr := &os.LinkError{Op: "symlink", Old: "a", New: "b", Err: windows.ERROR_ACCESS_DENIED}
+	if IsWindowsSymlinkPrivilegeErr(deniedErr) {
+		t.Fatalf("expected IsWindowsSymlinkPrivilegeErr=false for ERROR_ACCESS_DENIED")
+	}
+	if IsWindowsSymlinkPrivilegeErr(nil) {
+		t.Fatalf("expected IsWindowsSymlinkPrivilegeErr=false for nil")
 	}
 }

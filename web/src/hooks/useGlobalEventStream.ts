@@ -212,6 +212,7 @@ function buildGlobalEventHandlers(params: {
       workspace.suppressedStopUntilRef.current.delete(topicId);
       deleteTopicScrollSnapshot(topicId);
       deleteTopicDraft(topicId);
+      workspace.removeTopicApprovals(topicId);
       workspace.setTopics((prev) => {
         const next = prev.filter((t) => t.id !== topicId);
         setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
@@ -321,6 +322,7 @@ export function useGlobalEventStream({
     workspace.upsertWork,
     workspace.removeWork,
     workspace.upsertApproval,
+    workspace.removeTopicApprovals,
     worktrees.scheduleWorktreeRefresh,
     getCurrentFocusContext,
     dispatcherRef,

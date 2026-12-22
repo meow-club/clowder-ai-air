@@ -31,7 +31,7 @@ func TestUsageEndpoints(t *testing.T) {
 
 	ctx := context.Background()
 
-	proj, err := st.EnsureProject(ctx, "demo-proj", "/tmp/demo-proj")
+	proj, err := st.EnsureProject(ctx, "demo-proj", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestUsageRequestsCSVFormulaInjectionAndHeaders(t *testing.T) {
 
 	ctx := context.Background()
 
-	proj, err := st.EnsureProject(ctx, "+proj-danger", "/tmp/proj-danger")
+	proj, err := st.EnsureProject(ctx, "+proj-danger", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

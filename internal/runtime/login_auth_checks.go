@@ -122,23 +122,34 @@ func checkClaudeAuth(ctx context.Context, binPath string) AuthStatus {
 }
 
 func checkCodexAuth(ctx context.Context, binPath string) AuthStatus {
+	home := CodexHomeDir()
+	if p, ok := CodexProviderAt(home); ok {
+		if p.EnvKey != "" && strings.TrimSpace(os.Getenv(p.EnvKey)) == "" && p.DotEnvValue(home) == "" {
+			return AuthStatus{State: AuthStateLoggedOut, Provider: p.DisplayName, Detail: "未配置环境变量 " + p.EnvKey}
+		}
+		return AuthStatus{State: AuthStateLoggedIn, Account: p.DisplayName, Provider: p.DisplayName}
+	}
 	if strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
 	}
 	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
 	defer cancel()
 	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "status")
+	return parseCodexLoginStatus(out, ok)
+}
+
+func parseCodexLoginStatus(out []byte, ok bool) AuthStatus {
 	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(string(out), ""))
 	lower := strings.ToLower(txt)
+	if strings.Contains(lower, "not logged in") || (!ok && txt != "") {
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	}
 	if strings.Contains(lower, "logged in") {
 		acct := strings.TrimSpace(strings.TrimPrefix(txt, "Logged in using "))
 		if acct == txt {
 			acct = ""
 		}
 		return AuthStatus{State: AuthStateLoggedIn, Account: acct}
-	}
-	if strings.Contains(lower, "not logged in") || (!ok && txt != "") {
-		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	return AuthStatus{State: AuthStateUnknown}
 }

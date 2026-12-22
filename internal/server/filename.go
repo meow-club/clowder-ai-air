@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -33,9 +32,37 @@ func isReservedDeviceName(name string) bool {
 	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		return true
 	}
-	return len(base) == 4 &&
-		(strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) &&
-		base[3] >= '1' && base[3] <= '9'
+	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+		rest := base[3:]
+		if len(rest) == 1 && rest[0] >= '1' && rest[0] <= '9' {
+			return true
+		}
+		if rest == "¹" || rest == "²" || rest == "³" {
+			return true
+		}
+	}
+	return false
+}
+
+// validateWindowsFSSegment enforces Win32 filename rules for a single path segment:
+// no reserved characters (< > : " / \ | ? *) or control characters (< 0x20 / C0/C1),
+// no trailing dot or whitespace (which Win32 silently strips), and no reserved device names.
+func validateWindowsFSSegment(seg string) error {
+	if seg == "" || seg == "." || seg == ".." {
+		return errors.New("name cannot contain . or ..")
+	}
+	for _, r := range seg {
+		if r < 0x20 || isInvalidCrossPlatformFileNameRune(r) {
+			return errors.New(`file or folder name contains characters not allowed on Windows (< > : " | ? * or control characters)`)
+		}
+	}
+	if lastRune, _ := utf8.DecodeLastRuneInString(seg); isTrimmedEdgeFileNameRune(lastRune) {
+		return errors.New("file or folder name cannot end with a dot or space on Windows")
+	}
+	if isReservedDeviceName(seg) {
+		return errors.New("file or folder name is a reserved Windows device name")
+	}
+	return nil
 }
 
 // validateWorkDownloadFileName rejects names that could escape the target directory
@@ -137,7 +164,7 @@ func sanitizeStorageWriteError(err error, fallbackMsg string) (int, error) {
 	if errors.As(err, &maxErr) {
 		return http.StatusRequestEntityTooLarge, errors.New("uploaded file exceeds size limit")
 	}
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENAMETOOLONG) {
+	if isOSInvalidFileNameErr(err) {
 		return http.StatusBadRequest, errors.New("invalid file name")
 	}
 	return http.StatusInternalServerError, errors.New(fallbackMsg)

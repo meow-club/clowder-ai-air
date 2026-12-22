@@ -20,6 +20,12 @@ func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if len(body.AgentEfforts) > 0 {
+		if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, nil); err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+	}
 	if relay.IsRemoteTunnel(r.Context()) {
 		if len(body.ProjectPaths) > 0 {
 			writePermissionDenied(w, errRemoteProjectPathForbidden.Error())
@@ -31,6 +37,13 @@ func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.ProjectIDs = validatedPIDs
+	} else if len(body.ProjectPaths) > 0 {
+		pids, err := s.resolveTopicProjectIDs(r.Context(), body.ProjectIDs, body.ProjectPaths)
+		if err != nil {
+			writeEnsureProjectErr(w, err)
+			return
+		}
+		body.ProjectIDs = pids
 	}
 	body.SourceTopicID = sourceTopicID
 	res, err := s.engine.SpawnSubtopic(r.Context(), body.SpawnSubtopicRequest)

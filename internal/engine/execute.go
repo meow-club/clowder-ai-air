@@ -10,6 +10,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -35,6 +36,7 @@ type turnRunner struct {
 	spec            runtime.AdapterSpec
 
 	cwd                    string
+	cwdErr                 error
 	additionalDirs         []string
 	channel                store.MessageChannel
 	apiURL                 string
@@ -236,10 +238,16 @@ func (tr *turnRunner) prepare() bool {
 	tr.promptRes, tr.seenAtStart = tr.preparePrompt(tr.requestedSessID)
 
 	if len(tp.Projects) > 0 {
-		tr.cwd = tp.Projects[0].Path
+		validCwd, cwdErr := store.ValidateProjectPath(tp.Projects[0].Path)
+		if cwdErr != nil {
+			tr.cwdErr = fmt.Errorf("项目工作目录无效（%s）：%w", tp.Projects[0].Path, cwdErr)
+		} else {
+			tr.cwd = validCwd
+		}
 		for _, p := range tp.Projects[1:] {
-			if p.Path != "" && p.Path != tr.cwd {
-				tr.additionalDirs = append(tr.additionalDirs, p.Path)
+			validAdd, addErr := store.ValidateProjectPath(p.Path)
+			if addErr == nil && validAdd != "" && !procutil.SamePath(validAdd, tr.cwd) {
+				tr.additionalDirs = append(tr.additionalDirs, validAdd)
 			}
 		}
 	}
@@ -542,6 +550,11 @@ func (tr *turnRunner) runAttempts() {
 	)
 
 	for {
+		if tr.cwdErr != nil {
+			tr.errText = tr.cwdErr.Error()
+			tr.errPhase = "工作目录校验失败"
+			break
+		}
 		if tr.accountBindErr != nil {
 			tr.errText = tr.accountBindErr.Error()
 			tr.errPhase = "账号准备失败"

@@ -51,6 +51,7 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 
 	t.Setenv("CLOWDER_API_URL", ts.URL)
 	t.Setenv("CLOWDER_TOPIC_ID", parent.ID)
+	t.Setenv("CLOWDER_MESSAGE_ID", "")
 	t.Setenv("CLOWDER_AGENT_ID", "claude")
 
 	// 1. Spawn a native child subtopic via CLI
@@ -277,6 +278,26 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 			t.Fatalf("topic title = %q, want %q", got.Title, want)
 		}
 	}
+
+	// Overriding --source-topic must not leak CLOWDER_MESSAGE_ID from another topic.
+	t.Setenv("CLOWDER_TOPIC_ID", daily.ID)
+	t.Setenv("CLOWDER_MESSAGE_ID", "msg-from-daily-only")
+	var overrideOut bytes.Buffer
+	if err := runTopicCLI([]string{
+		"spawn", "跨源覆盖测试",
+		"--source-topic", parent.ID,
+		"--json",
+	}, "", nil, &overrideOut); err != nil {
+		t.Fatalf("spawn with overridden --source-topic failed: %v", err)
+	}
+	var overrideSpawned engine.SpawnSubtopicResult
+	if err := json.Unmarshal(overrideOut.Bytes(), &overrideSpawned); err != nil {
+		t.Fatalf("decode override spawn json: %v", err)
+	}
+	if overrideSpawned.Topic.SourceTopicID != parent.ID || overrideSpawned.Topic.SourceMessageID != "" {
+		t.Fatalf("expected overridden sourceTopicId=%q with empty sourceMessageId, got %+v", parent.ID, overrideSpawned.Topic)
+	}
+	t.Setenv("CLOWDER_MESSAGE_ID", "")
 
 	eng.Wait()
 }

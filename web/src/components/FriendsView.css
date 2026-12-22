@@ -359,6 +359,12 @@
   max-width: 260px;
 }
 
+.friends-inline-input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
+
 .friends-inline-input::placeholder {
   color: var(--ink-3);
 }
@@ -837,6 +843,10 @@
   gap: 6px;
 }
 
+.friends-add-code-card:focus-within {
+  box-shadow: var(--card-shadow), 0 0 0 1.5px var(--blue), 0 0 0 3.5px var(--blue-tint);
+}
+
 .friends-add-input {
   width: 100%;
   border: none;
@@ -887,6 +897,10 @@
   font-size: 0.92857rem;
   color: var(--ink-strong);
   outline: none;
+}
+
+.friends-alias-input:focus-visible {
+  box-shadow: var(--card-shadow), 0 0 0 1.5px var(--blue), 0 0 0 3.5px var(--blue-tint);
 }
 
 .friends-modal-foot {

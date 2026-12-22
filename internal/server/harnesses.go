@@ -51,12 +51,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, err := s.store.Search(r.Context(), store.SearchOptions{
-		Query:     q,
-		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
-		TopicID:   strings.TrimSpace(r.URL.Query().Get("topic_id")),
-		Channel:   strings.TrimSpace(r.URL.Query().Get("channel")),
-		Archived:  strings.TrimSpace(r.URL.Query().Get("archived")),
-		Limit:     limit,
+		Query:       q,
+		ProjectID:   strings.TrimSpace(r.URL.Query().Get("project_id")),
+		ProjectPath: strings.TrimSpace(r.URL.Query().Get("project_path")),
+		TopicID:     strings.TrimSpace(r.URL.Query().Get("topic_id")),
+		Channel:     strings.TrimSpace(r.URL.Query().Get("channel")),
+		Archived:    strings.TrimSpace(r.URL.Query().Get("archived")),
+		Limit:       limit,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -427,6 +428,10 @@ func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.RetryAgent(r.Context(), topicID, body.AgentID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

@@ -44,7 +44,13 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	// 1. Create multi-project topic.
-	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":"跨仓测试","projectPaths":["/tmp/repoA","/tmp/repoB"]}`))
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	topicBody, _ := json.Marshal(map[string]any{
+		"title":        "跨仓测试",
+		"projectPaths": []string{repoA, repoB},
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(string(topicBody)))
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create topic failed: err=%v status=%v", err, resp.StatusCode)
 	}
@@ -357,7 +363,7 @@ func TestSearchEndpoint(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,6 +461,13 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 	}
 	defer st.Close()
 
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
@@ -464,7 +477,7 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 
 	createResp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", bytes.NewReader([]byte(`{
 		"title": "话题强度API",
-		"agentEfforts": {"codex": "persistent"}
+		"agentEfforts": {"codex": "xhigh"}
 	}`)))
 	if err != nil || createResp.StatusCode != http.StatusCreated {
 		t.Fatalf("create topic failed: err=%v status=%v", err, createResp.StatusCode)
@@ -474,8 +487,8 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
 		t.Fatal(err)
 	}
-	if created.AgentEfforts["codex"] != "persistent" {
-		t.Fatalf("expected codex=persistent on create, got %+v", created.AgentEfforts)
+	if created.AgentEfforts["codex"] != "xhigh" {
+		t.Fatalf("expected codex=xhigh on create, got %+v", created.AgentEfforts)
 	}
 
 	// Patching title alone must keep agentEfforts intact.
@@ -495,8 +508,18 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 	}
 
 	renamed := patchTopic(`{"title": "新标题"}`)
-	if renamed.AgentEfforts["codex"] != "persistent" {
+	if renamed.AgentEfforts["codex"] != "xhigh" {
 		t.Fatalf("expected agentEfforts preserved after rename, got %+v", renamed.AgentEfforts)
+	}
+
+	clearedByEmptyVal := patchTopic(`{"agentEfforts": {"codex": ""}}`)
+	if len(clearedByEmptyVal.AgentEfforts) != 0 {
+		t.Fatalf("expected agentEfforts cleared via empty string, got %+v", clearedByEmptyVal.AgentEfforts)
+	}
+
+	reset := patchTopic(`{"agentEfforts": {"codex": "high"}}`)
+	if reset.AgentEfforts["codex"] != "high" {
+		t.Fatalf("expected codex=high after patch, got %+v", reset.AgentEfforts)
 	}
 
 	cleared := patchTopic(`{"agentEfforts": {}}`)
@@ -531,7 +554,7 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder-archive-test")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

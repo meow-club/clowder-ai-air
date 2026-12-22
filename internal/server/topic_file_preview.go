@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -28,7 +29,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid path"))
 		return
 	}
-	if isUNCOrDevicePath(rawPath) {
+	if procutil.IsUNCOrDevicePath(rawPath) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error": "permission denied",
 			"code":  "permission_denied",
@@ -158,7 +159,7 @@ func (s *Server) formatTopicFileDisplayNames(topicID, resolved, matchedRoot stri
 	displayName := filepath.Base(resolved)
 	relPath := formatExternalDisplayPath(resolved)
 	if matchedRoot != "" {
-		if rootEval, rErr := filepath.EvalSymlinks(matchedRoot); rErr == nil {
+		if rootEval, rErr := procutil.EvalPath(matchedRoot); rErr == nil {
 			matchedRoot = rootEval
 		}
 		if rel, rErr := filepath.Rel(matchedRoot, resolved); rErr == nil && !strings.HasPrefix(rel, "..") {
@@ -170,7 +171,7 @@ func (s *Server) formatTopicFileDisplayNames(topicID, resolved, matchedRoot stri
 		}
 	}
 	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
-		if adirEval, eErr := filepath.EvalSymlinks(adir); eErr == nil && isPathWithin(resolved, adirEval) {
+		if adirEval, eErr := procutil.EvalPath(adir); eErr == nil && isPathWithin(resolved, adirEval) {
 			if _, orig, ok := strings.Cut(displayName, "__"); ok && orig != "" {
 				displayName = orig
 				relPath = orig
@@ -240,7 +241,11 @@ func serveTopicFileDownload(
 	defer f.Close()
 	ct := mediaMIME
 	if ct == "" {
-		ct = mime.TypeByExtension(ext)
+		if m, ok := deterministicAttachmentMIME(ext); ok {
+			ct = m
+		} else {
+			ct = mime.TypeByExtension(ext)
+		}
 	}
 	if ct == "" {
 		ct = "application/octet-stream"

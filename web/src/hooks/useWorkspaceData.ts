@@ -228,6 +228,11 @@ function useWorkspaceSecondaryResources(
     }
   }, []);
 
+  const removeTopicApprovals = useCallback((topicId: string) => {
+    setPendingApprovals((prev) => prev.filter((item) => item.topicId !== topicId));
+    setHandledApprovals((prev) => prev.filter((item) => item.topicId !== topicId));
+  }, []);
+
   const upsertWork = useCallback((w: Work) => {
     setWorks((prev) => [w, ...prev.filter((item) => item.id !== w.id)]);
   }, []);
@@ -246,7 +251,7 @@ function useWorkspaceSecondaryResources(
 
   return {
     works, refreshWorks, upsertWork, removeWork,
-    pendingApprovals, handledApprovals, refreshInbox, upsertApproval,
+    pendingApprovals, handledApprovals, refreshInbox, upsertApproval, removeTopicApprovals,
     schedules, paseoAvailable, schedulesRevision, setSchedulesRevision,
     refreshSchedules, schedulesActiveCount, schedulesRunning, activeScheduleTopicIds,
   };

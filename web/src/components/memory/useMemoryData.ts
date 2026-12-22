@@ -73,6 +73,10 @@ function useMemoryMutations({
     try {
       await api.runMemoryDream();
       await reload();
+    } catch (err) {
+      // Refresh committed scopes/runs without masking the dream error.
+      void reload().catch(() => {});
+      throw err;
     } finally {
       setRunningDream(false);
     }

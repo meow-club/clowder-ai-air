@@ -538,7 +538,8 @@ func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accou
 }
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
-	err := s.store.DeleteAgent(r.Context(), r.PathValue("id"))
+	id := strings.TrimSpace(r.PathValue("id"))
+	cleanup, err := s.store.DeleteAgentWithCleanup(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -547,6 +548,19 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s.engine != nil {
+		s.engine.OnAgentDeleted(r.Context(), id, cleanup)
+	}
+	if cleanup.SchedulesAffected {
+		s.publishSchedulesChanged()
+	}
+	if s.companion != nil {
+		_ = s.companion.HandleAgentDeleted(r.Context(), id)
+	}
+	if s.friends != nil {
+		s.friends.HandleAgentDeleted(id)
+	}
+	s.clearDeletedAgentFromMemory(r.Context(), id)
 	s.publishAgentsChanged(r.Context(), nil)
 	w.WriteHeader(http.StatusNoContent)
 }

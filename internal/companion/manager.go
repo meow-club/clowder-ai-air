@@ -443,6 +443,17 @@ func (m *Manager) ensureMainAgentLocked(agents []store.Agent) (store.Agent, bool
 				}
 			}
 		}
+	} else if !foundMain && len(agents) == 0 && oldMain != "" {
+		m.cfg.MainAgentID = ""
+		m.cfg.LastOrganizeError = ""
+		m.cfg.LastOrganizeErrorDetail = ""
+		m.retryAfter = time.Time{}
+		changed = true
+		for i := range m.memories {
+			if nextVis, removed := removeAgentFromVisibility(m.memories[i].VisibleAgents, oldMain); removed {
+				m.memories[i].VisibleAgents = nextVis
+			}
+		}
 	}
 	return mainAgent, foundMain, m.cfg.TopicID, changed, nil
 }

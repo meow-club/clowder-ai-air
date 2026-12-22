@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -161,7 +162,7 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 	// Create 5 projects.
 	projs := make([]Project, 5)
 	for i := range projs {
-		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), filepath.Join(t.TempDir(), fmt.Sprintf("p%d", i)))
+		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), t.TempDir())
 		if err != nil {
 			t.Fatalf("ensure project %d: %v", i, err)
 		}
@@ -404,7 +405,7 @@ func TestListTopicsPageSQLPushdownAndCountArchivedIndexPlan(t *testing.T) {
 	}
 	defer st.Close()
 
-	proj, err := st.EnsureProject(ctx, "proj-a", filepath.Join(t.TempDir(), "pa"))
+	proj, err := st.EnsureProject(ctx, "proj-a", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure project: %v", err)
 	}
@@ -757,7 +758,11 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 	projs := make([]Project, count)
 	projRoot := t.TempDir()
 	for i := 0; i < count; i++ {
-		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%03d", i), filepath.Join(projRoot, fmt.Sprintf("p%03d", i)))
+		pDir := filepath.Join(projRoot, fmt.Sprintf("p%03d", i))
+		if err := os.MkdirAll(pDir, 0o755); err != nil {
+			t.Fatalf("mkdir project %d: %v", i, err)
+		}
+		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%03d", i), pDir)
 		if err != nil {
 			t.Fatalf("ensure project %d: %v", i, err)
 		}

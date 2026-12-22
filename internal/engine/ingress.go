@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -605,11 +604,7 @@ func (e *Engine) resolveEventProjectIDs(ctx context.Context, in EventInput) ([]s
 		return []string{pid}, nil
 	}
 	if p := strings.TrimSpace(in.ProjectPath); p != "" {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return nil, fmt.Errorf("invalid project path %q: %w", p, err)
-		}
-		proj, err := e.store.EnsureProject(ctx, "", abs)
+		proj, err := e.store.EnsureProject(ctx, "", p)
 		if err != nil {
 			return nil, err
 		}

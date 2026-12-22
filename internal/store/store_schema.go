@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS projects (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	path TEXT NOT NULL UNIQUE,
+	path_key TEXT NOT NULL DEFAULT '',
 	topic_groups_json TEXT NOT NULL DEFAULT '[]',
 	created_at TEXT NOT NULL
 );

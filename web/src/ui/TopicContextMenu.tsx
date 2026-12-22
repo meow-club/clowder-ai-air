@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isCompanionDailyTopic, type Topic } from "../lib/api";
+import { computeVerticalFocusIndex } from "../lib/sidebarKeyboard";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
 import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { useI18n } from "../lib/i18n";
@@ -27,6 +28,7 @@ export interface TopicContextMenuState {
   topic: Topic;
   x: number;
   y: number;
+  returnFocusEl?: HTMLElement | null;
 }
 
 interface TopicContextMenuProps {
@@ -83,26 +85,50 @@ function clampMenuPosition(x: number, y: number, el: HTMLDivElement) {
   };
 }
 
+function getMenuItems(container: HTMLElement | null): HTMLButtonElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'),
+  );
+}
+
+function focusRelativeMenuItem(container: HTMLElement | null, key: string): boolean {
+  const items = getMenuItems(container);
+  if (items.length === 0) return false;
+  const active = document.activeElement as HTMLButtonElement | null;
+  const curIdx = active ? items.indexOf(active) : -1;
+  const nextIdx = computeVerticalFocusIndex(curIdx, items.length, key, true);
+  if (nextIdx === null) return false;
+  items[nextIdx]?.focus();
+  return true;
+}
+
 function useTopicContextDismiss(
   menu: TopicContextMenuState | null,
   menuRef: React.RefObject<HTMLDivElement | null>,
   subRef: React.RefObject<HTMLDivElement | null>,
-  onClose: () => void,
+  subOpen: boolean,
+  onCloseSub: () => void,
+  onClose: (restoreFocus?: boolean) => void,
 ) {
   useEffect(() => {
     if (!menu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (target && (menuRef.current?.contains(target) || subRef.current?.contains(target))) return;
-      onClose();
+      onClose(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        if (subOpen) {
+          onCloseSub();
+          return;
+        }
+        onClose(true);
       }
     };
-    const onDismiss = () => onClose();
+    const onDismiss = () => onClose(false);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onDismiss, true);
@@ -113,7 +139,7 @@ function useTopicContextDismiss(
       window.removeEventListener("scroll", onDismiss, true);
       window.removeEventListener("resize", onDismiss);
     };
-  }, [menu, menuRef, subRef, onClose]);
+  }, [menu, menuRef, subRef, subOpen, onCloseSub, onClose]);
 }
 
 function useTopicContextMenuState(
@@ -124,6 +150,7 @@ function useTopicContextMenuState(
   const subRef = useRef<HTMLDivElement>(null);
   const copyTriggerRef = useRef<HTMLButtonElement>(null);
   const subCloseTimerRef = useRef<number | null>(null);
+  const focusFirstSubItemRef = useRef(false);
 
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [subOpen, setSubOpen] = useState(false);
@@ -137,15 +164,44 @@ function useTopicContextMenuState(
     }
   }, []);
 
+  const closeMenu = useCallback(
+    (restoreFocus = false) => {
+      const target = restoreFocus ? menu?.returnFocusEl ?? null : null;
+      onClose();
+      if (target && target.isConnected) {
+        window.requestAnimationFrame(() => {
+          if (target.isConnected) target.focus();
+        });
+      }
+    },
+    [menu, onClose],
+  );
+
+  const closeSubAndRefocusTrigger = useCallback(() => {
+    clearSubTimer();
+    focusFirstSubItemRef.current = false;
+    setSubOpen(false);
+    copyTriggerRef.current?.focus();
+  }, [clearSubTimer]);
+
   useEffect(() => () => clearSubTimer(), [clearSubTimer]);
 
   useLayoutEffect(() => {
     setSubOpen(false);
     setSubPos(null);
     setConfirmDelete(false);
+    focusFirstSubItemRef.current = false;
     clearSubTimer();
     setMenuPos(menu && menuRef.current ? clampMenuPosition(menu.x, menu.y, menuRef.current) : null);
   }, [menu, clearSubTimer]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const raf = window.requestAnimationFrame(() => {
+      getMenuItems(menuRef.current)[0]?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [menu]);
 
   useLayoutEffect(() => {
     if (confirmDelete && menu && menuRef.current) {
@@ -166,22 +222,72 @@ function useTopicContextMenuState(
     }
     const maxTop = Math.max(pad, window.innerHeight - subRect.height - pad);
     setSubPos({ left, top: Math.min(Math.max(triggerRect.top - 5, pad), maxTop) });
+    if (focusFirstSubItemRef.current) {
+      focusFirstSubItemRef.current = false;
+      getMenuItems(subRef.current)[0]?.focus();
+    }
   }, [subOpen, menuPos]);
 
-  useTopicContextDismiss(menu, menuRef, subRef, onClose);
+  useTopicContextDismiss(menu, menuRef, subRef, subOpen, closeSubAndRefocusTrigger, closeMenu);
 
-  const scheduleCloseSub = () => {
+  const scheduleCloseSub = useCallback(() => {
     clearSubTimer();
     subCloseTimerRef.current = window.setTimeout(() => setSubOpen(false), 120);
-  };
-  const openSubImmediate = () => {
-    clearSubTimer();
-    setSubOpen(true);
-  };
+  }, [clearSubTimer]);
+  const openSubImmediate = useCallback(
+    (focusFirst = false) => {
+      clearSubTimer();
+      focusFirstSubItemRef.current = focusFirst;
+      setSubOpen(true);
+      if (focusFirst && subOpen) {
+        focusFirstSubItemRef.current = false;
+        getMenuItems(subRef.current)[0]?.focus();
+      }
+    },
+    [clearSubTimer, subOpen],
+  );
+
+  const handleMenuKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (focusRelativeMenuItem(menuRef.current, e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "ArrowRight" && document.activeElement === copyTriggerRef.current) {
+        e.preventDefault();
+        openSubImmediate(true);
+      } else if (e.key === "ArrowLeft" && subOpen) {
+        e.preventDefault();
+        closeSubAndRefocusTrigger();
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        closeMenu(true);
+      }
+    },
+    [subOpen, openSubImmediate, closeSubAndRefocusTrigger, closeMenu],
+  );
+
+  const handleSubMenuKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (focusRelativeMenuItem(subRef.current, e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        closeSubAndRefocusTrigger();
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        closeMenu(true);
+      }
+    },
+    [closeSubAndRefocusTrigger, closeMenu],
+  );
 
   return {
     menuRef, subRef, copyTriggerRef, menuPos, subOpen, setSubOpen,
-    subPos, confirmDelete, setConfirmDelete, clearSubTimer, scheduleCloseSub, openSubImmediate,
+    subPos, confirmDelete, setConfirmDelete, clearSubTimer, scheduleCloseSub,
+    openSubImmediate, handleMenuKeyDown, handleSubMenuKeyDown,
   };
 }
 
@@ -213,10 +319,22 @@ function TopicContextPrimaryActions({
     <div className="topic-ctx-group">
       {topic.projects.length > 0 && (
         <>
-          <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, false); }}>
+          <button
+            type="button"
+            role="menuitem"
+            className="topic-ctx-item"
+            onMouseEnter={scheduleCloseSub}
+            onClick={() => { onClose(); onGroup(topic, false); }}
+          >
             {L("移动到分组", "Move to group")}
           </button>
-          <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, true); }}>
+          <button
+            type="button"
+            role="menuitem"
+            className="topic-ctx-item"
+            onMouseEnter={scheduleCloseSub}
+            onClick={() => { onClose(); onGroup(topic, true); }}
+          >
             {L("整理会话", "Organize topics")}
           </button>
         </>
@@ -357,28 +475,44 @@ function TopicContextLifecycleActions({
           <span className="topic-ctx-label">{L("归档话题", "Archive topic")}</span>
         </button>
       )}
-      {topic.archived && onDeleteTopic && (
-        <button
-          type="button"
-          role="menuitem"
-          className="topic-ctx-item is-danger"
-          onMouseEnter={scheduleCloseSub}
-          onClick={() => {
-            if (!confirmDelete) {
-              onSetConfirmDelete(true);
-              return;
-            }
-            onClose();
-            onDeleteTopic(topic);
-          }}
-        >
-          <Trash2 size={14} className="topic-ctx-ico" />
-          <span className="topic-ctx-label">
-            {confirmDelete
-              ? L("再次点击确认彻底删除", "Click again to delete permanently")
-              : L("彻底删除", "Delete permanently")}
-          </span>
-        </button>
+      {!isCompanionDailyTopic(topic) && onDeleteTopic && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className={`topic-ctx-item is-danger${confirmDelete ? " is-confirming" : ""}`}
+            aria-describedby={confirmDelete ? "topic-ctx-delete-hint" : undefined}
+            onMouseEnter={scheduleCloseSub}
+            onClick={() => {
+              if (!confirmDelete) {
+                onSetConfirmDelete(true);
+                return;
+              }
+              onClose();
+              onDeleteTopic(topic);
+            }}
+          >
+            <Trash2 size={14} className="topic-ctx-ico" />
+            <span className="topic-ctx-label">
+              {confirmDelete
+                ? L("再次点击确认彻底删除", "Click again to delete permanently")
+                : L("彻底删除", "Delete permanently")}
+            </span>
+          </button>
+          {confirmDelete && (
+            <div id="topic-ctx-delete-hint" className="topic-ctx-delete-hint" role="note">
+              {topic.status === "working"
+                ? L(
+                    "将停止当前运行并清空记录，不会删除本地工作区文件",
+                    "Stops active run and deletes history — workspace files are untouched",
+                  )
+                : L(
+                    "仅删除话题与聊天记录，不会删除本地工作区文件",
+                    "Deletes chat history only — workspace files are untouched",
+                  )}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -393,6 +527,7 @@ function TopicContextCopySubmenu({
   primaryProjectPath,
   openSubImmediate,
   scheduleCloseSub,
+  onKeyDown,
   onCopy,
 }: {
   subRef: React.RefObject<HTMLDivElement | null>;
@@ -401,8 +536,9 @@ function TopicContextCopySubmenu({
   fallbackY: number;
   topic: Topic;
   primaryProjectPath: string;
-  openSubImmediate: () => void;
+  openSubImmediate: (focusFirst?: boolean) => void;
   scheduleCloseSub: () => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   onCopy: (text: string, okLabel: string) => void;
 }) {
   const { L } = useI18n();
@@ -417,8 +553,9 @@ function TopicContextCopySubmenu({
         top: subPos?.top ?? fallbackY,
         visibility: subPos ? "visible" : "hidden",
       }}
-      onMouseEnter={openSubImmediate}
+      onMouseEnter={() => openSubImmediate(false)}
       onMouseLeave={scheduleCloseSub}
+      onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="topic-ctx-group">
@@ -486,7 +623,7 @@ function TopicContextCopyTriggerGroup({
   subOpen: boolean;
   setSubOpen: React.Dispatch<React.SetStateAction<boolean>>;
   clearSubTimer: () => void;
-  openSubImmediate: () => void;
+  openSubImmediate: (focusFirst?: boolean) => void;
   scheduleCloseSub: () => void;
 }) {
   const { L } = useI18n();
@@ -515,11 +652,15 @@ function TopicContextCopyTriggerGroup({
         aria-haspopup="menu"
         aria-expanded={subOpen}
         className={`topic-ctx-item${subOpen ? " is-sub-open" : ""}`}
-        onMouseEnter={openSubImmediate}
+        onMouseEnter={() => openSubImmediate(false)}
         onMouseLeave={scheduleCloseSub}
         onClick={() => {
           clearSubTimer();
-          setSubOpen((v) => !v);
+          if (subOpen) {
+            setSubOpen(false);
+          } else {
+            openSubImmediate(true);
+          }
         }}
       >
         <Copy size={14} className="topic-ctx-ico" />
@@ -563,6 +704,7 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
           top: s.menuPos?.top ?? menu.y,
           visibility: s.menuPos ? "visible" : "hidden",
         }}
+        onKeyDown={s.handleMenuKeyDown}
         onContextMenu={(e) => e.preventDefault()}
       >
         <TopicContextPrimaryActions
@@ -617,6 +759,7 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
           primaryProjectPath={primaryProjectPath}
           openSubImmediate={s.openSubImmediate}
           scheduleCloseSub={s.scheduleCloseSub}
+          onKeyDown={s.handleSubMenuKeyDown}
           onCopy={handleCopy}
         />
       )}

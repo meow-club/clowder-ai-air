@@ -174,7 +174,7 @@ if tar --help 2>&1 | grep -q -- '--no-xattrs'; then
   TAR_EXTRA+=(--no-xattrs)
 fi
 
-git ls-files -co --exclude-standard -z -- go.mod go.sum changelog_embed.go changelog.json cmd internal web/public build/desktop/windows/nsis \
+git ls-files -co --exclude-standard -z -- go.mod go.sum changelog_embed.go changelog.json cmd internal web/public build/desktop/windows \
   | python3 -c '
 import os, sys
 raw = sys.stdin.buffer.read().split(b"\0")

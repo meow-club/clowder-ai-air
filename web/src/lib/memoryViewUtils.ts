@@ -1,5 +1,5 @@
 import { tr } from "./i18n.ts";
-import { isAgentReady, type Agent, type MemoryConfig, type MemoryItem, type Project } from "./api.ts";
+import { ApiError, isAgentReady, type Agent, type MemoryConfig, type MemoryItem, type Project } from "./api.ts";
 export const MEMORY_KINDS = [
   { value: "profile", get label() { return tr("画像", "Profile"); } }, { value: "preference", get label() { return tr("偏好", "Preference"); } },
   { value: "rule", get label() { return tr("规则", "Rule"); } }, { value: "reference", get label() { return tr("参考", "Reference"); } },
@@ -85,6 +85,20 @@ export function withEditingMemoryItem(items: MemoryItem[], editing: MemoryItem |
   return editing && !items.some((item) => item.id === editing.id) ? [editing, ...items] : items;
 }
 export const errorText = (err: unknown): string => err instanceof Error ? err.message : String(err);
+export function memoryDreamErrorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 504 || err.code === "memory_dream_timeout" || err.code === "memory_timeout") {
+      return tr(
+        "整理超时，已完成的范围已保留，不会重复整理，请稍后重试",
+        "Consolidation timed out. Completed scopes were kept and will not be replayed automatically; please try again later.",
+      );
+    }
+    if (err.status === 499 || err.code === "request_canceled") {
+      return tr("整理已取消", "Consolidation canceled");
+    }
+  }
+  return errorText(err);
+}
 export const agentName = (agent: Agent): string => agent.displayName || agent.name || agent.id;
 export function parsePositiveMinutes(raw: string): number | null {
   const text = String(raw ?? "").trim();

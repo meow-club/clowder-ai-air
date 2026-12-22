@@ -478,23 +478,53 @@ func (m *Manager) ReadSkillContent(name string) (string, error) {
 // Project Mutations
 // ============================================================================
 
+var libraryPathStat = os.Stat
+
+func resolveLibraryProjectDir(dir, homeDir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return "", errors.New("project directory is required")
+	}
+	if procutil.IsUNCOrDevicePath(trimmed) {
+		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+	}
+	expanded := expandHome(trimmed, homeDir)
+	if procutil.IsUNCOrDevicePath(expanded) {
+		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+	}
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if procutil.IsUNCOrDevicePath(abs) {
+		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+	}
+	if canon := procutil.CanonicalPath(abs); canon != "" {
+		if procutil.IsUNCOrDevicePath(canon) {
+			return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+		}
+		abs = canon
+	}
+	return abs, nil
+}
+
 func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
-	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
+	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return nil, SyncResult{}, err
 	}
-	abs = filepath.Clean(abs)
-	if abs == filepath.Clean(m.homeDir) {
+	if sameCanonicalProjectPath(abs, m.homeDir) {
 		return nil, SyncResult{}, errors.New("cannot register home directory as a project")
 	}
-	fi, err := os.Stat(abs)
+	fi, err := libraryPathStat(abs)
 	if err != nil || !fi.IsDir() {
 		return nil, SyncResult{}, fmt.Errorf("directory %q does not exist", abs)
 	}
 	var proj *Project
 	res, err := m.mutateAndSync(func(lib *Library) error {
 		for _, p := range lib.Projects {
-			if filepath.Clean(p.Dir) == abs {
+			if sameCanonicalProjectPath(p.Dir, abs) {
 				proj = p
 				return nil
 			}
@@ -511,9 +541,20 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 }
 
 func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
-	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
-	if err != nil {
-		return SyncResult{}, err
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return SyncResult{}, errors.New("project directory is required")
+	}
+	target := trimmed
+	if !procutil.IsUNCOrDevicePath(trimmed) {
+		abs, err := filepath.Abs(expandHome(trimmed, m.homeDir))
+		if err != nil {
+			return SyncResult{}, err
+		}
+		target = abs
+		if canon := procutil.CanonicalPath(abs); canon != "" && !procutil.IsUNCOrDevicePath(canon) {
+			target = canon
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -521,7 +562,7 @@ func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
 	if err != nil {
 		return SyncResult{}, err
 	}
-	res, err := m.removeProject(lib, abs)
+	res, err := m.removeProject(lib, target)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -538,7 +579,7 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 	if err := store.CheckMaxBytes("instr", instr, store.MaxContentBytes); err != nil {
 		return SyncResult{}, err
 	}
-	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
+	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -552,7 +593,7 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 }
 
 func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncResult, error) {
-	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
+	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -572,7 +613,7 @@ func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncR
 }
 
 func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncResult, error) {
-	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
+	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -594,7 +635,7 @@ func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncRe
 func findOrAddProject(lib *Library, absDir string) *Project {
 	absDir = filepath.Clean(absDir)
 	for _, p := range lib.Projects {
-		if filepath.Clean(p.Dir) == absDir {
+		if sameCanonicalProjectPath(p.Dir, absDir) {
 			return p
 		}
 	}

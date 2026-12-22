@@ -33,6 +33,7 @@ export interface UseTopicActionsOptions {
   updateKnownTopic: (updated: Topic) => void;
   refreshTopics: () => Promise<void>;
   refreshProjects: () => Promise<void>;
+  removeTopicApprovals?: (topicId: string) => void;
   openTopicById: (id: string) => void;
   removeTopicWorkbenchState: (topicId: string) => void;
   onFocusComposer: () => void;
@@ -104,10 +105,12 @@ function useTopicProjectActions(params: {
 interface TopicLifecycleActionsParams {
   activeTopicId: string | null;
   topics: Topic[];
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
   setExternalTopic: React.Dispatch<React.SetStateAction<Topic | null>>;
   setActiveTopicId: React.Dispatch<React.SetStateAction<string | null>>;
   updateKnownTopic: (updated: Topic) => void;
   refreshTopics: () => Promise<void>;
+  removeTopicApprovals?: (topicId: string) => void;
   openTopicById: (id: string) => void;
   removeTopicWorkbenchState: (topicId: string) => void;
   showArchiveToast: (topicIds: string[], label: string) => void;
@@ -122,10 +125,17 @@ function formatArchiveToastLabel(title: string, extraCount: number): string {
   );
 }
 
+export function purgeDeletedTopicLocalCaches(topicId: string) {
+  deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`);
+  deleteCached(`${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`);
+  deleteTopicScrollSnapshot(topicId);
+  deleteTopicDraft(topicId);
+}
+
 function useTopicLifecycleActions(params: TopicLifecycleActionsParams) {
   const {
-    activeTopicId, topics, setExternalTopic, setActiveTopicId,
-    updateKnownTopic, refreshTopics, openTopicById, removeTopicWorkbenchState,
+    activeTopicId, topics, setTopics, setExternalTopic, setActiveTopicId,
+    updateKnownTopic, refreshTopics, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
     showArchiveToast, setArchiveToast,
   } = params;
 
@@ -183,15 +193,16 @@ function useTopicLifecycleActions(params: TopicLifecycleActionsParams) {
 
   const handleDeleteTopicPermanently = async (topicId: string) => {
     await api.deleteTopic(topicId);
-    deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`);
-    deleteCached(`${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`);
-    deleteTopicScrollSnapshot(topicId);
-    deleteTopicDraft(topicId);
+    purgeDeletedTopicLocalCaches(topicId);
     removeTopicWorkbenchState(topicId);
+    removeTopicApprovals?.(topicId);
+    setArchiveToast((prev) => (prev?.topicIds.includes(topicId) ? null : prev));
     setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
-    setActiveTopicId((curr) =>
-      curr === topicId ? topics.find((t) => t.id !== topicId)?.id ?? null : curr,
-    );
+    setTopics((prev) => {
+      const next = prev.filter((t) => t.id !== topicId);
+      setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
+      return next;
+    });
     await refreshTopics();
   };
 
@@ -268,7 +279,7 @@ export function useTopicActions(options: UseTopicActionsOptions) {
   const {
     activeTopic, activeTopicId, topics, topicsRef, knownTopicsRef,
     setTopics, setExternalTopic, setActiveTopicId, updateKnownTopic,
-    refreshTopics, refreshProjects, openTopicById, removeTopicWorkbenchState,
+    refreshTopics, refreshProjects, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
   } = options;
   const [archiveToast, setArchiveToast] = useState<{ topicIds: string[]; label: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
@@ -322,8 +333,8 @@ export function useTopicActions(options: UseTopicActionsOptions) {
     activeTopic, refreshProjects, refreshTopics, updateKnownTopic,
   });
   const lifecycleActions = useTopicLifecycleActions({
-    activeTopicId, topics, setExternalTopic, setActiveTopicId,
-    updateKnownTopic, refreshTopics, openTopicById, removeTopicWorkbenchState,
+    activeTopicId, topics, setTopics, setExternalTopic, setActiveTopicId,
+    updateKnownTopic, refreshTopics, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
     showArchiveToast, setArchiveToast,
   });
 

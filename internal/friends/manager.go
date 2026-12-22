@@ -135,6 +135,42 @@ func (m *Manager) notifyUpdated() {
 	}
 }
 
+// HandleAgentDeleted clears deletedID from local exposed/default friend-cat settings.
+func (m *Manager) HandleAgentDeleted(deletedID string) {
+	deletedID = strings.TrimSpace(deletedID)
+	if deletedID == "" || m.store == nil {
+		return
+	}
+	changed := false
+	m.store.mu.Lock()
+	p := m.store.state.Profile
+	if strings.TrimSpace(p.DefaultCatID) == deletedID {
+		p.DefaultCatID = ""
+		changed = true
+	}
+	if len(p.ExposedCatIDs) > 0 {
+		next := make([]string, 0, len(p.ExposedCatIDs))
+		for _, id := range p.ExposedCatIDs {
+			if strings.TrimSpace(id) == deletedID {
+				changed = true
+				continue
+			}
+			next = append(next, id)
+		}
+		if changed {
+			p.ExposedCatIDs = next
+		}
+	}
+	if changed {
+		m.store.state.Profile = p
+		_ = m.store.saveLocked()
+	}
+	m.store.mu.Unlock()
+	if changed {
+		m.notifyUpdated()
+	}
+}
+
 func (m *Manager) identity() (*relay.IdentityKey, error) {
 	if m.relayMgr == nil {
 		return nil, ErrRelayNotReady

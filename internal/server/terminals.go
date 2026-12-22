@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/term"
 )
 
@@ -30,6 +31,10 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	var req term.CreateRequest
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if procutil.IsUNCOrDevicePath(req.Cwd) {
+		writeErr(w, http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported"))
 		return
 	}
 	info, err := s.terms.Create(req)

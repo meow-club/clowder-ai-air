@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -162,6 +163,24 @@ const (
 	TopicNeedsReply TopicStatus = "needs_reply" // 等你回复（主动 @我 / 保险丝触发）
 	TopicError      TopicStatus = "error"       // 出错了
 )
+
+// IsValid reports whether s is one of the 4 legal TopicStatus enum values.
+func (s TopicStatus) IsValid() bool {
+	switch s {
+	case TopicIdle, TopicWorking, TopicNeedsReply, TopicError:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateTopicStatus validates that s is a legal TopicStatus enum value.
+func ValidateTopicStatus(s TopicStatus) error {
+	if !s.IsValid() {
+		return fmt.Errorf("%w %q: must be one of idle, working, needs_reply, error", ErrInvalidTopicStatus, string(s))
+	}
+	return nil
+}
 
 const (
 	AgentProfileSummaryMaxRunes     = 40

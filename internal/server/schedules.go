@@ -80,6 +80,81 @@ func (s *Server) validateScheduleReuseTopic(ctx context.Context, mode store.Sche
 	return nil
 }
 
+func normalizeScheduleAgentIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		aid := strings.TrimSpace(item)
+		if aid == "" || seen[aid] {
+			continue
+		}
+		seen[aid] = true
+		out = append(out, aid)
+	}
+	return out
+}
+
+func (s *Server) validateScheduleAgentIDs(ctx context.Context, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	cleaned := normalizeScheduleAgentIDs(raw)
+	if len(cleaned) == 0 {
+		return nil, scheduleValidationError{msg: "指定的执行成员 ID 不能为空"}
+	}
+	agents, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(agents))
+	for _, ag := range agents {
+		known[ag.ID] = true
+	}
+	var missing []string
+	for _, aid := range cleaned {
+		if !known[aid] {
+			missing = append(missing, aid)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, scheduleValidationError{
+			msg: fmt.Sprintf("指定的执行成员不存在: %s", strings.Join(missing, ", ")),
+		}
+	}
+	return cleaned, nil
+}
+
+func (s *Server) resolveScheduleAgentIDsForExecute(ctx context.Context, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	cleaned := normalizeScheduleAgentIDs(raw)
+	if len(cleaned) == 0 {
+		return nil, errors.New("定时任务指定的目标成员无效，无法创建定时任务")
+	}
+	agents, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(agents))
+	for _, ag := range agents {
+		known[ag.ID] = true
+	}
+	filtered := make([]string, 0, len(cleaned))
+	for _, aid := range cleaned {
+		if known[aid] {
+			filtered = append(filtered, aid)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, errors.New("定时任务指定的目标成员均已不存在，无法创建定时任务")
+	}
+	return filtered, nil
+}
+
 func writeScheduleValidationErr(w http.ResponseWriter, err error) {
 	var vErr scheduleValidationError
 	if errors.As(err, &vErr) {
@@ -149,16 +224,29 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if in.TopicID != nil {
 		topicID = strings.TrimSpace(*in.TopicID)
 	}
+	if topicMode == store.ScheduleTopicNew {
+		topicID = ""
+	}
 	if err := s.validateScheduleReuseTopic(r.Context(), topicMode, topicID); err != nil {
 		writeScheduleValidationErr(w, err)
 		return
 	}
 	var agentIDs, projectPaths []string
 	if in.AgentIDs != nil {
-		agentIDs = *in.AgentIDs
+		validated, err := s.validateScheduleAgentIDs(r.Context(), *in.AgentIDs)
+		if err != nil {
+			writeScheduleValidationErr(w, err)
+			return
+		}
+		agentIDs = validated
 	}
 	if in.ProjectPaths != nil {
-		projectPaths = *in.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		projectPaths = cleaned
 	}
 
 	var nextPtr *time.Time
@@ -219,6 +307,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wasEnabled := cur.Enabled
 	var in scheduleInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -229,11 +318,27 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if in.AgentIDs != nil {
+		validated, err := s.validateScheduleAgentIDs(r.Context(), *in.AgentIDs)
+		if err != nil {
+			writeScheduleValidationErr(w, err)
+			return
+		}
+		cur.AgentIDs = validated
+	}
 	if in.TopicID != nil || in.TopicMode != nil || (in.Enabled != nil && *in.Enabled) {
 		if err := s.validateScheduleReuseTopic(r.Context(), cur.TopicMode, cur.TopicID); err != nil {
 			writeScheduleValidationErr(w, err)
 			return
 		}
+	}
+	if in.ProjectPaths == nil && in.Enabled != nil && *in.Enabled && len(cur.ProjectPaths) > 0 {
+		cleaned, err := scheduler.ValidateProjectPaths(cur.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cur.ProjectPaths = cleaned
 	}
 	if err := recomputeScheduleNextRun(&cur, recomputeNext); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -244,6 +349,9 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreErr(w, err)
 		return
+	}
+	if s.scheduler != nil && !updated.Enabled && (wasEnabled || (in.Enabled != nil && !*in.Enabled)) {
+		s.scheduler.CancelRunningCheck(updated.ID, scheduler.CheckCancelDisabled)
 	}
 	s.publishSchedulesChanged()
 	writeJSON(w, http.StatusOK, updated)
@@ -302,11 +410,12 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	if in.CheckTimeoutSec != nil {
 		cur.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*in.CheckTimeoutSec)
 	}
-	if in.AgentIDs != nil {
-		cur.AgentIDs = *in.AgentIDs
-	}
 	if in.ProjectPaths != nil {
-		cur.ProjectPaths = *in.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)
+		if err != nil {
+			return false, err
+		}
+		cur.ProjectPaths = cleaned
 	}
 	if in.TopicMode != nil {
 		if *in.TopicMode == store.ScheduleTopicNew {
@@ -317,6 +426,9 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	}
 	if in.TopicID != nil {
 		cur.TopicID = strings.TrimSpace(*in.TopicID)
+	}
+	if cur.TopicMode == store.ScheduleTopicNew {
+		cur.TopicID = ""
 	}
 	if in.FreshSession != nil {
 		cur.FreshSession = *in.FreshSession
@@ -372,6 +484,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s.scheduler != nil {
+		s.scheduler.CancelRunningCheck(id, scheduler.CheckCancelDeleted)
+	}
 	s.publishSchedulesChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
@@ -398,9 +513,12 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	sched, _ := s.store.GetSchedule(r.Context(), id)
+	var schedPtr *store.Schedule
+	if sched, gErr := s.store.GetSchedule(r.Context(), id); gErr == nil {
+		schedPtr = &sched
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"schedule":    sched,
+		"schedule":    schedPtr,
 		"triggered":   outcome.Triggered,
 		"checkResult": outcome.CheckResult,
 		"topicId":     outcome.Topic.ID,
@@ -441,7 +559,12 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 		target.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*body.CheckTimeoutSec)
 	}
 	if body.ProjectPaths != nil {
-		target.ProjectPaths = *body.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*body.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target.ProjectPaths = cleaned
 	}
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
 		target.Name = strings.TrimSpace(*body.Name)
@@ -453,6 +576,62 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 
 	res := scheduler.RunCheck(r.Context(), target)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CronExpr string `json:"cronExpr"`
+		Timezone string `json:"timezone"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	tzRaw := strings.TrimSpace(in.Timezone)
+	if tzRaw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "时区不能为空",
+			"code":  "timezone_empty",
+		})
+		return
+	}
+	tz, loc, err := scheduler.ValidateTimezone(tzRaw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": err.Error(),
+			"code":  "timezone_invalid",
+		})
+		return
+	}
+	cron, err := scheduler.ParseCron(in.CronExpr)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": formatScheduleCronErr(err).Error(),
+			"code":  "cron_invalid",
+		})
+		return
+	}
+	cursor := time.Now().In(loc)
+	nextRuns := make([]string, 0, 3)
+	for range 3 {
+		next := cron.Next(cursor, loc)
+		if next.IsZero() {
+			break
+		}
+		nextRuns = append(nextRuns, next.In(loc).Format(time.RFC3339))
+		cursor = next
+	}
+	if len(nextRuns) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": formatScheduleCronErr(scheduler.ErrNoNextRun).Error(),
+			"code":  "no_next_run",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"timezone": tz,
+		"nextRuns": nextRuns,
+	})
 }
 
 func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {

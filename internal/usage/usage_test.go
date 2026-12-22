@@ -65,7 +65,7 @@ func TestSummaryLedgerHeatmapAndCSV(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
 
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +737,7 @@ func TestWriteCSVNeutralizesFormulaInjection(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
 
-	proj, err := st.EnsureProject(ctx, "=proj-formula", "/tmp/proj-formula")
+	proj, err := st.EnsureProject(ctx, "=proj-formula", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

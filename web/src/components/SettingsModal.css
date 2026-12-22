@@ -473,6 +473,7 @@ body.is-reordering-members * {
 
 .member-unready-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -486,6 +487,8 @@ body.is-reordering-members * {
 }
 
 .member-unready-text {
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
   min-width: 0;
   line-height: 1.45;
 }
@@ -567,6 +570,10 @@ body.is-reordering-members * {
 .member-name-seamless:hover,
 .member-name-seamless:focus {
   background: var(--hover);
+}
+
+.member-name-seamless:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--blue);
 }
 
 .member-hero-b-handle {

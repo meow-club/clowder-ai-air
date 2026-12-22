@@ -622,18 +622,6 @@ func (s *Store) ClearUnboundAdapterSessions(ctx context.Context, adapter string)
 	return nil
 }
 
-func (s *Store) DeleteAgent(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // --- Agent Sessions & Seen Messages ---
 
 func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (AgentSession, error) {
@@ -657,7 +645,8 @@ func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error
 	now := formatSortableTimestamp(time.Now())
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, last_context_hash, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		SELECT ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?)
 		ON CONFLICT(topic_id, agent_id) DO UPDATE SET
 			cli_session_id = CASE WHEN excluded.cli_session_id != '' THEN excluded.cli_session_id ELSE agent_sessions.cli_session_id END,
 			last_seen_seq = MAX(agent_sessions.last_seen_seq, excluded.last_seen_seq),
@@ -665,6 +654,7 @@ func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error
 			last_context_hash = CASE WHEN excluded.last_context_hash != '' THEN excluded.last_context_hash ELSE agent_sessions.last_context_hash END,
 			updated_at = excluded.updated_at`,
 		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, strings.TrimSpace(sess.LastEffort), sess.LastContextHash, now,
+		sess.AgentID,
 	)
 	return err
 }
@@ -750,7 +740,8 @@ func (s *Store) MarkMessagesSeen(ctx context.Context, topicID, agentID string, m
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT OR IGNORE INTO agent_seen_messages (topic_id, agent_id, message_id, seen_at)
-		VALUES (?, ?, ?, ?)`)
+		SELECT ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM agents WHERE id = ?)`)
 	if err != nil {
 		return err
 	}
@@ -761,7 +752,7 @@ func (s *Store) MarkMessagesSeen(ctx context.Context, topicID, agentID string, m
 		if id == "" {
 			continue
 		}
-		if _, err := stmt.ExecContext(ctx, topicID, agentID, id, now); err != nil {
+		if _, err := stmt.ExecContext(ctx, topicID, agentID, id, now, agentID); err != nil {
 			return err
 		}
 	}

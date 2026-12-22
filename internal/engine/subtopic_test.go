@@ -364,4 +364,34 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "多个同名项目") {
 		t.Fatalf("expected ambiguous project name error, got %v", err)
 	}
+
+	// 6. Explicit unknown lead/preferred or bad sourceMessageId fail fast without consuming spawn quota.
+	ghostLead := "ghost-lead"
+	if _, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: srcProjTopic.ID,
+		Title:         "幽灵统筹",
+		LeadAgentID:   &ghostLead,
+		FromAgent:     true,
+		FromAgentID:   "claude",
+	}); err == nil || !strings.Contains(err.Error(), "unknown leadAgentId") {
+		t.Fatalf("expected unknown leadAgentId error, got %v", err)
+	}
+	if _, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID:     srcProjTopic.ID,
+		Title:             "幽灵偏好",
+		PreferredAgentIDs: []string{"claude", "ghost-pref"},
+		FromAgent:         true,
+		FromAgentID:       "claude",
+	}); err == nil || !strings.Contains(err.Error(), "ghost-pref") {
+		t.Fatalf("expected unknown preferredAgentIds error, got %v", err)
+	}
+	if _, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID:   srcProjTopic.ID,
+		SourceMessageID: "no-such-msg",
+		Title:           "幽灵来源消息",
+		FromAgent:       true,
+		FromAgentID:     "claude",
+	}); err == nil || !strings.Contains(err.Error(), "unknown sourceMessageId") {
+		t.Fatalf("expected unknown sourceMessageId error, got %v", err)
+	}
 }

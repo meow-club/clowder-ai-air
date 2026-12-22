@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -258,7 +259,7 @@ func firstProjectPath(projects []store.Project) string {
 
 func topicMatchesProjectPath(projects []store.Project, filter string) bool {
 	for _, p := range projects {
-		if p.Path == filter || strings.HasPrefix(p.Path, strings.TrimRight(filter, "/")+"/") {
+		if procutil.HasPathPrefix(p.Path, filter) {
 			return true
 		}
 	}

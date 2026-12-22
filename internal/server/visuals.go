@@ -68,6 +68,60 @@ var safeAudioMIMEs = map[string]string{
 	".aac":  "audio/aac",
 }
 
+// safeTextMIMEs provides cross-platform deterministic MIME types for common
+// plain-text, structured-text, and config extensions so OS MIME registries
+// (for example Windows HKCR\.csv -> application/vnd.ms-excel or /etc/mime.types
+// .ts -> video/mp2t, .rs -> application/rls-services+xml) cannot alter
+// attachment classification or inline preview behavior.
+// Active document extensions (.html, .htm, .xhtml, .xml, .xsl, etc.) MUST NOT
+// appear here; they remain governed by isActiveDocumentType.
+var safeTextMIMEs = map[string]string{
+	".csv":        "text/csv",
+	".tsv":        "text/tab-separated-values",
+	".txt":        "text/plain",
+	".md":         "text/markdown",
+	".markdown":   "text/markdown",
+	".log":        "text/plain",
+	".yaml":       "text/plain",
+	".yml":        "text/plain",
+	".toml":       "text/plain",
+	".ini":        "text/plain",
+	".cfg":        "text/plain",
+	".conf":       "text/plain",
+	".env":        "text/plain",
+	".properties": "text/plain",
+	".tex":        "text/plain",
+	".rtf":        "text/rtf",
+}
+
+// deterministicAttachmentMIME returns a cross-platform built-in MIME type for
+// known safe media, PDF, plain-text, JSON, and source-code extensions without
+// consulting OS MIME tables or the Windows registry. Active document extensions
+// are always excluded so their security handling remains governed by
+// isActiveDocumentType.
+func deterministicAttachmentMIME(ext string) (string, bool) {
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext == "" || activeDocumentExts[ext] {
+		return "", false
+	}
+	if m, ok := safeMediaMIMEs[ext]; ok {
+		return m, true
+	}
+	if m, ok := safePDFMIMEs[ext]; ok {
+		return m, true
+	}
+	if m, ok := safeTextMIMEs[ext]; ok {
+		return m, true
+	}
+	if ext == ".json" {
+		return "application/json", true
+	}
+	if _, ok := extToLang[ext]; ok {
+		return "text/plain", true
+	}
+	return "", false
+}
+
 func classifyRawPreviewMedia(ext string) (kind string, mimeType string, ok bool) {
 	if m, yes := safeMediaMIMEs[ext]; yes {
 		return "image", m, true
@@ -276,7 +330,7 @@ func (s *Server) collectTopicScopedRoots(ctx context.Context, tp store.Topic) []
 
 func matchRootForPath(candEval string, roots []string) string {
 	for _, root := range roots {
-		rootEval, err := filepath.EvalSymlinks(root)
+		rootEval, err := procutil.EvalPath(root)
 		if err != nil {
 			rootEval = filepath.Clean(root)
 		}
@@ -289,7 +343,7 @@ func matchRootForPath(candEval string, roots []string) string {
 
 func formatExternalDisplayPath(resolved string) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		homeEval, eErr := filepath.EvalSymlinks(home)
+		homeEval, eErr := procutil.EvalPath(home)
 		if eErr != nil {
 			homeEval = filepath.Clean(home)
 		}
@@ -309,7 +363,7 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 	resolved, matchedRoot, err = s.resolveTopicFileOnce(ctx, tp, cleanPath)
 	if errors.Is(err, os.ErrNotExist) && strings.Contains(cleanPath, "%") {
 		if unescaped, uErr := url.PathUnescape(cleanPath); uErr == nil && unescaped != cleanPath {
-			if isUNCOrDevicePath(unescaped) {
+			if procutil.IsUNCOrDevicePath(unescaped) {
 				return "", "", os.ErrPermission
 			}
 			return s.resolveTopicFileOnce(ctx, tp, filepath.Clean(unescaped))
@@ -319,7 +373,7 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 }
 
 func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
-	if isUNCOrDevicePath(cleanPath) {
+	if procutil.IsUNCOrDevicePath(cleanPath) {
 		return "", "", os.ErrPermission
 	}
 
@@ -339,7 +393,7 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 
 	// 1. Absolute paths (including paths outside attached workspaces, e.g. ~/Obsidian笔记 or /tmp).
 	if filepath.IsAbs(cleanPath) {
-		candEval, statErr := filepath.EvalSymlinks(cleanPath)
+		candEval, statErr := procutil.EvalPath(cleanPath)
 		if statErr != nil {
 			return "", "", statErr
 		}
@@ -351,7 +405,7 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 	var lastPermErr error
 	for _, root := range ownRoots {
 		joined := filepath.Join(root, trimmed)
-		candEval, rErr := filepath.EvalSymlinks(joined)
+		candEval, rErr := procutil.EvalPath(joined)
 		if rErr == nil {
 			return candEval, matchRootForPath(candEval, ownRoots), nil
 		}
@@ -416,11 +470,14 @@ func isSafeVisualFilename(name string) bool {
 }
 
 func resolveWithinRoot(candidate, root string) (string, error) {
+	if procutil.IsUNCOrDevicePath(candidate) || procutil.IsUNCOrDevicePath(root) {
+		return "", os.ErrPermission
+	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	rootEval, err := filepath.EvalSymlinks(rootAbs)
+	rootEval, err := procutil.EvalPath(rootAbs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", os.ErrNotExist
@@ -431,7 +488,7 @@ func resolveWithinRoot(candidate, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	candEval, err := filepath.EvalSymlinks(candAbs)
+	candEval, err := procutil.EvalPath(candAbs)
 	if err != nil {
 		return "", err
 	}
@@ -490,6 +547,11 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 			if d.IsDir() && strings.HasPrefix(name, ".") && !wantHasHiddenSeg {
 				return filepath.SkipDir
 			}
+			if d.IsDir() {
+				if info, infoErr := d.Info(); infoErr == nil && procutil.IsLinkInfo(info) {
+					return filepath.SkipDir
+				}
+			}
 			rel, rErr := filepath.Rel(root, p)
 			if rErr != nil {
 				return nil
@@ -502,7 +564,7 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 					return nil
 				}
 			}
-			cand, cErr := filepath.EvalSymlinks(p)
+			cand, cErr := procutil.EvalPath(p)
 			if cErr != nil {
 				return nil
 			}
@@ -525,44 +587,32 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 }
 
 func isPathWithin(target, root string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
+	if strings.TrimSpace(target) == "" || strings.TrimSpace(root) == "" {
 		return false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func normalizeFileURIPath(host, uPath string) string {
-	// Handle file://server/share/file.txt (Windows UNC) while ignoring file://localhost/...
-	if host != "" && !strings.EqualFold(host, "localhost") {
-		return "//" + host + uPath
+	if !filepath.IsAbs(target) || !filepath.IsAbs(root) {
+		var err error
+		if target, err = filepath.Abs(target); err != nil {
+			return false
+		}
+		if root, err = filepath.Abs(root); err != nil {
+			return false
+		}
 	}
-	// Handle file:///C:/Users/... -> C:/Users/...
-	if len(uPath) >= 3 && uPath[0] == '/' &&
-		((uPath[1] >= 'A' && uPath[1] <= 'Z') || (uPath[1] >= 'a' && uPath[1] <= 'z')) &&
-		uPath[2] == ':' {
-		return uPath[1:]
-	}
-	return uPath
+	return procutil.HasPathPrefix(target, root)
 }
 
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	s := strings.TrimSpace(raw)
-	if isUNCOrDevicePath(s) {
+	if procutil.IsUNCOrDevicePath(s) {
 		return s, 0, 0
 	}
 	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
-		if u, err := url.Parse(s); err == nil {
-			if u.Fragment != "" {
-				startLine, endLine = parseLineFragment(u.Fragment)
+		if localPath, frag, ok := procutil.ParseLocalFileURI(s); ok {
+			if frag != "" {
+				startLine, endLine = parseLineFragment(frag)
 			}
-			if u.Path != "" {
-				s = normalizeFileURIPath(u.Host, u.Path)
-			} else {
-				s = s[7:]
-			}
-		} else {
-			s = s[7:]
+			s = localPath
 		}
 	}
 
@@ -604,7 +654,7 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 		}
 	}
 
-	if isUNCOrDevicePath(s) {
+	if procutil.IsUNCOrDevicePath(s) {
 		return s, startLine, endLine
 	}
 

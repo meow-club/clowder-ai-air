@@ -3,12 +3,21 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
+
+func writeWebSearchErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, websearch.ErrInvalidQuery) || errors.Is(err, websearch.ErrUnknownSource) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeErr(w, http.StatusBadGateway, err)
+}
 
 const webSearchConfigSettingKey = "clowder_web_search_config"
 
@@ -86,7 +95,7 @@ func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
 		SourceID: strings.TrimSpace(body.SourceID),
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		writeWebSearchErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -172,7 +181,7 @@ func (s *Server) handleWebSearchDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.webSearch.Search(r.Context(), req)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		writeWebSearchErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

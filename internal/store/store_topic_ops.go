@@ -93,6 +93,9 @@ func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) 
 // UpdateTopicStatus atomically updates only status, status_note, needs_reply_note and updated_at
 // without overwriting concurrent configuration edits (like endlessMode, leadAgentId, or title).
 func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status TopicStatus, statusNote, needsReplyNote string) (Topic, error) {
+	if err := ValidateTopicStatus(status); err != nil {
+		return Topic{}, err
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = ?, updated_at = ? WHERE id = ?`,
 		string(status), statusNote, needsReplyNote, formatSortableTimestamp(time.Now()), topicID,
@@ -104,6 +107,9 @@ func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status To
 
 // UpdateTopicStatusIfEndless atomically updates status only if endless_mode is still active and non-archived.
 func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
+	if err := ValidateTopicStatus(status); err != nil {
+		return Topic{}, false, err
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = '', updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
 		string(status), statusNote, formatSortableTimestamp(time.Now()), topicID,
@@ -205,8 +211,9 @@ func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, 
 	return s.ListTopics(ctx)
 }
 
-// MarkTopicRead monotonically advances last_read_seq and clears manual_unread without bumping
-// updated_at so reading a topic clears its unread badge without reordering the sidebar.
+// MarkTopicRead monotonically advances last_read_seq (clamped to the topic's current
+// maximum non-streaming message seq) and clears manual_unread without bumping updated_at
+// so reading a topic clears its unread badge without reordering the sidebar.
 func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (Topic, error) {
 	if _, err := s.GetTopic(ctx, topicID); err != nil {
 		return Topic{}, err
@@ -214,19 +221,19 @@ func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64
 	if upToSeq > 0 {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE topics
-			SET last_read_seq = CASE WHEN ? > last_read_seq THEN ? ELSE last_read_seq END,
+			SET last_read_seq = MIN(
+				MAX(last_read_seq, ?),
+				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
+			),
 			    manual_unread = 0
-			WHERE id = ?`, upToSeq, upToSeq, topicID)
+			WHERE id = ?`, upToSeq, topicID, string(StatusStreaming), topicID)
 		if err != nil {
 			return Topic{}, err
 		}
 	} else {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE topics
-			SET last_read_seq = MAX(
-				last_read_seq,
-				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
-			),
+			SET last_read_seq = COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0),
 			    manual_unread = 0
 			WHERE id = ?`, topicID, string(StatusStreaming), topicID)
 		if err != nil {
