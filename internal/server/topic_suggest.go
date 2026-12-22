@@ -290,6 +290,7 @@ func (s *Server) stopSuggestions() {
 	s.suggestMu.Lock()
 	defer s.suggestMu.Unlock()
 	s.suggestClosed = true
+	s.auto.stop()
 	for _, t := range s.suggestTasks {
 		t.cancel()
 	}
@@ -427,6 +428,7 @@ func (s *Server) initSuggestionTask(
 	if old != nil {
 		old.cancel()
 	}
+	s.auto.cancelRun(id)
 	t.RunID = uuid.NewString()
 	t.AgentID = a.ID
 	t.Options.AgentID = a.ID

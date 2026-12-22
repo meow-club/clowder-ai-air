@@ -393,6 +393,7 @@ func (tr *turnRunner) applyFinalStatus(
 		msg.ErrorText = ""
 		tr.e.notifyTurnSuccess(tr.agent)
 		if tr.channel != store.ChannelDM {
+			tr.e.notifyPublicCompleted(tr.task.topicID)
 			tr.e.notifyTurnRecord(TurnRecord{
 				Kind:          "turn",
 				TopicID:       tr.task.topicID,

@@ -135,6 +135,8 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest/start", s.suggestTopicGroups)
 	s.mux.HandleFunc("GET /api/v1/projects/{id}/topic-groups/suggest/status", s.suggestionStatus)
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/suggest/cancel", s.suggestionStatus)
+	s.mux.HandleFunc("GET /api/v1/projects/{id}/topic-groups/auto", s.handleAutoGroups)
+	s.mux.HandleFunc("PUT /api/v1/projects/{id}/topic-groups/auto", s.handleAutoGroups)
 	s.mux.HandleFunc("POST /api/v1/projects/{id}/topic-groups/apply", s.handleTopicGroups)
 	s.mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 

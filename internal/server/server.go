@@ -75,6 +75,7 @@ type Server struct {
 	suggestMu           sync.Mutex
 	suggestTasks        map[string]*suggestTask
 	suggestClosed       bool
+	auto                autoGroups
 	commonsPathOverride string
 	commonsWatcher      *commonsWatcher
 
@@ -253,6 +254,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		})
 	} else {
 		s.fsWatcher = newFSWatcher(nil)
+	}
+	if eng != nil {
+		eng.SetPublicTurnCompletedObserver(s.publicCompleted)
 	}
 	s.registerRoutes()
 	s.ensureCommonsWatcher()

@@ -305,6 +305,22 @@ func formatEndlessContinuationHint(round int, freshSession bool, hasGoal bool, l
 	return eb.String()
 }
 
+// AwaitTopicTitle skips generated attachment labels until a meaningful title arrives.
+func AwaitTopicTitle(t store.Topic) bool {
+	if t.TitleSource != store.TitleSourceAuto {
+		return false
+	}
+	if isPlaceholderTitle(t.Title) {
+		return true
+	}
+	for _, prefix := range []string{"图片 · ", "文件 · ", "Image · ", "File · "} {
+		if strings.HasPrefix(t.Title, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func isPlaceholderTitle(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "新话题" || trimmed == "未命名话题" {

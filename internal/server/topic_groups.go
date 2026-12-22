@@ -51,6 +51,14 @@ func (s *Server) handleTopicGroups(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, code, err)
 		return
 	}
+	for _, a := range op.Assignments {
+		s.forgetTopic(a.TopicID)
+	}
+	if op.ReplaceGroup != "" {
+		for _, a := range result.Updated {
+			s.forgetTopic(a.TopicID)
+		}
+	}
 	if apply {
 		id := r.PathValue("id")
 		s.suggestMu.Lock()

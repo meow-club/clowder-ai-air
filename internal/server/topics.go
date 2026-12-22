@@ -71,6 +71,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.forgetProject(id)
 	s.cancelProjectSuggestion(id)
 	s.publishProjectsChanged(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
@@ -212,6 +213,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.registerAuto(r.Context(), created)
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -282,6 +284,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.forgetTopic(updated.ID)
 		writeJSON(w, http.StatusOK, updated)
 		return
 	}
@@ -425,6 +428,7 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.forgetTopic(updated.ID)
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
 	s.engine.Broker().Publish(updated.ID, ev)
 	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
@@ -444,6 +448,7 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine != nil {
+		s.forgetTopic(id)
 		s.engine.CleanupTopicDirs(id)
 		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
 		s.engine.Broker().Publish(id, ev)

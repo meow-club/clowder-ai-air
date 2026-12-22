@@ -24,6 +24,7 @@ type turnHooks struct {
 	agentReadiness   func(ctx context.Context, agents []store.Agent) []store.Agent
 	onAuthFailure    func(agent store.Agent, reason string)
 	onTurnSuccess    func(agent store.Agent)
+	publicCompleted  func(string)
 	turnRecorder     func(TurnRecord)
 }
 
@@ -97,6 +98,22 @@ func (e *Engine) SetTurnSuccessObserver(fn func(agent store.Agent)) {
 	e.mu.Lock()
 	e.turns.onTurnSuccess = fn
 	e.mu.Unlock()
+}
+
+// SetPublicTurnCompletedObserver registers a lightweight, independent public success hook.
+func (e *Engine) SetPublicTurnCompletedObserver(fn func(string)) {
+	e.mu.Lock()
+	e.turns.publicCompleted = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) notifyPublicCompleted(id string) {
+	e.mu.Lock()
+	fn := e.turns.publicCompleted
+	e.mu.Unlock()
+	if fn != nil {
+		fn(id)
+	}
 }
 
 // SetTurnRecorder registers a non-blocking callback invoked after each completed public turn.
