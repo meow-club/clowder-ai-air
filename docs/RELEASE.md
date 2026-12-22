@@ -78,5 +78,5 @@ node scripts/verify-public-release.mjs
 - 跨机猫猫好友中继盲转 op（`peer_send` / `peer_recv` / `peer_ack`）
 
 ```bash
-make deploy-relay
+make deploy-relay RELAY_HOST=relay-host
 ```

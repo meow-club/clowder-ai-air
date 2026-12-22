@@ -209,7 +209,7 @@ verify-release:
 	node scripts/verify-public-release.mjs $(if $(TAG),--tag "$(TAG)")
 
 # Cross-compile linux/amd64 clowder (with embedded webdist) and deploy to the official relay host.
-# Usage: make deploy-relay [RELAY_HOST=relay-host] [SKIP_WEB_BUILD=1]
+# Usage: make deploy-relay RELAY_HOST=relay-host [SKIP_WEB_BUILD=1]
 RELAY_HOST ?=
 deploy-relay: $(WEB_BUILD_DEP)
 	@test -n "$(RELAY_HOST)" || (echo "Set RELAY_HOST to the relay SSH host" >&2; exit 1)
