@@ -446,25 +446,23 @@ rm -rf "${CLI_STAGE_DIR}"
 if [ -n "${WIN_SMOKE_HOST}" ]; then
   log_step "Running live Windows static-UI smoke test on ${WIN_SMOKE_HOST}"
   SSH_ARGS=()
-  SCP_ARGS=()
   if [ -n "${WIN_SMOKE_JUMP}" ]; then
     SSH_ARGS+=(-J "${WIN_SMOKE_JUMP}")
-    SCP_ARGS+=(-o "ProxyJump=${WIN_SMOKE_JUMP}")
   fi
-  REMOTE_EXE="clowder-smoke-${TAG}.exe"
-  scp "${SCP_ARGS[@]}" "bin/windows-amd64/clowder.exe" "${WIN_SMOKE_HOST}:${REMOTE_EXE}"
   PS_SMOKE='
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$exe = "$HOME\clowder-smoke-'"${TAG}"'.exe"
-$smokeDir = "$HOME\clowder-smoke-'"${TAG}"'"
-Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
-$db = Join-Path $smokeDir "smoke.db"
-$port = 18394
-$proc = Start-Process -FilePath $exe -ArgumentList @("serve", "--addr", "127.0.0.1:$port", "--data", $db) -PassThru -WindowStyle Hidden
+$smokeDir = Join-Path $env:TEMP ("clowder-smoke-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $smokeDir | Out-Null
+$proc = $null
 try {
+  $exe = Join-Path $smokeDir "clowder.exe"
+  $file = [IO.File]::Create($exe)
+  try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
+  $db = Join-Path $smokeDir "smoke.db"
+  $port = 18394
+  $proc = Start-Process -FilePath $exe -ArgumentList @("serve", "--addr", "127.0.0.1:$port", "--data", """$db""") -PassThru -WindowStyle Hidden
   $ready = $false
   for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Milliseconds 300
@@ -482,14 +480,13 @@ try {
   if ($js.StatusCode -ne 200 -or $jsCT -match "text/html") { throw "Invalid JS Content-Type: $jsCT" }
   Write-Output "WINDOWS_SMOKE_OK $jsPath ($jsCT)"
 } finally {
-  if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-  Start-Sleep -Milliseconds 300
-  Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
-  Remove-Item -Force $exe -ErrorAction SilentlyContinue
+  if ($proc -and -not $proc.HasExited) { Stop-Process -InputObject $proc -Force }
+  if ($proc) { $proc.WaitForExit(); $proc.Dispose() }
+  Remove-Item -LiteralPath $smokeDir -Recurse -Force
 }
 '
   ENC="$(python3 -c 'import base64,sys; print(base64.b64encode(sys.argv[1].encode("utf-16le")).decode())' "${PS_SMOKE}")"
-  ssh "${SSH_ARGS[@]}" "${WIN_SMOKE_HOST}" "powershell -NoProfile -EncodedCommand ${ENC}"
+  ssh -T "${SSH_ARGS[@]}" "${WIN_SMOKE_HOST}" "powershell -NoProfile -NonInteractive -EncodedCommand ${ENC}" < bin/windows-amd64/clowder.exe
 fi
 
 # 7. Verify all 11 release assets exist and are non-empty

@@ -261,7 +261,7 @@ const KNOWN_AUTHORS = {
 function normAuthor(name, email) {
   const e = (email || "").toLowerCase();
   const n = (name || "").toLowerCase();
-  if (e.includes("liuzhengdong") || e.includes("liu-zhengdong") || n.includes("l00937164") || n.includes("liuzhengdong")) {
+  if (e.includes("liuzhengdong") || e.includes("liu-zhengdong") || n.includes("liuzhengdong")) {
     return "zhengdong";
   }
   if (n.includes("tokenfelix") || e.includes("whutzefeng") || n.includes("whutzefeng")) {
