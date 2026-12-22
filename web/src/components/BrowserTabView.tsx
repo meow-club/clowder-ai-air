@@ -186,6 +186,7 @@ export function BrowserAgentBar({
   agents,
   busy,
   disconnected,
+  reconnecting,
   eventBanner,
   onControl,
   onReconnect,
@@ -195,6 +196,7 @@ export function BrowserAgentBar({
   agents: Agent[];
   busy: boolean;
   disconnected?: boolean;
+  reconnecting?: boolean;
   eventBanner?: { kind: "ok" | "neutral" | "error"; text: string };
   onControl: (action: "pause" | "resume" | "keep") => void;
   onReconnect?: () => void;
@@ -233,8 +235,8 @@ export function BrowserAgentBar({
         </div>
         <div className="browser-agent-acts">
           {onReconnect && (
-            <button type="button" className="btn btn-sm" onClick={onReconnect}>
-              {L("立即重连", "Reconnect")}
+            <button type="button" className="btn btn-sm" disabled={reconnecting} onClick={onReconnect}>
+              {reconnecting ? L("重连中…", "Reconnecting…") : L("立即重连", "Reconnect")}
             </button>
           )}
         </div>
@@ -430,7 +432,7 @@ function BrowserStatusOverlay(props: {
               {keepMode ? L("」并保留", "” and keep") : L("」并加载", "” and load")}
             </button>
           ))}
-          {limit && managedCount > 0 && (
+          {limit && !keepMode && managedCount > 0 && (
             <button disabled={releasing} onClick={props.onCleanManaged}>
               {L("仅清理托管页", "Clean managed tabs")}
             </button>
@@ -473,15 +475,9 @@ function useBrowserEdgeResize(slot: RefObject<HTMLDivElement | null>, enabled: b
 function BrowserEdgeResizers({ edge }: { edge: { left: number; top: number } }) {
   return createPortal(
     (["e", "s", "se"] as const).map((side) => (
-      <div
-        key={side}
-        className="browser-edge"
-        data-edge={side}
+      <div key={side} className="browser-edge" data-edge={side}
         style={side === "e" ? { top: edge.top } : side === "s" ? { left: edge.left } : undefined}
-        onMouseDown={(event) => {
-          if (event.button === 0) triggerNativeResize(side);
-        }}
-      />
+        onMouseDown={(event) => { if (event.button === 0) triggerNativeResize(side); }} />
     )),
     document.body,
   );
@@ -519,11 +515,14 @@ function useBrowserTabSync(
   const [releasing, setReleasing] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [eventBanner, setEventBanner] = useState<{ kind: "ok" | "neutral" | "error"; text: string }>();
   const fail = useCallback((e: Error) => setError(e.message), []);
   const current = state?.url || tab.url;
   const initial = useRef(tab.url);
   const pinned = useRef(tab.pinned);
+  const isManagedRef = useRef(Boolean(tab.owner));
+  isManagedRef.current = Boolean(tab.owner || state?.owner);
   const seenDisconnect = useRef(false);
   pinned.current = tab.pinned;
   const loading = state?.loading ?? Boolean(current);
@@ -537,11 +536,16 @@ function useBrowserTabSync(
 
   const refresh = useCallback(() => {
     if (!supported || !initial.current) return;
-    void browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current })
-      .then((s) => (s.limit ? s : browserCommand("state", tab.id, { pinned: pinned.current })))
+    const req = isManagedRef.current
+      ? browserCommand("state", tab.id, { pinned: pinned.current })
+      : browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current }).then((s) =>
+          s.limit ? s : browserCommand("state", tab.id, { pinned: pinned.current }),
+        );
+    void req
       .then((s) => {
         if (s.tabId) setState(s);
         setDisconnected(false);
+        setReconnecting(false);
         if (seenDisconnect.current) {
           seenDisconnect.current = false;
           setEventBanner({
@@ -553,6 +557,7 @@ function useBrowserTabSync(
       .catch((e: Error) => {
         seenDisconnect.current = true;
         setDisconnected(true);
+        setReconnecting(false);
         fail(e);
       });
   }, [supported, tab.id, fail]);
@@ -591,6 +596,7 @@ function useBrowserTabSync(
       disconnect: () => {
         seenDisconnect.current = true;
         setDisconnected(true);
+        setReconnecting(false);
       },
       reconnect: refresh,
     });
@@ -684,13 +690,13 @@ function useBrowserTabSync(
   };
 
   const reconnect = () => {
+    setReconnecting(true);
     reconnectDesktopBridge();
-    refresh();
   };
 
   return {
     url, setURL, state, error, slow, notice, setNotice, releasing,
-    controlBusy, disconnected, eventBanner, setEventBanner,
+    controlBusy, disconnected, reconnecting, eventBanner, setEventBanner,
     fail, current, loading, run, runControl, replacePage, cleanManagedTabs, cancelKeep, reconnect,
   };
 }
@@ -713,7 +719,7 @@ export function BrowserTabView({
   const address = useRef<HTMLInputElement>(null);
   const {
     url, setURL, state, error, slow, notice, setNotice, releasing,
-    controlBusy, disconnected, eventBanner, setEventBanner,
+    controlBusy, disconnected, reconnecting, eventBanner, setEventBanner,
     fail, current, loading, run, runControl, replacePage, cleanManagedTabs, cancelKeep, reconnect,
   } = useBrowserTabSync(tab, supported, address, onReleased);
   const limit = state?.limit;
@@ -757,6 +763,7 @@ export function BrowserTabView({
         agents={agents}
         busy={controlBusy}
         disconnected={disconnected}
+        reconnecting={reconnecting}
         eventBanner={eventBanner}
         onControl={(action) => void runControl(action)}
         onReconnect={reconnect}

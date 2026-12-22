@@ -148,13 +148,13 @@ type Relay struct {
 	desktopToken        string
 	onEmbeddedConnected func()
 	mu                  sync.Mutex
-	conns        []*extConn
-	chosen       map[string]string // sessionID -> preferred browser conn
-	pending      map[string]pendingCall
-	sessions     map[string]*sessionState
-	cfg          Config
-	nextID       atomic.Uint64
-	connSeq      atomic.Uint64
+	conns               []*extConn
+	chosen              map[string]string // sessionID -> preferred browser conn
+	pending             map[string]pendingCall
+	sessions            map[string]*sessionState
+	cfg                 Config
+	nextID              atomic.Uint64
+	connSeq             atomic.Uint64
 
 	stopCh   chan struct{}
 	stopOnce sync.Once

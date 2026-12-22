@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"syscall"
 	"testing"
 	"time"
@@ -181,6 +182,27 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 		t.Fatalf("expected reap_session to clear collab hold, got operator=%q", user.Operator)
 	}
 
+	// Mode A: finish -> pause -> resume must clear Operator so the bar does not stick permanently.
+	if err := user.begin(req, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	user.finish()
+	if user.Operator != "agent-a" {
+		t.Fatalf("expected hold operator=agent-a before pause, got %q", user.Operator)
+	}
+	if _, err := h.control(user, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if user.Operator != "" || !user.Paused {
+		t.Fatalf("expected pause during idle hold to clear operator, got paused=%v operator=%q", user.Paused, user.Operator)
+	}
+	if _, err := h.control(user, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	if user.Operator != "" || user.Paused {
+		t.Fatalf("expected resume after idle pause to stay clean, got paused=%v operator=%q", user.Paused, user.Operator)
+	}
+
 	// Managed tab inherits TopicID and Front.
 	req.Args.URL = "https://b.example/"
 	req.Args.Front = true
@@ -212,5 +234,26 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 	cleaned, err := h.command(browserCommand{Action: "clean_managed"})
 	if err != nil || cleaned.ManagedCount != 0 || h.userCount() != 3 {
 		t.Fatalf("unexpected clean_managed result: %+v userCount=%d err=%v", cleaned, h.userCount(), err)
+	}
+
+	// Empty host snapshot serializes "tabs":[] instead of omitting the field.
+	emptyHost := &browserHost{tabs: map[string]*browserTab{}}
+	emptyList, err := emptyHost.command(browserCommand{Action: "list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(emptyList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(raw) || string(raw) == "" {
+		t.Fatalf("invalid json: %s", raw)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded["tabs"]) != "[]" {
+		t.Fatalf("expected empty list to serialize tabs as [], got %s", decoded["tabs"])
 	}
 }

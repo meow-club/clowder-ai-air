@@ -72,7 +72,7 @@ type browserState struct {
 	Front        bool            `json:"front,omitempty"`
 	ManagedCount int             `json:"managedCount,omitempty"`
 	Limit        []browserChoice `json:"limit,omitempty"`
-	Tabs         []browserState  `json:"tabs,omitempty"`
+	Tabs         []browserState  `json:"tabs"`
 	TabID        string          `json:"tabId"`
 	URL          string          `json:"url"`
 	Title        string          `json:"title"`

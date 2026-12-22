@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/browser"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 )
@@ -171,7 +172,12 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 		ctx = context.Background()
 	}
 	if s.store != nil {
-		if optOut, err := s.store.GetSetting(ctx, browserAutoRegisterOptOutKey); err == nil && strings.TrimSpace(optOut) == "1" {
+		optOut, err := s.store.GetSetting(ctx, browserAutoRegisterOptOutKey)
+		if err != nil {
+			applog.Warn("browser", "autoregister.optout_read_failed", "err", err)
+			return
+		}
+		if strings.TrimSpace(optOut) == "1" {
 			return
 		}
 	}
@@ -183,7 +189,7 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 			}
 		}
 	}
-	_, _ = mgr.UpsertBuiltinMCP(library.MCPServer{
+	if _, err := mgr.UpsertBuiltinMCP(library.MCPServer{
 		Name:      "clowder-browser",
 		Transport: "stdio",
 		Command:   s.browserBinPath(),
@@ -191,7 +197,9 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 		Local:     true,
 		Disabled:  false,
 		Note:      "猫咖内置浏览器工具（桌面端开箱即用，复用本机登录态；也可选配外置 Chrome / Edge 扩展，空闲与退出自动回收托管页）",
-	})
+	}); err != nil {
+		applog.Warn("browser", "autoregister.upsert_failed", "err", err)
+	}
 }
 
 // handleBrowserEnableMCP registers the built-in `clowder-browser` stdio MCP in
@@ -210,7 +218,10 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 
 	// Re-enabling explicitly clears any previous uninstall opt-out.
 	if s.store != nil {
-		_ = s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "")
+		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, ""); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 
 	// Step 1: only extract ~/Clowder Browser Extension when user explicitly opens the extension guide
@@ -296,7 +307,10 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	wantRemoveFolder := body.RemoveFolder
 
 	if s.store != nil {
-		_ = s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "1")
+		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "1"); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 
 	closedTabs := s.browser.CleanAll(r.Context())

@@ -270,6 +270,7 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 		err = errors.Join(err, t.defaultDialogs(t.Paused || t.Owner == ""))
 	}
 	if t.Paused && t.Operation == "" {
+		t.Operator = ""
 		t.unsubscribe()
 	}
 	t.ManagedCount = h.managedCount()

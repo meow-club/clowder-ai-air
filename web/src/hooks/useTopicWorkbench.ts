@@ -174,8 +174,17 @@ function useWorkbenchBrowserBridge(params: {
 
   useEffect(() => registerEmbeddedBrowser(openBrowserTab), [openBrowserTab]);
 
+  const activeTopicIdRef = useRef(activeTopic?.id);
+  activeTopicIdRef.current = activeTopic?.id;
+  const activeWorkbenchTabIdRef = useRef(activeWorkbenchTabId);
+  activeWorkbenchTabIdRef.current = activeWorkbenchTabId;
+  const openBrowserTabRef = useRef(openBrowserTab);
+  openBrowserTabRef.current = openBrowserTab;
+
   useEffect(() => {
     if (!supportsEmbeddedBrowser()) return;
+    let alive = true;
+    let syncGen = 0;
     const upsertManagedTab = (ev: {
       tabId: string;
       topicId?: string;
@@ -215,9 +224,7 @@ function useWorkbenchBrowserBridge(params: {
         return;
       }
       if (!owner) return;
-      const targetTopicId =
-        (topicId && (topicId in workbenchByTopicRef.current || topicId === activeTopic?.id) ? topicId : undefined) ||
-        activeTopic?.id;
+      const targetTopicId = topicId || activeTopicIdRef.current;
       if (!targetTopicId) return;
       const created: BrowserTab = {
         id: tabId,
@@ -240,8 +247,10 @@ function useWorkbenchBrowserBridge(params: {
       }
     };
     const syncHostTabs = () => {
+      const gen = ++syncGen;
       void browserCommand("list", "")
         .then((res) => {
+          if (!alive || gen !== syncGen) return;
           const hostTabs = res.tabs;
           if (!Array.isArray(hostTabs)) return;
           const aliveManaged = new Set(hostTabs.filter((t) => t.owner).map((t) => t.tabId));
@@ -265,10 +274,14 @@ function useWorkbenchBrowserBridge(params: {
         });
     };
     syncHostTabs();
-    return subscribeBrowser({
-      browser_state: upsertManagedTab,
+    const off = subscribeBrowser({
+      browser_state: (ev) => {
+        syncGen++;
+        upsertManagedTab(ev);
+      },
       reconnect: syncHostTabs,
       browser_closed: ({ tabId }) => {
+        syncGen++;
         for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
           const tab = state.tabs.find((t) => t.id === tabId);
           if (tab?.kind !== "browser") continue;
@@ -280,15 +293,20 @@ function useWorkbenchBrowserBridge(params: {
         }
       },
       browser_open: ({ tabId, url }) => {
-        if (tabId === activeWorkbenchTabId) openBrowserTab(url);
+        if (tabId === activeWorkbenchTabIdRef.current) openBrowserTabRef.current(url);
       },
       browser_key: ({ tabId, key }) => {
-        if (!activeTopic || tabId !== activeWorkbenchTabId) return;
-        if (key === "W") closeWorkbenchTab(activeTopic.id, tabId);
+        const curTopicId = activeTopicIdRef.current;
+        if (!curTopicId || tabId !== activeWorkbenchTabIdRef.current) return;
+        if (key === "W") closeWorkbenchTab(curTopicId, tabId);
         if (key === "K") onOpenSearchRef.current();
       },
     });
-  }, [activeTopic, activeWorkbenchTabId, openBrowserTab, openWorkbenchTab, closeWorkbenchTab, applyTopicWorkbench, workbenchByTopicRef, onOpenSearchRef]);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [openWorkbenchTab, closeWorkbenchTab, applyTopicWorkbench, workbenchByTopicRef, onOpenSearchRef]);
 
   return openBrowserTab;
 }

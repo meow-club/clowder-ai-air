@@ -17,7 +17,7 @@ import (
 type browserRequest struct {
 	Type, ID, SessionID, AgentID, TopicID, Tool string
 	TabIDs                                      []int
-	Args                               struct {
+	Args                                        struct {
 		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level, PromptText string
 		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front                bool
 		Clear, Accept                                                                                *bool

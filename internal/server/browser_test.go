@@ -470,4 +470,35 @@ func TestEmbeddedBrowserAutoRegisterAndOptOut(t *testing.T) {
 	if optOut, _ := st.GetSetting(req.Context(), browserAutoRegisterOptOutKey); optOut != "" {
 		t.Fatalf("expected enable-mcp to clear opt-out, got %q", optOut)
 	}
+
+	// 4. DB failure on opt-out read aborts auto-register; write failures propagate as HTTP 500.
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mgr2 := library.NewManager(filepath.Join(t.TempDir(), ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv.SetLibraryManager(mgr2)
+	srv.autoRegisterEmbeddedBrowserMCP()
+	if v, err := mgr2.View(); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, m := range v.MCP {
+			if m.Name == "clowder-browser" {
+				t.Fatal("expected auto-register to abort when opt-out setting read fails")
+			}
+		}
+	}
+	for _, path := range []string{"/api/v1/browser/uninstall", "/api/v1/browser/enable-mcp"} {
+		req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		req.Host = "127.0.0.1:3030"
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 for %s when store is closed, got %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
 }
