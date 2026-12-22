@@ -28,9 +28,9 @@ func TestReadyAdaptersFromHarnesses(t *testing.T) {
 		{ID: "pi", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 	}
 	got := readyAdaptersFromHarnesses(detected)
-	// logged_in adapters with compatible or unknown (e.g. offline/no static MinVersion) status are ready;
-	// unknown auth, logged_out, outdated, and incompatible adapters are excluded.
-	want := []string{"claude", "devin"}
+	// Auto-provisioning only accepts explicitly confirmed compatible + logged_in adapters.
+	// Unknown compatibility, unknown auth, logged_out, outdated, and incompatible are excluded.
+	want := []string{"claude"}
 	if len(got) != len(want) {
 		t.Fatalf("expected %v, got %v", want, got)
 	}

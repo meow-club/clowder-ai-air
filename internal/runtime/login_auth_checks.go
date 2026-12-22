@@ -129,49 +129,48 @@ func checkCodexAuth(_ context.Context, _ string) AuthStatus {
 	if codexHome == "" {
 		return AuthStatus{State: AuthStateUnknown}
 	}
+	// Respect Codex's configured credential store mode (matches internal/accounts/codex.go).
+	var credMode string
+	if cfgRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+		credMode = ReadCodexCredStoreMode(string(cfgRaw))
+	}
+	if credMode == "keyring" {
+		// Keychain credentials are owned by accounts.Manager; do not falsely mark logged_out.
+		return AuthStatus{State: AuthStateUnknown}
+	}
 	authPath := filepath.Join(codexHome, "auth.json")
 	if raw, err := os.ReadFile(authPath); err == nil {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) == nil {
-			if hasNonEmptyStringField(m, "OPENAI_API_KEY", "api_key", "apiKey", "access_token", "accessToken", "token", "refresh_token", "refreshToken") {
-				return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
-			}
-			if tokens, ok := m["tokens"].(map[string]any); ok {
-				if hasNonEmptyStringField(tokens, "access_token", "accessToken", "id_token", "idToken", "refresh_token", "refreshToken") {
-					return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
-				}
-			}
-		} else if len(bytes.TrimSpace(raw)) > 0 {
-			return AuthStatus{State: AuthStateUnknown}
+		var payload struct {
+			AuthMode     string `json:"auth_mode"`
+			OpenAIAPIKey string `json:"OPENAI_API_KEY"`
+			Tokens       struct {
+				AccessToken string `json:"access_token"`
+			} `json:"tokens"`
 		}
+		if json.Unmarshal(bytes.TrimSpace(raw), &payload) != nil {
+			if len(bytes.TrimSpace(raw)) > 0 {
+				return AuthStatus{State: AuthStateUnknown}
+			}
+			return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+		}
+		if strings.TrimSpace(payload.Tokens.AccessToken) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
+		}
+		if strings.EqualFold(strings.TrimSpace(payload.AuthMode), "apikey") && strings.TrimSpace(payload.OpenAIAPIKey) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
+		}
+		if strings.TrimSpace(payload.OpenAIAPIKey) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
+		}
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	} else if !os.IsNotExist(err) {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-		if m := kimiTomlAPIKeyRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "config.toml"}
-		}
+	if goruntime.GOOS == "darwin" && credMode == "auto" {
+		// On macOS "auto" mode may store credentials in Keychain without auth.json.
+		return AuthStatus{State: AuthStateUnknown}
 	}
 	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-}
-
-func parseCodexAuthOutput(raw string, ok bool) AuthStatus {
-	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(raw, ""))
-	lower := strings.ToLower(txt)
-	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "no credentials") {
-		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-	}
-	if strings.Contains(lower, "logged in") {
-		acct := strings.TrimSpace(strings.TrimPrefix(txt, "Logged in using "))
-		if acct == txt {
-			acct = ""
-		}
-		return AuthStatus{State: AuthStateLoggedIn, Account: acct}
-	}
-	if !ok && txt != "" {
-		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-	}
-	return AuthStatus{State: AuthStateUnknown}
 }
 
 func checkDevinAuth(ctx context.Context, binPath string) AuthStatus {
@@ -275,14 +274,18 @@ func parseDevinAuthStatusOutput(raw string, ok bool) (AuthStatus, bool) {
 	return AuthStatus{}, false
 }
 
-func checkAntigravityAuth(ctx context.Context, binPath string) AuthStatus {
-	if strings.TrimSpace(binPath) == "" {
+func checkAntigravityAuth(_ context.Context, _ string) AuthStatus {
+	tokenPath := AgyTokenPath()
+	if tokenPath == "" {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
-	defer cancel()
-	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "--status")
-	return parseAntigravityAuthOutput(string(out), ok)
+	raw, err := os.ReadFile(tokenPath)
+	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
+	}
+	// Do not blindly run `agy login --status` in background probes: old builds may
+	// treat `login` as an interactive OAuth flow and trigger OS ShellExecuteW popups.
+	return AuthStatus{State: AuthStateUnknown}
 }
 
 func parseAntigravityAuthOutput(raw string, ok bool) AuthStatus {

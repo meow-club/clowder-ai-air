@@ -1,6 +1,6 @@
 import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Agent, CLIUpdateStatus, CLIWorkingTopicRef } from "../lib/api";
+import { api, type Agent, type CLIUpdateStatus, type CLIWorkingTopicRef } from "../lib/api";
 import {
   cancelOneCLI,
   checkCLIUpdatesNow,
@@ -27,6 +27,7 @@ interface CLIToolsSettingsTabProps {
   agents: Agent[];
   onClose: () => void;
   onUpgraded?: () => void;
+  onAgentsChanged?: () => void;
 }
 
 function useCLIToolsActions(autoCheck: boolean, setShowMissing: (v: boolean) => void) {
@@ -168,7 +169,7 @@ function useCLIToolsViewModel(
 }
 
 function CLIToolsListSections({
-  vm, act, focusAdapter, expandedId, setExpandedId, setShowMissing, focusRow,
+  vm, act, focusAdapter, expandedId, setExpandedId, setShowMissing, focusRow, onAddMember,
 }: {
   vm: ReturnType<typeof useCLIToolsViewModel>;
   act: ReturnType<typeof useCLIToolsActions>;
@@ -177,6 +178,7 @@ function CLIToolsListSections({
   setExpandedId: (id: string | null) => void;
   setShowMissing: React.Dispatch<React.SetStateAction<boolean>>;
   focusRow: (row: HTMLDivElement | null) => void;
+  onAddMember?: (adapter: string) => void;
 }) {
   const { L } = useI18n();
   return (
@@ -199,6 +201,7 @@ function CLIToolsListSections({
               onCancel={() => void act.handleCancelOne(c.id)}
               onUpgrade={(force) => void act.handleUpgradeOne(c, force)}
               onDismissWarn={() => act.setWarnConfirm(null)} onCopy={act.handleCopy}
+              onAddMember={onAddMember ? () => onAddMember(c.id) : undefined}
             />
           ))}
         </div>
@@ -239,7 +242,7 @@ function CLIToolsListSections({
 }
 
 export function CLIToolsSettingsTab({
-  focusAdapter, agents, onClose, onUpgraded,
+  focusAdapter, agents, onClose, onUpgraded, onAgentsChanged,
 }: CLIToolsSettingsTabProps) {
   const { L } = useI18n();
   const view = useSyncExternalStore(subscribeCLIUpdateState, getCLIUpdateState, getCLIUpdateState);
@@ -258,6 +261,15 @@ export function CLIToolsSettingsTab({
   useEffect(() => { void fetchCLIUpdatesOnce(); }, []);
 
   const vm = useCLIToolsViewModel(clis, snapshot.batch, agents, showMissing, onUpgraded);
+  const handleAddMember = useCallback(async (adapter: string) => {
+    try {
+      await api.syncDetectedAgents([adapter]);
+      onAgentsChanged?.();
+      onUpgraded?.();
+    } catch {
+      // Keep UI quiet; errors are surfaced by the next refresh or member settings.
+    }
+  }, [onAgentsChanged, onUpgraded]);
 
   return (
     <div className="cli-tab-wrap">
@@ -287,6 +299,7 @@ export function CLIToolsSettingsTab({
             vm={vm} act={act} focusAdapter={focusAdapter}
             expandedId={expandedId} setExpandedId={setExpandedId}
             setShowMissing={setShowMissing} focusRow={focusRow}
+            onAddMember={(id) => void handleAddMember(id)}
           />
         )}
       </div>

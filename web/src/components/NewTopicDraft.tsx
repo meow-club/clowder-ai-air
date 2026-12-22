@@ -498,6 +498,7 @@ function DraftStageContent({
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;
 }) {
+  const { L } = useI18n();
   return (
     <div className="draft-stage">
       <div className="draft-stage-inner">
@@ -521,6 +522,36 @@ function DraftStageContent({
             onRequestHarnessLogin={onRequestHarnessLogin}
           />
         )}
+        {readyAgentsCount > 0 && (() => {
+          const outdated = harnesses.filter(
+            (h) => h.installed && (h.compatStatus === "outdated" || h.compatStatus === "incompatible"),
+          );
+          if (outdated.length === 0) return null;
+          const first = outdated[0];
+          const namesZh = outdated.map((h) => h.label).join("、");
+          const namesEn = outdated.map((h) => h.label).join(", ");
+          return (
+            <div className="draft-no-agents-bar" role="status">
+              <div className="draft-no-agents-copy">
+                <div className="draft-no-agents-title">
+                  {L(`部分 CLI 版本过旧（${namesZh}）`, `Some CLIs are outdated (${namesEn})`)}
+                </div>
+                <div className="draft-no-agents-sub">
+                  {L("已有成员可正常对话，升级后可启用这些 CLI。", "Ready members can chat normally. Upgrade to enable these CLIs.")}
+                </div>
+              </div>
+              <div className="draft-no-agents-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onOpenSettingsTab ? onOpenSettingsTab("cli", first.id) : onOpenMemberSettings?.()}
+                >
+                  <span>{L("去升级", "Upgrade")}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
         {readyAgentsCount > 0 && showStarterTemplates && (
           <DraftStarterTemplatesBar
             onPickRole={onOpenMemberTemplates ?? onOpenMemberSettings}

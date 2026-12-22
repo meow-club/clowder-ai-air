@@ -69,6 +69,17 @@ function getOnboardingBannerCopy(
           "Upgrade to a compatible version to create working members automatically. Your draft is preserved.",
         ),
       };
+    case "detect_unknown":
+      return {
+        title: L(
+          `已检测到 ${onboarding.unknownInstalledHarnesses.length} 个 CLI，尚未确认就绪状态`,
+          `Found ${onboarding.unknownInstalledHarnesses.length} CLI(s), readiness not yet confirmed`,
+        ),
+        defaultSub: L(
+          "当前可能是离线、探测超时或未完成鉴权检测；不会误判为过旧，可重新检测或手动添加",
+          "This may be offline, timed out, or unverified. It is not marked outdated—retry detection or add manually.",
+        ),
+      };
     case "installed_unauth":
       return {
         title: L(
@@ -259,6 +270,23 @@ function DraftOnboardingActions({
     );
   }
 
+  if (onboarding.state === "detect_unknown") {
+    return (
+      <>
+        <button type="button" className="btn primary" disabled={scanningCLIs} onClick={onRetryDetect}>
+          <RefreshSpinner active={scanningCLIs} size={13} />
+          <span>{scanningCLIs ? L("检测中...", "Checking…") : L("重新检测", "Retry detection")}</span>
+        </button>
+        {canOpenMembers && (
+          <button type="button" className="btn" onClick={() => openTab("members")}>
+            <Settings size={13} />
+            <span>{L("手动添加", "Add manually")}</span>
+          </button>
+        )}
+      </>
+    );
+  }
+
   if (onboarding.state === "installed_unauth" && firstUnauth) {
     const supportsInteractiveLogin =
       canLaunchHarnessLogin(firstUnauth) && Boolean(onRequestHarnessLogin);
@@ -360,6 +388,7 @@ export function DraftNoAgentsBanner({
   agents,
   harnesses,
   harnessesError = "",
+  harnessesLoading = false,
   onRefreshHarnesses,
   onAgentsChanged,
   onOpenMemberSettings,
@@ -369,6 +398,7 @@ export function DraftNoAgentsBanner({
   agents: Agent[];
   harnesses: DetectedHarness[];
   harnessesError?: string;
+  harnessesLoading?: boolean;
   onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
@@ -446,6 +476,22 @@ export function DraftNoAgentsBanner({
   };
 
   if (onboarding.state === "ready") return null;
+
+  if (harnessesLoading && onboarding.state === "no_cli" && !hasDetectError) {
+    return (
+      <div className="draft-no-agents-bar" role="status">
+        <div className="draft-no-agents-copy">
+          <div className="draft-no-agents-title">{L("正在检测本机 CLI 环境…", "Checking local CLI environment…")}</div>
+          <div className="draft-no-agents-sub">
+            {L("静默核对版本与兼容性，不会自动弹出网页登录", "Quietly checking versions and compatibility without opening browser login.")}
+          </div>
+        </div>
+        <div className="draft-no-agents-actions">
+          <RefreshSpinner active size={14} />
+        </div>
+      </div>
+    );
+  }
 
   const { title, defaultSub } = getOnboardingBannerCopy(onboarding, hasDetectError, L);
   const canOpenMembers = Boolean(onOpenSettingsTab || onOpenMemberSettings);

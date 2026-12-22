@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	goruntime "runtime"
 	"strings"
@@ -254,6 +255,18 @@ func probeSingleLocalHarness(ctx context.Context, sp AdapterSpec, dst *DetectedH
 		innerWG.Add(1)
 		go func() {
 			defer innerWG.Done()
+			// Claude Code introduced `auth status` in 2.1.41, while `--system-prompt-file`
+			// works since 1.0.55. For 1.0.55..2.1.40, only check API key env vars so we
+			// never spawn an unsupported `auth status` subcommand or disable API-key users.
+			if sp.ID == "claude" && dst.Version != "" && VersionBelow(dst.Version, "2.1.41") {
+				if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" || strings.TrimSpace(os.Getenv("ANTHROPIC_AUTH_TOKEN")) != "" {
+					dst.AuthStatus = AuthStateLoggedIn
+					dst.AuthAccount = "API Key"
+				} else {
+					dst.AuthStatus = AuthStateUnknown
+				}
+				return
+			}
 			st := sp.Auth.CheckAuth(ctx, p)
 			dst.AuthStatus = st.State
 			dst.AuthAccount = st.Account

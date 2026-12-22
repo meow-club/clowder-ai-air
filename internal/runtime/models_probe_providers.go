@@ -54,10 +54,11 @@ func probeCodexModels(ctx context.Context, binPath string) (probedModelsResult, 
 	if _, err := conn.Call(tctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{"name": "clowder", "version": "2.0"},
 	}); err != nil {
-		recordProbeError(ctx, err.Error())
+		recordProbeError(ctx, strings.TrimSpace("initialize: "+err.Error()+" "+conn.StderrTail()))
 		return probedModelsResult{}, false
 	}
 	if err := conn.Notify("initialized", nil); err != nil {
+		recordProbeError(ctx, strings.TrimSpace("initialized: "+err.Error()+" "+conn.StderrTail()))
 		return probedModelsResult{}, false
 	}
 
@@ -71,6 +72,7 @@ func probeCodexModels(ctx context.Context, binPath string) (probedModelsResult, 
 		rawResult, err := conn.Call(tctx, "model/list", params)
 		if err != nil {
 			if page == 0 {
+				recordProbeError(ctx, strings.TrimSpace("model/list: "+err.Error()+" "+conn.StderrTail()))
 				return probedModelsResult{}, false
 			}
 			break

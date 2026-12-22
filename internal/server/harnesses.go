@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -190,7 +191,7 @@ func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
 		if !h.Installed || h.AuthStatus != runtime.AuthStateLoggedIn {
 			continue
 		}
-		if h.CompatStatus == runtime.CompatStatusOutdated || h.CompatStatus == runtime.CompatStatusIncompatible {
+		if h.CompatStatus != runtime.CompatStatusCompatible {
 			continue
 		}
 		ready = append(ready, h.ID)
@@ -298,7 +299,7 @@ func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {
 			continue
 		}
 		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" &&
-			prev.Path == cur.Path && prev.Version == cur.Version {
+			procutil.SamePath(prev.Path, cur.Path) && prev.Version == cur.Version {
 			detected[i].Models = prev.Models
 			detected[i].ModelOptions = prev.ModelOptions
 			detected[i].ModelsSource = prev.ModelsSource

@@ -163,6 +163,20 @@ func NPMPackageVersion(realPath string, pkgs []string) string {
 }
 
 func findNodeModulesForShim(realPath, pkg string) string {
+	// Resolve symlinks first so global shims pointing into node_modules match the direct check.
+	if resolved, err := filepath.EvalSymlinks(realPath); err == nil && resolved != "" {
+		slash := filepath.ToSlash(resolved)
+		mark := "/node_modules/" + pkg + "/"
+		if i := strings.Index(slash, mark); i >= 0 {
+			return filepath.FromSlash(slash[:i] + "/node_modules")
+		}
+	}
+	// For wrapper shims (.cmd / shell scripts), require the shim itself to reference the package
+	// so custom binaries living in shared bin dirs never misread an unrelated neighbor package.
+	raw, err := os.ReadFile(realPath)
+	if err != nil || !strings.Contains(strings.ToLower(strings.ReplaceAll(string(raw), `\`, "/")), strings.ToLower("node_modules/"+pkg+"/")) {
+		return ""
+	}
 	dir := filepath.Dir(realPath)
 	candidates := []string{
 		filepath.Join(dir, "node_modules"),
@@ -178,8 +192,9 @@ func findNodeModulesForShim(realPath, pkg string) string {
 }
 
 // IsProtocolIncompatibleError reports whether raw stderr/RPC error text explicitly proves
-// that a CLI binary lacks a required subcommand, flag, or JSON-RPC method.
-// Network errors, timeouts, and 401/auth failures MUST return false.
+// that a CLI binary lacks a required subcommand, flag, or core handshake method.
+// Network errors, timeouts, 401/auth failures, and generic unrelated method-not-found errors
+// MUST return false.
 func IsProtocolIncompatibleError(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" {
@@ -202,12 +217,19 @@ func IsProtocolIncompatibleError(raw string) bool {
 		`unknown command "acp"`,
 		`unknown command 'acp'`,
 		`unknown command acp`,
-		`-32601`,
-		`method not found`,
 	}
 	for _, m := range markers {
 		if strings.Contains(lower, m) {
 			return true
+		}
+	}
+	// Only treat JSON-RPC -32601 / method not found as CLI incompatibility when tied to
+	// a core runtime handshake or model-listing method (not generic unrelated RPC errors).
+	if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
+		for _, core := range []string{"initialize", "model/list", "session/new", "thread/start"} {
+			if strings.Contains(lower, core) {
+				return true
+			}
 		}
 	}
 	return false
@@ -225,6 +247,7 @@ func ensureNoopBrowserShim() (string, string) {
 		if goruntime.GOOS == "windows" {
 			shim := filepath.Join(dir, "clowder-noop-browser.cmd")
 			if err := os.WriteFile(shim, []byte("@echo off\r\nexit /b 0\r\n"), 0o700); err != nil {
+				_ = os.RemoveAll(dir)
 				return
 			}
 			noopBrowserDir = dir
@@ -234,10 +257,17 @@ func ensureNoopBrowserShim() (string, string) {
 		script := []byte("#!/bin/sh\nexit 0\n")
 		shim := filepath.Join(dir, "clowder-noop-browser")
 		if err := os.WriteFile(shim, script, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
 			return
 		}
-		_ = os.WriteFile(filepath.Join(dir, "open"), script, 0o700)
-		_ = os.WriteFile(filepath.Join(dir, "xdg-open"), script, 0o700)
+		if err := os.WriteFile(filepath.Join(dir, "open"), script, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, "xdg-open"), script, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return
+		}
 		noopBrowserDir = dir
 		noopBrowserPath = shim
 	})

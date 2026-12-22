@@ -12,6 +12,7 @@ import {
   hasMemberChanges,
   pickUniqueMemberName,
 } from "../../lib/memberDraft";
+import { isHarnessOutdated, isHarnessReadyForAutoAdd } from "../../lib/onboardingState";
 import { findCatCafePreset } from "../../lib/uiStyle";
 import { getHarnessInfo, resizeImageToAvatarDataURL } from "../../ui/AgentAvatar";
 import type { AgentProfileSaveFeedback } from "./AgentProfilePane";
@@ -419,8 +420,14 @@ function useMemberDraftSyncEffects(params: {
 
 function useMemberHarnessBuckets(harnesses: DetectedHarness[], agents: Agent[]) {
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
-  const readyInstalledHarnesses = useMemo(() => installedHarnesses.filter((h) => h.authStatus !== "logged_out"), [installedHarnesses]);
-  const unauthInstalledHarnesses = useMemo(() => installedHarnesses.filter((h) => h.authStatus === "logged_out"), [installedHarnesses]);
+  const readyInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => isHarnessReadyForAutoAdd(h)),
+    [installedHarnesses],
+  );
+  const unauthInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => !isHarnessOutdated(h) && h.authStatus === "logged_out"),
+    [installedHarnesses],
+  );
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
   const unaddedInstalledHarnesses = useMemo(
     () => readyInstalledHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),

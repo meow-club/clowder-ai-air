@@ -5,6 +5,7 @@ export type OnboardingState =
   | "no_cli"
   | "installed_outdated"
   | "installed_unauth"
+  | "detect_unknown"
   | "ready_no_members"
   | "members_unavailable";
 
@@ -16,12 +17,26 @@ export interface OnboardingSnapshot {
   readyUnaddedHarnesses: DetectedHarness[];
   outdatedInstalledHarnesses: DetectedHarness[];
   unauthInstalledHarnesses: DetectedHarness[];
+  unknownInstalledHarnesses: DetectedHarness[];
 }
 
 export function isHarnessOutdated(
   harness: Pick<DetectedHarness, "compatStatus"> | null | undefined,
 ): boolean {
   return harness?.compatStatus === "outdated" || harness?.compatStatus === "incompatible";
+}
+
+/**
+ * Single shared readiness gate for onboarding & member empty-state auto-add:
+ * matches backend `readyAdaptersFromHarnesses` strictly (installed + logged_in + compatible).
+ * Outdated, incompatible, logged_out, and unknown states are excluded from automatic creation.
+ */
+export function isHarnessReadyForAutoAdd(
+  harness: Pick<DetectedHarness, "installed" | "authStatus" | "compatStatus"> | null | undefined,
+): boolean {
+  if (!harness?.installed) return false;
+  if (isHarnessOutdated(harness)) return false;
+  return harness.authStatus === "logged_in" && harness.compatStatus === "compatible";
 }
 
 export function formatMinVersionTag(version: string | undefined): string {
@@ -51,6 +66,7 @@ export function classifyOnboardingState(
   const outdatedInstalledHarnesses: DetectedHarness[] = [];
   const readyUnaddedHarnesses: DetectedHarness[] = [];
   const unauthInstalledHarnesses: DetectedHarness[] = [];
+  const unknownInstalledHarnesses: DetectedHarness[] = [];
 
   for (const h of installedHarnesses) {
     if (isHarnessOutdated(h)) {
@@ -61,13 +77,13 @@ export function classifyOnboardingState(
       unauthInstalledHarnesses.push(h);
       continue;
     }
-    if (
-      h.authStatus === "logged_in" &&
-      h.compatStatus !== "unknown" &&
-      !existingAdapters.has(h.id)
-    ) {
-      readyUnaddedHarnesses.push(h);
+    if (isHarnessReadyForAutoAdd(h)) {
+      if (!existingAdapters.has(h.id)) {
+        readyUnaddedHarnesses.push(h);
+      }
+      continue;
     }
+    unknownInstalledHarnesses.push(h);
   }
 
   let state: OnboardingState;
@@ -81,6 +97,8 @@ export function classifyOnboardingState(
     state = "installed_outdated";
   } else if (unauthInstalledHarnesses.length > 0) {
     state = "installed_unauth";
+  } else if (unknownInstalledHarnesses.length > 0) {
+    state = "detect_unknown";
   } else {
     state = "no_cli";
   }
@@ -93,5 +111,6 @@ export function classifyOnboardingState(
     readyUnaddedHarnesses,
     outdatedInstalledHarnesses,
     unauthInstalledHarnesses,
+    unknownInstalledHarnesses,
   };
 }

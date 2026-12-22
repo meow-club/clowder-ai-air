@@ -4,6 +4,7 @@ import type { Agent, DetectedHarness } from "../src/lib/api.ts";
 import {
   canLaunchHarnessLogin,
   classifyOnboardingState,
+  isHarnessReadyForAutoAdd,
 } from "../src/lib/onboardingState.ts";
 
 function makeAgent(overrides: Partial<Agent>): Agent {
@@ -65,7 +66,7 @@ test("classifyOnboardingState: returns installed_unauth when installed CLIs are 
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["claude"]);
 });
 
-test("classifyOnboardingState: returns ready_no_members and excludes unknown auth and outdated CLIs", () => {
+test("classifyOnboardingState: returns ready_no_members and excludes unknown auth, unknown compat, and outdated CLIs", () => {
   const res = classifyOnboardingState(
     [],
     [
@@ -80,10 +81,25 @@ test("classifyOnboardingState: returns ready_no_members and excludes unknown aut
   assert.equal(res.state, "ready_no_members");
   assert.deepEqual(
     res.readyUnaddedHarnesses.map((h) => h.id),
-    ["claude", "gemini"],
+    ["claude"],
   );
   assert.deepEqual(res.outdatedInstalledHarnesses.map((h) => h.id), ["kimi"]);
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["deepseek"]);
+  assert.deepEqual(res.unknownInstalledHarnesses.map((h) => h.id), ["codex", "pi", "gemini"]);
+});
+
+test("classifyOnboardingState: returns detect_unknown when installed CLIs are unconfirmed", () => {
+  const res = classifyOnboardingState(
+    [],
+    [
+      makeHarness({ id: "codex", installed: true, authStatus: "unknown", compatStatus: "unknown" }),
+      makeHarness({ id: "gemini", installed: true, authStatus: "logged_in", compatStatus: "unknown" }),
+    ],
+  );
+  assert.equal(res.state, "detect_unknown");
+  assert.equal(res.unknownInstalledHarnesses.length, 2);
+  assert.equal(isHarnessReadyForAutoAdd(makeHarness({ id: "codex", installed: true, authStatus: "logged_in", compatStatus: "unknown" })), false);
+  assert.equal(isHarnessReadyForAutoAdd(makeHarness({ id: "codex", installed: true, authStatus: "logged_in", compatStatus: "compatible" })), true);
 });
 
 test("classifyOnboardingState: returns installed_outdated when installed CLIs are outdated/incompatible", () => {

@@ -433,6 +433,7 @@ function SettingsTabContent(c: SettingsTabContentProps) {
         agents={props.agents}
         onClose={handleCloseModal}
         onUpgraded={() => void loadHarnesses(true)}
+        onAgentsChanged={() => void onAgentsChangedRef.current()}
       />
     );
   }

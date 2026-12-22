@@ -36,7 +36,8 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 		`unknown option '--input-format'`,
 		`error: unexpected argument '--stdio' found`,
 		`unknown command acp`,
-		`{"error":{"code":-32601,"message":"Method not found"}}`,
+		`initialize: {"error":{"code":-32601,"message":"Method not found"}}`,
+		`model/list: rpc error -32601: method not found`,
 	}
 	for _, msg := range positives {
 		if !IsProtocolIncompatibleError(msg) {
@@ -49,6 +50,8 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 		"401 Unauthorized",
 		"invalid api key",
 		"network unreachable",
+		`{"error":{"code":-32601,"message":"Method not found"}}`,
+		"rpc error -32601: unknown optional notification",
 		"",
 	}
 	for _, msg := range negatives {
@@ -61,15 +64,6 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 func TestAuthOutputNegativeBeforePositive(t *testing.T) {
 	t.Parallel()
 
-	if st := parseCodexAuthOutput("Not logged in", false); st.State != AuthStateLoggedOut {
-		t.Fatalf("expected Not logged in -> logged_out, got %+v", st)
-	}
-	if st := parseCodexAuthOutput("Not logged in", true); st.State != AuthStateLoggedOut {
-		t.Fatalf("expected Not logged in (exit 0) -> logged_out, got %+v", st)
-	}
-	if st := parseCodexAuthOutput("Logged in using ChatGPT", true); st.State != AuthStateLoggedIn {
-		t.Fatalf("expected Logged in -> logged_in, got %+v", st)
-	}
 	if st := parseAntigravityAuthOutput("Not signed in", true); st.State != AuthStateLoggedOut {
 		t.Fatalf("expected agy Not signed in -> logged_out, got %+v", st)
 	}
@@ -88,6 +82,16 @@ func TestCheckCodexAuthLocalFirst(t *testing.T) {
 		t.Fatalf("expected logged_out when no local credentials exist, got %+v", st)
 	}
 
+	// Explicit keyring credential store mode -> unknown (never falsely mark logged_out).
+	cfgPath := filepath.Join(codexHome, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte(`cli_auth_credentials_store = "keyring"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := checkCodexAuth(context.Background(), "/nonexistent/codex"); st.State != AuthStateUnknown {
+		t.Fatalf("expected unknown for keyring mode, got %+v", st)
+	}
+	_ = os.Remove(cfgPath)
+
 	// Corrupt auth.json -> unknown (fail-safe).
 	authPath := filepath.Join(codexHome, "auth.json")
 	if err := os.WriteFile(authPath, []byte("{bad-json"), 0o600); err != nil {
@@ -97,12 +101,12 @@ func TestCheckCodexAuthLocalFirst(t *testing.T) {
 		t.Fatalf("expected unknown for corrupt auth.json, got %+v", st)
 	}
 
-	// Valid nested tokens object -> logged_in.
+	// Valid tokens.access_token -> logged_in.
 	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"tok-123"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if st := checkCodexAuth(context.Background(), "/nonexistent/codex"); st.State != AuthStateLoggedIn {
-		t.Fatalf("expected logged_in for nested tokens, got %+v", st)
+		t.Fatalf("expected logged_in for tokens.access_token, got %+v", st)
 	}
 }
 
@@ -133,7 +137,7 @@ func TestNonInteractiveProbeEnvReusesNoopShim(t *testing.T) {
 func TestProbeSingleLocalHarnessShortCircuitsOutdated(t *testing.T) {
 	dir := t.TempDir()
 	fakeBin := filepath.Join(dir, "fake-cli")
-	if err := os.WriteFile(fakeBin, []byte("stub"), 0o755); err != nil {
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nnode \"$0/../node_modules/@example/old-cli/index.js\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	pkgDir := filepath.Join(dir, "node_modules", "@example", "old-cli")
@@ -142,6 +146,14 @@ func TestProbeSingleLocalHarnessShortCircuitsOutdated(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"version":"0.1.0"}`), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	// An unrelated custom binary in the same directory MUST NOT misread @example/old-cli/package.json.
+	unrelatedBin := filepath.Join(dir, "custom-cli")
+	if err := os.WriteFile(unrelatedBin, []byte("unrelated custom binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := NPMPackageVersion(unrelatedBin, []string{"@example/old-cli"}); got != "" {
+		t.Fatalf("expected unrelated binary to NOT match neighbor package.json, got %q", got)
 	}
 
 	var probeCalls, authCalls atomic.Int32
