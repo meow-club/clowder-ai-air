@@ -235,7 +235,7 @@ function useTopicFeedbackAndQuoteActions({
 
   const handleFeedbackCreateAnalysisTopic = useCallback(
     async ({ agentId, title, prompt }: { agentId: string; title: string; prompt: string }) => {
-      const created = await api.createTopic({ title, leadAgentId: agentId, preferredAgentIds: [agentId] });
+      const created = await api.createTopic({ title, pinned: false, leadAgentId: agentId, preferredAgentIds: [agentId] });
       try {
         await api.postMessage(created.id, prompt);
       } catch (e) {

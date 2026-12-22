@@ -364,6 +364,10 @@ export interface InboxSnapshot {
   attentionTopics: Topic[];
 }
 
+export interface TopicAutoPinConfig {
+  enabled: boolean;
+}
+
 export interface TopicAutoArchiveStatus {
   enabled: boolean;
   days: number;

@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -102,13 +105,40 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
 }
 
+const settingTopicAutoPin = "topic_auto_pin_new"
+
+func (s *Server) handleTopicAutoPin(w http.ResponseWriter, r *http.Request) {
+	var value string
+	var err error
+	if r.Method == http.MethodPut {
+		defer r.Body.Close()
+		var body struct {
+			Enabled *bool `json:"enabled"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+		if dec.Decode(&body) != nil || body.Enabled == nil || dec.Decode(new(any)) != io.EOF {
+			writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+			return
+		}
+		value = strconv.FormatBool(*body.Enabled)
+		err = s.store.SetSetting(r.Context(), settingTopicAutoPin, value)
+	} else {
+		value, err = s.store.GetSetting(r.Context(), settingTopicAutoPin)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": value == "true"})
+}
+
 func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title             string            `json:"title"`
 		LeadAgentID       *string           `json:"leadAgentId"`
 		EndlessMode       bool              `json:"endlessMode"`
 		EndlessGoal       string            `json:"endlessGoal"`
-		Pinned            bool              `json:"pinned"`
+		Pinned            *bool             `json:"pinned"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
 		SourceTopicID     string            `json:"sourceTopicId"`
@@ -152,6 +182,17 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	if endlessGoal != "" {
 		endlessGoalSource = store.EndlessGoalSourceManual
 	}
+	pinned := false
+	if body.Pinned != nil {
+		pinned = *body.Pinned
+	} else if strings.TrimSpace(body.SourceTopicID) == "" {
+		value, err := s.store.GetSetting(r.Context(), settingTopicAutoPin)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		pinned = value == "true"
+	}
 	created, err := s.store.CreateTopic(r.Context(), store.Topic{
 		Title:             body.Title,
 		TitleSource:       titleSource,
@@ -161,7 +202,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessMode:       body.EndlessMode,
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
-		Pinned:            body.Pinned,
+		Pinned:            pinned,
 		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
 		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
 		PreferredAgentIDs: body.PreferredAgentIDs,

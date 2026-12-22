@@ -151,6 +151,7 @@ export const VIEW_CACHE_KEYS = {
   browserStatus: "library:browser-status",
   webSearchStatus: "library:web-search-status",
   ingressSources: "ingress:sources",
+  topicAutoPin: "settings:topic-auto-pin",
   autoArchive: "settings:auto-archive",
   commonsOverview: "commons:overview",
   commonsRowsPrefix: "commons:rows:",

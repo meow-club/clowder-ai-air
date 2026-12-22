@@ -1,6 +1,6 @@
 import { Archive } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type TopicAutoArchiveStatus } from "../../lib/api";
+import { api, type TopicAutoPinConfig, type TopicAutoArchiveStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import type { ReplyFoldMode } from "../../lib/messageFold";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
@@ -227,6 +227,94 @@ function AutoArchiveControls({
   );
 }
 
+function AutoPinNewTopicRow() {
+  const { L } = useI18n();
+  const key = VIEW_CACHE_KEYS.topicAutoPin;
+  const [enabled, setEnabled] = useState(() => getCached<TopicAutoPinConfig>(key)?.enabled);
+  const [state, setState] = useState<"loading" | "ready" | "saving" | "loadError" | "saveError">("loading");
+
+  useEffect(() => {
+    if (state !== "loading") return;
+    let active = true;
+    void fetchCached(key, api.getTopicAutoPin).then(
+      (cfg) => {
+        if (!active) return;
+        setEnabled(cfg.enabled);
+        setState("ready");
+      },
+      () => {
+        if (!active) return;
+        setEnabled(undefined);
+        setState("loadError");
+      },
+    );
+    return () => { active = false; };
+  }, [key, state]);
+
+  async function save(next: boolean) {
+    if (next === enabled) return;
+    setState("saving");
+    setEnabled(next);
+    try {
+      const saved = await api.saveTopicAutoPin({ enabled: next });
+      setCached(key, saved);
+      setEnabled(saved.enabled);
+      setState("ready");
+    } catch {
+      setEnabled(enabled);
+      setState("saveError");
+    }
+  }
+
+  const title = L("新话题自动置顶", "Auto-pin new topics");
+  const disabled = state === "loading" || state === "saving" || state === "loadError";
+  const hint = state === "loading" ? L("读取配置中…", "Loading settings…")
+    : state === "saving" ? L("保存中…", "Saving…")
+    : state === "loadError" ? L("全局 · 暂未读取到配置", "Global · Unable to load setting")
+    : enabled ? L("全局 · 置顶话题不自动归档", "Global · Pinned topics skip auto-archive")
+    : L("全局 · 新话题默认不置顶", "Global · New topics stay unpinned");
+
+  return (
+    <div className="general-inset-row">
+      <div
+        className="general-row-copy"
+        title={L(
+          "仅影响之后在电脑和手机上新建的话题。可随时在侧边栏取消置顶。置顶期间不会自动归档。",
+          "Applies to future topics created on desktop and mobile. Unpin anytime in the sidebar. Pinned topics skip auto-archiving.",
+        )}
+      >
+        <div className="general-row-inline">
+          <span className="general-row-title">{title}</span>
+          <span className="general-row-hint">{hint}</span>
+        </div>
+        {state === "loadError" && <div className="general-row-feedback">{L("读取自动置顶配置失败，请重试", "Failed to load auto-pin setting")}</div>}
+        {state === "saveError" && <div className="general-row-feedback">{L("保存失败，已回滚为原状态", "Save failed, reverted to previous state")}</div>}
+      </div>
+      <div className="general-row-ctrl">
+        {state === "loadError" && (
+          <button type="button" className="btn btn-sm" onClick={() => setState("loading")}>
+            {L("重试", "Retry")}
+          </button>
+        )}
+        <div className="seg" role="group" aria-label={title}>
+          {[true, false].map((value) => (
+            <button
+              key={String(value)}
+              type="button"
+              className={`seg-btn${value === enabled ? " is-active" : ""}`}
+              aria-pressed={value === enabled}
+              disabled={disabled}
+              onClick={() => void save(value)}
+            >
+              {value ? L("开启", "On") : L("关闭", "Off")}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AutoArchiveRow() {
   const { L } = useI18n();
   const autoArchiveDayPresets = useMemo(
@@ -302,6 +390,8 @@ export function ChatArchiveSection({ replyFoldMode, onChangeReplyFoldMode }: Cha
 
       <div className="inset-group">
         <ReplyFoldRow replyFoldMode={replyFoldMode} onChangeReplyFoldMode={onChangeReplyFoldMode} />
+        <div className="inset-div" />
+        <AutoPinNewTopicRow />
         <div className="inset-div" />
         <AutoArchiveRow />
       </div>

@@ -141,6 +141,8 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 	// Topics (M:N with Projects)
 	s.mux.HandleFunc("GET /api/v1/topics", s.handleListTopics)
 	s.mux.HandleFunc("POST /api/v1/topics", s.handleCreateTopic)
+	s.mux.HandleFunc("GET /api/v1/topics/auto-pin", s.handleTopicAutoPin)
+	s.mux.HandleFunc("PUT /api/v1/topics/auto-pin", s.handleTopicAutoPin)
 	s.mux.HandleFunc("GET /api/v1/topics/auto-archive", s.handleGetTopicAutoArchive)
 	s.mux.HandleFunc("PUT /api/v1/topics/auto-archive", s.handleSaveTopicAutoArchive)
 	s.mux.HandleFunc("POST /api/v1/topics/auto-archive/run", s.handleRunTopicAutoArchive)

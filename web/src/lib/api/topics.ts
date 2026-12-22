@@ -31,6 +31,7 @@ import type {
   SuggestOptions,
   SuggestTask,
   Topic,
+  TopicAutoPinConfig,
   TopicAutoArchiveStatus,
   TopicAutoArchiveSweepResult,
   TopicFileSearchHit,
@@ -186,6 +187,12 @@ export const topicsApi = {
     }),
   deleteTopic: (id: string) =>
     req<void>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getTopicAutoPin: () => req<TopicAutoPinConfig>("/api/v1/topics/auto-pin"),
+  saveTopicAutoPin: (cfg: TopicAutoPinConfig) =>
+    req<TopicAutoPinConfig>("/api/v1/topics/auto-pin", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
   getTopicAutoArchive: () => req<TopicAutoArchiveStatus>("/api/v1/topics/auto-archive"),
   saveTopicAutoArchive: (cfg: { enabled: boolean; days: number }) =>
     req<TopicAutoArchiveStatus>("/api/v1/topics/auto-archive", {
