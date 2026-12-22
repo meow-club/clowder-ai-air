@@ -476,6 +476,79 @@ func TestFriendApprovalDeliveryStateOfflineAndUnknown(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown after ack body truncated", func(t *testing.T) {
+		fx := newFriendPairFixture(t)
+		ctx := context.Background()
+		workTopic := fx.createWorkTopic(t, "ACK 正文截断")
+		approvalID, _ := fx.sendPending(t, map[string]any{
+			"friend": "泽丰", "cat": "斑斑", "text": "ACK截断测试", "topicId": workTopic.ID, "agentId": "banban",
+		})
+		// The peer receives the full packet body and answers HTTP 200 headers, then
+		// drops the connection mid-ACK body; relay is offline. Outcome must be
+		// unknown so the engine neither steers nor wakes the proposing cat.
+		var receivedBody atomic.Bool
+		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			receivedBody.Store(true)
+			w.Header().Set("Content-Length", "128")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, buf, err := hj.Hijack(); err == nil {
+					_, _ = buf.WriteString(`{"partial":`)
+					_ = buf.Flush()
+					_ = conn.Close()
+					return
+				}
+			}
+			http.Error(w, "drop mid ack", http.StatusInternalServerError)
+		}))
+		defer fake.Close()
+		addr := strings.TrimPrefix(fake.URL, "http://")
+		on, zero := true, 0
+		if _, err := fx.fmA.UpdateProfile(ctx, nil, nil, nil, &on, &zero, nil); err != nil {
+			t.Fatalf("enable sender LAN: %v", err)
+		}
+		rec := fx.trusted(http.MethodPatch, "/api/v1/friends/"+fx.friendID, map[string]any{"manualLanAddrs": []string{addr}})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("set manual lan status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		fx.rmB.Close()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && fx.hub.OnlineDeviceCount() > 1 {
+			time.Sleep(25 * time.Millisecond)
+		}
+		rec = fx.trusted(http.MethodPost, "/api/v1/approvals/"+approvalID+"/resolve", map[string]any{"decision": "approve"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("resolve unknown status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var settled store.Approval
+		if err := json.Unmarshal(rec.Body.Bytes(), &settled); err != nil {
+			t.Fatalf("decode unknown resolve: %v", err)
+		}
+		if !receivedBody.Load() {
+			t.Fatalf("fake LAN peer never received packet body")
+		}
+		if settled.ExecStatus != store.ApprovalExecSucceeded || friendTestDeliveryState(settled) != "unknown" {
+			t.Fatalf("truncated ACK must settle as deliveryState unknown: exec=%s result=%s", settled.ExecStatus, settled.ExecResultJSON)
+		}
+		msgs, _ := fx.stA.ListMessages(ctx, workTopic.ID, 0)
+		receiptFound := false
+		for _, m := range msgs {
+			if m.SenderType == store.SenderSystem && strings.Contains(m.Content, settled.Title) {
+				receiptFound = true
+			}
+			if m.Channel == store.ChannelDM && strings.Contains(m.Content, "ACK截断测试") {
+				t.Fatalf("unknown delivery must not record a delivered outbound trace: %+v", m)
+			}
+		}
+		if !receiptFound {
+			t.Fatalf("missing approval receipt in topic: %+v", msgs)
+		}
+	})
+
 	t.Run("local pre-send failure", func(t *testing.T) {
 		fx := newFriendPairFixture(t)
 		ctx := context.Background()
