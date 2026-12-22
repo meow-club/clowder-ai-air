@@ -526,6 +526,7 @@ function useBrowserTabSync(
   const seenDisconnect = useRef(false);
   const stateReady = useRef(false);
   const listSynced = useRef(false);
+  const refreshSeq = useRef(0);
   pinned.current = tab.pinned;
   const loading = state?.loading ?? Boolean(current);
   const { slow, notice, setNotice } = useBrowserTransientFlags(loading, state?.navigationId);
@@ -544,6 +545,7 @@ function useBrowserTabSync(
 
   const refresh = useCallback(() => {
     if (!supported || !initial.current) return;
+    const seq = ++refreshSeq.current;
     const req = isManagedRef.current
       ? browserCommand("state", tab.id, { pinned: pinned.current })
       : browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current }).then((s) =>
@@ -551,6 +553,7 @@ function useBrowserTabSync(
         );
     void req
       .then((s) => {
+        if (seq !== refreshSeq.current) return;
         if (s.tabId) setState(s);
         stateReady.current = true;
         setDisconnected(false);
@@ -559,6 +562,7 @@ function useBrowserTabSync(
         finishSynced();
       })
       .catch((e: Error) => {
+        if (seq !== refreshSeq.current) return;
         seenDisconnect.current = true;
         stateReady.current = false;
         setDisconnected(true);
@@ -583,17 +587,19 @@ function useBrowserTabSync(
         if (e.tabId === tab.id && e.key === "L") { address.current?.focus(); address.current?.select(); }
       },
       disconnect: () => {
+        refreshSeq.current++;
         seenDisconnect.current = true;
         stateReady.current = false;
         listSynced.current = false;
         setDisconnected(true);
         setReconnecting(false);
+        setEventBanner(undefined);
       },
       reconnect: refresh,
       synced: () => { if (seenDisconnect.current) { listSynced.current = true; finishSynced(); } },
     });
     refresh();
-    return off;
+    return () => { refreshSeq.current++; off(); };
   }, [tab.id, supported, refresh, address, finishSynced]);
 
   useEffect(() => {

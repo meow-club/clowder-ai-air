@@ -291,6 +291,9 @@ function useWorkbenchBrowserBridge(params: {
         tabEventSeq.set(ev.tabId, ++eventSeq);
         upsertManagedTab(ev);
       },
+      disconnect: () => {
+        syncReqSeq++;
+      },
       reconnect: syncHostTabs,
       browser_closed: ({ tabId }) => {
         tabEventSeq.set(tabId, ++eventSeq);
