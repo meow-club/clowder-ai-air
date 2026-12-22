@@ -456,14 +456,6 @@ export interface LegacySource {
     memories: number;
     transcripts: number;
   };
-  files: {
-    catCatalog: string;
-    accounts: string[];
-    userPreferences: string;
-    memoryDbs: string[];
-    skillsDirs: string[];
-    transcriptsDir: string;
-  };
 }
 
 export interface LegacyDetectResponse {

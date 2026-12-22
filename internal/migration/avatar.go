@@ -3,6 +3,7 @@ package migration
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -26,13 +27,13 @@ const (
 )
 
 const (
-	AvatarStatusBuiltin  = "builtin"
-	AvatarStatusApprox   = "approx"
-	AvatarStatusUpload   = "upload"
-	AvatarStatusPending  = "pending"
-	AvatarStatusUnknown  = "unknown"
-	AvatarStatusCanon    = "canon"
-	AvatarStatusWebPLarg = "webp_too_large"
+	AvatarStatusBuiltin = "builtin"
+	AvatarStatusApprox  = "approx"
+	AvatarStatusUpload  = "upload"
+	AvatarStatusPending = "pending"
+	AvatarStatusUnknown = "unknown"
+	AvatarStatusCanon   = "canon"
+	AvatarStatusWebPLrg = "webp_too_large"
 )
 
 type avatarMapping struct {
@@ -70,10 +71,60 @@ var LegacyBuiltinAvatars = map[string]avatarMapping{
 	"/avatars/sonnet.png":      {Target: "/avatars/family/sonnet.png"},
 
 	// 3 special mappings
-	"/avatars/claude-fable-5.png":           {Target: "/avatars/family/fable-5.png"},
-	"/avatars/sliced-finial/codex_box.png":  {Target: "/avatars/family/spark.png", Approx: true},
-	"/avatars/gpt52.png":                    {Target: "/avatars/family/codex.png", Approx: true},
+	"/avatars/claude-fable-5.png":          {Target: "/avatars/family/fable-5.png"},
+	"/avatars/sliced-finial/codex_box.png": {Target: "/avatars/family/spark.png", Approx: true},
+	"/avatars/gpt52.png":                   {Target: "/avatars/family/codex.png", Approx: true},
 }
+
+// airFamilyAvatars whitelists all bundled /avatars/family/*.png assets in Air so
+// user-selected family avatars are recognized as valid built-ins instead of unknown.
+var airFamilyAvatars = toSet([]string{
+	"/avatars/family/antig-opus.png",
+	"/avatars/family/antigravity.png",
+	"/avatars/family/claude-se.png",
+	"/avatars/family/clover-pm.png",
+	"/avatars/family/clover-rd.png",
+	"/avatars/family/clover-ux.png",
+	"/avatars/family/codex-astra.png",
+	"/avatars/family/codex-kawaii.png",
+	"/avatars/family/codex-liquid.png",
+	"/avatars/family/codex-luna.png",
+	"/avatars/family/codex-sol.png",
+	"/avatars/family/codex-terra.png",
+	"/avatars/family/codex.png",
+	"/avatars/family/codex6-luna.png",
+	"/avatars/family/codex6-sol.png",
+	"/avatars/family/codex61-sol.png",
+	"/avatars/family/dsh-official.png",
+	"/avatars/family/dsh-pm.png",
+	"/avatars/family/dsh-rd.png",
+	"/avatars/family/dsh-se.png",
+	"/avatars/family/dsh-ux.png",
+	"/avatars/family/dsh.png",
+	"/avatars/family/fable-5.png",
+	"/avatars/family/gemini-kawaii.png",
+	"/avatars/family/gemini.png",
+	"/avatars/family/gemini25.png",
+	"/avatars/family/gemini38.png",
+	"/avatars/family/glm52.png",
+	"/avatars/family/gpt-pro.png",
+	"/avatars/family/inky-rd.png",
+	"/avatars/family/inky-se.png",
+	"/avatars/family/inky-ux.png",
+	"/avatars/family/keeper.png",
+	"/avatars/family/kimi.png",
+	"/avatars/family/opencode.png",
+	"/avatars/family/opus-45.png",
+	"/avatars/family/opus-47.png",
+	"/avatars/family/opus-kawaii.png",
+	"/avatars/family/opus.png",
+	"/avatars/family/opus5.png",
+	"/avatars/family/opus55.png",
+	"/avatars/family/pi-se.png",
+	"/avatars/family/sonnet.png",
+	"/avatars/family/spark.png",
+	"/avatars/family/swe-rd.png",
+})
 
 var (
 	uploadAvatarNameRe = regexp.MustCompile(`^avatar-[A-Za-z0-9._-]+\.(png|jpg|jpeg|webp)$`)
@@ -98,6 +149,9 @@ func resolveCatAvatar(s Source, raw string) (mapped, status, hint string) {
 			return m.Target, AvatarStatusApprox, "使用近似内置头像替代 " + raw
 		}
 		return m.Target, AvatarStatusBuiltin, ""
+	}
+	if airFamilyAvatars[raw] {
+		return raw, AvatarStatusBuiltin, ""
 	}
 	if canonAvatarRe.MatchString(raw) {
 		return "", AvatarStatusCanon, "Canon 资产库头像需在设置 → 成员中手动补传"
@@ -160,28 +214,44 @@ type PreparedAvatar struct {
 	Hint    string `json:"hint,omitempty"`
 }
 
-// PrepareCatAvatar looks up catID inside sourceDir (never accepting an arbitrary file path),
-// validates symlink/junction containment, and resizes PNG/JPEG to 160x160 <= 64 KiB.
+func locateSourceAndCat(sourceDir, catID string) (Source, *CatSummary, error) {
+	rootAbs, err := filepath.Abs(sourceDir)
+	if err != nil {
+		return Source{}, nil, err
+	}
+	resolved, ok := resolveUserStateRoot(rootAbs)
+	if !ok {
+		return Source{}, nil, errors.New("no legacy source found")
+	}
+	src, ok := resolveLegacySourcePaths(resolved)
+	if !ok {
+		return Source{}, nil, errors.New("no legacy source found")
+	}
+	catalog := existingFile(src.Cafe, "cat-catalog.json")
+	if catalog == "" {
+		return Source{}, nil, errors.New("no legacy cat catalog found")
+	}
+	_, cats, _ := parseCatsWithSource(src, catalog, DetectOptions{})
+	for i := range cats {
+		c := &cats[i]
+		if c.CatID == catID || c.VariantID == catID || c.ID == catID {
+			return src, c, nil
+		}
+	}
+	return src, nil, fmt.Errorf("legacy cat %q not found", catID)
+}
+
+// PrepareCatAvatar looks up catID inside sourceDir (never accepting an arbitrary file path
+// and avoiding full skill/MCP/provider rescans), validates symlink/junction containment,
+// and resizes PNG/JPEG to 160x160 <= 64 KiB.
 func PrepareCatAvatar(sourceDir, catID string) (PreparedAvatar, error) {
 	catID = strings.TrimSpace(catID)
 	if catID == "" {
 		return PreparedAvatar{}, errors.New("catId is required")
 	}
-	sources := Detect(sourceDir)
-	if len(sources) == 0 {
-		return PreparedAvatar{}, errors.New("no legacy source found")
-	}
-	src := sources[0]
-	var target *CatSummary
-	for i := range src.Summary.Cats {
-		c := &src.Summary.Cats[i]
-		if c.CatID == catID || c.VariantID == catID || c.ID == catID {
-			target = c
-			break
-		}
-	}
-	if target == nil {
-		return PreparedAvatar{}, fmt.Errorf("legacy cat %q not found", catID)
+	src, target, err := locateSourceAndCat(sourceDir, catID)
+	if err != nil {
+		return PreparedAvatar{}, err
 	}
 	raw := strings.TrimSpace(target.AvatarRaw)
 	if raw == "" {
@@ -195,6 +265,13 @@ func PrepareCatAvatar(sourceDir, catID string) (PreparedAvatar, error) {
 			DataURL: m.Target,
 			Status:  AvatarStatusBuiltin,
 			Bytes:   len(m.Target),
+		}, nil
+	}
+	if airFamilyAvatars[raw] {
+		return PreparedAvatar{
+			DataURL: raw,
+			Status:  AvatarStatusBuiltin,
+			Bytes:   len(raw),
 		}, nil
 	}
 	filename := filepath.Base(raw)
@@ -222,8 +299,8 @@ func PrepareCatAvatar(sourceDir, catID string) (PreparedAvatar, error) {
 }
 
 func prepareWebPAvatar(rawBytes []byte) (PreparedAvatar, error) {
-	if !isWebP(rawBytes) {
-		return PreparedAvatar{}, errors.New("invalid webp file header")
+	if !isValidWebP(rawBytes) {
+		return PreparedAvatar{}, errors.New("invalid or corrupted webp image")
 	}
 	dataURL := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(rawBytes)
 	if len(dataURL) <= MaxAvatarDataURLBytes {
@@ -234,14 +311,28 @@ func prepareWebPAvatar(rawBytes []byte) (PreparedAvatar, error) {
 		}, nil
 	}
 	return PreparedAvatar{
-		Status: AvatarStatusWebPLarg,
+		Status: AvatarStatusWebPLrg,
 		Bytes:  len(dataURL),
 		Hint:   "WebP 头像超过 64 KiB 上限，请在设置 → 成员中手动上传",
 	}, nil
 }
 
-func isWebP(b []byte) bool {
-	return len(b) >= 12 && string(b[0:4]) == "RIFF" && string(b[8:12]) == "WEBP"
+// isValidWebP validates RIFF container size and VP8/VP8L/VP8X chunk structure
+// so truncated or spoofed headers are rejected.
+func isValidWebP(b []byte) bool {
+	if len(b) < 20 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+		return false
+	}
+	riffSize := binary.LittleEndian.Uint32(b[4:8])
+	if riffSize < 12 || uint64(riffSize)+8 > uint64(len(b)) {
+		return false
+	}
+	chunk := string(b[12:16])
+	if chunk != "VP8 " && chunk != "VP8L" && chunk != "VP8X" {
+		return false
+	}
+	chunkSize := binary.LittleEndian.Uint32(b[16:20])
+	return uint64(20)+uint64(chunkSize) <= uint64(len(b))
 }
 
 func encodeResizedAvatar(rawBytes []byte) (PreparedAvatar, error) {

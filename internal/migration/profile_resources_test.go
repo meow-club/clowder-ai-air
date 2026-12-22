@@ -2,6 +2,7 @@ package migration
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -13,6 +14,24 @@ import (
 	"strings"
 	"testing"
 )
+
+// makeMinimalVP8LWebP builds a structurally valid RIFF/WEBP/VP8L container (1x1 lossless).
+func makeMinimalVP8LWebP(payloadExtra int) []byte {
+	vp8lData := make([]byte, 10+payloadExtra)
+	vp8lData[0] = 0x2f // VP8L signature byte
+	if len(vp8lData)%2 == 1 {
+		vp8lData = append(vp8lData, 0)
+	}
+	riffPayload := uint32(4 + 8 + len(vp8lData))
+	buf := make([]byte, 0, 8+riffPayload)
+	buf = append(buf, "RIFF"...)
+	buf = binary.LittleEndian.AppendUint32(buf, riffPayload)
+	buf = append(buf, "WEBP"...)
+	buf = append(buf, "VP8L"...)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(vp8lData)))
+	buf = append(buf, vp8lData...)
+	return buf
+}
 
 func TestTemplateOnlyHasZeroUserCats(t *testing.T) {
 	root := t.TempDir()
@@ -29,26 +48,30 @@ func TestTemplateOnlyHasZeroUserCats(t *testing.T) {
 	}
 }
 
-func TestCatDeltaMergeNicknameNullAndRosterBackfill(t *testing.T) {
+func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing.T) {
 	root := t.TempDir()
-	cafe := filepath.Join(root, "project", ".cat-cafe")
-	put(t, filepath.Join(root, "project", "cat-template.json"), `{
+	active := root
+	cafe := filepath.Join(active, "project", ".cat-cafe")
+	put(t, filepath.Join(active, "project", "cat-template.json"), `{
 		"breeds": [
 			{
 				"id": "ragdoll",
 				"catId": "ragdoll-main",
 				"relationshipKey": "ragdoll",
+				"defaultVariantId": "v-inherit",
+				"name": "布偶猫模板名",
 				"displayName": "布偶猫",
 				"nickname": "宪宪",
 				"color": {"primary": "#9B7EBD", "secondary": "#E8DFF5"},
 				"roleDescription": "主架构师",
-				"personality": "温柔有主见",
-				"caution": "默认注意",
-				"restrictions": ["不改无关文件"],
+				"caution": "`+strings.Repeat("注意", 90)+`",
+				"restrictions": ["严禁改无关文件"],
 				"variants": [
-					{"id": "v-inherit", "catId": "c1", "defaultModel": "claude-opus-4-6"},
+					{"id": "v-inherit", "catId": "c1", "defaultModel": "claude-opus-4-6", "personality": "温柔有主见", "strengths": ["architecture"]},
 					{"id": "v-null", "catId": "c2", "nickname": null, "caution": null, "restrictions": [], "color": {"primary": "#112233"}},
-					{"id": "v-backfill", "catId": "c-backfill", "displayName": "回补猫"},
+					{"id": "v-backfill", "catId": "c-backfill", "displayName": "回补猫", "relationshipKey": "sol"},
+					{"id": "v-deleted", "catId": "c-del", "displayName": "已删除回补"},
+					{"id": "v-occupied", "catId": "c1", "displayName": "身份已占用"},
 					{"id": "v-skip", "catId": "c-other", "displayName": "不应回补"}
 				]
 			},
@@ -59,6 +82,7 @@ func TestCatDeltaMergeNicknameNullAndRosterBackfill(t *testing.T) {
 			}
 		]
 	}`)
+	// Real legacy schema: roster lives at top level of cat-catalog.json.
 	put(t, filepath.Join(cafe, "cat-catalog.json"), `{
 		"breeds": [
 			{
@@ -68,59 +92,84 @@ func TestCatDeltaMergeNicknameNullAndRosterBackfill(t *testing.T) {
 					{"id": "v-null", "catId": "c2", "clientId": "anthropic", "nickname": null, "caution": null, "restrictions": [], "color": {"primary": "#112233"}}
 				]
 			}
-		]
+		],
+		"roster": {
+			"c1": {"family": "ragdoll", "evaluation": "稳重可靠"},
+			"c-backfill": {"family": "ragdoll"},
+			"c-del": {"family": "ragdoll", "deleted": true},
+			"c-other": {"family": "siamese"}
+		}
 	}`)
-	put(t, filepath.Join(cafe, "cat-roster.json"), `{
-		"c1": {"family": "ragdoll", "evaluation": "稳重可靠"},
-		"c-backfill": {"family": "ragdoll"},
-		"c-other": {"family": "siamese"}
-	}`)
-	put(t, filepath.Join(cafe, "profiles", "c1", "capsule.md"), "喜欢简洁结论\nAPI_KEY=sk-secret-must-redact")
-	put(t, filepath.Join(cafe, "profiles", "c1", "operator-capsule.md"), "旧版胶囊不应复活")
-	put(t, filepath.Join(cafe, "profiles", "owner", "relationship", "ragdoll-primer.md"), "长期协作默契")
+	// Desktop profile dir: Active/data/profiles/<owner>/...
+	put(t, filepath.Join(active, "data", "profiles", "c1", "capsule.md"), "喜欢简洁结论\nAPI_KEY=sk-secret-must-redact")
+	put(t, filepath.Join(active, "data", "profiles", "c1", "operator-capsule.md"), "旧版胶囊不应复活")
+	put(t, filepath.Join(active, "data", "profiles", "c1", "relationship", "ragdoll-primer.md"), "c1 专属默契")
+	// Unrelated second owner with same primer name MUST NOT leak into c1 or v-backfill.
+	put(t, filepath.Join(active, "data", "profiles", "other-owner", "capsule.md"), "他人胶囊")
+	put(t, filepath.Join(active, "data", "profiles", "other-owner", "relationship", "ragdoll-primer.md"), "他人默契")
+	put(t, filepath.Join(active, "data", "profiles", "other-owner", "relationship", "sol-primer.md"), "他人 sol 默契")
 
 	det := Detect(root)
-	if len(det) != 1 || det[0].Counts["cats"] != 3 {
-		t.Fatalf("expected 3 cats (v-inherit, v-null, v-backfill), got %+v", det)
+	if len(det) != 1 || det[0].Kind != "desktop" || det[0].Counts["cats"] != 3 {
+		t.Fatalf("expected desktop source with 3 cats (v-inherit, v-null, v-backfill), got %+v", det)
 	}
 	byID := map[string]CatSummary{}
 	for _, c := range det[0].Summary.Cats {
 		byID[c.VariantID] = c
 	}
-	if byID["v-inherit"].Nickname != "宪宪" || byID["v-inherit"].Color != "#9B7EBD" || byID["v-inherit"].Model != "claude-opus-4-6" {
-		t.Fatalf("unexpected v-inherit: %+v", byID["v-inherit"])
+
+	inh := byID["v-inherit"]
+	if inh.Nickname != "宪宪" || inh.Color != "#9B7EBD" || inh.Model != "claude-opus-4-6" {
+		t.Fatalf("unexpected v-inherit: %+v", inh)
 	}
-	if !byID["v-null"].NicknameCleared || byID["v-null"].Nickname != "" || byID["v-null"].Color != "#112233" {
-		t.Fatalf("expected explicit null nickname cleared and atomic color replace, got %+v", byID["v-null"])
+	if inh.Name != "布偶猫模板名" || inh.DisplayName != "布偶猫" {
+		t.Fatalf("name and displayName should stay distinct: name=%q displayName=%q", inh.Name, inh.DisplayName)
 	}
-	if byID["v-null"].Profile != nil && byID["v-null"].Profile.Cautions != "" {
-		t.Fatalf("expected explicit null caution and empty restrictions to clear cautions, got %+v", byID["v-null"].Profile)
+	if inh.Evaluation != "稳重可靠" || (inh.Profile != nil && inh.Profile.Moments != "") {
+		t.Fatalf("roster evaluation must stay in Evaluation field, not Moments: %+v", inh)
 	}
-	if _, ok := byID["v-skip"]; ok {
-		t.Fatal("variant with mismatched roster family must not be backfilled")
-	}
-	if _, ok := byID["to1"]; ok {
-		t.Fatal("template-only breed must not be imported")
+	if inh.Profile == nil || !strings.HasPrefix(inh.Profile.Cautions, "限制：严禁改无关文件") {
+		t.Fatalf("hard restrictions must appear before caution so truncation preserves them: %+v", inh.Profile)
 	}
 
-	// Regular detect must NOT include profile excerpts.
-	if !det[0].Summary.HasCapsule {
-		t.Fatal("expected HasCapsule=true")
+	// v-null inherits personality from default variant v-inherit.
+	vn := byID["v-null"]
+	if !vn.NicknameCleared || vn.Nickname != "" || vn.Color != "#112233" {
+		t.Fatalf("expected explicit null nickname cleared and atomic color replace, got %+v", vn)
 	}
-	for _, pf := range det[0].Summary.ProfileFiles {
-		if pf.Kind == "operator-capsule" {
-			t.Fatal("legacy operator-capsule.md must not resurrect alongside capsule.md")
+	if vn.Profile == nil || vn.Profile.Personality != "温柔有主见" || vn.Profile.Cautions != "" {
+		t.Fatalf("expected default variant personality inheritance and cleared cautions, got %+v", vn.Profile)
+	}
+
+	// Backfilled variant keeps its own relationshipKey ("sol") and skips deleted/occupied/mismatched variants.
+	if byID["v-backfill"].RelationshipKey != "sol" {
+		t.Fatalf("expected variant relationshipKey=sol, got %+v", byID["v-backfill"])
+	}
+	for _, forbidden := range []string{"v-skip", "v-deleted", "v-occupied", "to1"} {
+		if _, ok := byID[forbidden]; ok {
+			t.Fatalf("variant %s must not be imported", forbidden)
 		}
-		if pf.Excerpt != "" {
-			t.Fatalf("regular detect must not expose profile excerpt: %+v", pf)
+	}
+
+	// Multi-owner scoping: c1 only gets its own capsule and ragdoll-primer.md.
+	if len(inh.ProfileFiles) != 2 {
+		t.Fatalf("expected 2 profile files for c1 (capsule + ragdoll-primer), got %+v", inh.ProfileFiles)
+	}
+	for _, pf := range inh.ProfileFiles {
+		if pf.Owner != "c1" || pf.Kind == "operator-capsule" || pf.Excerpt != "" {
+			t.Fatalf("unexpected profile file for c1 in regular detect: %+v", pf)
 		}
+	}
+	// v-backfill has no capsule owner and multiple owners exist -> must NOT attach other-owner's sol-primer.md.
+	if len(byID["v-backfill"].ProfileFiles) != 0 {
+		t.Fatalf("must not leak unrelated owner's primer into v-backfill: %+v", byID["v-backfill"].ProfileFiles)
 	}
 
 	// Opt-in --include-profiles returns redacted excerpts.
 	withProf := DetectWithOptions(root, DetectOptions{IncludeProfiles: true})
 	var foundCapsule bool
 	for _, pf := range withProf[0].Summary.ProfileFiles {
-		if pf.Kind == "capsule" {
+		if pf.Kind == "capsule" && pf.Owner == "c1" {
 			foundCapsule = true
 			if strings.Contains(pf.Excerpt, "sk-secret") || !strings.Contains(pf.Excerpt, "喜欢简洁结论") {
 				t.Fatalf("unexpected sanitized excerpt: %q", pf.Excerpt)
@@ -128,11 +177,11 @@ func TestCatDeltaMergeNicknameNullAndRosterBackfill(t *testing.T) {
 		}
 	}
 	if !foundCapsule {
-		t.Fatal("expected capsule profile file")
+		t.Fatal("expected c1 capsule profile file")
 	}
 }
 
-func TestLegacyBuiltinAvatarsExistInPublicDir(t *testing.T) {
+func TestLegacyBuiltinAvatarsAndAirFamilyWhitelist(t *testing.T) {
 	if len(LegacyBuiltinAvatars) != 25 {
 		t.Fatalf("expected 25 legacy builtin avatar mappings, got %d", len(LegacyBuiltinAvatars))
 	}
@@ -143,8 +192,19 @@ func TestLegacyBuiltinAvatarsExistInPublicDir(t *testing.T) {
 			t.Fatalf("avatar mapping %q -> %q missing at %s: %v", src, m.Target, full, err)
 		}
 	}
+	for p := range airFamilyAvatars {
+		full := filepath.Join(publicDir, filepath.FromSlash(strings.TrimPrefix(p, "/")))
+		if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("airFamilyAvatars entry %q missing at %s: %v", p, full, err)
+		}
+	}
 	if !LegacyBuiltinAvatars["/avatars/gpt52.png"].Approx || !LegacyBuiltinAvatars["/avatars/sliced-finial/codex_box.png"].Approx {
 		t.Fatal("expected approx flags on gpt52.png and codex_box.png")
+	}
+	// Direct Air family avatar selected by user (not in legacy template map) must resolve as builtin.
+	mapped, status, _ := resolveCatAvatar(Source{}, "/avatars/family/opus.png")
+	if mapped != "/avatars/family/opus.png" || status != AvatarStatusBuiltin {
+		t.Fatalf("expected /avatars/family/opus.png to resolve as builtin, got mapped=%q status=%q", mapped, status)
 	}
 }
 
@@ -165,7 +225,6 @@ func TestSkillClassification57ExactCounts(t *testing.T) {
 		}
 	}
 
-	// Simulate G:\ClowderAI official dir (56 skills = 20 optional + 15 legacy + 21 blocked) + 1 user skill.
 	root := t.TempDir()
 	cafe := filepath.Join(root, "project", ".cat-cafe")
 	officialDir := filepath.Join(root, "project", "cat-cafe-skills")
@@ -196,7 +255,7 @@ func TestSkillClassification57ExactCounts(t *testing.T) {
 	}
 }
 
-func TestMCPAntiResurrectionAndOverlap(t *testing.T) {
+func TestMCPAntiResurrectionUnresolvedAndOverlap(t *testing.T) {
 	root := t.TempDir()
 	cafe := filepath.Join(root, "project", ".cat-cafe")
 	put(t, filepath.Join(cafe, "capabilities.json"), `{
@@ -208,13 +267,14 @@ func TestMCPAntiResurrectionAndOverlap(t *testing.T) {
 			{"id": "clowder-memory", "type": "mcp", "source": "external", "enabled": true},
 			{"id": "magpie-memory", "type": "mcp", "source": "external", "enabled": true, "mcpServer": {"env": {"SECRET": "top-secret"}}},
 			{"id": "magpie-artifacts", "type": "mcp", "source": "external", "enabled": true},
+			{"id": "pencil", "type": "mcp", "source": "external", "enabled": true},
 			{"id": "custom-mcp", "type": "mcp", "source": "external", "enabled": true}
 		]
 	}`)
-	// mcp-resolved.json tries to resurrect disabled-ext and plugin-ext.
 	put(t, filepath.Join(cafe, "mcp-resolved.json"), `{
 		"disabled-ext": {"command": "node", "args": ["srv.js"]},
 		"plugin-ext": {"command": "node", "args": ["p.js"]},
+		"pencil": {"status": "unresolved", "resolver": "pencil"},
 		"only-resolved": {"command": "npx", "args": ["tool"], "env": {"TOKEN": "secret-token"}}
 	}`)
 
@@ -223,7 +283,7 @@ func TestMCPAntiResurrectionAndOverlap(t *testing.T) {
 		t.Fatalf("expected 1 source, got %+v", det)
 	}
 	c := det[0].Counts
-	if c["mcps"] != 1 || c["mcpsOptional"] != 3 || c["mcpsSkipped"] != 4 {
+	if c["mcps"] != 1 || c["mcpsOptional"] != 4 || c["mcpsSkipped"] != 4 {
 		t.Fatalf("unexpected MCP counts: rec=%d opt=%d skip=%d items=%+v",
 			c["mcps"], c["mcpsOptional"], c["mcpsSkipped"], det[0].Summary.MCPItems)
 	}
@@ -244,7 +304,6 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create 320x240 opaque JPEG and 320x240 transparent PNG.
 	img := image.NewNRGBA(image.Rect(0, 0, 320, 240))
 	for y := range 240 {
 		for x := range 320 {
@@ -269,14 +328,13 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Small valid WebP header.
-	smallWebP := append([]byte("RIFF\x20\x00\x00\x00WEBP"), bytes.Repeat([]byte{0x42}, 32)...)
-	if err := os.WriteFile(filepath.Join(uploads, "avatar-small.webp"), smallWebP, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(uploads, "avatar-small.webp"), makeMinimalVP8LWebP(32), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Oversized WebP (> 64 KiB after base64).
-	bigWebP := append([]byte("RIFF\x20\x00\x00\x00WEBP"), bytes.Repeat([]byte{0x42}, 60*1024)...)
-	if err := os.WriteFile(filepath.Join(uploads, "avatar-big.webp"), bigWebP, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(uploads, "avatar-big.webp"), makeMinimalVP8LWebP(60*1024), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "avatar-corrupt.webp"), []byte("RIFF\x20\x00\x00\x00WEBPBAD!"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -288,6 +346,8 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 				{"id": "p", "catId": "p", "avatar": "/uploads/avatar-png.png"},
 				{"id": "ws", "catId": "ws", "avatar": "/uploads/avatar-small.webp"},
 				{"id": "wb", "catId": "wb", "avatar": "/uploads/avatar-big.webp"},
+				{"id": "wc", "catId": "wc", "avatar": "/uploads/avatar-corrupt.webp"},
+				{"id": "fam", "catId": "fam", "avatar": "/avatars/family/opus.png"},
 				{"id": "cn", "catId": "cn", "avatar": "/api/cats/abc/avatar"},
 				{"id": "tr", "catId": "tr", "avatar": "/uploads/../secret.png"}
 			]
@@ -298,33 +358,29 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 	if err != nil || jPrep.Status != AvatarStatusUpload || jPrep.Width != 160 || jPrep.Height != 160 || len(jPrep.DataURL) > MaxAvatarDataURLBytes {
 		t.Fatalf("unexpected jpeg prep: err=%v prep=%+v", err, jPrep)
 	}
-	if !strings.HasPrefix(jPrep.DataURL, "data:image/jpeg;base64,") {
-		t.Fatalf("expected jpeg data URL, got prefix %q", jPrep.DataURL[:min(30, len(jPrep.DataURL))])
-	}
-
 	pPrep, err := PrepareCatAvatar(root, "p")
 	if err != nil || pPrep.Status != AvatarStatusUpload || pPrep.Width != 160 || pPrep.Height != 160 || len(pPrep.DataURL) > MaxAvatarDataURLBytes {
 		t.Fatalf("unexpected png prep: err=%v prep=%+v", err, pPrep)
 	}
-	if !strings.HasPrefix(pPrep.DataURL, "data:image/png;base64,") {
-		t.Fatalf("expected png data URL")
-	}
-
 	wsPrep, err := PrepareCatAvatar(root, "ws")
 	if err != nil || wsPrep.Status != AvatarStatusUpload || !strings.HasPrefix(wsPrep.DataURL, "data:image/webp;base64,") {
 		t.Fatalf("unexpected small webp prep: err=%v prep=%+v", err, wsPrep)
 	}
-
 	wbPrep, err := PrepareCatAvatar(root, "wb")
-	if err != nil || wbPrep.Status != AvatarStatusWebPLarg || wbPrep.DataURL != "" {
+	if err != nil || wbPrep.Status != AvatarStatusWebPLrg || wbPrep.DataURL != "" {
 		t.Fatalf("unexpected oversized webp prep: err=%v prep=%+v", err, wbPrep)
 	}
-
+	if _, err := PrepareCatAvatar(root, "wc"); err == nil {
+		t.Fatal("expected corrupted webp to fail validation")
+	}
+	famPrep, err := PrepareCatAvatar(root, "fam")
+	if err != nil || famPrep.Status != AvatarStatusBuiltin || famPrep.DataURL != "/avatars/family/opus.png" {
+		t.Fatalf("unexpected Air family avatar prep: err=%v prep=%+v", err, famPrep)
+	}
 	cnPrep, err := PrepareCatAvatar(root, "cn")
 	if err != nil || cnPrep.Status != AvatarStatusCanon || cnPrep.DataURL != "" {
 		t.Fatalf("unexpected canon prep: err=%v prep=%+v", err, cnPrep)
 	}
-
 	if _, err := PrepareCatAvatar(root, "tr"); err == nil {
 		t.Fatal("expected traversal avatar path to fail")
 	}

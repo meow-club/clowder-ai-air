@@ -206,22 +206,33 @@ func parseClassifiedMCPs(capFile, mcpResolvedFile string) (recommendedNames []st
 			}
 		}
 	}
-	// mcp-resolved.json only supplements metadata; it MUST NOT resurrect disabled/plugin/cat-cafe items.
+	// mcp-resolved.json only supplements status/metadata; it MUST NOT resurrect disabled/plugin/cat-cafe items.
 	if mcpResolvedFile != "" {
 		var raw map[string]json.RawMessage
 		if read(mcpResolvedFile, &raw) == nil {
 			for k, val := range raw {
 				id := strings.TrimSpace(k)
-				if id == "" || capKnown[id] || strings.HasPrefix(strings.ToLower(id), "cat-cafe") {
+				if id == "" || strings.HasPrefix(strings.ToLower(id), "cat-cafe") {
 					continue
 				}
 				var entry struct {
+					Status   string   `json:"status"`
 					Resolver string   `json:"resolver"`
 					Command  string   `json:"command"`
 					Args     []string `json:"args"`
 					URL      string   `json:"url"`
 				}
 				if json.Unmarshal(val, &entry) != nil {
+					continue
+				}
+				status := strings.ToLower(strings.TrimSpace(entry.Status))
+				if capKnown[id] {
+					if existing, ok := byID[id]; ok && existing.Bucket == "recommended" &&
+						(status == "unresolved" || status == "error" || status == "missing") {
+						existing.Bucket = "review"
+						existing.Reason = "旧版 MCP 状态未解析，请确认配置后再导入"
+						byID[id] = existing
+					}
 					continue
 				}
 				if strings.TrimSpace(entry.Resolver) == "" && strings.TrimSpace(entry.Command) == "" && strings.TrimSpace(entry.URL) == "" {
@@ -234,7 +245,11 @@ func parseClassifiedMCPs(capFile, mcpResolvedFile string) (recommendedNames []st
 				} else if isLegacyScriptMCP(entry.Command, entry.Args) {
 					byID[id] = MCPItem{ID: id, Bucket: "skipped", Reason: "依赖旧版启动脚本或 plugin-host", Source: "resolved"}
 				} else {
-					byID[id] = MCPItem{ID: id, Bucket: "review", Reason: "仅出现在 mcp-resolved.json，请确认后导入", Source: "resolved"}
+					reason := "仅出现在 mcp-resolved.json，请确认后导入"
+					if status == "unresolved" || status == "error" || status == "missing" {
+						reason = "旧版 MCP 状态未解析，请确认配置后再导入"
+					}
+					byID[id] = MCPItem{ID: id, Bucket: "review", Reason: reason, Source: "resolved"}
 				}
 			}
 		}

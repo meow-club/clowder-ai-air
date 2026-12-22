@@ -15,7 +15,6 @@ const (
 	profileStrengthsMaxRunes   = 160
 	profileCautionsMaxRunes    = 160
 	profilePersonalityMaxRunes = 120
-	profileMomentsMaxRunes     = 240
 	profileExcerptMaxRunes     = 400
 )
 
@@ -54,6 +53,7 @@ type CatSummary struct {
 	Model           string           `json:"model,omitempty"`
 	Color           string           `json:"color,omitempty"`
 	Role            string           `json:"role,omitempty"`
+	Evaluation      string           `json:"evaluation,omitempty"`
 	Avatar          string           `json:"avatar,omitempty"`
 	AvatarStatus    string           `json:"avatarStatus,omitempty"`
 	AvatarRaw       string           `json:"-"`
@@ -64,29 +64,34 @@ type CatSummary struct {
 
 type rawCatalog struct {
 	Breeds []rawBreed `json:"breeds"`
+	Roster rawRoster  `json:"roster"`
 }
 
 type rawBreed struct {
-	ID              string          `json:"id"`
-	CatID           string          `json:"catId"`
-	RelationshipKey string          `json:"relationshipKey"`
-	Name            string          `json:"name"`
-	DisplayName     string          `json:"displayName"`
-	Nickname        json.RawMessage `json:"nickname"`
-	Avatar          string          `json:"avatar"`
-	Color           json.RawMessage `json:"color"`
-	RoleDescription string          `json:"roleDescription"`
-	Personality     string          `json:"personality"`
-	Strengths       []string        `json:"strengths"`
-	TeamStrengths   string          `json:"teamStrengths"`
-	Caution         json.RawMessage `json:"caution"`
-	Restrictions    json.RawMessage `json:"restrictions"`
-	Variants        []rawVariant    `json:"variants"`
+	ID               string          `json:"id"`
+	CatID            string          `json:"catId"`
+	RelationshipKey  string          `json:"relationshipKey"`
+	DefaultVariantID string          `json:"defaultVariantId"`
+	Name             string          `json:"name"`
+	DisplayName      string          `json:"displayName"`
+	Nickname         json.RawMessage `json:"nickname"`
+	Avatar           string          `json:"avatar"`
+	Color            json.RawMessage `json:"color"`
+	RoleDescription  string          `json:"roleDescription"`
+	Personality      string          `json:"personality"`
+	Strengths        []string        `json:"strengths"`
+	TeamStrengths    string          `json:"teamStrengths"`
+	Caution          json.RawMessage `json:"caution"`
+	Restrictions     json.RawMessage `json:"restrictions"`
+	Deleted          bool            `json:"deleted"`
+	Removed          bool            `json:"removed"`
+	Variants         []rawVariant    `json:"variants"`
 }
 
 type rawVariant struct {
 	ID              string          `json:"id"`
 	CatID           string          `json:"catId"`
+	RelationshipKey string          `json:"relationshipKey"`
 	VariantLabel    string          `json:"variantLabel"`
 	Name            string          `json:"name"`
 	DisplayName     string          `json:"displayName"`
@@ -102,11 +107,15 @@ type rawVariant struct {
 	TeamStrengths   string          `json:"teamStrengths"`
 	Caution         json.RawMessage `json:"caution"`
 	Restrictions    json.RawMessage `json:"restrictions"`
+	Deleted         bool            `json:"deleted"`
+	Removed         bool            `json:"removed"`
 }
 
 type rawRoster map[string]struct {
 	Family     string `json:"family"`
 	Evaluation string `json:"evaluation"`
+	Deleted    bool   `json:"deleted"`
+	Removed    bool   `json:"removed"`
 }
 
 type optString struct {
@@ -178,11 +187,12 @@ func parseColorPrimary(raw json.RawMessage) string {
 	return ""
 }
 
-func mergeRawBreed(base, over rawBreed, roster rawRoster) rawBreed {
+func mergeRawBreed(base, over rawBreed, roster rawRoster, occupiedCatIDs map[string]bool) rawBreed {
 	out := base
 	out.ID = firstNonEmpty(over.ID, base.ID)
 	out.CatID = firstNonEmpty(over.CatID, base.CatID)
 	out.RelationshipKey = firstNonEmpty(over.RelationshipKey, base.RelationshipKey)
+	out.DefaultVariantID = firstNonEmpty(over.DefaultVariantID, base.DefaultVariantID)
 	out.Name = firstNonEmpty(over.Name, base.Name)
 	out.DisplayName = firstNonEmpty(over.DisplayName, base.DisplayName)
 	if len(over.Nickname) > 0 {
@@ -204,11 +214,13 @@ func mergeRawBreed(base, over rawBreed, roster rawRoster) rawBreed {
 	if len(over.Restrictions) > 0 {
 		out.Restrictions = over.Restrictions
 	}
-	out.Variants = mergeVariants(out.ID, base.Variants, over.Variants, roster)
+	out.Deleted = over.Deleted
+	out.Removed = over.Removed
+	out.Variants = mergeVariants(out.ID, base.Variants, over.Variants, roster, occupiedCatIDs)
 	return out
 }
 
-func mergeVariants(breedID string, baseVars, overVars []rawVariant, roster rawRoster) []rawVariant {
+func mergeVariants(breedID string, baseVars, overVars []rawVariant, roster rawRoster, occupiedCatIDs map[string]bool) []rawVariant {
 	baseByID := make(map[string]rawVariant, len(baseVars))
 	for _, v := range baseVars {
 		if id := strings.TrimSpace(v.ID); id != "" {
@@ -222,24 +234,33 @@ func mergeVariants(breedID string, baseVars, overVars []rawVariant, roster rawRo
 		if id != "" {
 			seen[id] = true
 		}
+		if ov.Deleted || ov.Removed {
+			continue
+		}
 		if bv, ok := baseByID[id]; ok {
 			out = append(out, mergeRawVariant(bv, ov))
 		} else {
 			out = append(out, ov)
 		}
 	}
-	// Backfill template-only variants ONLY when roster[catId].family == breed.id.
+	// Backfill template-only variants ONLY when catalog top-level roster[catId].family == breed.id
+	// and the catId is not deleted or already occupied by another catalog variant.
 	for _, bv := range baseVars {
 		id := strings.TrimSpace(bv.ID)
 		if id == "" || seen[id] {
 			continue
 		}
 		catID := strings.TrimSpace(bv.CatID)
-		if catID == "" {
+		if catID == "" || occupiedCatIDs[catID] {
 			continue
 		}
-		if entry, ok := roster[catID]; ok && strings.TrimSpace(entry.Family) == strings.TrimSpace(breedID) {
+		entry, ok := roster[catID]
+		if !ok || entry.Deleted || entry.Removed {
+			continue
+		}
+		if strings.TrimSpace(entry.Family) == strings.TrimSpace(breedID) {
 			out = append(out, bv)
+			occupiedCatIDs[catID] = true
 		}
 	}
 	return out
@@ -249,6 +270,7 @@ func mergeRawVariant(base, over rawVariant) rawVariant {
 	out := base
 	out.ID = firstNonEmpty(over.ID, base.ID)
 	out.CatID = firstNonEmpty(over.CatID, base.CatID)
+	out.RelationshipKey = firstNonEmpty(over.RelationshipKey, base.RelationshipKey)
 	out.VariantLabel = firstNonEmpty(over.VariantLabel, base.VariantLabel)
 	out.Name = firstNonEmpty(over.Name, base.Name)
 	out.DisplayName = firstNonEmpty(over.DisplayName, base.DisplayName)
@@ -274,6 +296,8 @@ func mergeRawVariant(base, over rawVariant) rawVariant {
 	if len(over.Restrictions) > 0 {
 		out.Restrictions = over.Restrictions
 	}
+	out.Deleted = over.Deleted
+	out.Removed = over.Removed
 	return out
 }
 
@@ -293,8 +317,21 @@ func templatePathForCafe(cafeDir string) string {
 	return existingFile(filepath.Dir(cafeDir), "cat-template.json")
 }
 
+func profilesRootForSource(s Source) string {
+	if s.Active != "" {
+		desktopProfiles := filepath.Join(s.Active, "data", "profiles")
+		if s.Kind == "desktop" || exists(desktopProfiles, true) {
+			return desktopProfiles
+		}
+	}
+	if s.Cafe != "" {
+		return filepath.Join(s.Cafe, "profiles")
+	}
+	return ""
+}
+
 func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int, []CatSummary, []CatProfileFile) {
-	profileFiles := scanProfileFiles(s.Cafe, opts.IncludeProfiles)
+	profileFiles := scanProfileFiles(profilesRootForSource(s), opts.IncludeProfiles)
 	if catalogPath == "" {
 		// Template-only installs have NO user cats.
 		return 0, nil, profileFiles
@@ -303,10 +340,24 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 	if read(catalogPath, &cat) != nil {
 		return 0, nil, profileFiles
 	}
-	var roster rawRoster
-	if rp := existingFile(s.Cafe, "cat-roster.json"); rp != "" {
-		_ = read(rp, &roster)
+	// Real legacy schema stores roster at the top level of cat-catalog.json.
+	roster := cat.Roster
+
+	occupiedCatIDs := make(map[string]bool)
+	for _, ub := range cat.Breeds {
+		if ub.Deleted || ub.Removed {
+			continue
+		}
+		for _, uv := range ub.Variants {
+			if uv.Deleted || uv.Removed {
+				continue
+			}
+			if cid := firstNonEmpty(uv.CatID, ub.CatID); cid != "" {
+				occupiedCatIDs[cid] = true
+			}
+		}
 	}
+
 	var tpl rawCatalog
 	if tp := templatePathForCafe(s.Cafe); tp != "" {
 		_ = read(tp, &tpl)
@@ -320,20 +371,42 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 
 	var summaries []CatSummary
 	for _, ub := range cat.Breeds {
+		if ub.Deleted || ub.Removed {
+			continue
+		}
 		b := ub
 		if tb, ok := tplByID[strings.TrimSpace(ub.ID)]; ok {
-			b = mergeRawBreed(tb, ub, roster)
+			b = mergeRawBreed(tb, ub, roster, occupiedCatIDs)
 		}
+		defVar := findDefaultVariant(b)
 		for _, v := range b.Variants {
-			summaries = append(summaries, buildCatSummary(s, b, v, roster, profileFiles))
+			if v.Deleted || v.Removed {
+				continue
+			}
+			summaries = append(summaries, buildCatSummary(s, b, v, defVar, roster, profileFiles))
 		}
 	}
 	return len(summaries), summaries, profileFiles
 }
 
-func buildCatSummary(s Source, b rawBreed, v rawVariant, roster rawRoster, allProfileFiles []CatProfileFile) CatSummary {
-	bName := firstNonEmpty(b.DisplayName, b.Name)
-	vName := firstNonEmpty(v.DisplayName, v.Name, bName)
+func findDefaultVariant(b rawBreed) rawVariant {
+	defID := strings.TrimSpace(b.DefaultVariantID)
+	if defID != "" {
+		for _, v := range b.Variants {
+			if strings.TrimSpace(v.ID) == defID {
+				return v
+			}
+		}
+	}
+	if len(b.Variants) > 0 {
+		return b.Variants[0]
+	}
+	return rawVariant{}
+}
+
+func buildCatSummary(s Source, b rawBreed, v, defVar rawVariant, roster rawRoster, allProfileFiles []CatProfileFile) CatSummary {
+	name := firstNonEmpty(v.Name, b.Name, v.DisplayName, b.DisplayName)
+	displayName := firstNonEmpty(v.DisplayName, b.DisplayName, v.Name, b.Name)
 	bNick := parseOptString(b.Nickname)
 	vNick := parseOptString(v.Nickname)
 	nick := ""
@@ -362,8 +435,9 @@ func buildCatSummary(s Source, b rawBreed, v rawVariant, roster rawRoster, allPr
 	}
 	rawAvatar := firstNonEmpty(v.Avatar, b.Avatar)
 	avatarMapped, avatarStatus, avatarHint := resolveCatAvatar(s, rawAvatar)
-	profile := buildCatProfileSlots(b, v, eval)
-	relKey := strings.TrimSpace(b.RelationshipKey)
+	profile := buildCatProfileSlots(b, v, defVar)
+	// Legacy role-projection priority: variant.relationshipKey ?? breed.relationshipKey ?? breed.id
+	relKey := firstNonEmpty(v.RelationshipKey, b.RelationshipKey, b.ID)
 	matchedProfiles := filterProfilesForCat(allProfileFiles, catID, b.ID, relKey)
 
 	return CatSummary{
@@ -372,14 +446,15 @@ func buildCatSummary(s Source, b rawBreed, v rawVariant, roster rawRoster, allPr
 		VariantID:       strings.TrimSpace(v.ID),
 		CatID:           catID,
 		RelationshipKey: relKey,
-		Name:            vName,
-		DisplayName:     vName,
+		Name:            name,
+		DisplayName:     displayName,
 		Nickname:        nick,
 		NicknameCleared: nickCleared,
 		ClientID:        strings.TrimSpace(v.ClientID),
 		Model:           firstNonEmpty(v.DefaultModel, v.Model),
 		Color:           color,
 		Role:            firstNonEmpty(v.RoleDescription, b.RoleDescription),
+		Evaluation:      eval,
 		Avatar:          avatarMapped,
 		AvatarStatus:    avatarStatus,
 		AvatarRaw:       rawAvatar,
@@ -389,11 +464,14 @@ func buildCatSummary(s Source, b rawBreed, v rawVariant, roster rawRoster, allPr
 	}
 }
 
-func buildCatProfileSlots(b rawBreed, v rawVariant, evaluation string) *CatProfileSlots {
+func buildCatProfileSlots(b rawBreed, v, defVar rawVariant) *CatProfileSlots {
 	summaryRaw := firstNonEmpty(v.RoleDescription, b.RoleDescription)
-	personalityRaw := firstNonEmpty(v.Personality, b.Personality)
-	teamStrengths := firstNonEmpty(v.TeamStrengths, b.TeamStrengths)
+	personalityRaw := firstNonEmpty(v.Personality, defVar.Personality, b.Personality)
+	teamStrengths := firstNonEmpty(v.TeamStrengths, defVar.TeamStrengths, b.TeamStrengths)
 	strengthsList := v.Strengths
+	if len(strengthsList) == 0 {
+		strengthsList = defVar.Strengths
+	}
 	if len(strengthsList) == 0 {
 		strengthsList = b.Strengths
 	}
@@ -422,12 +500,13 @@ func buildCatProfileSlots(b rawBreed, v rawVariant, evaluation string) *CatProfi
 	if vRestSet {
 		rest = vRest
 	}
+	// Preserve hard restrictions ahead of caution so truncation never drops restrictions first.
 	var cautionParts []string
-	if cautionVal != "" {
-		cautionParts = append(cautionParts, cautionVal)
-	}
 	if len(rest) > 0 {
 		cautionParts = append(cautionParts, "限制："+strings.Join(rest, "、"))
+	}
+	if cautionVal != "" {
+		cautionParts = append(cautionParts, cautionVal)
 	}
 	cautionsRaw := strings.Join(cautionParts, "；")
 
@@ -446,7 +525,6 @@ func buildCatProfileSlots(b rawBreed, v rawVariant, evaluation string) *CatProfi
 		Strengths:   truncate("strengths", strengthsRaw, profileStrengthsMaxRunes),
 		Cautions:    truncate("cautions", cautionsRaw, profileCautionsMaxRunes),
 		Personality: truncate("personality", personalityRaw, profilePersonalityMaxRunes),
-		Moments:     truncate("moments", evaluation, profileMomentsMaxRunes),
 		Truncated:   truncated,
 	}
 	if slots.Summary == "" && slots.Strengths == "" && slots.Cautions == "" && slots.Personality == "" && slots.Moments == "" {
@@ -478,11 +556,10 @@ func sanitizeProfileExcerpt(raw string) string {
 	return out
 }
 
-func scanProfileFiles(cafeDir string, includeExcerpts bool) []CatProfileFile {
-	if cafeDir == "" {
+func scanProfileFiles(profilesDir string, includeExcerpts bool) []CatProfileFile {
+	if profilesDir == "" {
 		return nil
 	}
-	profilesDir := filepath.Join(cafeDir, "profiles")
 	entries, err := os.ReadDir(profilesDir)
 	if err != nil {
 		return nil
@@ -545,17 +622,38 @@ func filterProfilesForCat(all []CatProfileFile, catID, breedID, relationshipKey 
 	if len(all) == 0 {
 		return nil
 	}
+	distinctOwners := map[string]bool{}
+	var matchedCapsuleOwner string
 	var out []CatProfileFile
 	for _, pf := range all {
-		if pf.Kind == "primer" {
-			base := strings.TrimSuffix(filepath.Base(pf.Path), "-primer.md")
-			if relationshipKey != "" && base == relationshipKey {
+		distinctOwners[pf.Owner] = true
+		if pf.Kind == "capsule" || pf.Kind == "operator-capsule" {
+			if (catID != "" && pf.Owner == catID) || (catID == "" && breedID != "" && pf.Owner == breedID) {
+				matchedCapsuleOwner = pf.Owner
 				out = append(out, pf)
 			}
-			continue
 		}
-		if (catID != "" && pf.Owner == catID) || (breedID != "" && pf.Owner == breedID) {
-			out = append(out, pf)
+	}
+	if relationshipKey != "" {
+		// Scope primers to the matched capsule owner, or only when a single unambiguous owner exists.
+		var allowedOwner string
+		if matchedCapsuleOwner != "" {
+			allowedOwner = matchedCapsuleOwner
+		} else if len(distinctOwners) == 1 {
+			for o := range distinctOwners {
+				allowedOwner = o
+			}
+		}
+		if allowedOwner != "" {
+			for _, pf := range all {
+				if pf.Kind != "primer" || pf.Owner != allowedOwner {
+					continue
+				}
+				base := strings.TrimSuffix(filepath.Base(pf.Path), "-primer.md")
+				if base == relationshipKey {
+					out = append(out, pf)
+				}
+			}
 		}
 	}
 	return out

@@ -169,7 +169,7 @@ func scan(root string, opts DetectOptions) (Source, bool) {
 
 	catCount, catSummaries, profileFiles := parseCatsWithSource(s, catalog, opts)
 	mcps, mcpItems, mcpRec, mcpOpt, mcpSkip := parseClassifiedMCPs(capFile, mcpResolvedFile)
-	acc, db, skills, _, transcripts, nt := discoverLegacySourceAssets(s.Active, s.Cafe)
+	acc, db, skills, transcripts, nt := discoverLegacySourceAssets(s.Active, s.Cafe)
 	skillItems, skillRec, skillOpt, skillSkip := classifySkills(s.Active, skills)
 	if catalog == "" && prefs == "" && len(acc)+len(db)+len(skillItems)+len(mcpItems) == 0 && transcripts == "" {
 		return s, false
@@ -267,7 +267,7 @@ func existingFile(dir, name string) string {
 	return ""
 }
 
-func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, skillCount int, transcripts string, transcriptCount int) {
+func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, transcripts string, transcriptCount int) {
 	j := filepath.Join
 	acc, db, skills = []string{}, []string{}, []string{}
 	for _, name := range []string{"accounts.json", "provider-profiles.json"} {
@@ -284,13 +284,8 @@ func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, 
 		}
 	}
 	for _, p := range []string{j(active, "cat-cafe-skills"), j(active, "project", "cat-cafe-skills"), j(cafe, "skills")} {
-		if entries, e := os.ReadDir(p); e == nil {
+		if exists(p, true) {
 			skills = append(skills, p)
-			for _, v := range entries {
-				if exists(j(p, v.Name(), "SKILL.md"), false) {
-					skillCount++
-				}
-			}
 		}
 	}
 	if p := j(active, "data", "transcripts"); exists(p, true) {
@@ -298,7 +293,7 @@ func discoverLegacySourceAssets(active, cafe string) (acc, db, skills []string, 
 		entries, _ := os.ReadDir(p)
 		transcriptCount = len(entries)
 	}
-	return acc, db, skills, skillCount, transcripts, transcriptCount
+	return acc, db, skills, transcripts, transcriptCount
 }
 
 func buildProviderPreviews(provs []ImportedProvider) []ProviderPreview {
