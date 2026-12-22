@@ -1,7 +1,7 @@
 import { KeyRound, Plus, Settings, Terminal } from "lucide-react";
 import type { DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { canLaunchHarnessLogin } from "../../lib/onboardingState";
+import { canLaunchHarnessLogin, providerHint } from "../../lib/onboardingState";
 import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import { RefreshSpinner } from "../../ui/WorkingIndicator";
@@ -35,6 +35,7 @@ export function MemberEmptyState({
 }: MemberEmptyStateProps) {
   const { L } = useI18n();
   const firstUnauth = unauthInstalledHarnesses[0];
+  const hint = providerHint(firstUnauth, L);
 
   return (
     <div className="member-detail-empty">
@@ -93,13 +94,13 @@ export function MemberEmptyState({
               ))}
             </div>
             <div className="member-empty-title">
-              {L(
+              {hint ? L("供应商缺少配置", "Provider setup required") : L(
                 `检测到 ${unauthInstalledHarnesses.length} 个 CLI，待登录或配置凭证`,
                 `Detected ${unauthInstalledHarnesses.length} CLI(s) awaiting sign-in`,
               )}
             </div>
             <div className="member-empty-desc">
-              {L(
+              {hint || L(
                 "完成登录或配置 API Key 后，即可自动预置并加入当前团队。",
                 "Sign in or configure an API key to automatically add them to your team.",
               )}
@@ -108,7 +109,9 @@ export function MemberEmptyState({
               <button
                 type="button"
                 className="btn primary"
+                disabled={Boolean(hint && (scanning || syncingDetected))}
                 onClick={() => {
+                  if (hint) return onRescanHarnesses();
                   if (canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin) {
                     onRequestHarnessLogin({
                       adapter: firstUnauth.id,
@@ -119,14 +122,14 @@ export function MemberEmptyState({
                   }
                 }}
               >
-                <KeyRound size={14} />
+                {hint ? <RefreshSpinner active={scanning} size={14} /> : <KeyRound size={14} />}
                 <span>
-                  {canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin
+                  {hint ? L("重新检测", "Check again") : canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin
                     ? L(`登录 ${getHarnessInfo(firstUnauth.id).label}`, `Sign in to ${getHarnessInfo(firstUnauth.id).label}`)
                     : L(`配置 ${getHarnessInfo(firstUnauth.id).label} 账号`, `Configure ${getHarnessInfo(firstUnauth.id).label}`)}
                 </span>
               </button>
-              {canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin && onOpenAccounts && (
+              {(hint || (canLaunchHarnessLogin(firstUnauth) && onRequestHarnessLogin)) && onOpenAccounts && (
                 <button
                   type="button"
                   className="btn"
@@ -136,15 +139,17 @@ export function MemberEmptyState({
                   <span>{L("账号设置", "Accounts")}</span>
                 </button>
               )}
-              <button
-                type="button"
-                className="btn"
-                disabled={scanning || syncingDetected}
-                onClick={onRescanHarnesses}
-              >
-                <RefreshSpinner active={scanning} size={13} />
-                <span>{L("重新扫描", "Rescan")}</span>
-              </button>
+              {!hint && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={scanning || syncingDetected}
+                  onClick={onRescanHarnesses}
+                >
+                  <RefreshSpinner active={scanning} size={13} />
+                  <span>{L("重新扫描", "Rescan")}</span>
+                </button>
+              )}
             </div>
           </>
         ) : (

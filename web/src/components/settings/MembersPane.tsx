@@ -1,3 +1,5 @@
+import { providerHint } from "../../lib/onboardingState";
+import { refreshHarnessesThenNotify } from "../../lib/harnessRefresh";
 import { Check, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type React from "react";
@@ -206,6 +208,7 @@ function MemberDetailPanel({
   const { L } = useI18n();
   const { selectedAgent } = members;
   const currentHarness = harnesses.find((h) => h.id === draft.adapter);
+  const hint = !draft.accountId && providerHint(currentHarness, L);
 
   return (
     <div className="member-detail">
@@ -218,14 +221,22 @@ function MemberDetailPanel({
           <div className="member-unready-banner" role="status">
             <span className="member-unready-text">
               {L("已从默认成员中隐藏：", "Hidden from default members: ")}
-              {selectedAgent.runtimeUnavailableReason || L("未登录或缺少有效凭证", "Not signed in or missing valid credentials")}
+              {hint || selectedAgent.runtimeUnavailableReason || L("未登录或缺少有效凭证", "Not signed in or missing valid credentials")}
             </span>
-            <button
-              type="button" className="member-unready-action"
-              onClick={() => onSelectTab(currentHarness?.installed === false ? "cli" : "accounts", draft.adapter)}
-            >
-              {currentHarness?.installed === false ? L("去安装", "Install") : L("去配置", "Configure")}
-            </button>
+            <span style={{ display: "flex", gap: 10 }}>
+              {hint && (
+                <button type="button" className="member-unready-action" disabled={scanning}
+                  onClick={() => void refreshHarnessesThenNotify(() => loadHarnesses(true), onAgentsChanged)}>
+                  {L("重新检测", "Check again")}
+                </button>
+              )}
+              <button
+                type="button" className="member-unready-action"
+                onClick={() => onSelectTab(currentHarness?.installed === false ? "cli" : "accounts", draft.adapter)}
+              >
+                {hint ? L("账号设置", "Accounts") : currentHarness?.installed === false ? L("去安装", "Install") : L("去配置", "Configure")}
+              </button>
+            </span>
           </div>
         )}
 

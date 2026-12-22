@@ -266,7 +266,7 @@ func (m *Manager) PrepareDefaultCodexRuntime(ctx context.Context, preferredAccou
 
 	return PreparedRuntime{
 		ProfileDir: profileDir,
-		ExtraEnv:   map[string]string{"CODEX_HOME": profileDir},
+		ExtraEnv:   codexProfileEnv(hostHome, profileDir),
 		Cleanup:    cleanup,
 	}, nil
 }

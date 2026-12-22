@@ -186,6 +186,12 @@ func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) 
 		res.Summary = fmt.Sprintf("检查脚本超时（%ds）", timeoutSec)
 		return res
 	}
+	if errors.Is(ctxErr, context.Canceled) {
+		res.Status = CheckStatusSkipped
+		res.ExitCode = -1
+		res.Summary = "检查已取消"
+		return res
+	}
 	if runErr == nil {
 		res.Status = CheckStatusMatched
 		res.ExitCode = 0

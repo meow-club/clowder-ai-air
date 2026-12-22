@@ -16,6 +16,7 @@ import (
 // string value (or symlink alias) in config.toml resolves to them.
 var codexIsolatedStateTopEntries = map[string]bool{
 	"auth.json":                  true,
+	".env":                       true,
 	"auth.json.lock":             true,
 	"auth.lock":                  true,
 	"config.toml":                true,
@@ -199,10 +200,23 @@ func isCodexIsolatedStatePath(relClean string) bool {
 		return true
 	}
 	lower := strings.ToLower(relClean)
+	if strings.HasSuffix(lower, "/.env") {
+		return true
+	}
 	for _, ext := range []string{".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".lock"} {
 		if strings.HasSuffix(lower, ext) {
 			return true
 		}
 	}
 	return false
+}
+
+func codexProfileEnv(home, dir string) map[string]string {
+	env := map[string]string{"CODEX_HOME": dir}
+	if p, ok := clowderruntime.CodexProviderAt(dir); ok && !strings.EqualFold(p.EnvKey, "CODEX_HOME") {
+		if value := p.DotEnvValue(home); value != "" {
+			env[p.EnvKey] = value
+		}
+	}
+	return env
 }

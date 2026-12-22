@@ -568,6 +568,13 @@ func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur sto
 		p.TopicID = &trimmed
 		cur.TopicID = trimmed
 	}
+	if cur.TopicMode == store.ScheduleTopicNew {
+		cur.TopicID = ""
+		if p.TopicID != nil {
+			empty := ""
+			p.TopicID = &empty
+		}
+	}
 	if p.TopicID != nil || p.TopicMode != nil || (p.Enabled != nil && *p.Enabled) {
 		if err := h.server.validateScheduleReuseTopic(ctx, cur.TopicMode, cur.TopicID); err != nil {
 			return store.Schedule{}, err
@@ -608,7 +615,7 @@ func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.To
 	if err != nil {
 		return engine.ApprovalValidation{}, err
 	}
-	preview := buildScheduleUpdatePreview(cur, next)
+	preview := buildScheduleUpdatePreview(ctx, h.server, cur, next)
 	norm, _ := json.Marshal(p)
 	return engine.ApprovalValidation{
 		Title:             fmt.Sprintf("修改定时任务「%s」", cur.Name),
@@ -618,7 +625,39 @@ func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.To
 	}, nil
 }
 
-func buildScheduleUpdatePreview(cur, next store.Schedule) []store.ApprovalPreviewRow {
+func normalizeScheduleTopicTarget(mode store.ScheduleTopicMode, topicID string) (store.ScheduleTopicMode, string) {
+	if mode == store.ScheduleTopicNew {
+		return store.ScheduleTopicNew, ""
+	}
+	return store.ScheduleTopicReuse, strings.TrimSpace(topicID)
+}
+
+func (s *Server) describeScheduleTopic(ctx context.Context, mode store.ScheduleTopicMode, topicID string) string {
+	mode, topicID = normalizeScheduleTopicTarget(mode, topicID)
+	if mode == store.ScheduleTopicNew {
+		return "每次触发新建话题"
+	}
+	if topicID == "" {
+		return "复用固定话题（首次触发自动新建）"
+	}
+	if s != nil && s.store != nil {
+		if tp, err := s.store.GetTopic(ctx, topicID); err == nil {
+			if title := strings.TrimSpace(tp.Title); title != "" {
+				return fmt.Sprintf("复用话题 · %s (%s)", title, topicID)
+			}
+		}
+	}
+	return fmt.Sprintf("复用话题 · %s", topicID)
+}
+
+func describeScheduleFreshSession(fresh bool) string {
+	if fresh {
+		return "每轮全新会话"
+	}
+	return "延续会话上下文"
+}
+
+func buildScheduleUpdatePreview(ctx context.Context, s *Server, cur, next store.Schedule) []store.ApprovalPreviewRow {
 	preview := []store.ApprovalPreviewRow{
 		{Label: "目标任务", Value: fmt.Sprintf("%s (%s)", cur.Name, cur.ID)},
 	}
@@ -626,7 +665,11 @@ func buildScheduleUpdatePreview(cur, next store.Schedule) []store.ApprovalPrevie
 		preview = append(preview, store.ApprovalPreviewRow{Label: "名称变更", Value: fmt.Sprintf("%s → %s", cur.Name, next.Name)})
 	}
 	if next.CronExpr != cur.CronExpr || next.Timezone != cur.Timezone {
-		preview = append(preview, store.ApprovalPreviewRow{Label: "周期变更", Value: fmt.Sprintf("%s → %s (%s)", cur.CronExpr, next.CronExpr, next.Timezone), Mono: true})
+		val := fmt.Sprintf("%s → %s (%s)", cur.CronExpr, next.CronExpr, next.Timezone)
+		if next.Timezone != cur.Timezone {
+			val = fmt.Sprintf("%s (%s) → %s (%s)", cur.CronExpr, cur.Timezone, next.CronExpr, next.Timezone)
+		}
+		preview = append(preview, store.ApprovalPreviewRow{Label: "周期变更", Value: val, Mono: true})
 	}
 	if next.Enabled != cur.Enabled {
 		if next.Enabled {
@@ -634,6 +677,20 @@ func buildScheduleUpdatePreview(cur, next store.Schedule) []store.ApprovalPrevie
 		} else {
 			preview = append(preview, store.ApprovalPreviewRow{Label: "启停状态", Value: "启用 → 暂停"})
 		}
+	}
+	curMode, curTopicID := normalizeScheduleTopicTarget(cur.TopicMode, cur.TopicID)
+	nextMode, nextTopicID := normalizeScheduleTopicTarget(next.TopicMode, next.TopicID)
+	if curMode != nextMode || curTopicID != nextTopicID {
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: "承载话题",
+			Value: fmt.Sprintf("%s → %s", s.describeScheduleTopic(ctx, curMode, curTopicID), s.describeScheduleTopic(ctx, nextMode, nextTopicID)),
+		})
+	}
+	if next.FreshSession != cur.FreshSession {
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: "会话策略",
+			Value: fmt.Sprintf("%s → %s", describeScheduleFreshSession(cur.FreshSession), describeScheduleFreshSession(next.FreshSession)),
+		})
 	}
 	if next.Prompt != cur.Prompt {
 		clip := next.Prompt
@@ -676,6 +733,7 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	if err != nil {
 		return nil, "", err
 	}
+	wasEnabled := cur.Enabled
 	next, err := h.applyUpdate(ctx, cur, &p)
 	if err != nil {
 		return nil, "", err
@@ -683,6 +741,9 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	updated, err := h.server.store.UpdateSchedule(ctx, next)
 	if err != nil {
 		return nil, "", err
+	}
+	if h.server.scheduler != nil && !updated.Enabled && (wasEnabled || (p.Enabled != nil && !*p.Enabled)) {
+		h.server.scheduler.CancelRunningCheck(updated.ID, scheduler.CheckCancelDisabled)
 	}
 	h.server.publishSchedulesChanged()
 	return updated, fmt.Sprintf("已更新定时任务「%s」", updated.Name), nil
@@ -735,6 +796,9 @@ func (h *scheduleDeleteApprovalHandler) Execute(ctx context.Context, a store.App
 	}
 	if err := h.server.store.DeleteSchedule(ctx, p.ScheduleID); err != nil {
 		return nil, "", err
+	}
+	if h.server.scheduler != nil {
+		h.server.scheduler.CancelRunningCheck(p.ScheduleID, scheduler.CheckCancelDeleted)
 	}
 	h.server.publishSchedulesChanged()
 	return map[string]any{"deleted": true, "scheduleId": p.ScheduleID}, fmt.Sprintf("已删除定时任务 %s", p.ScheduleID), nil

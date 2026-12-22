@@ -641,3 +641,49 @@ func TestAPIProviderAndTokenEndpointsRejectNewlineInjection(t *testing.T) {
 		t.Fatalf("expected .env=%q, got %q", expectedEnv, string(rawEnv))
 	}
 }
+
+func TestUnboundCodexProviderIgnoresOfficialAccounts(t *testing.T) {
+	isolateAccountsTestEnv(t)
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider='ollama'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := store.Agent{Adapter: "codex"}
+	h := map[string]runtime.DetectedHarness{"codex": {Installed: true, AuthStatus: runtime.AuthStateLoggedIn, AuthProvider: "ollama"}}
+	for _, lapsed := range []string{"expired", ""} {
+		path := filepath.Join(t.TempDir(), "accounts.json")
+		vault := accounts.VaultFile{Accounts: []accounts.Account{{ID: "old", Adapter: "codex", Lapsed: "expired"}, {ID: "current", Adapter: "codex", Lapsed: lapsed}}}
+		raw, err := json.Marshal(vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		mgr := accounts.NewManager(path)
+		srv := Server{accounts: mgr}
+		if got := mgr.CheckAgentAccountReadiness("codex", "").ExplicitlyInvalid; got != (lapsed != "") {
+			t.Fatal("unexpected official readiness", got)
+		}
+		if srv.evaluateSingleAgentReadiness(a, "", h, nil).RuntimeUnavailable {
+			t.Fatal("local provider blocked")
+		}
+		bound := a
+		bound.AccountID = "old"
+		if !srv.evaluateSingleAgentReadiness(bound, "", h, nil).RuntimeUnavailable {
+			t.Fatal("expired binding ignored")
+		}
+		b, err := prepareTurnAccountBinding(t.Context(), mgr, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Cleanup()
+		if b.AccountLabel != "" || b.ResetSession || b.ExtraEnv["CODEX_HOME"] == "" {
+			t.Fatal("expected isolated local provider")
+		}
+		if _, ok := handleTurnQuotaExhausted(t.Context(), mgr, a); ok {
+			t.Fatal("switched official account")
+		}
+	}
+}

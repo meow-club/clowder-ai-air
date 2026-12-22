@@ -1326,3 +1326,227 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("failed schedule.update must not mutate projectPaths, got %+v (err=%v)", unchangedSched, err)
 	}
 }
+
+func TestScheduleUpdateApprovalPreviewTopicAndSessionChanges(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	topicA, err := st.CreateTopic(ctx, store.Topic{Title: "研发早报"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicB, err := st.CreateTopic(ctx, store.Topic{Title: "发布巡检"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicToDelete, err := st.CreateTopic(ctx, store.Topic{Title: "即将删除"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proposeUpdate := func(payload map[string]any) store.Approval {
+		t.Helper()
+		rawBody, _ := json.Marshal(map[string]any{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "schedule.update",
+			"payload":     payload,
+		})
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(rawBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("schedule.update %v: expected 201, got %d body=%s", payload, resp.StatusCode, string(raw))
+		}
+		var created store.Approval
+		if err := json.Unmarshal(raw, &created); err != nil {
+			t.Fatal(err)
+		}
+		return created
+	}
+
+	findPreview := func(rows []store.ApprovalPreviewRow, label string) (store.ApprovalPreviewRow, bool) {
+		for _, r := range rows {
+			if r.Label == label {
+				return r, true
+			}
+		}
+		return store.ApprovalPreviewRow{}, false
+	}
+
+	// 1. new -> reuse with target topic shows topic title + ID; freshSession unchanged emits no session row.
+	schedNew, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:         "repoint-sched",
+		CronExpr:     "0 9 * * *",
+		Timezone:     "Asia/Shanghai",
+		Prompt:       "巡检",
+		TopicMode:    store.ScheduleTopicNew,
+		FreshSession: true,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apNewToReuse := proposeUpdate(map[string]any{
+		"scheduleId": schedNew.ID,
+		"topicMode":  "reuse",
+		"topicId":    topicB.ID,
+	})
+	row, ok := findPreview(apNewToReuse.Preview, "承载话题")
+	want := "每次触发新建话题 → 复用话题 · 发布巡检 (" + topicB.ID + ")"
+	if !ok || row.Value != want {
+		t.Fatalf("new->reuse preview mismatch: got (%v, %q), want %q (all=%+v)", ok, row.Value, want, apNewToReuse.Preview)
+	}
+	if _, hasSession := findPreview(apNewToReuse.Preview, "会话策略"); hasSession {
+		t.Fatalf("unexpected 会话策略 row when freshSession unchanged: %+v", apNewToReuse.Preview)
+	}
+
+	// 2. reuse -> reuse topic switch + freshSession true->false + timezone change.
+	schedReuse, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:         "reuse-sched",
+		CronExpr:     "0 9 * * *",
+		Timezone:     "Asia/Shanghai",
+		Prompt:       "汇报",
+		TopicMode:    store.ScheduleTopicReuse,
+		TopicID:      topicA.ID,
+		FreshSession: true,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apSwitch := proposeUpdate(map[string]any{
+		"scheduleId":   schedReuse.ID,
+		"topicId":      topicB.ID,
+		"freshSession": false,
+		"timezone":     "UTC",
+	})
+	row, ok = findPreview(apSwitch.Preview, "承载话题")
+	want = "复用话题 · 研发早报 (" + topicA.ID + ") → 复用话题 · 发布巡检 (" + topicB.ID + ")"
+	if !ok || row.Value != want {
+		t.Fatalf("reuse->reuse preview mismatch: got (%v, %q), want %q (all=%+v)", ok, row.Value, want, apSwitch.Preview)
+	}
+	sessionRow, ok := findPreview(apSwitch.Preview, "会话策略")
+	if !ok || sessionRow.Value != "每轮全新会话 → 延续会话上下文" {
+		t.Fatalf("freshSession true->false preview mismatch: got (%v, %q)", ok, sessionRow.Value)
+	}
+	cronRow, ok := findPreview(apSwitch.Preview, "周期变更")
+	if !ok || cronRow.Value != "0 9 * * * (Asia/Shanghai) → 0 9 * * * (UTC)" {
+		t.Fatalf("timezone change preview mismatch: got (%v, %q)", ok, cronRow.Value)
+	}
+
+	// 3. reuse -> new shows topic change, clears stale topicId on approval, and avoids spurious diff afterwards.
+	apReuseToNew := proposeUpdate(map[string]any{
+		"scheduleId": schedReuse.ID,
+		"topicMode":  "new",
+	})
+	row, ok = findPreview(apReuseToNew.Preview, "承载话题")
+	want = "复用话题 · 研发早报 (" + topicA.ID + ") → 每次触发新建话题"
+	if !ok || row.Value != want {
+		t.Fatalf("reuse->new preview mismatch: got (%v, %q), want %q", ok, row.Value, want)
+	}
+	resResp, err := http.Post(ts.URL+"/api/v1/approvals/"+apReuseToNew.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settled store.Approval
+	_ = json.NewDecoder(resResp.Body).Decode(&settled)
+	resResp.Body.Close()
+	if resResp.StatusCode != http.StatusOK || settled.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("expected approved+succeeded, got status=%d approval=%+v", resResp.StatusCode, settled)
+	}
+	updatedSched, err := st.GetSchedule(ctx, schedReuse.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedSched.TopicMode != store.ScheduleTopicNew || updatedSched.TopicID != "" {
+		t.Fatalf("expected topicMode=new and empty topicId after approval, got %+v", updatedSched)
+	}
+
+	// Stray topicId while remaining in topicMode=new must not produce a fake topic diff or persist topicId.
+	apNoTopicDiff := proposeUpdate(map[string]any{
+		"scheduleId": schedReuse.ID,
+		"name":       "reuse-sched-renamed",
+		"topicId":    topicB.ID,
+	})
+	if _, hasTopic := findPreview(apNoTopicDiff.Preview, "承载话题"); hasTopic {
+		t.Fatalf("expected no spurious 承载话题 row while staying in topicMode=new: %+v", apNoTopicDiff.Preview)
+	}
+
+	// 4. freshSession false->true + clearing reuse topicId to auto-create.
+	schedCont, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:         "cont-sched",
+		CronExpr:     "0 9 * * *",
+		Timezone:     "Asia/Shanghai",
+		Prompt:       "续跑",
+		TopicMode:    store.ScheduleTopicReuse,
+		TopicID:      topicA.ID,
+		FreshSession: false,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apClearAndFresh := proposeUpdate(map[string]any{
+		"scheduleId":   schedCont.ID,
+		"topicId":      "",
+		"freshSession": true,
+	})
+	row, ok = findPreview(apClearAndFresh.Preview, "承载话题")
+	want = "复用话题 · 研发早报 (" + topicA.ID + ") → 复用固定话题（首次触发自动新建）"
+	if !ok || row.Value != want {
+		t.Fatalf("clear reuse topicId preview mismatch: got (%v, %q), want %q", ok, row.Value, want)
+	}
+	sessionRow, ok = findPreview(apClearAndFresh.Preview, "会话策略")
+	if !ok || sessionRow.Value != "延续会话上下文 → 每轮全新会话" {
+		t.Fatalf("freshSession false->true preview mismatch: got (%v, %q)", ok, sessionRow.Value)
+	}
+
+	// 5. Fallback to ID-only when source topic was deleted or store lookup unavailable,
+	//    and verify direct PATCH /api/v1/schedules switching to topicMode=new also clears topicId.
+	schedDeletedSrc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:      "deleted-src-sched",
+		CronExpr:  "0 9 * * *",
+		Timezone:  "Asia/Shanghai",
+		Prompt:    "p",
+		TopicMode: store.ScheduleTopicReuse,
+		TopicID:   topicToDelete.ID,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteTopic(ctx, topicToDelete.ID); err != nil {
+		t.Fatal(err)
+	}
+	apDeletedFallback := proposeUpdate(map[string]any{
+		"scheduleId": schedDeletedSrc.ID,
+		"topicId":    topicB.ID,
+	})
+	row, ok = findPreview(apDeletedFallback.Preview, "承载话题")
+	want = "复用话题 · " + topicToDelete.ID + " → 复用话题 · 发布巡检 (" + topicB.ID + ")"
+	if !ok || row.Value != want {
+		t.Fatalf("deleted topic fallback mismatch: got (%v, %q), want %q", ok, row.Value, want)
+	}
+	if got := (*Server)(nil).describeScheduleTopic(ctx, store.ScheduleTopicReuse, "topic-id-only"); got != "复用话题 · topic-id-only" {
+		t.Fatalf("nil-server fallback mismatch: got %q", got)
+	}
+
+	// Direct PATCH /api/v1/schedules switching reuse -> new must clear residual topicId too.
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+schedCont.ID, bytes.NewBufferString(`{"topicMode":"new"}`))
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patchedNew store.Schedule
+	_ = json.NewDecoder(patchResp.Body).Decode(&patchedNew)
+	patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK || patchedNew.TopicMode != store.ScheduleTopicNew || patchedNew.TopicID != "" {
+		t.Fatalf("PATCH topicMode=new expected cleared topicId, got status=%d sched=%+v", patchResp.StatusCode, patchedNew)
+	}
+}

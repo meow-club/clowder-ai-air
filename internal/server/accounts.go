@@ -84,6 +84,10 @@ func prepareTurnAccountBinding(ctx context.Context, mgr *accounts.Manager, agent
 			Cleanup:      prep.Cleanup,
 		}, nil
 	}
+	if followsCodexProvider(agent) {
+		prep, err := mgr.PrepareDefaultCodexRuntime(ctx, "", false)
+		return engine.TurnAccountBinding{ExtraEnv: prep.ExtraEnv, Cleanup: prep.Cleanup}, err
+	}
 	var preferredID, accountLabel string
 	var stripAPIKeyEnv, switchedNow bool
 	if switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, false); ok && switched != nil {
@@ -111,9 +115,17 @@ func prepareTurnAccountBinding(ctx context.Context, mgr *accounts.Manager, agent
 	return engine.TurnAccountBinding{}, nil
 }
 
+func followsCodexProvider(agent store.Agent) bool {
+	if !strings.EqualFold(strings.TrimSpace(agent.Adapter), accounts.AdapterCodex) {
+		return false
+	}
+	_, ok := runtime.CodexProviderAt(runtime.CodexHomeDir())
+	return ok
+}
+
 func handleTurnQuotaExhausted(ctx context.Context, mgr *accounts.Manager, agent store.Agent) (engine.TurnAccountBinding, bool) {
 	// Only auto-switch unbound agents (dedicated account_id bindings stay pinned).
-	if strings.TrimSpace(agent.AccountID) != "" {
+	if strings.TrimSpace(agent.AccountID) != "" || followsCodexProvider(agent) {
 		return engine.TurnAccountBinding{}, false
 	}
 	switched, ok := mgr.MaybeAutoSwitchForModel(ctx, agent.Adapter, agent.Model, true)

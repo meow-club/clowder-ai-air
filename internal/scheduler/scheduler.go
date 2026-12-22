@@ -25,6 +25,19 @@ const (
 	defaultMissedGrace  = 2 * time.Minute
 )
 
+// CheckCancelReason identifies why an in-flight schedule pre-flight check was canceled.
+type CheckCancelReason string
+
+const (
+	CheckCancelDeleted  CheckCancelReason = "deleted"
+	CheckCancelDisabled CheckCancelReason = "disabled"
+)
+
+type runningCheck struct {
+	cancel context.CancelFunc
+	reason CheckCancelReason
+}
+
 // Scheduler manages recurring cron schedules inside the active Clowder server process.
 // Missed runs older than missedGrace (e.g. while laptop slept) are skipped and advanced
 // to the next future cron slot.
@@ -39,7 +52,7 @@ type Scheduler struct {
 	started       bool
 	stopCh        chan struct{}
 	cancel        context.CancelFunc
-	runningChecks map[string]bool
+	runningChecks map[string]*runningCheck
 	wg            sync.WaitGroup
 	fireWg        sync.WaitGroup
 }
@@ -51,7 +64,7 @@ func New(st *store.Store, eng *engine.Engine) *Scheduler {
 		tickEvery:     defaultTickInterval,
 		missedGrace:   defaultMissedGrace,
 		nowFn:         time.Now,
-		runningChecks: map[string]bool{},
+		runningChecks: map[string]*runningCheck{},
 	}
 	if eng != nil {
 		eng.AddTopicUpdatedHook(s.ObserveTopicUpdate)
@@ -268,23 +281,96 @@ func (s *Scheduler) RunNowWithOptions(ctx context.Context, id string, skipCheck 
 	return s.fireSchedule(ctx, sc, true, skipCheck, s.now().UTC())
 }
 
-func (s *Scheduler) beginCheck(id string) bool {
+// CancelRunningCheck cancels an in-flight pre-flight check for schedule id and
+// records the cancellation reason so fireSchedule can skip waking agents cleanly.
+func (s *Scheduler) CancelRunningCheck(id string, reason CheckCancelReason) bool {
+	s.mu.Lock()
+	entry := s.runningChecks[id]
+	var cancel context.CancelFunc
+	if entry != nil {
+		if entry.reason == "" || reason == CheckCancelDeleted {
+			entry.reason = reason
+		}
+		cancel = entry.cancel
+	}
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+func (s *Scheduler) beginCheck(parent context.Context, id string) (context.Context, *runningCheck, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runningChecks == nil {
-		s.runningChecks = map[string]bool{}
+		s.runningChecks = map[string]*runningCheck{}
 	}
-	if s.runningChecks[id] {
-		return false
+	if s.runningChecks[id] != nil {
+		return nil, nil, false
 	}
-	s.runningChecks[id] = true
-	return true
+	checkCtx, cancel := context.WithCancel(parent)
+	entry := &runningCheck{cancel: cancel}
+	s.runningChecks[id] = entry
+	return checkCtx, entry, true
 }
 
-func (s *Scheduler) endCheck(id string) {
+func (s *Scheduler) endCheck(id string, entry *runningCheck) CheckCancelReason {
 	s.mu.Lock()
-	delete(s.runningChecks, id)
+	var reason CheckCancelReason
+	var cancel context.CancelFunc
+	if entry != nil {
+		reason = entry.reason
+		cancel = entry.cancel
+	}
+	if s.runningChecks[id] == entry {
+		delete(s.runningChecks, id)
+	}
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return reason
+}
+
+func (s *Scheduler) checkScheduleAbortState(ctx context.Context, sc store.Schedule, manual bool, cancelReason CheckCancelReason) (abort bool, deleted bool, summary string, latest store.Schedule, err error) {
+	latest, err = s.store.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || cancelReason == CheckCancelDeleted {
+			return true, true, "任务已删除，已取消", store.Schedule{}, nil
+		}
+		if cancelReason == CheckCancelDisabled {
+			return true, false, "任务已暂停，已取消", store.Schedule{}, nil
+		}
+		return false, false, "", store.Schedule{}, err
+	}
+	if cancelReason == CheckCancelDeleted {
+		return true, true, "任务已删除，已取消", latest, nil
+	}
+	if cancelReason == CheckCancelDisabled {
+		return true, false, "任务已暂停，已取消", latest, nil
+	}
+	// Automatic ticks must never wake a disabled schedule. Manual RunNow on a
+	// schedule that was already paused before triggering is still allowed, whereas
+	// pausing an enabled schedule mid-flight must cancel and block the wake.
+	if !latest.Enabled && (!manual || sc.Enabled) {
+		return true, false, "任务已暂停，已取消", latest, nil
+	}
+	return false, false, "", latest, nil
+}
+
+func (s *Scheduler) finishCanceledCheck(ctx context.Context, sc store.Schedule, runAt time.Time, res CheckResult, deleted bool, summary string) RunOutcome {
+	res.Status = CheckStatusSkipped
+	res.Summary = summary
+	if deleted {
+		applog.Info("scheduler", "check.canceled_deleted", "id", applog.ShortID(sc.ID), "name", sc.Name, "durMs", res.DurationMS)
+		return RunOutcome{Triggered: false, CheckResult: &res}
+	}
+	_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, CheckStatusSkipped, summary)
+	s.publishChanged()
+	applog.Info("scheduler", "check.canceled_disabled", "id", applog.ShortID(sc.ID), "name", sc.Name, "durMs", res.DurationMS)
+	return RunOutcome{Triggered: false, CheckResult: &res}
 }
 
 func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual bool, skipCheck bool, triggerAt time.Time) (RunOutcome, error) {
@@ -332,7 +418,8 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 			}
 		}
 
-		if !s.beginCheck(sc.ID) {
+		checkCtx, entry, ok := s.beginCheck(ctx, sc.ID)
+		if !ok {
 			summary := "上一次检查尚未结束，已跳过"
 			res := CheckResult{
 				Status:  CheckStatusSkipped,
@@ -341,8 +428,32 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 			applog.Info("scheduler", "check.skipped_overlap", "id", applog.ShortID(sc.ID), "name", sc.Name)
 			return RunOutcome{Triggered: false, CheckResult: &res}, nil
 		}
-		res := RunCheck(ctx, sc)
-		s.endCheck(sc.ID)
+
+		// Re-check store after registering in runningChecks so a delete/pause that
+		// landed right before beginCheck avoids spawning the check subprocess at all.
+		if abort, deleted, summary, latest, err := s.checkScheduleAbortState(ctx, sc, manual, ""); err != nil {
+			s.endCheck(sc.ID, entry)
+			return RunOutcome{Triggered: false}, err
+		} else if abort {
+			s.endCheck(sc.ID, entry)
+			return s.finishCanceledCheck(ctx, sc, runAt, CheckResult{}, deleted, summary), nil
+		} else if latest.ID != "" {
+			sc = latest
+		}
+
+		res := RunCheck(checkCtx, sc)
+		cancelReason := s.endCheck(sc.ID, entry)
+
+		abort, deleted, summary, latest, err := s.checkScheduleAbortState(ctx, sc, manual, cancelReason)
+		if err != nil {
+			return RunOutcome{Triggered: false, CheckResult: &res}, err
+		}
+		if abort {
+			return s.finishCanceledCheck(ctx, sc, runAt, res, deleted, summary), nil
+		}
+		if latest.ID != "" {
+			sc = latest
+		}
 
 		checkResPtr = &res
 		_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, res.Status, res.Summary)
@@ -358,6 +469,17 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 		}
 		checkOut = res.Stdout
 		applog.Info("scheduler", "check.matched", "id", applog.ShortID(sc.ID), "name", sc.Name, "durMs", res.DurationMS, "outBytes", len(checkOut))
+	} else {
+		abort, deleted, summary, latest, err := s.checkScheduleAbortState(ctx, sc, manual, "")
+		if err != nil {
+			return RunOutcome{Triggered: false}, err
+		}
+		if abort {
+			return s.finishCanceledCheck(ctx, sc, runAt, CheckResult{}, deleted, summary), nil
+		}
+		if latest.ID != "" {
+			sc = latest
+		}
 	}
 
 	_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "running", "", "", "")

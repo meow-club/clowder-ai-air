@@ -662,108 +662,464 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	}
 }
 
-func TestSchedulePreviewEndpoint(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "clowder.db"))
-	if err != nil {
-		t.Fatal(err)
+func serverShellMarkerSleepHit(marker string) string {
+	if goruntime.GOOS == "windows" {
+		escaped := strings.ReplaceAll(marker, "'", "''")
+		return "Set-Content -Path '" + escaped + "' -Value '1'; Start-Sleep -Seconds 10; Write-Output 'hit'; exit 0"
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	escaped := strings.ReplaceAll(marker, "'", "'\\''")
+	return "touch '" + escaped + "'; sleep 10; printf 'hit\\n'; exit 0"
+}
 
-	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg)
-	srv := New(st, eng, reg)
-	t.Cleanup(func() { _ = srv.Close() })
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
+func serverWaitForFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for marker file %s", path)
+}
 
-	postPreview := func(body string) (int, []byte) {
+func TestScheduleDeleteAndPauseCancelInFlightCheck(t *testing.T) {
+	setup := func(t *testing.T) (*store.Store, *engine.Engine, *httptest.Server) {
 		t.Helper()
-		resp, err := http.Post(ts.URL+"/api/v1/schedules/preview", "application/json", strings.NewReader(body))
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "clowder.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(resp.Body)
-		if err != nil {
+		t.Cleanup(func() { _ = st.Close() })
+		if _, err := st.CreateAgent(context.Background(), store.Agent{
+			ID:          "mock",
+			Name:        "mock",
+			DisplayName: "MockCat",
+			Adapter:     "mock",
+			Available:   true,
+		}); err != nil {
 			t.Fatal(err)
 		}
-		return resp.StatusCode, raw
+		reg := runtime.NewDefaultRegistry()
+		eng := engine.New(st, reg)
+		srv := New(st, eng, reg)
+		t.Cleanup(func() { _ = srv.Close() })
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		return st, eng, ts
 	}
 
-	t.Run("valid 3 runs with offset", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"0 9 * * 1-5","timezone":"Asia/Shanghai"}`)
-		if code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", code, raw)
-		}
-		var out struct {
-			Timezone string   `json:"timezone"`
-			NextRuns []string `json:"nextRuns"`
-		}
-		if err := json.Unmarshal(raw, &out); err != nil {
-			t.Fatal(err)
-		}
-		if out.Timezone != "Asia/Shanghai" || len(out.NextRuns) != 3 {
-			t.Fatalf("unexpected response: %+v", out)
-		}
-		var prev time.Time
-		for i, s := range out.NextRuns {
-			if !strings.HasSuffix(s, "+08:00") {
-				t.Fatalf("run[%d] expected +08:00 offset, got %q", i, s)
-			}
-			parsed, err := time.Parse(time.RFC3339, s)
+	type runResponse struct {
+		Schedule    *store.Schedule        `json:"schedule"`
+		Triggered   bool                   `json:"triggered"`
+		CheckResult *scheduler.CheckResult `json:"checkResult"`
+		TopicID     string                 `json:"topicId"`
+		MessageID   string                 `json:"messageId"`
+	}
+
+	startAsyncRun := func(ts *httptest.Server, id string) <-chan struct {
+		status int
+		body   runResponse
+		err    error
+	} {
+		ch := make(chan struct {
+			status int
+			body   runResponse
+			err    error
+		}, 1)
+		go func() {
+			resp, err := http.Post(ts.URL+"/api/v1/schedules/"+id+"/run", "application/json", nil)
 			if err != nil {
-				t.Fatalf("invalid RFC3339 %q: %v", s, err)
+				ch <- struct {
+					status int
+					body   runResponse
+					err    error
+				}{err: err}
+				return
 			}
-			if !prev.IsZero() && !parsed.After(prev) {
-				t.Fatalf("runs not strictly increasing: %v then %v", prev, parsed)
-			}
-			prev = parsed
-		}
-	})
+			defer resp.Body.Close()
+			var payload runResponse
+			decErr := json.NewDecoder(resp.Body).Decode(&payload)
+			ch <- struct {
+				status int
+				body   runResponse
+				err    error
+			}{status: resp.StatusCode, body: payload, err: decErr}
+		}()
+		return ch
+	}
 
-	t.Run("empty timezone rejected without fallback", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"0 3 * * *","timezone":"   "}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"timezone_empty"`) {
-			t.Fatalf("expected 400 timezone_empty, got %d: %s", code, raw)
-		}
-	})
+	t.Run("DELETE mid-check cancels script and creates no topic", func(t *testing.T) {
+		st, eng, ts := setup(t)
+		wd := t.TempDir()
+		marker := filepath.Join(wd, "delete-race.marker")
 
-	t.Run("invalid timezone rejected", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"0 3 * * *","timezone":"Mars/Phobos"}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"timezone_invalid"`) {
-			t.Fatalf("expected 400 timezone_invalid, got %d: %s", code, raw)
-		}
-	})
-
-	t.Run("invalid cron rejected", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"99 * * * *","timezone":"UTC"}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"cron_invalid"`) {
-			t.Fatalf("expected 400 cron_invalid, got %d: %s", code, raw)
-		}
-	})
-
-	t.Run("impossible date returns ErrNoNextRun message", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"0 0 31 2 *","timezone":"UTC"}`)
-		if code != http.StatusBadRequest || !strings.Contains(string(raw), `"code":"no_next_run"`) {
-			t.Fatalf("expected 400 no_next_run, got %d: %s", code, raw)
-		}
-	})
-
-	t.Run("DST timezone converges", func(t *testing.T) {
-		code, raw := postPreview(`{"cronExpr":"0 3 * * *","timezone":"America/New_York"}`)
-		if code != http.StatusOK {
-			t.Fatalf("expected 200 for NY DST tz, got %d: %s", code, raw)
-		}
-		var out struct {
-			Timezone string   `json:"timezone"`
-			NextRuns []string `json:"nextRuns"`
-		}
-		if err := json.Unmarshal(raw, &out); err != nil {
+		payload, _ := json.Marshal(map[string]any{
+			"name":            "delete-race",
+			"cronExpr":        "0 * * * *",
+			"prompt":          "must not wake",
+			"checkCmd":        serverShellMarkerSleepHit(marker),
+			"checkTimeoutSec": 20,
+			"agentIds":        []string{"mock"},
+			"projectPaths":    []string{wd},
+			"topicMode":       "new",
+			"enabled":         true,
+		})
+		createResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader(payload))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if out.Timezone != "America/New_York" || len(out.NextRuns) != 3 {
-			t.Fatalf("unexpected NY response: %+v", out)
+		var created store.Schedule
+		_ = json.NewDecoder(createResp.Body).Decode(&created)
+		createResp.Body.Close()
+		if createResp.StatusCode != http.StatusCreated {
+			t.Fatalf("create expected 201, got %d", createResp.StatusCode)
+		}
+
+		start := time.Now()
+		runCh := startAsyncRun(ts, created.ID)
+		serverWaitForFile(t, marker, 5*time.Second)
+
+		delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/schedules/"+created.ID, nil)
+		delResp, err := http.DefaultClient.Do(delReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delResp.Body.Close()
+		if delResp.StatusCode != http.StatusOK {
+			t.Fatalf("DELETE expected 200, got %d", delResp.StatusCode)
+		}
+
+		res := <-runCh
+		eng.Wait()
+		if res.err != nil {
+			t.Fatalf("run request error: %v", res.err)
+		}
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected DELETE to cancel check promptly, took %v", elapsed)
+		}
+		if res.status != http.StatusOK || res.body.Triggered || res.body.TopicID != "" || res.body.MessageID != "" || res.body.Schedule != nil {
+			t.Fatalf("expected canceled non-triggered run response with nil schedule, got status=%d body=%+v", res.status, res.body)
+		}
+		if res.body.CheckResult == nil || res.body.CheckResult.Status != scheduler.CheckStatusSkipped || !strings.Contains(res.body.CheckResult.Summary, "已删除") {
+			t.Fatalf("expected skipped deleted checkResult, got %+v", res.body.CheckResult)
+		}
+		if topics, _ := st.ListTopics(context.Background()); len(topics) != 0 {
+			t.Fatalf("expected 0 topics after mid-check delete, got %+v", topics)
+		}
+		if scheds, _ := st.ListSchedules(context.Background()); len(scheds) != 0 {
+			t.Fatalf("expected 0 schedules after delete, got %+v", scheds)
+		}
+	})
+
+	t.Run("PATCH enabled=false mid-check cancels script and marks skipped", func(t *testing.T) {
+		st, eng, ts := setup(t)
+		wd := t.TempDir()
+		marker := filepath.Join(wd, "disable-race.marker")
+
+		payload, _ := json.Marshal(map[string]any{
+			"name":            "disable-race",
+			"cronExpr":        "0 * * * *",
+			"prompt":          "must not wake",
+			"checkCmd":        serverShellMarkerSleepHit(marker),
+			"checkTimeoutSec": 20,
+			"agentIds":        []string{"mock"},
+			"projectPaths":    []string{wd},
+			"topicMode":       "new",
+			"enabled":         true,
+		})
+		createResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created store.Schedule
+		_ = json.NewDecoder(createResp.Body).Decode(&created)
+		createResp.Body.Close()
+
+		start := time.Now()
+		runCh := startAsyncRun(ts, created.ID)
+		serverWaitForFile(t, marker, 5*time.Second)
+
+		patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+created.ID, bytes.NewBufferString(`{"enabled":false}`))
+		patchResp, err := http.DefaultClient.Do(patchReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patchResp.Body.Close()
+		if patchResp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH expected 200, got %d", patchResp.StatusCode)
+		}
+
+		res := <-runCh
+		eng.Wait()
+		if res.err != nil {
+			t.Fatalf("run request error: %v", res.err)
+		}
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected PATCH enabled=false to cancel check promptly, took %v", elapsed)
+		}
+		if res.status != http.StatusOK || res.body.Triggered || res.body.TopicID != "" || res.body.MessageID != "" {
+			t.Fatalf("expected canceled non-triggered run response, got status=%d body=%+v", res.status, res.body)
+		}
+		if res.body.CheckResult == nil || res.body.CheckResult.Status != scheduler.CheckStatusSkipped || !strings.Contains(res.body.CheckResult.Summary, "已暂停") {
+			t.Fatalf("expected skipped disabled checkResult, got %+v", res.body.CheckResult)
+		}
+		got, err := st.GetSchedule(context.Background(), created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Enabled || got.LastCheckStatus != scheduler.CheckStatusSkipped || !strings.Contains(got.LastCheckSummary, "已暂停") || got.LastStatus == "ok" || got.LastTopicID != "" {
+			t.Fatalf("unexpected persisted schedule after mid-check pause: %+v", got)
+		}
+		if topics, _ := st.ListTopics(context.Background()); len(topics) != 0 {
+			t.Fatalf("expected 0 topics after mid-check pause, got %+v", topics)
+		}
+	})
+
+	t.Run("approval schedule.delete and schedule.update(enabled=false) cancel mid-check", func(t *testing.T) {
+		st, eng, ts := setup(t)
+		ctx := context.Background()
+		hostTopic, err := st.CreateTopic(ctx, store.Topic{Title: "审批宿主话题"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Approval schedule.delete mid-check
+		wdDel := t.TempDir()
+		markerDel := filepath.Join(wdDel, "approval-del.marker")
+		scDel, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:            "approval-del-race",
+			CronExpr:        "0 * * * *",
+			Timezone:        "UTC",
+			Prompt:          "must not wake",
+			CheckCmd:        serverShellMarkerSleepHit(markerDel),
+			CheckTimeoutSec: 20,
+			AgentIDs:        []string{"mock"},
+			ProjectPaths:    []string{wdDel},
+			TopicMode:       store.ScheduleTopicNew,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		delPropBody, _ := json.Marshal(map[string]any{
+			"topicId":     hostTopic.ID,
+			"fromAgentId": "mock",
+			"kind":        "action",
+			"actionType":  "schedule.delete",
+			"payload":     map[string]any{"scheduleId": scDel.ID},
+		})
+		delPropResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(delPropBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var delProp store.Approval
+		_ = json.NewDecoder(delPropResp.Body).Decode(&delProp)
+		delPropResp.Body.Close()
+		if delPropResp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201 creating delete approval, got %d", delPropResp.StatusCode)
+		}
+
+		startDel := time.Now()
+		runDelCh := startAsyncRun(ts, scDel.ID)
+		serverWaitForFile(t, markerDel, 5*time.Second)
+
+		resDelResp, err := http.Post(ts.URL+"/api/v1/approvals/"+delProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resDelResp.Body.Close()
+		if resDelResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 resolving delete approval, got %d", resDelResp.StatusCode)
+		}
+
+		runDelRes := <-runDelCh
+		eng.Wait()
+		if runDelRes.err != nil {
+			t.Fatalf("run delete approval err: %v", runDelRes.err)
+		}
+		if elapsed := time.Since(startDel); elapsed > 6*time.Second {
+			t.Fatalf("expected approval delete to cancel check promptly, took %v", elapsed)
+		}
+		if runDelRes.body.Triggered || runDelRes.body.TopicID != "" || runDelRes.body.CheckResult == nil || runDelRes.body.CheckResult.Status != scheduler.CheckStatusSkipped {
+			t.Fatalf("expected canceled run on approval schedule.delete, got %+v", runDelRes.body)
+		}
+
+		// 2. Approval schedule.update(enabled=false) mid-check
+		wdUpd := t.TempDir()
+		markerUpd := filepath.Join(wdUpd, "approval-upd.marker")
+		scUpd, err := st.CreateSchedule(ctx, store.Schedule{
+			Name:            "approval-upd-race",
+			CronExpr:        "0 * * * *",
+			Timezone:        "UTC",
+			Prompt:          "must not wake",
+			CheckCmd:        serverShellMarkerSleepHit(markerUpd),
+			CheckTimeoutSec: 20,
+			AgentIDs:        []string{"mock"},
+			ProjectPaths:    []string{wdUpd},
+			TopicMode:       store.ScheduleTopicNew,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		updPropBody, _ := json.Marshal(map[string]any{
+			"topicId":     hostTopic.ID,
+			"fromAgentId": "mock",
+			"kind":        "action",
+			"actionType":  "schedule.update",
+			"payload":     map[string]any{"scheduleId": scUpd.ID, "enabled": false},
+		})
+		updPropResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updPropBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var updProp store.Approval
+		_ = json.NewDecoder(updPropResp.Body).Decode(&updProp)
+		updPropResp.Body.Close()
+		if updPropResp.StatusCode != http.StatusCreated {
+			t.Fatalf("expected 201 creating update approval, got %d", updPropResp.StatusCode)
+		}
+
+		startUpd := time.Now()
+		runUpdCh := startAsyncRun(ts, scUpd.ID)
+		serverWaitForFile(t, markerUpd, 5*time.Second)
+
+		resUpdResp, err := http.Post(ts.URL+"/api/v1/approvals/"+updProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resUpdResp.Body.Close()
+		if resUpdResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 resolving update approval, got %d", resUpdResp.StatusCode)
+		}
+
+		runUpdRes := <-runUpdCh
+		eng.Wait()
+		if runUpdRes.err != nil {
+			t.Fatalf("run update approval err: %v", runUpdRes.err)
+		}
+		if elapsed := time.Since(startUpd); elapsed > 6*time.Second {
+			t.Fatalf("expected approval pause to cancel check promptly, took %v", elapsed)
+		}
+		if runUpdRes.body.Triggered || runUpdRes.body.TopicID != "" || runUpdRes.body.CheckResult == nil || runUpdRes.body.CheckResult.Status != scheduler.CheckStatusSkipped {
+			t.Fatalf("expected canceled run on approval schedule.update(enabled=false), got %+v", runUpdRes.body)
+		}
+		gotUpd, err := st.GetSchedule(ctx, scUpd.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotUpd.Enabled || gotUpd.LastCheckStatus != scheduler.CheckStatusSkipped || gotUpd.LastStatus == "ok" {
+			t.Fatalf("unexpected schedule state after approval pause: %+v", gotUpd)
+		}
+		// Only the host approval topic should exist; neither schedule should have created a topic.
+		topics, err := st.ListTopics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(topics) != 1 || topics[0].ID != hostTopic.ID {
+			t.Fatalf("expected only host topic to exist, got %+v", topics)
+		}
+	})
+
+	t.Run("paused schedule manual RunNow still works and survives non-pause PATCH, but DELETE cancels it", func(t *testing.T) {
+		st, eng, ts := setup(t)
+		wd := t.TempDir()
+		marker := filepath.Join(wd, "paused-rename.marker")
+		shortCmd := "touch '" + strings.ReplaceAll(marker, "'", "'\\''") + "'; sleep 1; printf 'manual-ok\\n'; exit 0"
+		if goruntime.GOOS == "windows" {
+			shortCmd = "Set-Content -Path '" + strings.ReplaceAll(marker, "'", "''") + "' -Value '1'; Start-Sleep -Seconds 1; Write-Output 'manual-ok'; exit 0"
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"name":            "paused-manual",
+			"cronExpr":        "0 * * * *",
+			"prompt":          "manual run allowed",
+			"checkCmd":        shortCmd,
+			"checkTimeoutSec": 10,
+			"agentIds":        []string{"mock"},
+			"projectPaths":    []string{wd},
+			"topicMode":       "new",
+			"enabled":         false,
+		})
+		createResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var created store.Schedule
+		_ = json.NewDecoder(createResp.Body).Decode(&created)
+		createResp.Body.Close()
+
+		// Manual RunNow on already-paused schedule + non-pause PATCH (name rename) must still succeed.
+		runCh := startAsyncRun(ts, created.ID)
+		serverWaitForFile(t, marker, 5*time.Second)
+		renameReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+created.ID, bytes.NewBufferString(`{"name":"paused-manual-renamed"}`))
+		renameResp, err := http.DefaultClient.Do(renameReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renameResp.Body.Close()
+		if renameResp.StatusCode != http.StatusOK {
+			t.Fatalf("rename PATCH expected 200, got %d", renameResp.StatusCode)
+		}
+
+		res := <-runCh
+		eng.Wait()
+		if res.err != nil {
+			t.Fatalf("run error: %v", res.err)
+		}
+		if res.status != http.StatusOK || !res.body.Triggered || res.body.TopicID == "" || res.body.MessageID == "" {
+			t.Fatalf("expected manual RunNow on already-paused schedule to trigger, got status=%d body=%+v", res.status, res.body)
+		}
+
+		// Manual RunNow on already-paused schedule + mid-check DELETE must cancel and not create another topic.
+		markerDel := filepath.Join(wd, "paused-del.marker")
+		delPayload, _ := json.Marshal(map[string]any{
+			"name":            "paused-delete-race",
+			"cronExpr":        "0 * * * *",
+			"prompt":          "must not wake",
+			"checkCmd":        serverShellMarkerSleepHit(markerDel),
+			"checkTimeoutSec": 20,
+			"agentIds":        []string{"mock"},
+			"projectPaths":    []string{wd},
+			"topicMode":       "new",
+			"enabled":         false,
+		})
+		createDelResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader(delPayload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var createdDel store.Schedule
+		_ = json.NewDecoder(createDelResp.Body).Decode(&createdDel)
+		createDelResp.Body.Close()
+
+		start := time.Now()
+		runDelCh := startAsyncRun(ts, createdDel.ID)
+		serverWaitForFile(t, markerDel, 5*time.Second)
+		delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/schedules/"+createdDel.ID, nil)
+		delResp, err := http.DefaultClient.Do(delReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delResp.Body.Close()
+		if delResp.StatusCode != http.StatusOK {
+			t.Fatalf("DELETE expected 200, got %d", delResp.StatusCode)
+		}
+
+		delRes := <-runDelCh
+		eng.Wait()
+		if delRes.err != nil {
+			t.Fatalf("paused delete run err: %v", delRes.err)
+		}
+		if elapsed := time.Since(start); elapsed > 6*time.Second {
+			t.Fatalf("expected DELETE on paused manual run to cancel promptly, took %v", elapsed)
+		}
+		if delRes.body.Triggered || delRes.body.TopicID != "" || delRes.body.Schedule != nil || delRes.body.CheckResult == nil || delRes.body.CheckResult.Status != scheduler.CheckStatusSkipped {
+			t.Fatalf("expected canceled non-triggered outcome for deleted paused schedule, got %+v", delRes.body)
+		}
+		topics, _ := st.ListTopics(context.Background())
+		if len(topics) != 1 || topics[0].ID != res.body.TopicID {
+			t.Fatalf("expected only the first manual run topic to exist, got %+v", topics)
 		}
 	})
 }

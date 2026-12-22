@@ -21,9 +21,20 @@ export interface OnboardingSnapshot {
  * Go serializes `CanLogin` with `json:"canLogin,omitempty"`, so an omitted field means `false`.
  */
 export function canLaunchHarnessLogin(
-  harness: Pick<DetectedHarness, "canLogin"> | null | undefined,
+  harness: Pick<DetectedHarness, "canLogin" | "authProvider"> | null | undefined,
 ): boolean {
-  return harness?.canLogin === true;
+  return harness?.canLogin === true && !harness.authProvider;
+}
+
+export function providerHint(
+  h: DetectedHarness | undefined,
+  L: (zh: string, en: string) => string,
+): string {
+  if (!h?.authProvider || h.authStatus !== "logged_out") return "";
+  return [h.authProvider, h.authDetail, L(
+    "请在系统环境变量或 ~/.codex/.env 中配置后重新检测",
+    "Set it in your environment or ~/.codex/.env, then check again",
+  )].join(" · ");
 }
 
 export function classifyOnboardingState(
