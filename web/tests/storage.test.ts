@@ -120,8 +120,17 @@ test("untracked shell cleanup UI exposes Remove shell copy and partial_removed s
   assert.match(tabTsx, /完整扫描全部/);
   assert.match(tabTsx, /扫描此类/);
   assert.match(tabTsx, /扫描 CLI 占用/);
+  assert.match(tabTsx, /可移除 \$\{shellCount\} 个空壳/);
+  assert.match(tabTsx, /scanUntracked\s*=\s*\(\)\s*=>\s*\{[\s\S]*?setQuery\(""\)/);
   assert.match(cleanupTsx, /扫描未登记目录/);
   assert.match(cleanupTsx, /partial_removed/);
+});
+
+test("unmeasured CLI entries disable prioritize and reveal actions", () => {
+  const cli = { group: "cli", category: "codex", path: "/home/.codex", sizeState: "unmeasured" } as StorageEntry;
+  assert.equal(canPrioritize(cli), false);
+  assert.equal(canRevealStorage(cli, false), false);
+  assert.equal(canRevealStorage({ ...cli, sizeState: "complete" }, false), true);
 });
 
 test("aggregate reveal selects a usable member and disables unavailable groups", () => {

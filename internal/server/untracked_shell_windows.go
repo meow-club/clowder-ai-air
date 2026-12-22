@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) storageRemoveUntrackedShell(ctx context.Context, e storage.Entr
 		if err != nil || len(items) != 0 {
 			return storage.ErrUnsafe
 		}
-		return os.Remove(e.Path)
+		return procutil.Remove(e.Path)
 	}
 	if e.Category != storage.UntrackedLinkShell {
 		return storage.ErrUnsafe
@@ -135,7 +136,7 @@ func removeLinkShellDirWindows(ctx context.Context, root string) error {
 	}
 	pins = nil
 	for _, dir := range emptyDirs {
-		if err := os.Remove(dir); err != nil {
+		if err := procutil.Remove(dir); err != nil {
 			return err
 		}
 	}

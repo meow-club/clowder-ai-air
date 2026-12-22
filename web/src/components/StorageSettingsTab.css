@@ -209,9 +209,13 @@
 }
 .storage-main > button:last-child:not(.icon-btn) { justify-self: end; }
 .storage-row b span { font-weight: normal; color: var(--ink-3); }
-.storage-row b.storage-pr { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: 4px; overflow: hidden; }
-.storage-pr > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
-.storage-pr .is-merged { white-space: nowrap; flex-shrink: 0; }
+.storage-row b.storage-pr,
+.storage-row b.storage-untracked-title { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: 4px; overflow: hidden; }
+.storage-pr > strong,
+.storage-untracked-title > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+.storage-pr .is-merged,
+.storage-untracked-title .is-shell-tag,
+.storage-untracked-title .is-untracked-tag { white-space: nowrap; flex-shrink: 0; }
 .storage-row .is-merged { color: var(--green); }
 .storage-row .is-working { color: var(--blue); }
 .storage-row > b { min-width: 78px; text-align: right; font-variant-numeric: tabular-nums; }

@@ -176,3 +176,49 @@ func TestClassifyUntrackedStructures(t *testing.T) {
 		t.Fatalf("normal dir: got %s, want %s", got, UntrackedNormal)
 	}
 }
+
+func TestScopedScanZeroEntriesResetsTruncatedAndCachedMeta(t *testing.T) {
+	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	prev := Snapshot{
+		Status:          "done",
+		Cached:          true,
+		Truncated:       true,
+		TruncatedReason: TruncatedFileLimit,
+		ScannedAt:       &now,
+		Groups: map[string]GroupMeta{
+			ScopeWorktrees: {ScannedAt: &now, Cached: true, Truncated: true, TruncatedReason: TruncatedFileLimit, CompleteCount: 1, TotalCount: 2},
+			ScopeClowder:   {ScannedAt: &now, Cached: true, CompleteCount: 1, TotalCount: 1},
+		},
+		Entries: []Entry{
+			{Group: ScopeWorktrees, Path: "/repo/wt-1", Cached: true, SizeState: SizeComplete},
+			{Group: ScopeWorktrees, Path: "/repo/wt-2", Cached: true, SizeState: SizePartial},
+			{Group: ScopeClowder, Path: "/data/clowder.db", Cached: true, SizeState: SizeComplete},
+		},
+	}
+	later := now.Add(time.Minute)
+	merged := mergeSnapshot(prev, Snapshot{Status: "done"}, ScopeWorktrees, later)
+	wm := merged.Groups[ScopeWorktrees]
+	if wm.Cached || wm.Truncated || wm.TruncatedReason != "" || wm.TotalCount != 0 || wm.CompleteCount != 0 {
+		t.Fatalf("expected emptied worktrees group metadata to reset cleanly, got %+v", wm)
+	}
+	if merged.Truncated || merged.TruncatedReason != "" {
+		t.Fatalf("expected snapshot truncated flag to clear after worktrees reset, got truncated=%v reason=%q", merged.Truncated, merged.TruncatedReason)
+	}
+	if !merged.Groups[ScopeClowder].Cached || merged.Groups[ScopeClowder].TotalCount != 1 {
+		t.Fatalf("expected untouched clowder group to remain cached, got %+v", merged.Groups[ScopeClowder])
+	}
+}
+
+func TestClassifyUntrackedCtxRespectsCancel(t *testing.T) {
+	root := t.TempDir()
+	empty := filepath.Join(root, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Lstat(empty)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := ClassifyUntrackedCtx(ctx, empty, fi); got != UntrackedNormal {
+		t.Fatalf("canceled classify must return %s, got %s", UntrackedNormal, got)
+	}
+}

@@ -1,14 +1,35 @@
 package storage
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 )
 
+// readAtMost reads up to max directory entries without enumerating large trees.
+func readAtMost(path string, max int) ([]os.DirEntry, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	items, err := f.ReadDir(max)
+	if err != nil && len(items) == 0 {
+		return items, true
+	}
+	return items, true
+}
+
 // ClassifyUntracked inspects an untracked entry strictly by its filesystem
 // structure without following links or guessing from names or ages.
 func ClassifyUntracked(path string, fi os.FileInfo) string {
-	if fi == nil {
+	return ClassifyUntrackedCtx(context.Background(), path, fi)
+}
+
+// ClassifyUntrackedCtx is the cancellation-aware variant used during scans.
+// It reads at most 2 entries per directory level to stay bounded under budget.
+func ClassifyUntrackedCtx(ctx context.Context, path string, fi os.FileInfo) string {
+	if fi == nil || ctx.Err() != nil {
 		return UntrackedNormal
 	}
 	if link(fi) {
@@ -17,14 +38,14 @@ func ClassifyUntracked(path string, fi os.FileInfo) string {
 	if !fi.IsDir() {
 		return UntrackedNormal
 	}
-	items, err := os.ReadDir(path)
-	if err != nil {
+	items, ok := readAtMost(path, 2)
+	if !ok {
 		return UntrackedNormal
 	}
 	if len(items) == 0 {
 		return UntrackedEmptyDir
 	}
-	if len(items) != 1 {
+	if len(items) != 1 || ctx.Err() != nil {
 		return UntrackedNormal
 	}
 	name := items[0].Name()
@@ -43,8 +64,11 @@ func ClassifyUntracked(path string, fi os.FileInfo) string {
 		return UntrackedNormal
 	}
 	if name == "web" && childInfo.IsDir() && !link(childInfo) {
-		webItems, err := os.ReadDir(childPath)
-		if err != nil || len(webItems) != 1 || webItems[0].Name() != "node_modules" {
+		if ctx.Err() != nil {
+			return UntrackedNormal
+		}
+		webItems, ok := readAtMost(childPath, 2)
+		if !ok || len(webItems) != 1 || webItems[0].Name() != "node_modules" {
 			return UntrackedNormal
 		}
 		nmInfo, err := os.Lstat(filepath.Join(childPath, "node_modules"))

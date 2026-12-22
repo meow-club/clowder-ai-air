@@ -325,7 +325,7 @@ function StorageStatusFeedback({
 }
 
 function StorageSummaryCard({
-  snapshot, groups, group, scanning, busy, progress, showRescan, showErrorBanner, scanButton, incompleteWorktrees, L, onScan, onFullScan, onFullWorktrees, onCancelScan, onDismissError, onSelectGroup,
+  snapshot, groups, group, scanning, busy, progress, showRescan, showErrorBanner, scanButton, incompleteWorktrees, cleanableCount, shellCount, L, onScan, onFullScan, onFullWorktrees, onCancelScan, onDismissError, onSelectGroup,
 }: {
   snapshot: StorageSnapshot;
   groups: StorageGroupInfo[];
@@ -337,6 +337,8 @@ function StorageSummaryCard({
   showErrorBanner: boolean;
   scanButton: React.ReactNode;
   incompleteWorktrees: number;
+  cleanableCount: number;
+  shellCount: number;
   L: BilingualFn;
   onScan: () => void;
   onFullScan: () => void;
@@ -406,7 +408,10 @@ function StorageSummaryCard({
       {scanning && <div className="storage-card-progress" aria-hidden="true"><div className="storage-card-progress-fill" /></div>}
       <div className="storage-line">
         <div><small>{L("已统计文件大小", "Total file size")}</small><strong className="storage-total">{size(snapshot.bytes)}</strong></div>
-        {snapshot.cleanBytes ? <small className="storage-cleanable-sum">{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small> : <small className="storage-cleanable-sum">{L("暂无可清理项", "Nothing to clean")}</small>}
+        {snapshot.cleanBytes ? <small className="storage-cleanable-sum">{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small>
+          : shellCount > 0 ? <small className="storage-cleanable-sum">{L(`可移除 ${shellCount} 个空壳`, `${shellCount} shell(s) removable`)}</small>
+          : cleanableCount > 0 ? <small className="storage-cleanable-sum">{L(`${cleanableCount} 项可清理`, `${cleanableCount} cleanable`)}</small>
+          : <small className="storage-cleanable-sum">{L("暂无可清理项", "Nothing to clean")}</small>}
       </div>
       <div className="storage-meter">{groups.map(g => <span key={g.value} style={{ flex: g.bytes, background: g.color }} />)}</div>
       <div className="storage-line storage-legend">{groups.map(g => <button key={g.value} aria-pressed={group === g.value}
@@ -441,8 +446,11 @@ function StorageEntryRow({
 }) {
   const { failure, label } = useCleanupRow(e.path);
   const active = open ? agents.filter(a => e.agentIds?.includes(a.id)) : [];
-  const revealDisabled = busy || cached || !!label || failure?.pathExists === false || !canRevealStorage(e, cached);
-  const revealTitle = cached ? L("重启后需重新扫描核验才能打开文件夹", "Rescan to verify before opening folder") : reveal;
+  const unmeasuredCLI = e.group === "cli" && e.sizeState === "unmeasured";
+  const revealDisabled = busy || cached || unmeasuredCLI || !!label || failure?.pathExists === false || !canRevealStorage(e, cached);
+  const revealTitle = unmeasuredCLI
+    ? L("CLI 目录尚未统计，请先扫描此类", "CLI folder not measured yet")
+    : cached ? L("重启后需重新扫描核验才能打开文件夹", "Rescan to verify before opening folder") : reveal;
   const canClean = Boolean(e.cleanTargetId) && !cached && !scanning;
   const showLockedClean = Boolean(e.cleanKind) && !e.cleanTargetId && cached;
   const isShell = e.cleanKind === "untracked_shell";
@@ -454,10 +462,10 @@ function StorageEntryRow({
         <button className="storage-row" aria-expanded={open} onClick={onToggle}>
           <ChevronRight size={14} />
           <span>
-            <b className={e.prNumber ? "storage-pr" : undefined}>
-              {e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}
+            <b className={e.prNumber ? "storage-pr" : untrackedTag ? "storage-untracked-title" : undefined}>
+              {e.prNumber || untrackedTag ? <strong title={e.name}>{e.name}</strong> : e.name}
               {!failure && e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}
-              {untrackedTag && <span className={isShell ? "is-shell-tag" : undefined}> · {untrackedTag}</span>}
+              {untrackedTag && <span className={isShell ? "is-shell-tag" : "is-untracked-tag"}> · {untrackedTag}</span>}
             </b>
             <small title={e.path}>{e.path}</small>
           </span>
@@ -632,6 +640,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     return { ...g, bytes, display: groupSize(items, bytes, L("未统计", "Unknown")) };
   });
   const incompleteWorktrees = entries.filter(e => e.group === "worktrees" && e.sizeState !== "complete").length;
+  const cleanableCount = cleanableStorageCount(entries);
+  const shellCount = entries.filter(e => e.cleanKind === "untracked_shell" && Boolean(e.cleanTargetId || e.cached)).length;
   const rows = storageRows(entries, group, query, only, retained);
   const scanning = snapshot?.status === "scanning";
   const cached = Boolean(snapshot?.cached);
@@ -645,6 +655,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     scan(priorityPath, scope, full);
   };
   const scanUntracked = () => {
+    setQuery("");
     setGroup("untracked");
     setOnly(false);
     triggerScan(undefined, "untracked", true);
@@ -685,7 +696,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {hasSummary && snapshot && <StorageSummaryCard
           snapshot={snapshot} groups={groups} group={group} scanning={scanning} busy={busy} progress={progress}
           showRescan={showRescan} showErrorBanner={showErrorBanner} scanButton={scanButton}
-          incompleteWorktrees={incompleteWorktrees} L={L}
+          incompleteWorktrees={incompleteWorktrees} cleanableCount={cleanableCount} shellCount={shellCount} L={L}
           onScan={() => triggerScan()}
           onFullScan={() => triggerScan(undefined, "all", true)}
           onFullWorktrees={() => triggerScan(undefined, "worktrees", true)}

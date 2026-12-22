@@ -14,6 +14,8 @@ import (
 func resolveRoot(p string) (string, error) { return filepath.EvalSymlinks(p) }
 
 func link(fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }
+
+func IsLink(fi os.FileInfo) bool { return link(fi) }
 func device(_ string, fi os.FileInfo) string {
 	s, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || s == nil {

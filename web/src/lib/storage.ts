@@ -4,6 +4,7 @@ type StorageRow = StorageEntry & { canReveal?: boolean };
 
 export function canRevealStorage(e: StorageRow, cached?: boolean) {
   if (cached || e.pathExists === false) return false;
+  if (e.group === "cli" && e.sizeState === "unmeasured") return false;
   return e.canReveal ?? (!e.unreadableCount || !!e.dirs);
 }
 
@@ -93,7 +94,7 @@ export function storageRepos(items: StorageEntry[]) {
 }
 
 export function canPrioritize(e: StorageEntry) {
-  return e.pathExists !== false && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+  return e.pathExists !== false && !e.orphan && e.group !== "cli" && (e.sizeState === "unmeasured" || e.sizeState === "partial");
 }
 
 export function groupSize(entries: StorageEntry[], bytes: number, unknown: string) {

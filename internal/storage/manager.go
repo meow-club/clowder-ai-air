@@ -642,6 +642,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
 		if v.Groups != nil {
 			v.Groups = computeGroupMeta(v.Entries, false, "", v.Groups, nil, m.currentNow().UTC())
+			recomputeTotals(&v)
 		}
 		if path := m.resolveCachePath(); path != "" && v.ScannedAt != nil {
 			if saveErr := saveCache(path, v); saveErr != nil {

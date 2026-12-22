@@ -37,10 +37,6 @@ func cacheDir() string {
 	return anchored(filepath.Join(p, "clowder", "dsh-bridge"))
 }
 
-func isReadonlyLargeCache(e Entry) bool {
-	return e.Group == "clowder" && (e.Category == "desktop_webview" || e.Category == "quick_browser")
-}
-
 func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 	s.DataPath = anchored(s.DataPath)
 	db := filepath.Base(s.DataPath)
@@ -196,6 +192,7 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	result.WorktreeCheckFailed = worktreeErr != nil
 
 	// Post-process untracked entries strictly by structure and live verification.
+	// Only inspect complete entries while not canceled; incomplete items stay read-only.
 	for i := range result.Entries {
 		e := &result.Entries[i]
 		if e.Group != "untracked" {
@@ -206,14 +203,13 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 			e.CleanKind = ""
 			e.CleanTargetID = ""
 		}
-		if e.original != nil {
-			e.Category = ClassifyUntracked(e.Path, e.original)
-		} else if e.Category == "" {
-			e.Category = UntrackedNormal
-		}
-		if result.WorktreeCheckFailed || e.SizeState != SizeComplete || e.original == nil || e.UnreadableCount > 0 {
+		if result.WorktreeCheckFailed || e.SizeState != SizeComplete || e.original == nil || e.UnreadableCount > 0 || ctx.Err() != nil {
+			if e.Category == "" {
+				e.Category = UntrackedNormal
+			}
 			continue
 		}
+		e.Category = ClassifyUntrackedCtx(ctx, e.Path, e.original)
 		if e.Category == UntrackedEmptyDir && e.SkippedCount == 0 {
 			e.CleanKind = CleanKindUntrackedShell
 			result.grantCleanup(e)
@@ -346,24 +342,23 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 		if priority != "" && procutil.PathKey(e.Path) == priority {
 			return 0
 		}
-		if isReadonlyLargeCache(e) {
-			return 4
-		}
-		switch e.Group {
-		case "clowder":
+		if e.Group == "worktrees" && e.CleanKind == "merged_worktree" {
 			return 1
-		case "untracked":
-			return 4
-		case "cli":
+		}
+		if e.Group == "clowder" && e.CleanKind != "" {
+			return 1
+		}
+		if e.Group == "worktrees" {
+			if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" {
+				return 2
+			}
+			return 3
+		}
+		if e.Group == "cli" {
 			return 5
 		}
-		if e.CleanKind == "merged_worktree" {
-			return 1
-		}
-		if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" {
-			return 2
-		}
-		return 3
+		// Read-only clowder items (including browser caches) and untracked run after worktrees.
+		return 4
 	}
 	sort.SliceStable(roots, func(i, j int) bool { return rank(roots[i]) < rank(roots[j]) })
 	if progress != nil {
@@ -393,20 +388,33 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 		e := roots[idx]
 		// Before measuring unverified worktrees, briefly wait for in-flight PR verification
 		// so confirmed-merged worktrees can move ahead of unmerged ones.
-		if !joinedBeforeWorktrees && done != nil && e.Group == "worktrees" && rank(e) >= 3 && !w.stop() {
-			joinedBeforeWorktrees = true
-			timer := time.NewTimer(2 * time.Second)
-			select {
-			case v := <-done:
-				timer.Stop()
-				done = nil
-				applyProofs(v)
-				rem := roots[idx:]
-				sort.SliceStable(rem, func(i, j int) bool { return rank(rem[i]) < rank(rem[j]) })
-				e = roots[idx]
-			case <-timer.C:
-			case <-walkCtx.Done():
-				timer.Stop()
+		if done != nil && !w.stop() {
+			if !joinedBeforeWorktrees && e.Group == "worktrees" && rank(e) >= 3 {
+				joinedBeforeWorktrees = true
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case v := <-done:
+					timer.Stop()
+					done = nil
+					applyProofs(v)
+					rem := roots[idx:]
+					sort.SliceStable(rem, func(i, j int) bool { return rank(rem[i]) < rank(rem[j]) })
+					e = roots[idx]
+				case <-timer.C:
+				case <-walkCtx.Done():
+					timer.Stop()
+				}
+			} else if joinedBeforeWorktrees {
+				// Consume late proofs non-blockingly at subsequent root boundaries.
+				select {
+				case v := <-done:
+					done = nil
+					applyProofs(v)
+					rem := roots[idx:]
+					sort.SliceStable(rem, func(i, j int) bool { return rank(rem[i]) < rank(rem[j]) })
+					e = roots[idx]
+				default:
+				}
 			}
 		}
 		if w.stop() {
@@ -528,7 +536,19 @@ func computeGroupMeta(entries []Entry, truncated bool, truncatedReason string, p
 		}
 		counts[e.Group] = c
 	}
-	for g, c := range counts {
+	// Ensure explicitly scanned groups are always reset even when they now contain 0 entries.
+	allGroups := map[string]bool{}
+	for g := range groups {
+		allGroups[g] = true
+	}
+	for g := range counts {
+		allGroups[g] = true
+	}
+	for _, g := range []string{ScopeClowder, ScopeWorktrees, ScopeUntracked, ScopeCLI} {
+		allGroups[g] = true
+	}
+	for g := range allGroups {
+		c := counts[g]
 		if scanned != nil && scanned(g) {
 			t := now
 			meta := GroupMeta{
@@ -542,10 +562,14 @@ func computeGroupMeta(entries []Entry, truncated bool, truncatedReason string, p
 				meta.TruncatedReason = truncatedReason
 			}
 			groups[g] = meta
-		} else {
+		} else if _, existed := prev[g]; existed || c[1] > 0 {
 			meta := groups[g]
 			meta.CompleteCount = c[0]
 			meta.TotalCount = c[1]
+			if c[1] == 0 {
+				meta.Truncated = false
+				meta.TruncatedReason = ""
+			}
 			groups[g] = meta
 		}
 	}
