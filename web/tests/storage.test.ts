@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { applyStorageScanEvent, isStorageErrorVisible, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -89,7 +89,39 @@ test("memory and config aggregate real paths without hiding searchable files or 
   assert.deepEqual(storageRows(rows, "", "server.json", false), [rows[1]]);
   const shell = { ...entries[0], group: "untracked", bytes: 0, sizeState: "unmeasured" } as StorageEntry;
   assert.deepEqual(storageRows([...rows, shell], "", "", true), []);
-  assert.equal(canPrioritize(shell), false);
+  assert.equal(canPrioritize(shell), true);
+  assert.equal(canPrioritize({ ...shell, pathExists: false }), false);
+});
+
+test("mixed cache snapshot unlocks only freshly scanned groups and entries", () => {
+  const freshWT = { group: "worktrees", category: "", path: "/wt/a", bytes: 10, cached: false, sizeState: "complete" } as StorageEntry;
+  const cachedClowder = { group: "clowder", category: "logs", path: "/data/server.log.1", bytes: 20, cached: true, sizeState: "complete" } as StorageEntry;
+  const snap = {
+    status: "done",
+    cached: false,
+    groups: {
+      worktrees: { cached: false, completeCount: 1, totalCount: 1 },
+      clowder: { cached: true, completeCount: 1, totalCount: 1 },
+    },
+    entries: [freshWT, cachedClowder],
+  } as unknown as StorageSnapshot;
+  assert.equal(isEntryCached(freshWT, snap), false);
+  assert.equal(isEntryCached(cachedClowder, snap), true);
+  assert.equal(isGroupCached("worktrees", [freshWT], snap), false);
+  assert.equal(isGroupCached("clowder", [cachedClowder], snap), true);
+  assert.equal(canRevealStorage(freshWT, isEntryCached(freshWT, snap)), true);
+  assert.equal(canRevealStorage(cachedClowder, isEntryCached(cachedClowder, snap)), false);
+});
+
+test("untracked shell cleanup UI exposes Remove shell copy and partial_removed scan shortcut", () => {
+  const tabTsx = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.tsx"), "utf8");
+  const cleanupTsx = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageCleanup.tsx"), "utf8");
+  assert.match(tabTsx, /移除空壳/);
+  assert.match(tabTsx, /完整扫描全部/);
+  assert.match(tabTsx, /扫描此类/);
+  assert.match(tabTsx, /扫描 CLI 占用/);
+  assert.match(cleanupTsx, /扫描未登记目录/);
+  assert.match(cleanupTsx, /partial_removed/);
 });
 
 test("aggregate reveal selects a usable member and disables unavailable groups", () => {

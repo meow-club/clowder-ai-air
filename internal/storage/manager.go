@@ -17,6 +17,7 @@ type Manager struct {
 	mu            sync.Mutex
 	cleanupEvents sync.Mutex // Serialize stop notifications with phase and terminal events.
 	scan          func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
+	scanWithOpts  func(context.Context, ScanOptions, bool, func(Snapshot)) (Snapshot, error)
 	notify        func(Snapshot)
 	cachePath     func() string
 	loadedPath    string
@@ -31,6 +32,14 @@ type Manager struct {
 
 func New(scan func(context.Context, string, bool, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
 	return &Manager{scan: scan, notify: notify, now: time.Now, current: Snapshot{Status: "idle"}}
+}
+
+// SetScanWithOptions installs a scope/full-aware scan runner while preserving
+// backward compatibility with New().
+func (m *Manager) SetScanWithOptions(fn func(context.Context, ScanOptions, bool, func(Snapshot)) (Snapshot, error)) {
+	m.mu.Lock()
+	m.scanWithOpts = fn
+	m.mu.Unlock()
 }
 
 // SetCachePath configures a lazy resolver for the database path. Empty paths and
@@ -91,17 +100,22 @@ func (m *Manager) Snapshot() Snapshot {
 }
 
 func (m *Manager) StartScan(priority string, local bool) Snapshot {
-	return m.StartScanAuto(priority, local, false)
+	return m.StartScanWithOptions(ScanOptions{PriorityPath: priority}, local)
 }
 
 func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot {
+	return m.StartScanWithOptions(ScanOptions{PriorityPath: priority, Auto: auto}, local)
+}
+
+func (m *Manager) StartScanWithOptions(opts ScanOptions, local bool) Snapshot {
 	path := m.ensureLoaded()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil || m.closed || m.stopCancel != nil {
 		return m.current
 	}
-	if auto && priority == "" && !m.lastScanAt.IsZero() && !m.last.Cached && m.last.ScannedAt != nil && m.current.Status == "done" && m.currentNow().Sub(m.lastScanAt) < AutoScanCooldown {
+	isDefaultFast := opts.Scope == "" && !opts.Full && opts.PriorityPath == ""
+	if opts.Auto && isDefaultFast && !m.lastScanAt.IsZero() && !m.last.Cached && m.last.ScannedAt != nil && m.current.Status == "done" && m.currentNow().Sub(m.lastScanAt) < AutoScanCooldown {
 		return m.current
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -111,19 +125,21 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 		m.current = m.last
 		m.current.Status = "scanning"
 		m.current.Error = ""
-		m.current.Scan = &ScanProgress{}
+		m.current.Scan = &ScanProgress{Scope: opts.Scope, Full: opts.Full}
 	} else {
-		m.current = Snapshot{Status: "scanning"}
+		m.current = Snapshot{Status: "scanning", Scan: &ScanProgress{Scope: opts.Scope, Full: opts.Full}}
 	}
+	scanWithOpts := m.scanWithOpts
+	scanLegacy := m.scan
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		result, err := m.scan(ctx, priority, local, func(p Snapshot) {
+		onProgress := func(p Snapshot) {
 			m.mu.Lock()
 			if m.last.ScannedAt != nil || len(m.last.Entries) > 0 {
 				m.current.Status = "scanning"
-				m.current.Scan = &ScanProgress{Current: p.Current, Files: p.Files, Bytes: p.Bytes}
+				m.current.Scan = &ScanProgress{Current: p.Current, Scope: opts.Scope, Full: opts.Full, Files: p.Files, Bytes: p.Bytes}
 				emit := m.current
 				emit.Entries = nil
 				emit.Volumes = nil
@@ -136,22 +152,32 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 			if p.Entries == nil {
 				m.current.Entries = entries
 			}
-			m.current.Scan = &ScanProgress{Current: p.Current, Files: p.Files, Bytes: p.Bytes}
+			m.current.Scan = &ScanProgress{Current: p.Current, Scope: opts.Scope, Full: opts.Full, Files: p.Files, Bytes: p.Bytes}
 			m.mu.Unlock()
 			m.notify(p)
-		})
+		}
+		var result Snapshot
+		var err error
+		if scanWithOpts != nil {
+			result, err = scanWithOpts(ctx, opts, local, onProgress)
+		} else {
+			result, err = scanLegacy(ctx, opts.PriorityPath, local, onProgress)
+		}
 		// Decide commit boundary once before persisting so a cancel during disk write
 		// cannot leave the cache with new results while memory rolls back to the old snapshot.
 		committed := ctx.Err() == nil && err == nil
+		var merged Snapshot
 		if committed {
 			now := m.currentNow().UTC()
-			result.ScannedAt = &now
-			result.Cached = false
-			result.Scan = nil
+			m.mu.Lock()
+			prev := m.last
+			m.mu.Unlock()
+			merged = mergeSnapshot(prev, result, opts.Scope, now)
+			merged.Scan = nil
 			// Persist while holding the scan exclusivity (m.cancel != nil) and without m.mu,
 			// so a subsequent cleanup cannot race ahead and get overwritten by an older scan.
 			if path != "" {
-				if saveErr := saveCache(path, result); saveErr != nil {
+				if saveErr := saveCache(path, merged); saveErr != nil {
 					log.Printf("storage save cache failed: %v", saveErr)
 				}
 			}
@@ -159,8 +185,11 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 		m.mu.Lock()
 		switch {
 		case committed:
-			m.last = result
-			m.lastScanAt = *result.ScannedAt
+			m.last = merged
+			result = merged
+			if isDefaultFast {
+				m.lastScanAt = *merged.ScannedAt
+			}
 		case ctx.Err() != nil:
 			if m.last.ScannedAt != nil || len(m.last.Entries) > 0 {
 				result = m.last
@@ -181,6 +210,173 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 		m.notify(result)
 	}()
 	return m.current
+}
+
+// mergeSnapshot commits a scoped or full scan into the previous snapshot while
+// preserving other groups' live credentials and revoking cross-group path conflicts.
+func mergeSnapshot(prev, next Snapshot, scope string, now time.Time) Snapshot {
+	for i := range next.Entries {
+		next.Entries[i].Cached = false
+	}
+	if scope == ScopeAll {
+		next.Status = "done"
+		next.Error = ""
+		next.ScannedAt = &now
+		next.Cached = false
+		next.Groups = computeGroupMeta(next.Entries, next.Truncated, next.TruncatedReason, nil, func(string) bool { return true }, now)
+		if len(next.Entries) > 0 && next.Bytes == 0 && next.Files == 0 && next.CleanBytes == 0 {
+			recomputeTotals(&next)
+		}
+		return next
+	}
+	if scope == "" {
+		// Default fast scan replaces clowder, worktrees, untracked.
+		// Preserve previously measured CLI entries if the new fast scan left CLI unmeasured.
+		next.Status = "done"
+		next.Error = ""
+		next.ScannedAt = &now
+		next.Cached = false
+		prevCLIMeasured := false
+		var prevCLI []Entry
+		for _, e := range prev.Entries {
+			if e.Group == "cli" {
+				prevCLI = append(prevCLI, e)
+				if e.SizeState != SizeUnmeasured {
+					prevCLIMeasured = true
+				}
+			}
+		}
+		nextCLIAllUnmeasured := true
+		for _, e := range next.Entries {
+			if e.Group == "cli" && e.SizeState != SizeUnmeasured {
+				nextCLIAllUnmeasured = false
+				break
+			}
+		}
+		if prevCLIMeasured && nextCLIAllUnmeasured {
+			kept := make([]Entry, 0, len(next.Entries)+len(prevCLI))
+			for _, e := range next.Entries {
+				if e.Group != "cli" {
+					kept = append(kept, e)
+				}
+			}
+			kept = append(kept, prevCLI...)
+			next.Entries = kept
+			next.Groups = computeGroupMeta(next.Entries, next.Truncated, next.TruncatedReason, prev.Groups, func(g string) bool {
+				return g != "cli"
+			}, now)
+			recomputeTotals(&next)
+			return next
+		}
+		groups := computeGroupMeta(next.Entries, next.Truncated, next.TruncatedReason, prev.Groups, func(g string) bool {
+			return g != "cli" || !nextCLIAllUnmeasured
+		}, now)
+		next.Groups = groups
+		return next
+	}
+
+	// Single-group incremental merge.
+	out := prev
+	out.Status = "done"
+	out.Error = ""
+	out.ScannedAt = &now
+	newKeys := make(map[string]bool, len(next.Entries))
+	var replacement []Entry
+	for _, e := range next.Entries {
+		if e.Group == scope {
+			newKeys[procutil.PathKey(e.Path)] = true
+			replacement = append(replacement, e)
+		}
+	}
+	mergedEntries := make([]Entry, 0, len(prev.Entries)+len(replacement))
+	for _, e := range prev.Entries {
+		if e.Group == scope {
+			continue
+		}
+		// Revoke any cross-group conflict (e.g. a path that moved between worktrees and untracked).
+		if newKeys[procutil.PathKey(e.Path)] {
+			continue
+		}
+		mergedEntries = append(mergedEntries, e)
+	}
+	mergedEntries = append(mergedEntries, replacement...)
+	out.Entries = mergedEntries
+
+	if scope == ScopeWorktrees {
+		out.PRHint = next.PRHint
+		out.WorktreeCheckFailed = next.WorktreeCheckFailed
+	} else if scope == ScopeUntracked && next.WorktreeCheckFailed {
+		out.WorktreeCheckFailed = true
+	}
+
+	// Merge volumes by name.
+	vols := slices.Clone(prev.Volumes)
+	for _, nv := range next.Volumes {
+		found := false
+		for i, ov := range vols {
+			if ov.Name == nv.Name {
+				vols[i] = nv
+				found = true
+				break
+			}
+		}
+		if !found {
+			vols = append(vols, nv)
+		}
+	}
+	out.Volumes = vols
+
+	// Update only the target group's metadata; keep other groups' metadata intact.
+	out.Groups = computeGroupMeta(out.Entries, next.Truncated, next.TruncatedReason, prev.Groups, func(g string) bool {
+		return g == scope
+	}, now)
+	// Ensure target group has a meta entry even when empty.
+	if _, ok := out.Groups[scope]; !ok {
+		t := now
+		out.Groups[scope] = GroupMeta{ScannedAt: &t, Cached: false}
+	}
+
+	recomputeTotals(&out)
+	return out
+}
+
+func recomputeTotals(s *Snapshot) {
+	var c Counts
+	var cleanBytes int64
+	allCached := len(s.Entries) > 0
+	var truncated bool
+	var truncatedReason string
+	for _, e := range s.Entries {
+		c.Bytes += e.Bytes
+		c.Files += e.Files
+		c.Dirs += e.Dirs
+		c.SkippedCount += e.SkippedCount
+		c.UnreadableCount += e.UnreadableCount
+		if e.CleanTargetID != "" && !e.Cached {
+			cleanBytes += e.Bytes
+		}
+		if !e.Cached && e.SizeState != SizeUnmeasured {
+			allCached = false
+		}
+	}
+	for _, m := range s.Groups {
+		if m.Truncated {
+			truncated = true
+			if truncatedReason == "" {
+				truncatedReason = m.TruncatedReason
+			}
+		}
+	}
+	// When no group metadata exists yet, fall back to snapshot's own truncated flag.
+	if len(s.Groups) > 0 {
+		s.Truncated = truncated
+		s.TruncatedReason = truncatedReason
+	}
+	s.Counts = c
+	s.CleanBytes = cleanBytes
+	if len(s.Entries) > 0 {
+		s.Cached = allCached
+	}
 }
 
 func (m *Manager) CancelScan() {
@@ -204,13 +400,13 @@ func (m *Manager) Close() {
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
 	snap := m.Snapshot()
-	if snap.Cached {
-		return ErrUnsafe
-	}
 	entries := snap.Entries
 	// Reveal the containing folder only. Even resolving a dangling shell is unsafe.
 	for _, e := range entries {
 		if e.Group == "untracked" && e.original != nil && link(e.original) && procutil.SamePath(p, e.Path) {
+			if e.Cached {
+				return ErrUnsafe
+			}
 			dir := filepath.Dir(e.Path)
 			if RootKey(dir) != procutil.PathKey(dir) {
 				return ErrUnsafe
@@ -227,7 +423,10 @@ func (m *Manager) Reveal(p string, fn func(string) error) error {
 		return ErrUnsafe
 	}
 	for _, e := range entries {
-		if key == procutil.PathKey(e.Path) && unchanged(e) {
+		if key == procutil.PathKey(e.Path) {
+			if e.Cached || !unchanged(e) {
+				return ErrUnsafe
+			}
 			return fn(e.Path)
 		}
 	}
@@ -324,7 +523,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	entries := map[Target]*Entry{}
 	for i := range v.Entries {
 		e := &v.Entries[i]
-		if e.CleanTargetID != "" {
+		if e.CleanTargetID != "" && !e.Cached {
 			entries[Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID}] = e
 		}
 	}
@@ -441,6 +640,9 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	}
 	if changed {
 		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
+		if v.Groups != nil {
+			v.Groups = computeGroupMeta(v.Entries, false, "", v.Groups, nil, m.currentNow().UTC())
+		}
 		if path := m.resolveCachePath(); path != "" && v.ScannedAt != nil {
 			if saveErr := saveCache(path, v); saveErr != nil {
 				log.Printf("storage save cache after cleanup failed: %v", saveErr)

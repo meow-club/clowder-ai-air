@@ -40,6 +40,25 @@ func (s Sources) clean(ctx context.Context, e Entry) error {
 }
 func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchResult) error {
 	s.DataPath = anchored(s.DataPath)
+	if e.Group == "untracked" && e.CleanKind == CleanKindUntrackedShell && s.RemoveUntrackedShell != nil {
+		if !SameFileIdentity(e) || procutil.HasPathPrefix(s.DataPath, e.Path) {
+			return ErrUnsafe
+		}
+		for _, cli := range cliEntries() {
+			if !filepath.IsAbs(cli.Path) {
+				continue
+			}
+			p, err := resolveRoot(cli.Path)
+			if err == nil && (procutil.HasPathPrefix(p, e.Path) || procutil.HasPathPrefix(e.Path, p)) {
+				return ErrUnsafe
+			}
+		}
+		if e.Category != UntrackedEmptyDir && e.Category != UntrackedLinkShell {
+			return ErrUnsafe
+		}
+		cleanupPhase(ctx, "removing")
+		return s.RemoveUntrackedShell(ctx, e)
+	}
 	if !unchanged(e) || procutil.HasPathPrefix(s.DataPath, e.Path) {
 		return ErrUnsafe
 	}

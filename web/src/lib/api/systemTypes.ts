@@ -505,11 +505,24 @@ export interface WorktreeCleanupResult extends BranchResult {
 }
 
 export type StorageSizeState = "complete" | "partial" | "unmeasured";
+export type StorageScanScope = "" | "worktrees" | "untracked" | "clowder" | "cli" | "all";
+export type StorageTruncatedReason = "file_limit" | "timeout" | "";
+
+export interface StorageGroupMeta {
+  scannedAt?: string;
+  cached?: boolean;
+  truncated?: boolean;
+  truncatedReason?: StorageTruncatedReason;
+  completeCount: number;
+  totalCount: number;
+}
+
 export interface StorageEntry {
   pathExists?: boolean;
   prNumber?: number;
   sizeState?: StorageSizeState;
   orphan?: boolean;
+  cached?: boolean;
   repoName?: string;
   repoPath?: string;
   group: "clowder" | "worktrees" | "cli" | "untracked";
@@ -543,6 +556,8 @@ export interface CleanupProgress {
 
 export interface StorageScanProgress {
   current?: string;
+  scope?: StorageScanScope;
+  full?: boolean;
   files: number;
   bytes: number;
 }
@@ -560,10 +575,12 @@ export interface StorageSnapshot extends PRHint {
   skippedCount: number;
   unreadableCount: number;
   truncated: boolean;
+  truncatedReason?: StorageTruncatedReason;
   cleanBytes: number;
   scannedAt?: string;
   cached?: boolean;
   scan?: StorageScanProgress;
+  groups?: Record<string, StorageGroupMeta>;
   entries: StorageEntry[] | null;
   volumes: { name: string; free: number; total: number }[] | null;
 }

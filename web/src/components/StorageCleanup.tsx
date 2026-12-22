@@ -31,6 +31,7 @@ export const CleanupContext = createContext<{
   successes: Set<string>;
   dismiss: (path?: string) => void;
   scan: () => void;
+  scanUntracked?: () => void;
   error: (message: string) => void;
 }>(null!);
 
@@ -55,10 +56,11 @@ export function useCleanupRow(path: string) {
 export function CleanupBar({ receipt, busy, onLocate }: {
   receipt?: Receipt; busy: boolean; onLocate: (path: string) => void;
 }) {
-  const { store, dismiss, scan, error } = useContext(CleanupContext);
+  const { store, dismiss, scan, scanUntracked, error } = useContext(CleanupContext);
   const p = useSyncExternalStore(store.subscribe, store.get);
   const { L } = useI18n();
   const first = receipt?.skipped[0];
+  const hasPartial = Boolean(receipt?.skipped.some(r => r.reason === "partial_removed"));
   if (!p && !receipt) return null;
   return <div className="storage-receipt storage-sticky" role="status">
     {p ? <div className="storage-line">
@@ -72,6 +74,7 @@ export function CleanupBar({ receipt, busy, onLocate }: {
         <span>{L("已移除", "Removed")} {receipt.removed} · {L("跳过", "Skipped")} {receipt.skipped.length}
           {!!receipt.remaining && " · " + L("未开始 ", "Not started ") + receipt.remaining}</span>
         {first && <button className="storage-link" onClick={() => onLocate(first.path)}>{L("定位首个失败项", "First failure")}</button>}
+        {hasPartial && scanUntracked && <button className="storage-link" disabled={busy} onClick={scanUntracked}>{L("扫描未登记目录", "Scan unregistered")}</button>}
         <button className="storage-link" disabled={busy} onClick={scan}>{L("重新扫描", "Rescan")}</button>
         <button onClick={() => dismiss()}>{L("收起", "Dismiss")}</button>
       </div>
@@ -84,7 +87,7 @@ export function CleanupFailure({ failure: r, entry, reasons, agents, busy, onTop
   failure: Failure; entry: StorageEntry; reasons: Record<string, string>; agents: Agent[];
   busy: boolean; onTopic: (id: string) => void; onReveal: () => void;
 }) {
-  const { scan, dismiss, store } = useContext(CleanupContext);
+  const { scan, scanUntracked, dismiss, store } = useContext(CleanupContext);
   const { L } = useI18n();
   return <div className="storage-failure" role="status">
     <div>{reasons[r.reason ?? ""] ?? reasons.check_failed} {r.file} {r.process} {r.pid}
@@ -93,6 +96,7 @@ export function CleanupFailure({ failure: r, entry, reasons, agents, busy, onTop
       {agents.filter(a => r.agentIds?.includes(a.id)).map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
       {r.topicId && <button className="storage-link" onClick={() => onTopic(r.topicId!)}>{L("前往话题", "Open topic")}</button>}
       {r.reason === "cleaning_busy" && store.get()?.currentPath && <button className="storage-link" onClick={() => locate(store.get()?.currentPath)}>{L("查看当前任务", "Current task")}</button>}
+      {r.reason === "partial_removed" && scanUntracked && <button className="storage-link" disabled={busy} onClick={scanUntracked}>{L("扫描未登记目录", "Scan unregistered")}</button>}
       {r.pathExists !== false && canRevealStorage(entry) && <button className="storage-link" disabled={busy} onClick={onReveal}>{L("在文件夹中显示", "Show in folder")}</button>}
       <button className="storage-link" disabled={busy} onClick={scan}>{L("重新扫描", "Rescan")}</button>
       <button onClick={() => dismiss(entry.path)}>{L("收起", "Dismiss")}</button>

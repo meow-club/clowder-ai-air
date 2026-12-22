@@ -42,6 +42,14 @@ func sanitizeForCache(v Snapshot) Snapshot {
 	out.CleanupResults = nil
 	out.Scan = nil
 	out.Volumes = slices.Clone(v.Volumes)
+	if v.Groups != nil {
+		groups := make(map[string]GroupMeta, len(v.Groups))
+		for g, m := range v.Groups {
+			m.Cached = true
+			groups[g] = m
+		}
+		out.Groups = groups
+	}
 	if v.Entries != nil {
 		entries := make([]Entry, len(v.Entries))
 		for i, e := range v.Entries {
@@ -49,6 +57,7 @@ func sanitizeForCache(v Snapshot) Snapshot {
 			e.PRKey = PRKey{}
 			e.MergeOID = ""
 			e.original = nil
+			e.Cached = true
 			e.AgentIDs = slices.Clone(e.AgentIDs)
 			e.TopChildren = slices.Clone(e.TopChildren)
 			entries[i] = e

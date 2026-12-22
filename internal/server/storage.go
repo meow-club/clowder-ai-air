@@ -13,7 +13,12 @@ import (
 )
 
 func (s *Server) storageSources() storage.Sources {
-	return storage.Sources{Verify: verifyPRs, DataPath: s.commonsDataPath(), Worktrees: s.storageWorktrees, RemoveWorktree: s.storageRemover(),
+	return storage.Sources{
+		Verify:               verifyPRs,
+		DataPath:             s.commonsDataPath(),
+		Worktrees:            s.storageWorktrees,
+		RemoveWorktree:       s.storageRemover(),
+		RemoveUntrackedShell: s.storageRemoveUntrackedShell,
 		Orphan: func(ctx context.Context, cat, id string) bool {
 			if s.engine == nil || s.engine.IsTopicBusy(id) {
 				return false
@@ -36,7 +41,8 @@ func (s *Server) storageSources() storage.Sources {
 				}
 			}
 			return true
-		}}
+		},
+	}
 }
 
 func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) {
@@ -124,30 +130,52 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 }
 
 func (s *Server) registerStorage() {
-	s.storage = storage.New(func(ctx context.Context, priority string, local bool, progress func(storage.Snapshot)) (storage.Snapshot, error) {
+	runScan := func(ctx context.Context, opts storage.ScanOptions, local bool, progress func(storage.Snapshot)) (storage.Snapshot, error) {
 		src := s.storageSources()
-		src.PriorityPath = priority
+		src.PriorityPath = opts.PriorityPath
+		src.Scope = opts.Scope
+		src.Full = opts.Full
 		if !local {
 			src.Verify = nil
 		}
 		return src.Scan(ctx, progress)
+	}
+	s.storage = storage.New(func(ctx context.Context, priority string, local bool, progress func(storage.Snapshot)) (storage.Snapshot, error) {
+		return runScan(ctx, storage.ScanOptions{PriorityPath: priority}, local, progress)
 	}, func(v storage.Snapshot) {
 		if s.engine != nil {
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "storage_scan_updated", Data: v})
 		}
 	})
+	s.storage.SetScanWithOptions(runScan)
 	s.storage.SetCachePath(s.commonsDataPath)
 	s.mux.HandleFunc("GET /api/v1/storage/snapshot", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.storage.Snapshot()) })
 	s.mux.HandleFunc("POST /api/v1/storage/scan", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			PriorityPath string `json:"priorityPath"`
 			Auto         bool   `json:"auto"`
+			Scope        string `json:"scope"`
+			Full         bool   `json:"full"`
 		}
 		if err := decodeOptionalJSONWithLimit(r, &req, 64<<10); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		snap := s.storage.StartScanAuto(req.PriorityPath, localStorageRequest(r), req.Auto)
+		if !storage.ValidScope(req.Scope) {
+			writeErr(w, 400, errors.New("invalid scan scope"))
+			return
+		}
+		if req.Auto && (req.Scope != "" || req.Full) {
+			writeErr(w, 400, errors.New("auto scan only supports default fast scan"))
+			return
+		}
+		opts := storage.ScanOptions{
+			PriorityPath: req.PriorityPath,
+			Scope:        req.Scope,
+			Full:         req.Full,
+			Auto:         req.Auto,
+		}
+		snap := s.storage.StartScanWithOptions(opts, localStorageRequest(r))
 		status := http.StatusAccepted
 		if snap.Status != "scanning" {
 			status = http.StatusOK
