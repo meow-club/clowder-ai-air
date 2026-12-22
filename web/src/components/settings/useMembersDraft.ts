@@ -281,7 +281,7 @@ function useMemberCrudActions({
       await refs.onAgentsChangedRef.current();
       if (res.created.length > 0 && (!selectedId || agents.length === 0)) setSelectedId(res.created[0].id);
       setScanFeedback(formatSyncDetectedMessage(res, L));
-      void loadHarnesses(true);
+      void loadHarnesses(Boolean(adapters && adapters.length > 0));
     } catch (e) { setMemberErr(e instanceof Error ? e.message : String(e)); }
     finally { setSyncingDetected(false); }
   };
