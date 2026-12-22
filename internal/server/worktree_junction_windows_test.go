@@ -250,7 +250,8 @@ func TestWorktreeJunctionPNPM(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, target), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 1000 {
+	const linkCount = 1000
+	for i := range linkCount {
 		makeTestSymlink(t, target, filepath.Join(dir, "pkg"+strconv.Itoa(i)))
 	}
 	count := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
@@ -265,13 +266,16 @@ func TestWorktreeJunctionPNPM(t *testing.T) {
 	peak := before
 	start := time.Now()
 	err := removeWorktree(t.Context(), repo, "main", w, &storage.BranchResult{}, func(context.Context) error {
+		// The pre-unlink validation runs with all link handles pinned.
 		peak = max(peak, handles())
 		return nil
 	})
 	after := handles()
 	t.Logf("1000 links elapsed=%s handles before=%d sampled peak=%d after=%d", time.Since(start), before, peak, after)
-	if after >= peak && peak > before {
-		t.Errorf("handle count did not fall after removal: %d -> %d", peak, after)
+	// Allow small fluctuations in unrelated process handles.
+	const slack = linkCount / 20
+	if peak < before+linkCount-slack || after > before+slack {
+		t.Errorf("unexpected handle counts: before=%d peak=%d after=%d", before, peak, after)
 	}
 	if err != nil {
 		t.Fatalf("%#v %v", err, err)
@@ -286,11 +290,7 @@ func TestWorktreeJunctionPNPM(t *testing.T) {
 
 func makeTestSymlink(t *testing.T, target, path string) {
 	t.Helper()
-	err := os.Symlink(target, path)
-	if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
-		t.Skipf("cannot create Windows symlinks: %v", err)
-	}
-	if err != nil {
+	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
 }
