@@ -199,18 +199,12 @@ func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
 	return ready
 }
 
-func (s *Server) isAdapterCompatibleForProvision(ctx context.Context, adapter string) bool {
+func (s *Server) isAdapterCompatibleForProvision(adapter string) bool {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
 	if adp == "" {
 		return false
 	}
-	hm := s.snapshotHarnessesMap()
-	if hm == nil && ctx != nil {
-		if detected, err := s.getHarnesses(ctx, false); err == nil && len(detected) > 0 {
-			hm = s.snapshotHarnessesMap()
-		}
-	}
-	if hm != nil {
+	if hm := s.snapshotHarnessesMap(); hm != nil {
 		if h, ok := hm[adp]; ok {
 			return h.Installed && h.CompatStatus == runtime.CompatStatusCompatible
 		}
@@ -269,7 +263,7 @@ func (s *Server) maybeAutoProvisionForAdaptersWithAccounts(ctx context.Context, 
 			continue
 		}
 		seen[adp] = true
-		if s.isAdapterCompatibleForProvision(ctx, adp) {
+		if s.isAdapterCompatibleForProvision(adp) {
 			installed = append(installed, adp)
 		}
 	}

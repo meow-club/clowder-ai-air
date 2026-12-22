@@ -431,7 +431,7 @@ function SettingsTabContent(c: SettingsTabContentProps) {
       <CLIToolsSettingsTab
         focusAdapter={cliFocusAdapter}
         agents={props.agents}
-        harnesses={harnesses}
+        harnesses={c.harnesses}
         onClose={handleCloseModal}
         onUpgraded={() => void loadHarnesses(true)}
         onAgentsChanged={() => void onAgentsChangedRef.current()}
