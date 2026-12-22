@@ -180,8 +180,8 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 	}
 	if len(local) > 0 {
 		key := "CLOWDER_DSH_KEYLESS"
-		for reserved[key] || has(key) || os.Getenv(key) != "" {
-			key += "_"
+		for n := 1; reserved[key] || has(key) || os.Getenv(key) != ""; n++ {
+			key = fmt.Sprintf("CLOWDER_DSH_KEYLESS_%d", n)
 		}
 		r.keyless = key
 		for _, cfg := range local {
