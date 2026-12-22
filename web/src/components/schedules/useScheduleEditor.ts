@@ -9,7 +9,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
-import { CRON_PRESET_EXPRS, createEmptyDraft, scheduleToDraft, type DraftState } from "./scheduleUtils";
+import { createEmptyDraft, scheduleToDraft, type DraftState } from "./scheduleUtils";
 
 export interface UseScheduleEditorArgs {
   agents: Agent[];
@@ -59,7 +59,7 @@ function buildUpdateSchedulePayload(d: DraftState) {
   return {
     name: d.name.trim(),
     cronExpr: d.cronExpr.trim(),
-    timezone: d.timezone.trim() || "Asia/Shanghai",
+    timezone: d.timezone.trim(),
     prompt: d.prompt.trim(),
     checkCmd: d.checkCmd.trim(),
     checkTimeoutSec: d.checkTimeoutSec || 30,
@@ -76,7 +76,7 @@ function buildCreateSchedulePayload(d: DraftState) {
   return {
     name: d.name.trim(),
     cronExpr: d.cronExpr.trim(),
-    timezone: d.timezone.trim() || "Asia/Shanghai",
+    timezone: d.timezone.trim(),
     prompt: d.prompt.trim(),
     checkCmd: d.checkCmd.trim() || undefined,
     checkTimeoutSec: d.checkCmd.trim() ? d.checkTimeoutSec || 30 : undefined,
@@ -155,12 +155,15 @@ function useScheduleDraftPersistence(params: {
   setDraft: React.Dispatch<React.SetStateAction<DraftState | null>>;
   setSelectedId: React.Dispatch<React.SetStateAction<string>>;
   onRefresh: () => Promise<void>;
+  timeErrorRef: React.RefObject<string>;
+  focusTimeErrorRef: React.RefObject<(() => void) | null>;
 }) {
-  const { draft, setDraft, setSelectedId, onRefresh } = params;
+  const { draft, setDraft, setSelectedId, onRefresh, timeErrorRef, focusTimeErrorRef } = params;
   const { L } = useI18n();
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState("");
   const savedHideRef = useRef<number | null>(null);
+  const saveSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -190,13 +193,17 @@ function useScheduleDraftPersistence(params: {
         setSaveError(L("执行指令不能为空", "Prompt cannot be empty"));
         return;
       }
+      const seq = ++saveSeqRef.current;
       setSaveState("saving");
       setSaveError("");
       try {
         await api.updateSchedule(nextDraft.id, buildUpdateSchedulePayload(nextDraft));
+        if (seq !== saveSeqRef.current) return;
         await onRefresh();
+        if (seq !== saveSeqRef.current) return;
         flashSaved();
       } catch (e) {
+        if (seq !== saveSeqRef.current) return;
         setSaveState("error");
         setSaveError(e instanceof Error ? e.message : L("保存失败", "Save failed"));
       }
@@ -208,6 +215,12 @@ function useScheduleDraftPersistence(params: {
 
   const handleCreateNew = useCallback(async () => {
     if (!draft || !draft.isNew) return;
+    if (timeErrorRef.current) {
+      setSaveState("error");
+      setSaveError(timeErrorRef.current);
+      focusTimeErrorRef.current?.();
+      return;
+    }
     if (!draft.name.trim()) { setSaveState("error"); setSaveError(L("请填写任务名称", "Please enter a schedule name")); return; }
     if (!draft.prompt.trim()) { setSaveState("error"); setSaveError(L("请填写执行指令", "Please enter a prompt")); return; }
     setSaveState("saving");
@@ -222,7 +235,7 @@ function useScheduleDraftPersistence(params: {
       setSaveState("error");
       setSaveError(e instanceof Error ? e.message : L("创建失败", "Create failed"));
     }
-  }, [draft, onRefresh, flashSaved, L, setSelectedId, setDraft]);
+  }, [draft, onRefresh, flashSaved, L, setSelectedId, setDraft, timeErrorRef, focusTimeErrorRef]);
 
   return {
     saveState, setSaveState, saveError, setSaveError,
@@ -396,15 +409,37 @@ function useScheduleActions(params: {
 export function useScheduleEditor({ agents, projects, schedules, refreshRevision, onRefresh }: UseScheduleEditorArgs) {
   const [selectedId, setSelectedId] = useState<string>("");
   const [draft, setDraft] = useState<DraftState | null>(null);
-  const [customCronOpen, setCustomCronOpen] = useState(false);
   const [checkSectionOpen, setCheckSectionOpen] = useState(false);
   const [testResult, setTestResult] = useState<ScheduleCheckResult | null>(null);
   const [testResultFromRun, setTestResultFromRun] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const timeErrorRef = useRef("");
+  const focusTimeErrorRef = useRef<(() => void) | null>(null);
 
-  const persist = useScheduleDraftPersistence({ draft, setDraft, setSelectedId, onRefresh });
+  const setTimeError = useCallback((error: string) => {
+    timeErrorRef.current = error;
+  }, []);
+
+  const registerFocusTimeError = useCallback((fn: (() => void) | null) => {
+    focusTimeErrorRef.current = fn;
+  }, []);
+
+  const persist = useScheduleDraftPersistence({
+    draft, setDraft, setSelectedId, onRefresh, timeErrorRef, focusTimeErrorRef,
+  });
   const { runs, loadRuns } = useScheduleRuns(selectedId, Boolean(draft?.isNew), refreshRevision);
-  const { saveState, setSaveState, setSaveError, debounceRef, persistPatch } = persist;
+  const { saveState, setSaveState, setSaveError, debounceRef, persistPatch, updateDraftImmediate } = persist;
+
+  const commitTime = useCallback(
+    (next: { cronExpr?: string; timezone?: string }) => {
+      updateDraftImmediate((prev) => ({
+        ...prev,
+        ...(next.cronExpr !== undefined ? { cronExpr: next.cronExpr } : {}),
+        ...(next.timezone !== undefined ? { timezone: next.timezone } : {}),
+      }));
+    },
+    [updateDraftImmediate],
+  );
 
   useEffect(() => {
     if (draft?.isNew) return;
@@ -413,13 +448,12 @@ export function useScheduleEditor({ agents, projects, schedules, refreshRevision
     if (found && found.id !== selectedId) {
       setSelectedId(found.id);
       setDraft(scheduleToDraft(found));
-      setCustomCronOpen(!CRON_PRESET_EXPRS.has(found.cronExpr.trim()));
       setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
       setTestResult(null); setTestResultFromRun(false); setConfirmDelete(false);
+      timeErrorRef.current = "";
       setSaveState("idle"); setSaveError("");
     } else if (found && !draft) {
       setDraft(scheduleToDraft(found));
-      setCustomCronOpen(!CRON_PRESET_EXPRS.has(found.cronExpr.trim()));
       setCheckSectionOpen(Boolean(found.checkCmd?.trim()));
     } else if (found && draft && draft.id === found.id && saveState !== "saving" && found.topicId !== draft.topicId && !draft.topicId) {
       setDraft((prev) => (prev ? { ...prev, topicId: found.topicId ?? "" } : prev));
@@ -431,7 +465,8 @@ export function useScheduleEditor({ agents, projects, schedules, refreshRevision
   const handleStartNew = useCallback(() => {
     if (debounceRef.current !== null) { window.clearTimeout(debounceRef.current); debounceRef.current = null; }
     setSelectedId("__new__"); setDraft(createEmptyDraft(agents, projects));
-    setCustomCronOpen(false); setCheckSectionOpen(false); setTestResult(null);
+    setCheckSectionOpen(false); setTestResult(null);
+    timeErrorRef.current = "";
     setTestResultFromRun(false); setConfirmDelete(false); setSaveState("idle"); setSaveError("");
   }, [agents, projects, debounceRef, setSaveState, setSaveError]);
 
@@ -441,8 +476,8 @@ export function useScheduleEditor({ agents, projects, schedules, refreshRevision
       if (draft && !draft.isNew) void persistPatch(draft);
     }
     setSelectedId(s.id); setDraft(scheduleToDraft(s));
-    setCustomCronOpen(!CRON_PRESET_EXPRS.has(s.cronExpr.trim()));
     setCheckSectionOpen(Boolean(s.checkCmd?.trim()));
+    timeErrorRef.current = "";
     setTestResult(null); setTestResultFromRun(false); setConfirmDelete(false);
     setSaveState("idle"); setSaveError("");
   }, [draft, persistPatch, debounceRef, setSaveState, setSaveError]);
@@ -455,10 +490,11 @@ export function useScheduleEditor({ agents, projects, schedules, refreshRevision
   });
 
   return {
-    selectedId, selectedSchedule, draft, setDraft, runs, customCronOpen, setCustomCronOpen,
+    selectedId, selectedSchedule, draft, setDraft, runs,
     checkSectionOpen, setCheckSectionOpen, testResult, setTestResult, testResultFromRun, setTestResultFromRun,
     saveState: persist.saveState, saveError: persist.saveError, confirmDelete,
     updateDraftImmediate: persist.updateDraftImmediate, updateDraftDebounced: persist.updateDraftDebounced,
+    commitTime, setTimeError, registerFocusTimeError,
     handleFlushText: persist.handleFlushText, handleCreateNew: persist.handleCreateNew,
     handleStartNew, handleSelect, ...actions,
   };

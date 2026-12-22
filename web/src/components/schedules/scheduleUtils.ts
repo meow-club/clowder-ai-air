@@ -1,5 +1,8 @@
 import { isAgentReady, type Agent, type Locale, type Project, type Schedule, type ScheduleTopicMode } from "../../lib/api";
 import { tr } from "../../lib/i18n";
+import { DEFAULT_TIMEZONE, detectLocalTimezone } from "../../lib/scheduleCron";
+
+export { humanizeCron } from "../../lib/scheduleCron";
 
 export interface DraftState {
   isNew: boolean;
@@ -16,41 +19,6 @@ export interface DraftState {
   topicId: string;
   freshSession: boolean;
   enabled: boolean;
-}
-
-export function getCronPresets(locale?: Locale): { label: string; expr: string }[] {
-  return [
-    { label: tr("每天 03:00", "Daily 03:00", locale), expr: "0 3 * * *" },
-    { label: tr("每小时", "Hourly", locale), expr: "0 * * * *" },
-    { label: tr("每 2 小时", "Every 2h", locale), expr: "0 */2 * * *" },
-    { label: tr("每周一 09:00", "Mon 09:00", locale), expr: "0 9 * * 1" },
-  ];
-}
-
-export const CRON_PRESET_EXPRS = new Set(["0 3 * * *", "0 * * * *", "0 */2 * * *", "0 9 * * 1"]);
-
-export function humanizeCron(expr: string, locale?: Locale): string {
-  const s = expr.trim();
-  const preset = getCronPresets(locale).find((p) => p.expr === s);
-  if (preset) return preset.label;
-  const parts = s.split(/\s+/);
-  if (parts.length !== 5) return s;
-  const [min, hour, dom, mon, dow] = parts;
-  if (dom === "*" && mon === "*" && dow === "*") {
-    if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
-      const hm = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
-      return tr(`每天 ${hm}`, `Daily ${hm}`, locale);
-    }
-    if (min === "0" && hour.startsWith("*/")) {
-      const n = hour.slice(2);
-      return tr(`每 ${n} 小时`, `Every ${n}h`, locale);
-    }
-    if (min.startsWith("*/") && hour === "*") {
-      const n = min.slice(2);
-      return tr(`每 ${n} 分钟`, `Every ${n}m`, locale);
-    }
-  }
-  return s;
 }
 
 export function formatCountdown(iso?: string, locale?: Locale): string {
@@ -87,7 +55,7 @@ export function scheduleToDraft(s: Schedule): DraftState {
     id: s.id,
     name: s.name,
     cronExpr: s.cronExpr,
-    timezone: s.timezone || "Asia/Shanghai",
+    timezone: s.timezone || DEFAULT_TIMEZONE,
     prompt: s.prompt,
     checkCmd: s.checkCmd ?? "",
     checkTimeoutSec: s.checkTimeoutSec && s.checkTimeoutSec > 0 ? s.checkTimeoutSec : 30,
@@ -107,7 +75,7 @@ export function createEmptyDraft(agents: Agent[], projects: Project[]): DraftSta
     id: "__new__",
     name: "",
     cronExpr: "0 3 * * *",
-    timezone: "Asia/Shanghai",
+    timezone: detectLocalTimezone(),
     prompt: "",
     checkCmd: "",
     checkTimeoutSec: 30,

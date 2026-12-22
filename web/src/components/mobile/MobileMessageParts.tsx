@@ -14,6 +14,7 @@ import {
 import type { ReactNode } from "react";
 import type { Agent, Approval, Attachment, Message, Work } from "../../lib/api";
 import { formatLocaleTag, useI18n } from "../../lib/i18n";
+import { humanizeCron } from "../../lib/scheduleCron";
 import { getUserPrimaryCopyMode } from "../../lib/messageCopy";
 import { buildMessageTimeline } from "../../lib/messageTimeline";
 import type { EffortTier } from "../../lib/topicEffort";
@@ -287,7 +288,7 @@ export function MobileScheduleMessage({
   onFillComposer: (text: string) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }) {
-  const { L } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const schedName = msg.scheduleMeta?.scheduleName || msg.senderName || L("定时任务", "Schedule");
   const checkLineCount = msg.scheduleMeta?.checkOutput
     ? msg.scheduleMeta.checkOutput.split("\n").length
@@ -300,7 +301,9 @@ export function MobileScheduleMessage({
           <span>{L(`定时 · ${schedName}`, `Schedule · ${schedName}`)}</span>
         </span>
         {msg.scheduleMeta?.cronExpr && (
-          <span className="m-msg-event-type">{msg.scheduleMeta.cronExpr}</span>
+          <span className="m-msg-event-type" title={msg.scheduleMeta.cronExpr}>
+            {humanizeCron(msg.scheduleMeta.cronExpr, resolvedLocale)}
+          </span>
         )}
         <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
       </div>

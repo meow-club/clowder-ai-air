@@ -14,7 +14,7 @@ import { ScheduleCheckCard } from "./schedules/ScheduleCheckCard";
 import { ScheduleRail } from "./schedules/ScheduleRail";
 import { ScheduleRulesCard } from "./schedules/ScheduleRulesCard";
 import { ScheduleRunsList } from "./schedules/ScheduleRunsList";
-import { buildScheduleSubtitle, getCronPresets, statusDotClass } from "./schedules/scheduleUtils";
+import { buildScheduleSubtitle, statusDotClass } from "./schedules/scheduleUtils";
 import { useScheduleEditor } from "./schedules/useScheduleEditor";
 import "./SchedulesView.css";
 
@@ -188,7 +188,6 @@ export function SchedulesView({
   agents, projects, topics, schedules, paseoAvailable, refreshRevision, onRefresh, onJumpToTopic,
 }: SchedulesViewProps) {
   const { L, resolvedLocale } = useI18n();
-  const cronPresets = useMemo(() => getCronPresets(resolvedLocale), [resolvedLocale]);
   const editor = useScheduleEditor({ agents, projects, schedules, refreshRevision, onRefresh });
   const availableAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -221,13 +220,15 @@ export function SchedulesView({
             <>
               <ScheduleDetailHeader draft={draft} selectedSchedule={selectedSchedule} subtitleText={subtitleText} subtitleIsError={subtitleIsError} editor={editor} />
               <ScheduleRulesCard
-                draft={draft} cronPresets={cronPresets} customCronOpen={editor.customCronOpen}
+                draft={draft}
                 checkSectionOpen={editor.checkSectionOpen} availableAgents={availableAgents}
                 topics={topics} topicMap={topicMap} projects={projects}
-                onToggleCustomCron={() => editor.setCustomCronOpen((v) => !v)}
                 onOpenCheckSection={() => editor.setCheckSectionOpen(true)}
-                onUpdateImmediate={editor.updateDraftImmediate} onUpdateDebounced={editor.updateDraftDebounced}
-                onFlushText={editor.handleFlushText} onPickProjectDir={() => void editor.handlePickProjectDir()} onJumpToTopic={onJumpToTopic}
+                onUpdateImmediate={editor.updateDraftImmediate}
+                onCommitTime={editor.commitTime}
+                onTimeErrorChange={editor.setTimeError}
+                onRegisterFocusTimeError={editor.registerFocusTimeError}
+                onPickProjectDir={() => void editor.handlePickProjectDir()} onJumpToTopic={onJumpToTopic}
               />
               {(editor.checkSectionOpen || Boolean(draft.checkCmd.trim())) && (
                 <ScheduleCheckCard
