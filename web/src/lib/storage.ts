@@ -4,7 +4,22 @@ type StorageRow = StorageEntry & { canReveal?: boolean };
 
 export function canRevealStorage(e: StorageRow, cached?: boolean) {
   if (cached || e.pathExists === false) return false;
+  if (e.group === "cli" && e.sizeState === "unmeasured") return false;
   return e.canReveal ?? (!e.unreadableCount || !!e.dirs);
+}
+
+export function isEntryCached(e: StorageEntry, snapshot?: StorageSnapshot): boolean {
+  if (typeof e.cached === "boolean") return e.cached;
+  const groupCached = snapshot?.groups?.[e.group]?.cached;
+  if (typeof groupCached === "boolean") return groupCached;
+  return Boolean(snapshot?.cached);
+}
+
+export function isGroupCached(group: string, items: StorageEntry[], snapshot?: StorageSnapshot): boolean {
+  const meta = snapshot?.groups?.[group];
+  if (meta && typeof meta.cached === "boolean") return meta.cached;
+  if (items.length) return items.every(e => isEntryCached(e, snapshot));
+  return Boolean(snapshot?.cached);
 }
 
 export function aggregateStorage(entries: StorageEntry[]) {
@@ -27,6 +42,7 @@ export function aggregateStorage(entries: StorageEntry[]) {
       row.path = e.path;
       row.canReveal = true;
     }
+    if (e.cached === false) row.cached = false;
     row.bytes += e.bytes;
     if (row.sizeState === "unmeasured" && row.bytes) row.sizeState = "partial";
     row.files += e.files;
@@ -42,6 +58,21 @@ export function aggregateStorage(entries: StorageEntry[]) {
 
 export function cleanableStorageCount(entries: StorageEntry[]) {
   return entries.filter(e => Boolean(e.cleanKind)).length;
+}
+
+export function activeCleanableStorageCount(entries: StorageEntry[], snapshot?: StorageSnapshot): number {
+  return entries.filter(e => Boolean(e.cleanTargetId) && !isEntryCached(e, snapshot)).length;
+}
+
+export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSnapshot): { removable: number; cached: number } {
+  let removable = 0;
+  let cached = 0;
+  for (const e of entries) {
+    if (e.cleanKind !== "untracked_shell") continue;
+    if (isEntryCached(e, snapshot)) cached++;
+    else if (e.cleanTargetId) removable++;
+  }
+  return { removable, cached };
 }
 
 export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean, retained?: ReadonlyMap<string, number>) {
@@ -78,7 +109,7 @@ export function storageRepos(items: StorageEntry[]) {
 }
 
 export function canPrioritize(e: StorageEntry) {
-  return e.pathExists !== false && e.group !== "untracked" && !e.orphan && (e.sizeState === "unmeasured" || e.sizeState === "partial");
+  return e.pathExists !== false && !e.orphan && e.group !== "cli" && (e.sizeState === "unmeasured" || e.sizeState === "partial");
 }
 
 export function groupSize(entries: StorageEntry[], bytes: number, unknown: string) {

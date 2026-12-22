@@ -283,7 +283,8 @@ func (tr *turnRunner) buildTurnSystemPrompt(
 	}
 	lineage := e.buildTopicLineage(ctx, tp)
 	sysPrompt = BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
-	if ph.companionPrompt != nil {
+	// Dedicated friend topics must never receive the owner's living memories.
+	if ph.companionPrompt != nil && !store.IsFriendTopicExternalKey(tp.ExternalKey) {
 		if compCtx = strings.TrimSpace(ph.companionPrompt(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
 		}
@@ -312,7 +313,7 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 			seenAtStart = m.Seq
 		}
 	}
-	res := BuildTurnPromptDetailedForLocale(
+	res := buildTurnPromptWithLimitAndLocaleOpts(
 		tr.agent,
 		tr.agentNames,
 		allMsgs,
@@ -321,7 +322,7 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 		task.trigger,
 		task.critique,
 		task.handoffGoal,
-		tr.turnLocale,
+		maxHistoryRunes, maxPerMsgRunes, tr.turnLocale, e.formatExternalEventPromptForLocale,
 		tr.concurrentPeers...,
 	)
 	latestTP := tr.tp

@@ -106,6 +106,12 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	patch := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(patch, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+rmB.Identity().DeviceID(), strings.NewReader(`{"shareNote":" 公开接口 ","exposedCatIds":["banban"]}`)))
+	var snap friends.SnapshotView
+	if patch.Code != 200 || json.Unmarshal(patch.Body.Bytes(), &snap) != nil || len(snap.Friends) != 1 || snap.Friends[0].ShareNote != "公开接口" || len(snap.Friends[0].ExposedCatIDs) != 1 {
+		t.Fatalf("patch: %d %s", patch.Code, patch.Body.String())
+	}
 	// 3) Create a work topic on A and send a cross-machine message to B.
 	workTopic, err := stA.CreateTopic(context.Background(), store.Topic{Title: "架构讨论"}, nil)
 	if err != nil {
@@ -181,7 +187,8 @@ func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
 		t.Fatalf("create origin agent: %v", err)
 	}
 	defCat := "banban"
-	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil); err != nil {
+	exposedCats := []string{"banban", "origin"}
+	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, &exposedCats, nil, nil, nil); err != nil {
 		t.Fatalf("set default cat: %v", err)
 	}
 

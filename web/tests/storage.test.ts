@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { applyStorageScanEvent, isStorageErrorVisible, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -89,7 +89,58 @@ test("memory and config aggregate real paths without hiding searchable files or 
   assert.deepEqual(storageRows(rows, "", "server.json", false), [rows[1]]);
   const shell = { ...entries[0], group: "untracked", bytes: 0, sizeState: "unmeasured" } as StorageEntry;
   assert.deepEqual(storageRows([...rows, shell], "", "", true), []);
-  assert.equal(canPrioritize(shell), false);
+  assert.equal(canPrioritize(shell), true);
+  assert.equal(canPrioritize({ ...shell, pathExists: false }), false);
+});
+
+test("mixed cache snapshot unlocks only freshly scanned groups and entries", () => {
+  const freshWT = { group: "worktrees", category: "", path: "/wt/a", bytes: 10, cached: false, sizeState: "complete" } as StorageEntry;
+  const cachedClowder = { group: "clowder", category: "logs", path: "/data/server.log.1", bytes: 20, cached: true, sizeState: "complete" } as StorageEntry;
+  const snap = {
+    status: "done",
+    cached: false,
+    groups: {
+      worktrees: { cached: false, completeCount: 1, totalCount: 1 },
+      clowder: { cached: true, completeCount: 1, totalCount: 1 },
+    },
+    entries: [freshWT, cachedClowder],
+  } as unknown as StorageSnapshot;
+  assert.equal(isEntryCached(freshWT, snap), false);
+  assert.equal(isEntryCached(cachedClowder, snap), true);
+  assert.equal(isGroupCached("worktrees", [freshWT], snap), false);
+  assert.equal(isGroupCached("clowder", [cachedClowder], snap), true);
+  assert.equal(canRevealStorage(freshWT, isEntryCached(freshWT, snap)), true);
+  assert.equal(canRevealStorage(cachedClowder, isEntryCached(cachedClowder, snap)), false);
+});
+
+test("shellCleanupCounts distinguishes live removable shells from cached shells", () => {
+  const liveShell = {
+    group: "untracked", category: "empty_dir", path: "/wt/empty-live",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "tok-1", cached: false, sizeState: "complete",
+  } as StorageEntry;
+  const cachedShell = {
+    group: "untracked", category: "link_shell", path: "/wt/link-cached",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "", cached: true, sizeState: "complete",
+  } as StorageEntry;
+  const staleNoToken = {
+    group: "untracked", category: "empty_dir", path: "/wt/no-token",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "", cached: false, sizeState: "complete",
+  } as StorageEntry;
+  assert.deepEqual(shellCleanupCounts([liveShell, cachedShell, staleNoToken]), { removable: 1, cached: 1 });
+  assert.deepEqual(shellCleanupCounts([cachedShell]), { removable: 0, cached: 1 });
+  assert.deepEqual(shellCleanupCounts([liveShell]), { removable: 1, cached: 0 });
+  assert.deepEqual(shellCleanupCounts([]), { removable: 0, cached: 0 });
+  assert.equal(activeCleanableStorageCount([staleNoToken]), 0);
+  assert.equal(activeCleanableStorageCount([cachedShell]), 0);
+  assert.equal(activeCleanableStorageCount([liveShell, cachedShell, staleNoToken]), 1);
+  assert.equal(cleanableStorageCount([staleNoToken]), 1);
+});
+
+test("unmeasured CLI entries disable prioritize and reveal actions", () => {
+  const cli = { group: "cli", category: "codex", path: "/home/.codex", sizeState: "unmeasured" } as StorageEntry;
+  assert.equal(canPrioritize(cli), false);
+  assert.equal(canRevealStorage(cli, false), false);
+  assert.equal(canRevealStorage({ ...cli, sizeState: "complete" }, false), true);
 });
 
 test("aggregate reveal selects a usable member and disables unavailable groups", () => {

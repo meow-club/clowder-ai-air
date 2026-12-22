@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,10 +16,10 @@ const (
 	SessionHeader = "X-Clowder-Browser-Session"
 )
 
-const mcpServerInstructions = `Clowder Browser connects to the user's own Chrome/Chromium browser via the Clowder Browser extension, sharing their real signed-in sessions.
+const mcpServerInstructions = `Clowder Browser supports the embedded Clowder browser and Chrome/Edge extensions. Use browser_tabs actions browsers and use to select a browser.
 Guidelines:
 - Start with browser_tabs (action: "new", url: ...) or browser_navigate. Tabs you open live in an isolated "Clowder" tab group behind the user's tabs and are automatically closed when your session ends or goes idle.
-- Referencing a user's tab opens a copy of its URL in your own tab (with the same login cookies); never disrupt or close the user's tabs.
+- Explicitly referenced embedded user tabs can be operated directly unless paused. External user tabs are copied with shared login cookies. Never close user tabs.
 - browser_snapshot returns a compact accessibility tree with short refs like e12. Pass ref to browser_click, browser_type, browser_select, etc.
 - Most actions automatically return incremental page changes (+ / -) since your last snapshot; call browser_snapshot whenever you want the full tree again.
 - Ask the user before submitting irreversible actions (payments, posts, deletes) or when a page requires CAPTCHA/2FA.`
@@ -65,7 +66,7 @@ func Tools() []map[string]any {
 			"action":  enum("list (default), new, select, close, browsers, or use", "list", "new", "select", "close", "browsers", "use"),
 			"url":     str("URL to open when action is new"),
 			"front":   boolean("Show the newly opened tab in foreground (default false)"),
-			"browser": str("Browser id (b1) or name (Chrome/Edge) when action is use"),
+			"browser": str("Browser id (embedded/b1) or name (Clowder/Chrome/Edge) when action is use"),
 		}),
 		toolSchema("browser_navigate", "Navigate", "Navigate to a URL, or go back, forward, or reload.", false, map[string]any{
 			"url": str("Target URL (https:// added if scheme omitted)"),
@@ -154,6 +155,7 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 			sessionID := resolveMCPSessionID(httpReq)
 			switch rpc.Method {
 			case "initialize":
+				w.Header().Set("Mcp-Session-Id", sessionID)
 				return mcpstdio.OK(rpc.ID, map[string]any{
 					"protocolVersion": mcpstdio.NegotiateProtocolVersion(rpc.Params),
 					"capabilities":    map[string]any{"tools": map[string]any{}},
@@ -179,7 +181,7 @@ func resolveMCPSessionID(req *http.Request) string {
 		sessionID = strings.TrimSpace(req.Header.Get("Mcp-Session-Id"))
 	}
 	if sessionID == "" {
-		sessionID = "http-default"
+		sessionID = "http-" + rand.Text()
 	}
 	return sessionID
 }

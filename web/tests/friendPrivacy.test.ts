@@ -1,0 +1,9 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { countUnicodeRunes, normalizeShareNoteForSave, sanitizeShareNoteInput } from "../src/lib/friendPrivacy.ts";
+test("shareNote normalization converts newlines to spaces, strips control chars, and counts Unicode runes", () => {
+  assert.equal(sanitizeShareNoteInput("a\r\nb\nc\u0007d"), "a b cd");
+  assert.equal(normalizeShareNoteForSave("  仅聊接口\n不提密钥  "), "仅聊接口 不提密钥");
+  assert.equal(countUnicodeRunes("你好🐱"), 3);
+  assert.equal(countUnicodeRunes("a".repeat(201)), 201);
+});

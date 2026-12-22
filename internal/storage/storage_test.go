@@ -332,15 +332,28 @@ func TestInventorySurvivesBudget(t *testing.T) {
 	}
 	entries := []Entry{{Group: "worktrees", Path: tree, CleanKind: "merged_worktree"}, {Group: "cli", Path: cli}, {Group: "clowder", Path: log, CleanKind: "rotated_log"}}
 	v := scanRoots(t.Context(), Sources{PriorityPath: t.TempDir()}, entries, 2, nil)
-	if !v.Truncated || len(v.Entries) != 3 || v.Entries[0].CleanTargetID == "" || v.Entries[1].SizeState != SizePartial || v.Entries[2].SizeState != SizeUnmeasured || v.Entries[2].CleanTargetID != "" {
-		t.Fatal(v)
+	byGroup := map[string]Entry{}
+	for _, e := range v.Entries {
+		byGroup[e.Group] = e
+	}
+	if !v.Truncated || len(v.Entries) != 3 {
+		t.Fatalf("expected truncated inventory with 3 entries, got %+v", v)
+	}
+	if byGroup["worktrees"].Files != 2 || byGroup["worktrees"].SizeState != SizePartial || byGroup["worktrees"].CleanTargetID != "" {
+		t.Fatalf("expected merged_worktree to run first under budget=2 and stop partial without token, got %+v", byGroup["worktrees"])
+	}
+	if byGroup["clowder"].SizeState != SizeUnmeasured || byGroup["clowder"].CleanTargetID != "" {
+		t.Fatalf("expected clowder to remain unmeasured without cleanup token, got %+v", byGroup["clowder"])
+	}
+	if byGroup["cli"].SizeState != SizeUnmeasured || byGroup["cli"].CleanTargetID != "" {
+		t.Fatalf("expected cli to remain unmeasured without cleanup token, got %+v", byGroup["cli"])
 	}
 	alias := filepath.Join(t.TempDir(), "alias")
 	directoryLink(t, tree, alias)
 	m := Manager{current: v}
 	if err := m.Reveal(alias, func(path string) error {
-		if path != v.Entries[2].Path {
-			t.Fatalf("revealed %q instead of snapshot path", path)
+		if path != byGroup["worktrees"].Path {
+			t.Fatalf("revealed %q instead of snapshot path %q", path, byGroup["worktrees"].Path)
 		}
 		return nil
 	}); err != nil {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 )
 
 type Status struct {
@@ -20,7 +22,12 @@ func WithNotifier(set func(chan<- Event)) Option { return func(s *Service) { s.n
 func WithNow(fn func() time.Time) Option         { return func(s *Service) { s.nowFn = fn } }
 func WithExtractTimeout(d time.Duration) Option  { return func(s *Service) { s.extractTimeout = d } }
 func WithDreamTimeout(d time.Duration) Option    { return func(s *Service) { s.dreamTimeout = d } }
-func withTickInterval(d time.Duration) Option    { return func(s *Service) { s.tickInterval = d } }
+
+// WithLocale supplies the active UI/prompt locale used by automatic extraction.
+func WithLocale(fn func(context.Context) i18n.Locale) Option {
+	return func(s *Service) { s.localeFn = fn }
+}
+func withTickInterval(d time.Duration) Option { return func(s *Service) { s.tickInterval = d } }
 
 type Service struct {
 	*Store
@@ -35,6 +42,7 @@ type Service struct {
 	tickInterval   time.Duration
 	extractTimeout time.Duration
 	dreamTimeout   time.Duration
+	localeFn       func(context.Context) i18n.Locale
 	cancel         context.CancelFunc
 	done           chan struct{}
 }
@@ -46,6 +54,7 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 		tickInterval:   defaultWorkerTickInterval,
 		extractTimeout: DefaultExtractTimeout,
 		dreamTimeout:   DefaultDreamTimeout,
+		localeFn:       func(context.Context) i18n.Locale { return i18n.LocaleZhCN },
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -63,6 +72,9 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 	}
 	if s.dreamTimeout <= 0 {
 		s.dreamTimeout = DefaultDreamTimeout
+	}
+	if s.localeFn == nil {
+		s.localeFn = func(context.Context) i18n.Locale { return i18n.LocaleZhCN }
 	}
 	st, err := openStore(strings.TrimSpace(dir))
 	if err != nil {
@@ -82,6 +94,15 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 		s.startWorkerLocked()
 	}
 	return s, nil
+}
+func (s *Service) resolvedLocale(ctx context.Context) i18n.Locale {
+	if s.localeFn == nil {
+		return i18n.LocaleZhCN
+	}
+	if loc := s.localeFn(ctx); loc != "" {
+		return loc
+	}
+	return i18n.LocaleZhCN
 }
 func (s *Service) startWorkerLocked() {
 	if s.cancel != nil || s.Store == nil {

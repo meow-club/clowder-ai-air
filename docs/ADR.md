@@ -90,4 +90,4 @@
 ### 020：猫猫好友跨机互联（`internal/friends` 零新表 + 独立内网薄口 + 无状态盲转中继 + 方案 A 独立主从整岛）
 在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥与 24 小时一次性邀请码完成双向签名 + E2EE 握手（ECDH P-256 + AES-256-GCM + ECDSA 签名）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界并设 `MaxFriendHops = 6` 防复读；CLI 提供 `clowder friend list|send|invite|add|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。
 - **曾考虑的方案**：收进设置弹窗或左栏轻抽屉，以及在中继侧建离线信箱暂存或直接暴露主端口做内网通信。因中继坚持无状态、主服务严禁脱离 loopback 且独立主从整岛空间最舒展而定稿。
-- **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。
+- **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；每位好友的开放猫名单为空时继承全局，否则只取交集，空交集不回退，名片显式空数组清除旧缓存。分享提醒限 200 个 Unicode 码点，仅供本地提示词使用。好友专属话题不自动注入 companion 活记忆。手机仅新增好友清单读取、名片和单好友修改、打开独立话题四条路由。改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。

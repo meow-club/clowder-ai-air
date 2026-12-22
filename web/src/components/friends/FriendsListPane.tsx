@@ -13,6 +13,7 @@ export interface FriendsListPaneProps {
   onlineFriendsCount: number;
   creatingInvite: boolean;
   onSelect: (id: string) => void;
+  mobile: boolean;
   onOpenInvite: () => void;
   onOpenAdd: () => void;
 }
@@ -128,13 +129,14 @@ export function FriendsListPane({
   onlineFriendsCount,
   creatingInvite,
   onSelect,
+  mobile,
   onOpenInvite,
   onOpenAdd,
 }: FriendsListPaneProps) {
   const { L } = useI18n();
   return (
     <aside className="friends-list-pane">
-      <div className="friends-list-head">
+      {!mobile && <div className="friends-list-head">
         <h2 className="friends-list-title">{L("猫猫好友", "Cat Friends")}</h2>
         <div className="friends-head-actions">
           <button
@@ -151,7 +153,7 @@ export function FriendsListPane({
             <span>{L("添加", "Add")}</span>
           </button>
         </div>
-      </div>
+      </div>}
 
       <FriendsMeCard
         snapshot={snapshot}
@@ -173,7 +175,7 @@ export function FriendsListPane({
           <div className="friends-empty-list">{L("加载中…", "Loading…")}</div>
         ) : (snapshot?.friends.length ?? 0) === 0 ? (
           <div className="friends-empty-list">
-            {L(
+            {mobile ? L("还没有好友", "No friends yet") : L(
               "还没有好友。点右上角二维码生成一次性邀请码发给朋友，或点「+ 添加」粘贴对方邀请码。",
               "No friends yet. Share a one-time invite code or click Add to connect.",
             )}

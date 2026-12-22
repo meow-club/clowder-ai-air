@@ -79,7 +79,7 @@ func TestDiffSnapshots(t *testing.T) {
 
 func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
 	relay := NewRelay()
-	relay.allowAnyOrigin = true
+
 	defer relay.Close()
 	relay.SetConfig(Config{IdleTimeoutSec: 2, MaxTabsPerSession: 2})
 
@@ -97,7 +97,7 @@ func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/browser/ws"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {ExtensionOrigin}}})
 	if err != nil {
 		t.Fatalf("dial ws: %v", err)
 	}
@@ -290,5 +290,186 @@ func TestDefaultDirPrefersClowderHostHome(t *testing.T) {
 	want := filepath.Join(hostHome, ExtensionFolder)
 	if got := DefaultDir(); got != want {
 		t.Fatalf("DefaultDir(): got %q, want %q", got, want)
+	}
+}
+
+func TestDesktopAndExtension(t *testing.T) {
+	r := NewRelay()
+	defer r.Close()
+	srv := httptest.NewServer(http.HandlerFunc(r.ServeWS))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	dial := func(h http.Header, want bool) *websocket.Conn {
+		c, res, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{HTTPHeader: h})
+		if want {
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.CloseNow() })
+		} else if err == nil || res == nil || res.StatusCode != 403 {
+			t.Fatalf("unexpected handshake: %v", err)
+		}
+		return c
+	}
+	const header = "X-Clowder-Desktop-Token"
+	auth := http.Header{header: {"test"}}
+	dial(auth, false)
+	r.SetDesktopToken("test")
+	dial(http.Header{header: {"wrong"}}, false)
+	dial(http.Header{header: {"test"}, "Origin": {ExtensionOrigin}}, false)
+	desktop := dial(auth, true)
+	ext := dial(http.Header{"Origin": {ExtensionOrigin}}, true)
+	wait := func(check func() bool) {
+		for !check() {
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	wait(func() bool { return len(r.Status().Browsers) == 2 })
+	if b := r.Status().Browsers; b[0].Kind != "embedded" || b[1].ID != "b1" {
+		t.Fatal(b)
+	}
+	write := func(c *websocket.Conn, v any) {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.Write(ctx, websocket.MessageText, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(c *websocket.Conn) extToolResult {
+		type reply struct {
+			raw json.RawMessage
+			err error
+		}
+		done := make(chan reply, 1)
+		go func() {
+			v, err := r.Call(ctx, "s", "browser_tabs", map[string]any{"action": "list"})
+			done <- reply{v, err}
+		}()
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg wsInbound
+		if err = json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		write(c, map[string]any{"type": "result", "id": msg.ID, "result": extToolResult{TabID: 1, OwnedTabID: 1, Snapshot: "- button"}})
+		v := <-done
+		var result extToolResult
+		if v.err != nil || json.Unmarshal(v.raw, &result) != nil {
+			t.Fatal(v.err)
+		}
+		return result
+	}
+	if v := call(ext); !strings.Contains(v.Text, "embedded") {
+		t.Fatal(v)
+	}
+	write(desktop, map[string]any{"type": "status", "openTabCount": 1, "managedTabs": []any{}})
+	wait(func() bool { return r.Status().Browsers[0].OpenTabCount == 1 })
+	if v := call(ext); v.Snapshot == "- button" {
+		t.Fatal("session drifted")
+	}
+	if _, err := r.Call(ctx, "s", "browser_tabs", map[string]any{"action": "use", "browser": "embedded"}); err != nil {
+		t.Fatal(err)
+	}
+	if v := call(desktop); v.Snapshot != "- button" {
+		t.Fatal(v)
+	}
+	if _, err := r.Call(ctx, "s", "browser_tabs", map[string]any{"action": "use", "browser": "Chrome"}); err != nil {
+		t.Fatal(err)
+	}
+	if v := call(ext); v.Snapshot == "- button" {
+		t.Fatal("extension snapshot lost")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.Call(ctx, "s", "browser_snapshot", nil); done <- err }()
+	if _, _, err := ext.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ext.CloseNow()
+	if err := <-done; err == nil || ctx.Err() != nil {
+		t.Fatal("pending call did not fail on disconnect", err)
+	}
+	wait(func() bool { return len(r.Status().Browsers) == 1 })
+	if _, err := r.Call(ctx, "s", "browser_snapshot", nil); err == nil || ctx.Err() != nil {
+		t.Fatal("disconnected selection fell through", err)
+	}
+	go func() { _, err := r.Call(ctx, "desktop", "browser_snapshot", nil); done <- err }()
+	if _, _, err := desktop.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	replacement := dial(auth, true)
+	if err := <-done; err == nil || ctx.Err() != nil {
+		t.Fatal("desktop replacement did not cancel pending call", err)
+	}
+	replacement.CloseNow()
+	wait(func() bool { return !r.Status().Connected })
+	ext = dial(http.Header{"Origin": {ExtensionOrigin}}, true)
+	write(ext, map[string]any{"type": "status", "managedCount": 1, "managedTabs": []managedTabInfo{{TabID: 1, SessionID: "s", LastUsedAt: time.Now().UnixMilli()}}})
+	wait(func() bool { return r.Status().ManagedCount == 1 })
+	closed := make(chan int, 1)
+	go func() { closed <- r.CloseSession(ctx, "s") }()
+	_, data, err := ext.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg wsInbound
+	if json.Unmarshal(data, &msg) != nil || msg.Type != "reap_session" || msg.SessionID != "s" {
+		t.Fatal(string(data))
+	}
+	write(ext, map[string]any{"type": "result", "id": msg.ID, "result": extToolResult{ClosedTabIDs: []int{1}}})
+	if <-closed != 1 {
+		t.Fatal("reconnected tab not reaped")
+	}
+}
+
+func TestHTTPBrowserSession(t *testing.T) {
+	r := NewRelay()
+	defer r.Close()
+	srv := httptest.NewServer(http.HandlerFunc(r.ServeWS))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {ExtensionOrigin}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	post := func(id, method string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"name":"browser_tabs","arguments":{"action":"list"}}}`))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Mcp-Session-Id", id)
+		w := httptest.NewRecorder()
+		r.ServeMCP(w, req)
+		return w
+	}
+	id := post("", "initialize").Header().Get("Mcp-Session-Id")
+	if id == "" || id == post("", "initialize").Header().Get("Mcp-Session-Id") {
+		t.Fatal("missing or shared HTTP session")
+	}
+	for range 2 {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- post(id, "tools/call") }()
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg wsInbound
+		if json.Unmarshal(data, &msg) != nil || msg.SessionID != id {
+			t.Fatal(string(data))
+		}
+		if err = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"result","id":"`+msg.ID+`","result":{"text":"ok"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if w := <-done; !strings.Contains(w.Body.String(), "ok") {
+			t.Fatal(w.Body.String())
+		}
 	}
 }

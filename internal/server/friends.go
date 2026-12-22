@@ -26,11 +26,10 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 	}
 	if s.engine != nil {
 		mgr.SetIncomingHandler(func(ctx context.Context, msg friends.IncomingMessage) (friends.IncomingResult, error) {
-			var matchedTopicID, matchedAgentID string
+			var matchedTopicID string
 			var matchedOrigin bool
 			if msg.MatchedRoute != nil {
 				matchedTopicID = msg.MatchedRoute.LocalTopicID
-				matchedAgentID = msg.MatchedRoute.LocalAgentID
 				matchedOrigin = msg.MatchedRoute.Origin
 			}
 			out, err := s.engine.DeliverFriendIncoming(ctx, engine.FriendIncomingDelivery{
@@ -44,7 +43,6 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				Hop:            msg.Hop,
 				Text:           msg.Text,
 				MatchedTopicID: matchedTopicID,
-				MatchedAgentID: matchedAgentID,
 				MatchedOrigin:  matchedOrigin,
 			})
 			if err != nil {
@@ -71,6 +69,12 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				return ""
 			}
 			return engine.BuildFriendsSystemPrompt(loc)
+		})
+		s.engine.SetFriendShareNoteResolver(func(deviceID string) string {
+			if f, ok := mgr.GetFriend(deviceID); ok {
+				return f.ShareNote
+			}
+			return ""
 		})
 	}
 }
@@ -196,6 +200,8 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name           *string   `json:"name"`
 		ManualLANAddrs *[]string `json:"manualLanAddrs"`
+		ShareNote      *string   `json:"shareNote"`
+		ExposedCatIDs  *[]string `json:"exposedCatIds"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
@@ -207,7 +213,7 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	snap, err := s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
+	snap, err := s.friends.UpdateFriendFields(r.Context(), id, body.Name, body.ManualLANAddrs, body.ShareNote, body.ExposedCatIDs)
 	if err != nil {
 		if errors.Is(err, friends.ErrFriendNotFound) {
 			writeErr(w, http.StatusNotFound, err)
@@ -278,7 +284,7 @@ func (s *Server) handleEnsureFriendTopic(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
 		return
 	}
-	_, defCatID := s.friends.LocalExposedCats(r.Context())
+	_, defCatID := s.friends.ExposedCatsForFriend(r.Context(), f.DeviceID)
 	tp, err := s.engine.EnsureFriendTopic(r.Context(), f.DeviceID, f.Name, defCatID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

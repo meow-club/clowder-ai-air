@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -97,8 +99,13 @@ func (s *Server) cachedDetectedBrowsers() []browser.BrowserInfo {
 
 func (s *Server) browserStatusPayload() map[string]any {
 	st := s.browser.Status()
+	var embedded, extension bool
+	for _, b := range st.Browsers {
+		embedded = embedded || b.Kind == "embedded"
+		extension = extension || b.Kind == "extension"
+	}
 	return map[string]any{
-		"connected":        st.Connected,
+		"connected": st.Connected, "embeddedConnected": embedded, "extensionConnected": extension,
 		"browsers":         st.Browsers,
 		"detectedBrowsers": s.cachedDetectedBrowsers(),
 		"managedCount":     st.ManagedCount,
@@ -377,4 +384,17 @@ func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request)
 		"openResult": openRes,
 		"status":     s.browserStatusPayload(),
 	})
+}
+
+func (s *Server) DesktopBrowserToken() string { return s.desktopBrowserToken }
+func (s *Server) initDesktopBrowser(db string) error {
+	var buf [32]byte
+	rand.Read(buf[:])
+	token := hex.EncodeToString(buf[:])
+	if err := writeDesktopCredential(db+".browser-desktop.token", []byte(token)); err != nil {
+		return err
+	}
+	s.desktopBrowserToken = token
+	s.browser.SetDesktopToken(token)
+	return nil
 }

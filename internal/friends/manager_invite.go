@@ -205,7 +205,7 @@ func (m *Manager) performInviteHandshake(ctx context.Context, id *relay.Identity
 		return handshakeRespPayload{}, ViaOffline, 0, "", err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, inv.DeviceID)
 	reqBody, err := json.Marshal(handshakeReqPayload{
 		ReqID:      reqID,
 		Code:       inv.Code,
@@ -253,7 +253,7 @@ func buildFriendFromHandshake(inv InvitePayload, verifiedResp handshakeRespPaylo
 		displayName = "猫咖好友"
 	}
 	cats := sanitizeFriendCats(verifiedResp.Cats)
-	if len(cats) == 0 {
+	if cats == nil {
 		cats = sanitizeFriendCats(inv.Cats)
 	}
 	lanAddrs := cleanAddrList(append(append([]string(nil), verifiedResp.LANAddrs...), inv.LANAddrs...))
@@ -278,12 +278,62 @@ func buildFriendFromHandshake(inv InvitePayload, verifiedResp handshakeRespPaylo
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
 func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string) (SnapshotView, error) {
+	return m.UpdateFriendFields(ctx, deviceID, name, manualLANAddrs, nil, nil)
+}
+
+// UpdateFriendFields validates and updates a friend's local metadata and privacy
+// policy in one atomic write and one update broadcast.
+func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
+	cleanID := strings.TrimSpace(deviceID)
+	if _, ok := m.store.getFriend(cleanID); !ok {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+
 	var cleanName *string
 	if name != nil {
 		v := sanitizeDisplayLabel(*name, 48)
 		cleanName = &v
 	}
-	_, ok, err := m.store.updateFriendMeta(deviceID, cleanName, manualLANAddrs, nil, nil)
+
+	var nextNote *string
+	if shareNote != nil {
+		v, err := NormalizeShareNote(*shareNote)
+		if err != nil {
+			return SnapshotView{}, err
+		}
+		nextNote = &v
+	}
+
+	var nextExposed *[]string
+	if exposedCatIDs != nil {
+		global, _ := m.LocalExposedCats(ctx)
+		allowed := make(map[string]bool, len(global))
+		for _, c := range global {
+			allowed[c.ID] = true
+		}
+		clean := make([]string, 0, len(*exposedCatIDs))
+		seen := make(map[string]bool, len(*exposedCatIDs))
+		for _, raw := range *exposedCatIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if !allowed[id] {
+				return SnapshotView{}, fmt.Errorf("开放猫 %q 不在全局开放名单中", id)
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		if len(clean) == 0 {
+			clean = nil // empty override inherits the global exposed list
+		}
+		nextExposed = &clean
+	}
+
+	_, ok, err := m.store.updateFriendMeta(cleanID, cleanName, manualLANAddrs, nil, nextNote, nextExposed)
 	if err != nil {
 		return SnapshotView{}, err
 	}
@@ -333,7 +383,7 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 		return FriendView{}, err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, f.DeviceID)
 	body, err := json.Marshal(pingPayload{
 		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
@@ -441,7 +491,7 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	m.notifyUpdated()
 
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID)
 	respBytes, err := json.Marshal(handshakeRespPayload{
 		ReqID:      req.ReqID,
 		Name:       st.Profile.DisplayName,

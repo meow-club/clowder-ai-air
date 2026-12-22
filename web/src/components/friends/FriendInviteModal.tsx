@@ -137,6 +137,12 @@ export function FriendInviteModal({ invite, creatingInvite, onRotate, onCopyText
         </div>
         <div className="friends-modal-body">
           <FriendPassTicket invite={invite} display={activeInviteDisplay} inviteCopied={inviteCopied} onCopyCode={handleCopyCode} />
+          <div className="friends-pass-scope-note">
+            {L(
+              "首次连接会分享你的名片和上方开放的猫。",
+              "Handshake shares only your display card and the exposed cats above.",
+            )}
+          </div>
           <div className="friends-modal-foot friends-pass-foot">
             <div className="friends-pass-foot-left">
               <button type="button" className="btn ghost btn-sm" disabled={creatingInvite} onClick={onRotate}>

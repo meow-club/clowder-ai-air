@@ -6,10 +6,59 @@ import (
 	"time"
 )
 
+const (
+	ScopeAll       = "all"
+	ScopeWorktrees = "worktrees"
+	ScopeUntracked = "untracked"
+	ScopeClowder   = "clowder"
+	ScopeCLI       = "cli"
+)
+
+const (
+	TruncatedFileLimit = "file_limit"
+	TruncatedTimeout   = "timeout"
+)
+
+const (
+	UntrackedEmptyDir    = "empty_dir"
+	UntrackedLinkShell   = "link_shell"
+	UntrackedDepsResidue = "deps_residue"
+	UntrackedNormal      = "untracked"
+)
+
+const CleanKindUntrackedShell = "untracked_shell"
+
+func ValidScope(scope string) bool {
+	switch scope {
+	case "", ScopeAll, ScopeWorktrees, ScopeUntracked, ScopeClowder, ScopeCLI:
+		return true
+	default:
+		return false
+	}
+}
+
+type ScanOptions struct {
+	PriorityPath string `json:"priorityPath,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	Full         bool   `json:"full,omitempty"`
+	Auto         bool   `json:"auto,omitempty"`
+}
+
 type ScanProgress struct {
 	Current string `json:"current,omitempty"`
+	Scope   string `json:"scope,omitempty"`
+	Full    bool   `json:"full,omitempty"`
 	Files   int    `json:"files"`
 	Bytes   int64  `json:"bytes"`
+}
+
+type GroupMeta struct {
+	ScannedAt       *time.Time `json:"scannedAt,omitempty"`
+	Cached          bool       `json:"cached,omitempty"`
+	Truncated       bool       `json:"truncated,omitempty"`
+	TruncatedReason string     `json:"truncatedReason,omitempty"`
+	CompleteCount   int        `json:"completeCount"`
+	TotalCount      int        `json:"totalCount"`
 }
 
 type CleanupProgress struct {
@@ -26,17 +75,19 @@ type Snapshot struct {
 	CleanupResults []WorktreeResult `json:"cleanupResults,omitempty"`
 	Cleanup        *CleanupProgress `json:"cleanup,omitempty"`
 	PRHint
-	WorktreeCheckFailed bool          `json:"worktreeCheckFailed,omitempty"`
-	Status              string        `json:"status"`
-	Current             string        `json:"current"`
-	Error               string        `json:"error"`
-	Truncated           bool          `json:"truncated"`
-	Volumes             []Volume      `json:"volumes"`
-	Entries             []Entry       `json:"entries"`
-	CleanBytes          int64         `json:"cleanBytes"`
-	ScannedAt           *time.Time    `json:"scannedAt,omitempty"`
-	Cached              bool          `json:"cached,omitempty"`
-	Scan                *ScanProgress `json:"scan,omitempty"`
+	WorktreeCheckFailed bool                 `json:"worktreeCheckFailed,omitempty"`
+	Status              string               `json:"status"`
+	Current             string               `json:"current"`
+	Error               string               `json:"error"`
+	Truncated           bool                 `json:"truncated"`
+	TruncatedReason     string               `json:"truncatedReason,omitempty"`
+	Volumes             []Volume             `json:"volumes"`
+	Entries             []Entry              `json:"entries"`
+	Groups              map[string]GroupMeta `json:"groups,omitempty"`
+	CleanBytes          int64                `json:"cleanBytes"`
+	ScannedAt           *time.Time           `json:"scannedAt,omitempty"`
+	Cached              bool                 `json:"cached,omitempty"`
+	Scan                *ScanProgress        `json:"scan,omitempty"`
 	Counts
 }
 
@@ -71,6 +122,7 @@ type Entry struct {
 	PRNumber      int      `json:"prNumber,omitempty"`
 	MergeOID      string   `json:"-"`
 	Orphan        bool     `json:"orphan,omitempty"`
+	Cached        bool     `json:"cached,omitempty"`
 	RepoName      string   `json:"repoName,omitempty"`
 	RepoPath      string   `json:"repoPath,omitempty"`
 	SizeState     string   `json:"sizeState"`
@@ -113,11 +165,14 @@ type BranchResult struct {
 	BranchReason string `json:"branchReason,omitempty"`
 }
 type Sources struct {
-	Verify         func(context.Context, []PRKey) Verification
-	PriorityPath   string
-	DataPath       string
-	Worktrees      func(context.Context) ([]Entry, error)
-	RemoveWorktree func(context.Context, Entry, *BranchResult) error
-	Orphan         func(context.Context, string, string) bool
-	DSHIdle        func(context.Context) bool
+	Verify               func(context.Context, []PRKey) Verification
+	PriorityPath         string
+	Scope                string
+	Full                 bool
+	DataPath             string
+	Worktrees            func(context.Context) ([]Entry, error)
+	RemoveWorktree       func(context.Context, Entry, *BranchResult) error
+	RemoveUntrackedShell func(context.Context, Entry) error
+	Orphan               func(context.Context, string, string) bool
+	DSHIdle              func(context.Context) bool
 }

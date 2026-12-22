@@ -375,3 +375,19 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 		t.Fatalf("expected clean idempotent uninstall when dir already missing, got %+v", got)
 	}
 }
+
+func TestDesktopBrowserCredential(t *testing.T) {
+	s := &Server{browser: browser.NewRelay()}
+	defer s.browser.Close()
+	db := filepath.Join(t.TempDir(), "local.db")
+	if err := s.initDesktopBrowser(db); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(db + ".browser-desktop.token")
+	if err != nil || len(b) != 64 || string(b) != s.DesktopBrowserToken() {
+		t.Fatal("invalid credential file", err)
+	}
+	if err := s.initDesktopBrowser(db); err != nil || string(b) == s.DesktopBrowserToken() {
+		t.Fatal("credential did not rotate", err)
+	}
+}

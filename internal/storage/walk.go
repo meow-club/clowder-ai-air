@@ -8,7 +8,11 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
+
+const maxWalkDepth = 128
 
 type walker struct {
 	ctx            context.Context
@@ -18,13 +22,22 @@ type walker struct {
 	seen           map[uint64]bool
 	dev            string
 	limit          int
+	full           bool
 	progress       func(Snapshot)
 	last           time.Time
 }
 
 func (w *walker) stop() bool {
-	if w.ctx.Err() != nil || w.result.Files >= w.limit {
-		w.result.Truncated = w.ctx.Err() != context.Canceled
+	if err := w.ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.result.Truncated = true
+			w.result.TruncatedReason = TruncatedTimeout
+		}
+		return true
+	}
+	if !w.full && w.limit > 0 && w.result.Files >= w.limit {
+		w.result.Truncated = true
+		w.result.TruncatedReason = TruncatedFileLimit
 		return true
 	}
 	if w.progress != nil && time.Since(w.last) >= 250*time.Millisecond {
@@ -57,7 +70,11 @@ func (w *walker) walk(e *Entry, p string, fi os.FileInfo, depth int) {
 	if w.stop() {
 		return
 	}
-	if depth > 0 && w.roots[resolvedPathKey(p)] {
+	if depth >= maxWalkDepth {
+		e.SkippedCount++
+		return
+	}
+	if depth > 0 && w.roots[procutil.PathKey(p)] {
 		return
 	}
 	if link(fi) || device(p, fi) != w.dev {
@@ -97,7 +114,7 @@ func (w *walker) walk(e *Entry, p string, fi os.FileInfo, depth int) {
 				e.UnreadableCount++
 				continue
 			}
-			if depth == 0 && e.Group == "clowder" && e.CleanKind == "" && info.IsDir() && !link(info) && device(path, info) == w.dev && !w.roots[resolvedPathKey(path)] && w.orphan(e.Category, item.Name()) {
+			if depth == 0 && e.Group == "clowder" && e.CleanKind == "" && info.IsDir() && !link(info) && device(path, info) == w.dev && !w.roots[procutil.PathKey(path)] && w.orphan(e.Category, item.Name()) {
 				child := Entry{Orphan: true, Group: "clowder", Category: e.Category, Path: path, CleanKind: "orphan_topic_dir", original: info}
 				w.measure(child)
 				continue

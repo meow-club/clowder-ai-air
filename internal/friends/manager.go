@@ -368,6 +368,10 @@ func (m *Manager) localLANAddrs() []string {
 
 // LocalExposedCats resolves the local cats visible to friends (always including the default reception cat).
 func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
+	return m.localExposedCats(ctx, nil)
+}
+
+func (m *Manager) localExposedCats(ctx context.Context, callable map[string]bool) ([]FriendCat, string) {
 	st := m.store.snapshot()
 	var agents []store.Agent
 	if m.agentsFn != nil {
@@ -410,6 +414,9 @@ func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
 
 	out := make([]FriendCat, 0, len(exposedSet))
 	addCat := func(a store.Agent, isDef bool) {
+		if callable != nil {
+			callable[a.ID] = a.IsCallable()
+		}
 		name := strings.TrimSpace(a.DisplayName)
 		if name == "" {
 			name = strings.TrimSpace(a.Name)
@@ -439,6 +446,42 @@ func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
 		addCat(a, false)
 	}
 	return out, defaultID
+}
+
+// ExposedCatsForFriend resolves the local cats visible to a specific friend.
+// An empty override inherits the global exposed list; a non-empty override is
+// intersected with it and never falls back to the global list when the
+// intersection is empty. The chosen default cat is always first in the result.
+func (m *Manager) ExposedCatsForFriend(ctx context.Context, deviceID string) ([]FriendCat, string) {
+	return m.exposedCatsForFriend(ctx, deviceID, make(map[string]bool))
+}
+
+func (m *Manager) exposedCatsForFriend(ctx context.Context, deviceID string, callable map[string]bool) ([]FriendCat, string) {
+	global, _ := m.localExposedCats(ctx, callable)
+	f, _ := m.store.getFriend(deviceID)
+	allowed := make(map[string]bool, len(f.ExposedCatIDs))
+	for _, id := range f.ExposedCatIDs {
+		allowed[id] = true
+	}
+	cats := make([]FriendCat, 0, len(global))
+
+	first := -1
+	for _, cat := range global {
+		if len(allowed) > 0 && !allowed[cat.ID] {
+			continue
+		}
+		cat.IsDefault = false
+		if first < 0 && callable[cat.ID] {
+			first = len(cats)
+		}
+		cats = append(cats, cat)
+	}
+	if first < 0 {
+		return cats, ""
+	}
+	cats[0], cats[first] = cats[first], cats[0]
+	cats[0].IsDefault = true
+	return cats, cats[0].ID
 }
 
 // Snapshot returns the safe public view of host profile, LAN/relay status, and friends list.
@@ -524,6 +567,10 @@ func buildFriendViews(friends []Friend, liveCopy map[string]LivePeerState) []Fri
 		if cats == nil {
 			cats = []FriendCat{}
 		}
+		exposedCatIDs := f.ExposedCatIDs
+		if exposedCatIDs == nil {
+			exposedCatIDs = []string{}
+		}
 		friendsView = append(friendsView, FriendView{
 			DeviceID:       f.DeviceID,
 			Fingerprint:    relay.FormatFingerprint(f.DeviceID),
@@ -536,6 +583,8 @@ func buildFriendViews(friends []Friend, liveCopy map[string]LivePeerState) []Fri
 			TopicID:        f.TopicID,
 			AddedAt:        f.AddedAt,
 			LastContactAt:  f.LastContactAt,
+			ShareNote:      f.ShareNote,
+			ExposedCatIDs:  exposedCatIDs,
 			Status:         status,
 			LatencyMS:      ls.LatencyMS,
 			ActiveAddr:     ls.ActiveAddr,
@@ -564,7 +613,7 @@ func (m *Manager) GetFriend(deviceID string) (Friend, bool) {
 
 // BindFriendTopic stores the dedicated friend topic ID on the friend record.
 func (m *Manager) BindFriendTopic(deviceID, topicID string) error {
-	_, _, err := m.store.updateFriendMeta(deviceID, nil, nil, &topicID, nil)
+	_, _, err := m.store.updateFriendMeta(deviceID, nil, nil, &topicID, nil, nil)
 	if err == nil {
 		m.notifyUpdated()
 	}

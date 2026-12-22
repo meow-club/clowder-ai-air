@@ -73,17 +73,13 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 	ev = sanitizeEvent(ev)
 	extractCtx, cancel := withBudget(ctx, s.extractTimeout)
 	defer cancel()
-	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, ev)
+	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, s.resolvedLocale(ctx), ev)
 	if err != nil {
 		return err
 	}
 	scope, owner := scopeOf(actor)
 	return st.write(ctx, func(tx *sql.Tx) error {
-		facts := analysis.Facts
-		if analysis.Summary != "" {
-			facts = append(facts, Fact{Text: analysis.Summary, Kind: KindEpisode})
-		}
-		for _, f := range facts {
+		for _, f := range analysis.Facts {
 			if _, err := st.saveTx(ctx, tx, actor, Memory{Scope: scope, Owner: owner, Kind: f.Kind, Text: f.Text, Key: f.Key}); err != nil && !errors.Is(err, ErrInvalid) {
 				return err
 			}

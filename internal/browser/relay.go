@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,8 @@ type Config struct {
 
 // BrowserSummary describes one connected browser extension instance.
 type BrowserSummary struct {
+	Kind         string    `json:"kind"`
+	OpenTabCount int       `json:"openTabCount"`
 	ID           string    `json:"id"`
 	Browser      string    `json:"browser"`
 	Version      string    `json:"version"`
@@ -61,6 +64,7 @@ type managedTabInfo struct {
 }
 
 type wsInbound struct {
+	OpenTabCount int              `json:"openTabCount"`
 	Type         string           `json:"type"`
 	ID           string           `json:"id,omitempty"`
 	Version      string           `json:"version,omitempty"`
@@ -85,6 +89,9 @@ type wsResponse struct {
 }
 
 type extConn struct {
+	retired      bool
+	kind         string
+	openTabCount int
 	id           string
 	conn         *websocket.Conn
 	browser      string
@@ -110,25 +117,37 @@ type sessionState struct {
 	id             string
 	lastActivityAt time.Time
 	// tabLastUsed tracks agent-owned tabs for this session for LRU eviction.
-	tabLastUsed map[int]time.Time
+	tabLastUsed map[tabKey]time.Time
 	// lastSnapshots stores the last accessibility snapshot per tab for incremental diffing.
-	lastSnapshots map[int]string
+	lastSnapshots map[tabKey]string
 }
 
-// Relay coordinates WebSocket connections from the Clowder Browser extension,
-// relays MCP tool calls, tracks per-session tab ownership, and reaps stale tabs.
-type Relay struct {
-	mu       sync.Mutex
-	conns    []*extConn
-	chosen   map[string]*extConn // sessionID -> preferred browser conn
-	pending  map[string]chan wsResponse
-	sessions map[string]*sessionState
-	cfg      Config
-	nextID   atomic.Uint64
-	connSeq  atomic.Uint64
+type tabKey struct {
+	connID string
+	tabID  int
+}
+type pendingCall struct {
+	conn *extConn
+	ch   chan wsResponse
+}
 
-	// allowAnyOrigin is true only in unit tests that connect via httptest without Chrome.
-	allowAnyOrigin bool
+func (r *Relay) SetDesktopToken(token string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.desktopToken = token
+}
+
+// Relay routes calls and manages tab ownership across desktop and extension connections.
+type Relay struct {
+	desktopToken string
+	mu           sync.Mutex
+	conns        []*extConn
+	chosen       map[string]string // sessionID -> preferred browser conn
+	pending      map[string]pendingCall
+	sessions     map[string]*sessionState
+	cfg          Config
+	nextID       atomic.Uint64
+	connSeq      atomic.Uint64
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -138,8 +157,8 @@ type Relay struct {
 // NewRelay constructs a Relay and starts its background idle-reaper goroutine.
 func NewRelay() *Relay {
 	r := &Relay{
-		chosen:   map[string]*extConn{},
-		pending:  map[string]chan wsResponse{},
+		chosen:   map[string]string{},
+		pending:  map[string]pendingCall{},
 		sessions: map[string]*sessionState{},
 		cfg: Config{
 			IdleTimeoutSec:    int(DefaultIdleTimeout / time.Second),
@@ -201,7 +220,7 @@ func (r *Relay) Status() StatusSnapshot {
 	managedTotal := 0
 	for _, c := range r.conns {
 		browsers = append(browsers, BrowserSummary{
-			ID:           c.id,
+			ID: c.id, Kind: c.kind, OpenTabCount: c.openTabCount,
 			Browser:      c.browser,
 			Version:      c.version,
 			ManagedCount: c.managedCount,
@@ -236,7 +255,17 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	origin := req.Header.Get("Origin")
-	if !r.allowAnyOrigin && origin != ExtensionOrigin {
+	const header = "X-Clowder-Desktop-Token"
+	desktop := len(req.Header.Values("Origin")) == 0
+	r.mu.Lock()
+	token := r.desktopToken
+	r.mu.Unlock()
+	if desktop {
+		if token == "" || len(req.Header.Values(header)) != 1 || subtle.ConstantTimeCompare([]byte(token), []byte(req.Header.Get(header))) != 1 {
+			http.Error(w, "forbidden desktop", 403)
+			return
+		}
+	} else if origin != ExtensionOrigin || len(req.Header.Values("Origin")) != 1 || len(req.Header.Values(header)) != 0 {
 		http.Error(w, "forbidden extension origin", http.StatusForbidden)
 		return
 	}
@@ -250,15 +279,32 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	ws.SetReadLimit(32 << 20) // 32 MiB to carry full-page PNG screenshots
 
 	ec := &extConn{
-		id:          fmt.Sprintf("b%d", r.connSeq.Add(1)),
+		kind:        "extension",
 		conn:        ws,
 		browser:     "Chrome",
 		connectedAt: time.Now().UTC(),
 	}
 
 	r.mu.Lock()
+	var old *extConn
+	if desktop {
+		ec.id, ec.kind, ec.browser = "embedded", "embedded", "Clowder"
+		for i, c := range r.conns {
+			if c.id == ec.id {
+				old = c
+				r.retireLocked(old)
+				r.conns = append(r.conns[:i], r.conns[i+1:]...)
+				break
+			}
+		}
+	} else {
+		ec.id = fmt.Sprintf("b%d", r.connSeq.Add(1))
+	}
 	r.conns = append(r.conns, ec)
 	r.mu.Unlock()
+	if old != nil {
+		old.conn.CloseNow()
+	}
 	applog.Info("browser", "ext.connected", "conn", ec.id)
 
 	var disconnectErr error
@@ -282,30 +328,38 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		switch msg.Type {
 		case "hello":
 			r.mu.Lock()
-			if msg.Browser != "" {
+			if !desktop && msg.Browser != "" {
 				ec.browser = msg.Browser
 			}
 			if msg.Version != "" {
 				ec.version = msg.Version
 			}
+			ec.openTabCount = msg.OpenTabCount
 			ec.managedCount = msg.ManagedCount
 			r.mu.Unlock()
 		case "status":
 			r.mu.Lock()
+			ec.openTabCount = msg.OpenTabCount
 			ec.managedCount = msg.ManagedCount
-			r.reconcileManagedTabsLocked(msg.ManagedTabs)
+			if !ec.retired {
+				r.reconcileManagedTabsLocked(ec.id, msg.ManagedTabs)
+			}
 			r.mu.Unlock()
 		case "tab_released":
 			r.mu.Lock()
+			if ec.retired {
+				r.mu.Unlock()
+				continue
+			}
 			if msg.SessionID != "" {
 				if st := r.sessions[msg.SessionID]; st != nil {
-					delete(st.tabLastUsed, msg.TabID)
-					delete(st.lastSnapshots, msg.TabID)
+					delete(st.tabLastUsed, tabKey{ec.id, msg.TabID})
+					delete(st.lastSnapshots, tabKey{ec.id, msg.TabID})
 				}
 			} else {
 				for _, st := range r.sessions {
-					delete(st.tabLastUsed, msg.TabID)
-					delete(st.lastSnapshots, msg.TabID)
+					delete(st.tabLastUsed, tabKey{ec.id, msg.TabID})
+					delete(st.lastSnapshots, tabKey{ec.id, msg.TabID})
 				}
 			}
 			r.mu.Unlock()
@@ -313,7 +367,12 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			_ = ec.sendJSON(ctx, map[string]any{"type": "pong"})
 		case "result":
 			r.mu.Lock()
-			ch := r.pending[msg.ID]
+			p := r.pending[msg.ID]
+			if p.conn != ec || ec.retired {
+				r.mu.Unlock()
+				continue
+			}
+			ch := p.ch
 			delete(r.pending, msg.ID)
 			r.mu.Unlock()
 			if ch != nil {
@@ -323,29 +382,68 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (r *Relay) reconcileManagedTabsLocked(tabs []managedTabInfo) {
+func (r *Relay) reconcileManagedTabsLocked(connID string, tabs []managedTabInfo) {
 	if tabs == nil {
 		return
 	}
-	alive := make(map[int]bool, len(tabs))
+	alive := make(map[int]string, len(tabs))
 	for _, t := range tabs {
-		alive[t.TabID] = true
+		if t.TabID <= 0 || t.SessionID == "" {
+			continue
+		}
+		alive[t.TabID] = t.SessionID
+		st := r.sessions[t.SessionID]
+		used := time.UnixMilli(t.LastUsedAt)
+		if st == nil {
+			st = r.ensureSessionLocked(t.SessionID)
+			if t.LastUsedAt > 0 {
+				st.lastActivityAt = used
+			}
+		}
+		k := tabKey{connID, t.TabID}
+		if used.After(st.tabLastUsed[k]) {
+			st.tabLastUsed[k] = used
+		}
 	}
 	for sid, st := range r.sessions {
 		for tabID := range st.tabLastUsed {
-			if !alive[tabID] {
+			if tabID.connID == connID && alive[tabID.tabID] != sid {
 				delete(st.tabLastUsed, tabID)
 				delete(st.lastSnapshots, tabID)
 			}
 		}
-		if len(st.tabLastUsed) == 0 && time.Since(st.lastActivityAt) > time.Minute {
+		if r.chosen[sid] == "" && len(st.tabLastUsed) == 0 && time.Since(st.lastActivityAt) > time.Minute {
 			delete(r.sessions, sid)
 		}
 	}
 }
 
+func (r *Relay) retireLocked(ec *extConn) {
+	ec.retired = true
+	for id, p := range r.pending {
+		if p.conn == ec {
+			delete(r.pending, id)
+			p.ch <- wsResponse{Err: &extCallError{Code: "DISCONNECTED", Message: "browser disconnected"}}
+		}
+	}
+	for _, st := range r.sessions {
+		for k := range st.tabLastUsed {
+			if k.connID == ec.id {
+				delete(st.tabLastUsed, k)
+			}
+		}
+		for k := range st.lastSnapshots {
+			if k.connID == ec.id {
+				delete(st.lastSnapshots, k)
+			}
+		}
+	}
+}
 func (r *Relay) removeConn(ec *extConn) {
 	r.mu.Lock()
+	if !ec.retired {
+		r.retireLocked(ec)
+	}
 	defer r.mu.Unlock()
 	for i, c := range r.conns {
 		if c == ec {
@@ -353,28 +451,33 @@ func (r *Relay) removeConn(ec *extConn) {
 			break
 		}
 	}
-	for sid, chosen := range r.chosen {
-		if chosen == ec {
-			delete(r.chosen, sid)
-		}
-	}
 }
 
-func (r *Relay) pickConn(sessionID string) (*extConn, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.conns) == 0 {
-		return nil, errors.New("Clowder Browser extension is not connected. Open Clowder → Library → MCP to install and load ~/Clowder Browser Extension in Chrome")
-	}
+func (r *Relay) pickConnLocked(sessionID string) (*extConn, error) {
 	if chosen, ok := r.chosen[sessionID]; ok {
 		for _, c := range r.conns {
-			if c == chosen {
-				return chosen, nil
+			if c.id == chosen {
+				return c, nil
 			}
 		}
+		return nil, fmt.Errorf("browser %s disconnected; call browser_tabs(action=%q) to list available browsers", chosen, "browsers")
 	}
-	// Default to the most recently connected browser
-	return r.conns[len(r.conns)-1], nil
+	if len(r.conns) == 0 {
+		return nil, errors.New("Clowder Browser is not connected. Open the desktop app or connect the browser extension.")
+	}
+	first := r.conns[0]
+	for _, c := range r.conns {
+		if c.kind == "embedded" {
+			if c.openTabCount > 0 {
+				first = c
+				break
+			}
+		} else if first.kind == "embedded" {
+			first = c
+		}
+	}
+	r.chosen[sessionID] = first.id
+	return first, nil
 }
 
 func (r *Relay) ensureSessionLocked(sessionID string) *sessionState {
@@ -385,8 +488,8 @@ func (r *Relay) ensureSessionLocked(sessionID string) *sessionState {
 	if !ok {
 		st = &sessionState{
 			id:            sessionID,
-			tabLastUsed:   map[int]time.Time{},
-			lastSnapshots: map[int]string{},
+			tabLastUsed:   map[tabKey]time.Time{},
+			lastSnapshots: map[tabKey]string{},
 		}
 		r.sessions[sessionID] = st
 	}
@@ -409,16 +512,16 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 		}
 	}
 
-	ec, err := r.pickConn(sessionID)
+	r.mu.Lock()
+	ec, err := r.pickConnLocked(sessionID)
 	if err != nil {
+		r.mu.Unlock()
 		return nil, err
 	}
-
-	r.mu.Lock()
 	r.ensureSessionLocked(sessionID)
 	callID := fmt.Sprintf("c%d", r.nextID.Add(1))
 	ch := make(chan wsResponse, 1)
-	r.pending[callID] = ch
+	r.pending[callID] = pendingCall{ec, ch}
 	r.mu.Unlock()
 
 	defer func() {
@@ -444,7 +547,7 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 	select {
 	case resp = <-ch:
 	case <-timer.C:
-		return nil, errors.New("browser extension call timed out")
+		return nil, errors.New("browser call timed out")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -454,7 +557,7 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 	}
 
 	// Post-process result: track tab ownership, enforce maxTabs LRU eviction, and diff snapshots
-	return r.postProcessResult(ctx, ec, sessionID, resp.Result), nil
+	return r.postProcessResult(ctx, ec, sessionID, resp.Result, tool == "browser_tabs" && args["action"] == "list"), nil
 }
 
 type extToolResult struct {
@@ -475,33 +578,47 @@ type extImagePayload struct {
 	Data     string `json:"data"`
 }
 
-func (r *Relay) postProcessResult(ctx context.Context, ec *extConn, sessionID string, raw json.RawMessage) json.RawMessage {
+func (r *Relay) postProcessResult(ctx context.Context, ec *extConn, sessionID string, raw json.RawMessage, list bool) json.RawMessage {
 	var parsed extToolResult
 	if json.Unmarshal(raw, &parsed) != nil {
 		return raw
 	}
 
-	var evictIDs []int
+	evictions := map[*extConn][]int{}
 	r.mu.Lock()
+	if ec.retired {
+		r.mu.Unlock()
+		return raw
+	}
 	st := r.ensureSessionLocked(sessionID)
 
+	if list {
+		var text strings.Builder
+		text.WriteString(parsed.Text)
+		for _, c := range r.conns {
+			if c != ec {
+				fmt.Fprintf(&text, "\n[Other connected browser: %s %s - call browser_tabs(action=%q, browser=%q) to switch]", c.id, c.browser, "use", c.id)
+			}
+		}
+		parsed.Text = text.String()
+	}
 	for _, closedID := range parsed.ClosedTabIDs {
-		delete(st.tabLastUsed, closedID)
-		delete(st.lastSnapshots, closedID)
+		delete(st.tabLastUsed, tabKey{ec.id, closedID})
+		delete(st.lastSnapshots, tabKey{ec.id, closedID})
 	}
 
 	if parsed.OwnedTabID > 0 {
-		st.tabLastUsed[parsed.OwnedTabID] = time.Now()
+		st.tabLastUsed[tabKey{ec.id, parsed.OwnedTabID}] = time.Now()
 		// Layer 3 auto-reap: enforce per-session max tab limit via LRU eviction
 		maxTabs := r.cfg.MaxTabsPerSession
 		if maxTabs > 0 && len(st.tabLastUsed) > maxTabs {
 			type tabAge struct {
-				id   int
+				id   tabKey
 				used time.Time
 			}
 			var others []tabAge
 			for tid, ts := range st.tabLastUsed {
-				if tid == parsed.OwnedTabID {
+				if tid == (tabKey{ec.id, parsed.OwnedTabID}) {
 					continue
 				}
 				others = append(others, tabAge{id: tid, used: ts})
@@ -509,7 +626,13 @@ func (r *Relay) postProcessResult(ctx context.Context, ec *extConn, sessionID st
 			sort.Slice(others, func(i, j int) bool { return others[i].used.Before(others[j].used) })
 			excess := len(st.tabLastUsed) - maxTabs
 			for i := 0; i < excess && i < len(others); i++ {
-				evictIDs = append(evictIDs, others[i].id)
+				key := others[i].id
+				for _, c := range r.conns {
+					if c.id == key.connID {
+						evictions[c] = append(evictions[c], key.tabID)
+						break
+					}
+				}
 				delete(st.tabLastUsed, others[i].id)
 				delete(st.lastSnapshots, others[i].id)
 			}
@@ -518,8 +641,8 @@ func (r *Relay) postProcessResult(ctx context.Context, ec *extConn, sessionID st
 
 	// Incremental snapshot diffing when not forced to full snapshot
 	if parsed.Snapshot != "" && parsed.TabID > 0 {
-		prev := st.lastSnapshots[parsed.TabID]
-		st.lastSnapshots[parsed.TabID] = parsed.Snapshot
+		prev := st.lastSnapshots[tabKey{ec.id, parsed.TabID}]
+		st.lastSnapshots[tabKey{ec.id, parsed.TabID}] = parsed.Snapshot
 		if !parsed.FullSnapshot && prev != "" {
 			if diffed, ok := diffSnapshots(prev, parsed.Snapshot); ok {
 				parsed.Snapshot = diffed
@@ -528,7 +651,7 @@ func (r *Relay) postProcessResult(ctx context.Context, ec *extConn, sessionID st
 	}
 	r.mu.Unlock()
 
-	if len(evictIDs) > 0 {
+	for ec, evictIDs := range evictions {
 		go func() {
 			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -565,135 +688,11 @@ func (r *Relay) useBrowserResult(sessionID, target string) (json.RawMessage, err
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range r.conns {
-		if c.id == target || strings.EqualFold(c.browser, target) {
-			r.chosen[sessionID] = c
+		if c.id == target || (target != "embedded" && strings.EqualFold(c.browser, target)) {
+			r.ensureSessionLocked(sessionID)
+			r.chosen[sessionID] = c.id
 			return json.Marshal(extToolResult{Text: fmt.Sprintf("Using %s (%s).", c.browser, c.id)})
 		}
 	}
 	return nil, fmt.Errorf("BAD_ARGS: browser %q not found", target)
-}
-
-// CloseSession immediately reaps all agent-owned tabs belonging to sessionID
-// (Layer 1 auto-reap: invoked when a `clowder mcp browser` stdio process exits).
-func (r *Relay) CloseSession(ctx context.Context, sessionID string) int {
-	if sessionID == "" {
-		return 0
-	}
-	r.mu.Lock()
-	delete(r.sessions, sessionID)
-	delete(r.chosen, sessionID)
-	conns := append([]*extConn(nil), r.conns...)
-	r.mu.Unlock()
-
-	closed := 0
-	for _, ec := range conns {
-		closed += r.sendReapAndCount(ctx, ec, map[string]any{
-			"type":      "reap_session",
-			"sessionId": sessionID,
-		})
-	}
-	return closed
-}
-
-// CleanAll immediately closes every agent-owned tab across all connected browsers.
-func (r *Relay) CleanAll(ctx context.Context) int {
-	r.mu.Lock()
-	r.sessions = map[string]*sessionState{}
-	conns := append([]*extConn(nil), r.conns...)
-	r.mu.Unlock()
-
-	closed := 0
-	for _, ec := range conns {
-		closed += r.sendReapAndCount(ctx, ec, map[string]any{
-			"type": "clean_all",
-		})
-	}
-	return closed
-}
-
-func (r *Relay) sendReapAndCount(ctx context.Context, ec *extConn, payload map[string]any) int {
-	callID := fmt.Sprintf("r%d", r.nextID.Add(1))
-	payload["id"] = callID
-	ch := make(chan wsResponse, 1)
-	r.mu.Lock()
-	r.pending[callID] = ch
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		delete(r.pending, callID)
-		r.mu.Unlock()
-	}()
-
-	if err := ec.sendJSON(ctx, payload); err != nil {
-		return 0
-	}
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	select {
-	case resp := <-ch:
-		var res struct {
-			ClosedTabIDs []int `json:"closedTabIds"`
-		}
-		if json.Unmarshal(resp.Result, &res) == nil {
-			return len(res.ClosedTabIDs)
-		}
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-	return 0
-}
-
-// reapLoop implements Layer 2 auto-reap: closes agent-owned tabs whose session
-// has been idle longer than cfg.IdleTimeoutSec.
-func (r *Relay) reapLoop() {
-	defer r.wg.Done()
-	ticker := time.NewTicker(reapScanInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.stopCh:
-			return
-		case <-ticker.C:
-			r.reapIdleSessions(time.Now())
-		}
-	}
-}
-
-func (r *Relay) reapIdleSessions(now time.Time) int {
-	r.mu.Lock()
-	idleSec := r.cfg.IdleTimeoutSec
-	if idleSec <= 0 {
-		r.mu.Unlock()
-		return 0
-	}
-	cutoff := now.Add(-time.Duration(idleSec) * time.Second)
-	var expired []string
-	for sid, st := range r.sessions {
-		if st.lastActivityAt.Before(cutoff) {
-			expired = append(expired, sid)
-			delete(r.sessions, sid)
-			delete(r.chosen, sid)
-		}
-	}
-	conns := append([]*extConn(nil), r.conns...)
-	r.mu.Unlock()
-
-	if len(expired) == 0 || len(conns) == 0 {
-		return 0
-	}
-	closed := 0
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	for _, sid := range expired {
-		for _, ec := range conns {
-			closed += r.sendReapAndCount(ctx, ec, map[string]any{
-				"type":      "reap_session",
-				"sessionId": sid,
-			})
-		}
-	}
-	if closed > 0 {
-		applog.Info("browser", "tabs.reaped", "tabs", closed, "sessions", len(expired))
-	}
-	return closed
 }
