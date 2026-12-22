@@ -72,6 +72,20 @@ test("classifyMarkdownHref and markdownUrlTransform support safe clowder://membe
     kind: "member",
     memberId: "agent-123",
   });
-  assert.equal(markdownUrlTransform("clowder://member/../etc/passwd"), "");
-  assert.notEqual(classifyMarkdownHref("clowder://member/../etc/passwd").kind, "member");
+  for (const bad of [
+    "clowder://member/../etc/passwd",
+    "clowder://member/",
+    "clowder://member/agent-1?foo=bar",
+    "clowder://member/agent%2F1",
+    `clowder://member/${"a".repeat(130)}`,
+  ]) {
+    assert.equal(markdownUrlTransform(bad), "", `must reject ${bad}`);
+    assert.notEqual(classifyMarkdownHref(bad).kind, "member", `must not classify ${bad} as member`);
+  }
+
+  // Guards against reloading the page on emptied href and against fallback to first member.
+  const decorators = read("src/components/markdown/markdownDecorators.tsx");
+  assert.match(decorators, /if \(!href \|\| !href\.trim\(\)\) \{\s*return <span>\{children\}<\/span>;\s*\}/);
+  assert.match(decorators, /ctx\.knownMemberIds && !ctx\.knownMemberIds\.has\(classified\.memberId\)/);
+  assert.match(decorators, /md-topic-ref is-static/);
 });

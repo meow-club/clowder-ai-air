@@ -484,6 +484,17 @@ export function App() {
     void rt.workspace.refreshTopics();
   }
 
+  const knownMemberIds = useMemo(
+    () => new Set(rt.workspace.agents.map((a) => a.id)),
+    [rt.workspace.agents],
+  );
+  const openKnownMemberSettings = useCallback(
+    (memberId?: string) => {
+      if (memberId && !knownMemberIds.has(memberId)) return;
+      rt.modals.openMemberSettings(memberId);
+    },
+    [knownMemberIds, rt.modals.openMemberSettings],
+  );
   const topicLinkCtxValue = useMemo(
     () => ({
       topicTitles: rt.workspace.topicTitles,
@@ -491,12 +502,13 @@ export function App() {
       onEnsureTopicTitles: rt.workspace.ensureTopicTitles,
       loopTitles: rt.extras.loopTitles,
       onSelectLoop: rt.extras.companion ? rt.extras.handleSelectCompanionLoop : undefined,
-      onOpenMemberSettings: rt.modals.openMemberSettings,
+      onOpenMemberSettings: openKnownMemberSettings,
+      knownMemberIds,
     }),
     [
       rt.workspace.topicTitles, rt.openTopicById, rt.workspace.ensureTopicTitles,
       rt.extras.loopTitles, rt.extras.companion, rt.extras.handleSelectCompanionLoop,
-      rt.modals.openMemberSettings,
+      openKnownMemberSettings, knownMemberIds,
     ],
   );
 

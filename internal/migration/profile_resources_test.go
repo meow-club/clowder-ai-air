@@ -196,6 +196,41 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 	}
 }
 
+func TestImplicitAliasBlocksTemplateBackfill(t *testing.T) {
+	root := t.TempDir()
+	cafe := filepath.Join(root, "project", ".cat-cafe")
+	put(t, filepath.Join(root, "project", "cat-template.json"), `{
+		"breeds": [{
+			"id": "ragdoll",
+			"defaultVariantId": "opus-default",
+			"mentionPatterns": ["@ragdoll"],
+			"variants": [
+				{"id": "opus-default", "catId": "opus", "clientId": "anthropic"},
+				{"id": "fable-5-tpl", "catId": "fable-5", "clientId": "anthropic", "mentionPatterns": ["@fable5"]}
+			]
+		}]
+	}`)
+	// Custom non-default variant with catId="fable5" omits mentionPatterns -> implicitly occupies "@fable5".
+	put(t, filepath.Join(cafe, "cat-catalog.json"), `{
+		"breeds": [{
+			"id": "ragdoll",
+			"variants": [
+				{"id": "opus-default", "catId": "opus", "clientId": "anthropic"},
+				{"id": "custom-fable5", "catId": "fable5", "clientId": "anthropic"}
+			]
+		}],
+		"roster": {
+			"opus": {"family": "ragdoll"},
+			"fable5": {"family": "ragdoll"},
+			"fable-5": {"family": "ragdoll"}
+		}
+	}`)
+	det := Detect(root)
+	if len(det) != 1 || det[0].Counts["cats"] != 2 {
+		t.Fatalf("implicit @fable5 alias must block template fable-5 backfill (want 2 cats), got %+v", det)
+	}
+}
+
 func TestLegacyBuiltinAvatarsAndAirFamilyWhitelist(t *testing.T) {
 	if len(LegacyBuiltinAvatars) != 25 {
 		t.Fatalf("expected 25 legacy builtin avatar mappings, got %d", len(LegacyBuiltinAvatars))

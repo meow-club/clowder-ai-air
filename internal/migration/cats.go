@@ -201,6 +201,19 @@ func isTemplateVariantTombstoned(tombstones map[string]json.RawMessage, breedID,
 	return ok
 }
 
+func resolveVariantMentionPatterns(breed rawBreed, variant rawVariant, catID string) []string {
+	if len(variant.MentionPatterns) > 0 {
+		return variant.MentionPatterns
+	}
+	if strings.TrimSpace(variant.ID) == strings.TrimSpace(breed.DefaultVariantID) && len(breed.MentionPatterns) > 0 {
+		return breed.MentionPatterns
+	}
+	if catID != "" {
+		return []string{"@" + catID}
+	}
+	return nil
+}
+
 func hasOccupiedAlias(patterns []string, occupiedAliases map[string]bool) bool {
 	for _, p := range patterns {
 		if key := strings.ToLower(strings.TrimSpace(p)); key != "" && occupiedAliases[key] {
@@ -282,10 +295,7 @@ func mergeVariants(breed rawBreed, baseVars, overVars []rawVariant, cat rawCatal
 		if isTemplateVariantTombstoned(cat.TemplateVariantTombstones, breed.ID, id, catID) {
 			continue
 		}
-		patterns := bv.MentionPatterns
-		if len(patterns) == 0 {
-			patterns = breed.MentionPatterns
-		}
+		patterns := resolveVariantMentionPatterns(breed, bv, catID)
 		if occupiedCatIDs[catID] || hasOccupiedAlias(patterns, occupiedAliases) {
 			continue
 		}
@@ -382,25 +392,6 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 	// Real legacy schema stores roster at the top level of cat-catalog.json.
 	roster := cat.Roster
 
-	occupiedCatIDs := make(map[string]bool)
-	occupiedAliases := make(map[string]bool)
-	for _, ub := range cat.Breeds {
-		for _, uv := range ub.Variants {
-			if cid := firstNonEmpty(uv.CatID, ub.CatID); cid != "" {
-				occupiedCatIDs[cid] = true
-			}
-			patterns := uv.MentionPatterns
-			if len(patterns) == 0 {
-				patterns = ub.MentionPatterns
-			}
-			for _, p := range patterns {
-				if key := strings.ToLower(strings.TrimSpace(p)); key != "" {
-					occupiedAliases[key] = true
-				}
-			}
-		}
-	}
-
 	var tpl rawCatalog
 	if tp := templatePathForCafe(s.Cafe); tp != "" {
 		_ = read(tp, &tpl)
@@ -409,6 +400,29 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 	for _, tb := range tpl.Breeds {
 		if id := strings.TrimSpace(tb.ID); id != "" {
 			tplByID[id] = tb
+		}
+	}
+
+	occupiedCatIDs := make(map[string]bool)
+	occupiedAliases := make(map[string]bool)
+	for _, ub := range cat.Breeds {
+		effBreed := ub
+		if tb, ok := tplByID[strings.TrimSpace(ub.ID)]; ok {
+			effBreed.DefaultVariantID = firstNonEmpty(ub.DefaultVariantID, tb.DefaultVariantID)
+			if len(effBreed.MentionPatterns) == 0 {
+				effBreed.MentionPatterns = tb.MentionPatterns
+			}
+		}
+		for _, uv := range ub.Variants {
+			cid := firstNonEmpty(uv.CatID, ub.CatID)
+			if cid != "" {
+				occupiedCatIDs[cid] = true
+			}
+			for _, p := range resolveVariantMentionPatterns(effBreed, uv, cid) {
+				if key := strings.ToLower(strings.TrimSpace(p)); key != "" {
+					occupiedAliases[key] = true
+				}
+			}
 		}
 	}
 
