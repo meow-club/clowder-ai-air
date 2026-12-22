@@ -65,8 +65,17 @@ func (s *Server) handleAutoGroups(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, errors.New("agentId required"))
 				return
 			}
-			if _, code, err := s.pickSuggestionAgent(ctx, id, &groupOptions{AgentID: cfg.AgentID}); err != nil {
+			agent, code, err := s.pickSuggestionAgent(ctx, id, &groupOptions{AgentID: cfg.AgentID})
+			if err != nil {
 				writeErr(w, code, err)
+				return
+			}
+			if _, err := s.autoGroupEffort(ctx, agent); err != nil {
+				if errors.Is(err, errAutoEffort) {
+					writeJSON(w, 400, map[string]string{"error": err.Error(), "code": "effort"})
+				} else {
+					writeErr(w, 500, err)
+				}
 				return
 			}
 		}
@@ -246,10 +255,10 @@ func (s *Server) startAuto() {
 	go func() {
 		defer s.bgWG.Done()
 		defer cancel()
-		err := s.runAuto(ctx, project, ids)
+		ran, err := s.runAuto(ctx, project, ids)
 		s.suggestMu.Lock()
 		defer s.suggestMu.Unlock()
-		if !s.suggestClosed && !errors.Is(ctx.Err(), context.Canceled) {
+		if (ran || err != nil) && !s.suggestClosed && !errors.Is(ctx.Err(), context.Canceled) {
 			var code, msg string
 			if err != nil {
 				code, msg, _ = suggestionError(err)
@@ -271,7 +280,7 @@ func (a *autoGroups) record(project, code, msg string) {
 	a.last[project] = autoStatus{code, msg, time.Now().UTC().Format(time.RFC3339)}
 }
 
-func (s *Server) runAuto(ctx context.Context, project string, ids []string) error {
+func (s *Server) runAuto(ctx context.Context, project string, ids []string) (bool, error) {
 	topics, err := s.store.AutoGroupCandidates(ctx, project, ids)
 	titles := make(map[string]string)
 	waiting := make(map[string]bool)
@@ -296,19 +305,19 @@ func (s *Server) runAuto(ctx context.Context, project string, ids []string) erro
 	}
 	s.suggestMu.Unlock()
 	if err != nil || len(titles) == 0 {
-		return err
+		return false, err
 	}
 	cfg, err := s.store.GetAutoGroup(ctx, project)
 	if err != nil || !cfg.Enabled {
-		return err
+		return false, err
 	}
 	p, err := s.store.AutoGroupProject(ctx, project)
 	if err != nil || len(p.TopicGroups) == 0 {
-		return err
+		return false, err
 	}
 	matches, err := s.classifyAuto(ctx, cfg.AgentID, p.TopicGroups, titles)
 	if err != nil {
-		return err
+		return true, err
 	}
 	s.suggestMu.Lock()
 	var rows []store.Assignment
@@ -321,11 +330,11 @@ func (s *Server) runAuto(ctx context.Context, project string, ids []string) erro
 	}
 	s.suggestMu.Unlock()
 	if len(rows) == 0 {
-		return ctx.Err()
+		return true, ctx.Err()
 	}
 	result, err := s.store.ApplyAutoGroups(ctx, project, rows, titles)
 	if err == nil && len(result.Updated) > 0 && s.engine != nil {
 		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_groups_changed", Data: result})
 	}
-	return err
+	return true, err
 }

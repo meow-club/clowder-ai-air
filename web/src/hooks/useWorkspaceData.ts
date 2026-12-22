@@ -307,7 +307,7 @@ export function useWorkspaceData({
     const changes = new Map(
       ("updatedTopics" in result ? result.updatedTopics : []).map((t) => [t.topicId, t.groupName]),
     );
-    setProjects((prev) => prev.map((p) => (p.id === project.id ? { ...project, autoGroupEnabled: p.autoGroupEnabled } : p)));
+    setProjects((prev) => prev.map((p) => (p.id === project.id ? project : p)));
     setTopics((prev) => applyProjectGroupToTopics(prev, project, changes));
     setArchivedTopics((prev) => applyProjectGroupToTopics(prev, project, changes));
   }, []);

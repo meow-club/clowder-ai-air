@@ -15,14 +15,14 @@ func TestAutoGroupEffort(t *testing.T) {
 	s := &Server{}
 	for _, spec := range runtime.BuiltinSpecs() {
 		for _, e := range []string{"", "low", "minimal", "off", "none"} {
-			got, err := s.autoGroupEffort(store.Agent{Adapter: spec.ID, ReasoningEffort: e})
+			got, err := s.autoGroupEffort(context.Background(), store.Agent{Adapter: spec.ID, ReasoningEffort: e})
 			if got != e || err != nil {
 				t.Fatalf("%s %q: %q %v", spec.ID, e, got, err)
 			}
 		}
 	}
 	a := store.Agent{Adapter: "codex", Model: "test", ReasoningEffort: "high"}
-	if got, err := s.autoGroupEffort(a); got != "low" || err != nil {
+	if got, err := s.autoGroupEffort(context.Background(), a); got != "low" || err != nil {
 		t.Fatalf("cold cache: %q %v", got, err)
 	}
 	for _, tc := range []struct {
@@ -32,10 +32,20 @@ func TestAutoGroupEffort(t *testing.T) {
 		{nil, "minimal"}, {[]string{"high"}, ""}, {[]string{"off", "medium"}, "off"}, {[]string{"none"}, "none"},
 	} {
 		s.harnessesCache = []runtime.DetectedHarness{{ID: a.Adapter, DefaultEffortLevels: []string{"minimal"}, ModelOptions: []runtime.ModelOption{{ID: a.Model, EffortLevels: tc.levels}}}}
-		got, err := s.autoGroupEffort(a)
+		got, err := s.autoGroupEffort(context.Background(), a)
 		if got != tc.want || errors.Is(err, errAutoEffort) != (tc.want == "") {
 			t.Fatalf("%v: %q %v", tc, got, err)
 		}
+	}
+}
+
+func TestAutoGroupColdProbe(t *testing.T) {
+	s := &Server{detectHarnessesFn: func(context.Context) []runtime.DetectedHarness {
+		return []runtime.DetectedHarness{{ID: "deepseek", ModelOptions: []runtime.ModelOption{{ID: "probe", EffortLevels: []string{"low", "high"}}}}}
+	}}
+	got, err := s.autoGroupEffort(context.Background(), store.Agent{Adapter: "deepseek", Model: "probe", ReasoningEffort: "high"})
+	if got != "low" || err != nil {
+		t.Fatal(got, err)
 	}
 }
 

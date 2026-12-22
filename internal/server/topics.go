@@ -447,8 +447,8 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.forgetTopic(id)
 	if s.engine != nil {
-		s.forgetTopic(id)
 		s.engine.CleanupTopicDirs(id)
 		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
 		s.engine.Broker().Publish(id, ev)

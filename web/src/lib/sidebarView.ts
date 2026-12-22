@@ -768,6 +768,12 @@ export function computeFolderVisibleWindow<T>(
   };
 }
 
+export function revealSelection(prev: Record<string, boolean>, previous: string | null, selected: string, pid: string, group: string) {
+  const key = pid + "::" + group;
+  if (previous === selected || (!prev[pid] && !prev[key])) return prev;
+  return { ...prev, [pid]: false, [key]: false };
+}
+
 /**
  * Locates `activeTopicId` inside grouped project folders (manual sections or ungrouped tree units)
  * so navigating to an older topic can expand its folder window just far enough to reveal it.

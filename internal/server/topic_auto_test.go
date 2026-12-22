@@ -45,6 +45,18 @@ func TestAutoGroupLifecycle(t *testing.T) {
 		return w.Body.String()
 	}
 	base := "projects/" + p.ID + "/topic-groups"
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "heavy", Name: "heavy", DisplayName: "Heavy", Adapter: "mock", Model: "only", Available: true, ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.harnessesMu.Lock()
+	s.harnessesCache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "only", EffortLevels: []string{"high"}}}}}
+	s.harnessesMu.Unlock()
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("PUT", "/api/v1/"+base+"/auto", strings.NewReader(`{"enabled":true,"agentId":"heavy"}`)))
+	if w.Code != 400 || !strings.Contains(request("GET", base+"/auto", ""), `"enabled":false`) {
+		t.Fatal(w.Code, w.Body)
+	}
 	request("POST", base, `{"name":"Dev"}`)
 	request("PUT", base+"/auto", `{"enabled":true,"agentId":"tester"}`)
 	if !strings.Contains(request("GET", base+"/auto", ""), `"agentId":"tester"`) {
@@ -82,6 +94,16 @@ func TestAutoGroupLifecycle(t *testing.T) {
 		if s.auto.pending[other.ID] != nil {
 			t.Fatal("unexpected registration", other)
 		}
+	}
+	// An attachment-only batch must preserve the last actionable failure.
+	s.suggestMu.Lock()
+	s.auto.record(p.ID, "auth_or_quota", "quota")
+	s.auto.pending[attachment.ID].due = time.Now()
+	s.suggestMu.Unlock()
+	s.startAuto()
+	s.bgWG.Wait()
+	if !strings.Contains(request("GET", base+"/auto", ""), `"lastErrorCode":"auth_or_quota"`) {
+		t.Fatal("deferred batch cleared previous failure")
 	}
 	started := make(chan string, 2)
 	release := make(chan struct{})

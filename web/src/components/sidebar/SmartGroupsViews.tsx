@@ -4,7 +4,7 @@ import type { Agent, GroupChanges, Project, SuggestTask } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import {
   elapsedClock,
-  heavyMember,
+  needsAutoDowngrade,
   lightMember,
   previewChanges,
   type Grain,
@@ -258,11 +258,13 @@ export function SmartGroupsConfigView(props: SmartGroupsConfigViewProps) {
       {available.length ? (
         <>
           <SmartGroupsAgentPicker available={available} agent={agent} onSelect={onSelectMember} />
-          {fast && agent && (heavyMember(agent) || agent.reasoningEffort === "medium") && (
-            <button type="button" className="sg-link" onClick={() => onSelectMember(fast.id)}>
-              {L("自动归组将尝试降档，切换为 ", "Auto-grouping tries a lower effort. Switch to ")}
-              {fast.displayName || fast.name}
-            </button>
+          {agent && needsAutoDowngrade(agent) && (
+            <small>
+              {L("自动归组将尝试使用轻量档。", "Auto-grouping will try a lower effort.")}
+              {fast && <button type="button" className="sg-link" onClick={() => onSelectMember(fast.id)}>
+                {L("切换为 ", "Switch to ")}{fast.displayName || fast.name}
+              </button>}
+            </small>
           )}
           {count > 40 && (
             <small>

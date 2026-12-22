@@ -9,18 +9,27 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-var errAutoEffort = errors.New("cannot confirm a lightweight effort level for this model")
+var errAutoEffort = errors.New("No lightweight effort available. Choose another member.")
 
-func (s *Server) autoGroupEffort(a store.Agent) (string, error) {
+func (s *Server) autoGroupEffort(ctx context.Context, a store.Agent) (string, error) {
 	light := []string{"low", "minimal", "none", "off"}
 	if a.ReasoningEffort == "" || slices.Contains(light, a.ReasoningEffort) {
 		return a.ReasoningEffort, nil
 	}
-	// Prefer detected model capabilities over adapter defaults. A cold cache
-	// can still use the registered spec without probing CLIs in the background.
+	spec, _ := runtime.FindSpec(a.Adapter)
 	s.harnessesMu.Lock()
+	cached := s.harnessesCache
+	s.harnessesMu.Unlock()
+	// Reuse shared detection without provisioning unrelated agents during grouping.
+	if len(cached) == 0 && len(spec.DefaultEffortLevels) == 0 {
+		var err error
+		cached, err = s.getHarnessesWithOptions(ctx, false, false)
+		if err != nil {
+			return "", err
+		}
+	}
 	var levels []string
-	for _, h := range s.harnessesCache {
+	for _, h := range cached {
 		if h.ID != a.Adapter {
 			continue
 		}
@@ -33,9 +42,7 @@ func (s *Server) autoGroupEffort(a store.Agent) (string, error) {
 		}
 		break
 	}
-	s.harnessesMu.Unlock()
 	if len(levels) == 0 {
-		spec, _ := runtime.FindSpec(a.Adapter)
 		levels = spec.DefaultEffortLevels
 	}
 	for _, e := range light {
@@ -58,7 +65,7 @@ func (s *Server) classifyAuto(ctx context.Context, agentID string, groups []stri
 	if err != nil {
 		return nil, err
 	}
-	a.ReasoningEffort, err = s.autoGroupEffort(a)
+	a.ReasoningEffort, err = s.autoGroupEffort(ctx, a)
 	if err != nil {
 		return nil, err
 	}

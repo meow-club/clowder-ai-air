@@ -17,6 +17,7 @@ import {
   computeSidebarViewMenuPosition,
   createReorderRollbackTracker,
   findActiveFolderEntry,
+  revealSelection,
   FOLDER_TOPIC_EXPAND_STEP,
   FOLDER_TOPIC_INITIAL_LIMIT,
   FOLDER_TOPIC_TAIL_GRACE,
@@ -907,6 +908,13 @@ test("clearFolderDisplayLimitsForKey resets collapsed section or whole project t
   // No matching keys returns the exact same reference.
   const unchanged = clearFolderDisplayLimitsForKey(initial, "p-c");
   assert.equal(unchanged, initial);
+});
+
+test("regrouping and undo preserve collapse until another conversation is selected", () => {
+  const closed = { "p::Dev": true };
+  assert.deepEqual(revealSelection(closed, "a", "a", "p", "Dev"), closed);
+  assert.deepEqual(revealSelection(closed, "a", "a", "p", ""), closed);
+  assert.equal(revealSelection(closed, "a", "b", "p", "Dev")["p::Dev"], false);
 });
 
 test("findActiveFolderEntry locates older topics in manual sections, ungrouped lists, and subtopic branches", () => {

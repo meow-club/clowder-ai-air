@@ -3,11 +3,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   suggestMember, lightMember, heavyMember, elapsedClock,
-  autoGroupToast,
+  autoGroupToast, needsAutoDowngrade,
   previewNames,
   targetRange,
   previewChanges,
 } from "../src/lib/smartGroups.ts";
+
+test("heavy selection needs a downgrade even without a light alternative", () => {
+  const team = ["medium", "high", "max"].map(reasoningEffort => ({ reasoningEffort })) as import("../src/lib/api").Agent[];
+  assert.equal(team.find(lightMember), undefined);
+  assert.ok(team.every(needsAutoDowngrade));
+});
 
 test("target follows the candidate count and detail selection", () => {
   assert.deepEqual(targetRange(54, "auto"), [5, 8]);

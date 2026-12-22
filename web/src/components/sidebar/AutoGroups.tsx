@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, subscribeGlobalEvents, type Agent, type Project } from "../../lib/api";
+import { ApiError, api, subscribeGlobalEvents, type Agent, type Project } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 
 type Config = Awaited<ReturnType<typeof api.autoGroups>>;
@@ -43,7 +43,7 @@ export function AutoGroups({ project, agent, available, configure }: {
     try {
       setConfig(await api.autoGroups(id, { enabled, agentId: enabled ? agent?.id : "" }));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof ApiError && e.code === "effort" ? reasons.effort : e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

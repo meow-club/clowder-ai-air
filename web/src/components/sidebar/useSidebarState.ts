@@ -6,6 +6,7 @@ import {
   clearFolderDisplayLimitsForKey,
   computeNextFolderDisplayLimit,
   findActiveFolderEntry,
+  revealSelection,
   FOLDER_TOPIC_INITIAL_LIMIT,
   getPrimaryProjectId,
   NO_PROJECT_GROUP_ID,
@@ -57,6 +58,7 @@ function useActiveTopicExpansion({
   setCollapsedParentIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   setFolderDisplayLimits: React.Dispatch<React.SetStateAction<Record<string, number>>>;
 }) {
+  const lastSelection = useRef<string | null>(null);
   const lastRevealedRef = useRef("");
   const activeMeta = useMemo(() => {
     if (!activeTopicId) {
@@ -83,15 +85,15 @@ function useActiveTopicExpansion({
   );
 
   useEffect(() => {
+    const previous = lastSelection.current;
+    lastSelection.current = useProjectGroups && !activeMeta.pinned && activeMeta.projectId ? activeTopicId : null;
     if (!activeTopicId || activeMeta.pinned || !activeMeta.projectId) return;
 
     if (useProjectGroups) {
       const pid = activeMeta.projectId;
-      const key = pid + "::" + activeMeta.groupName;
       setCollapsedProjectIds((prev) => {
-        if (!prev[pid] && !prev[key]) return prev;
-        const next = { ...prev, [pid]: false, [key]: false };
-        writeCollapsedProjectIds(next);
+        const next = revealSelection(prev, previous, activeTopicId, pid, activeMeta.groupName);
+        if (next !== prev) writeCollapsedProjectIds(next);
         return next;
       });
     }
