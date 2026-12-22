@@ -282,274 +282,274 @@
   "da5c9fa804add3cf435906a5782be0bdeabf0f7c": {
     "runId": 50720013362,
     "goSec": 152,
-    "webSec": 0,
-    "totalSec": 152,
+    "webSec": 80,
+    "totalSec": 232,
     "at": "2026-12-21T03:23:13Z"
   },
   "82d1802285a9e26e583139d72d871b4377fedee0": {
     "runId": 50722680794,
     "goSec": 192,
-    "webSec": 0,
-    "totalSec": 192,
+    "webSec": 71,
+    "totalSec": 263,
     "at": "2026-12-21T03:43:50Z"
   },
   "8e6a91aa74d31f269cf17d4a8764a4d7a2daf2a7": {
     "runId": 50736425529,
     "goSec": 160,
-    "webSec": 0,
-    "totalSec": 160,
+    "webSec": 61,
+    "totalSec": 221,
     "at": "2026-12-21T05:40:31Z"
   },
   "90aa6a3d3fbc515c02b4c379ff18e0cc8aaf8d32": {
     "runId": 50738463704,
     "goSec": 200,
-    "webSec": 0,
-    "totalSec": 200,
+    "webSec": 81,
+    "totalSec": 281,
     "at": "2026-12-21T05:58:39Z"
   },
   "2bec5d24a6386a5f0856921a4d7b3c5e1111a213": {
     "runId": 50744420920,
     "goSec": 162,
-    "webSec": 0,
-    "totalSec": 162,
+    "webSec": 72,
+    "totalSec": 234,
     "at": "2026-12-21T06:42:30Z"
   },
   "d42e620b5437dc5e5ccb8c4ade51bdc4bb91c32c": {
     "runId": 50745154660,
     "goSec": 300,
-    "webSec": 0,
-    "totalSec": 300,
+    "webSec": 87,
+    "totalSec": 387,
     "at": "2026-12-21T06:48:39Z"
   },
   "48721ca2290329ecb1eddf12b8db8c446a5a64f0": {
     "runId": 50747359708,
     "goSec": 224,
-    "webSec": 0,
-    "totalSec": 224,
+    "webSec": 78,
+    "totalSec": 302,
     "at": "2026-12-21T07:06:25Z"
   },
   "7a9afb6487eed8245444982905a0bd18f4c94172": {
     "runId": 50748409756,
     "goSec": 194,
-    "webSec": 0,
-    "totalSec": 194,
+    "webSec": 65,
+    "totalSec": 259,
     "at": "2026-12-21T07:12:40Z"
   },
   "2fcec7f17bf656c4edd6436c00544742ffd084da": {
     "runId": 50760212603,
     "goSec": 277,
-    "webSec": 0,
-    "totalSec": 277,
+    "webSec": 79,
+    "totalSec": 356,
     "at": "2026-12-21T08:36:15Z"
   },
   "ae7e59b50c1ed094b35acecb5f433f42e29815fe": {
     "runId": 50770039026,
     "goSec": 256,
-    "webSec": 0,
-    "totalSec": 256,
+    "webSec": 94,
+    "totalSec": 350,
     "at": "2026-12-21T09:33:33Z"
   },
   "207e4b22a7360090aaf59a1dc9331c5073e91f92": {
     "runId": 50771608614,
     "goSec": 191,
-    "webSec": 0,
-    "totalSec": 191,
+    "webSec": 69,
+    "totalSec": 260,
     "at": "2026-12-21T09:43:27Z"
   },
   "079e477eba43480cdcd7ba0a2f5d8942fe0d212d": {
     "runId": 50778410811,
     "goSec": 280,
-    "webSec": 0,
-    "totalSec": 280,
+    "webSec": 75,
+    "totalSec": 355,
     "at": "2026-12-21T10:22:48Z"
   },
   "899250571e7bc65ca4edb1c3f54d91c5a4e5e85f": {
     "runId": 50788688454,
     "goSec": 277,
-    "webSec": 0,
-    "totalSec": 277,
+    "webSec": 93,
+    "totalSec": 370,
     "at": "2026-12-21T11:23:25Z"
   },
   "127a29340c7971b5c7ac8c8394f756489a0c65c6": {
     "runId": 50790130443,
     "goSec": 244,
-    "webSec": 0,
-    "totalSec": 244,
+    "webSec": 56,
+    "totalSec": 300,
     "at": "2026-12-21T11:31:15Z"
   },
   "79870ff7f715270615d359110f40b1fec084b964": {
     "runId": 50800998758,
     "goSec": 106,
-    "webSec": 0,
-    "totalSec": 106,
+    "webSec": 57,
+    "totalSec": 163,
     "at": "2026-12-21T12:37:01Z"
   },
   "73715ccb6409e9090fa75b51b4b42baa27b81381": {
     "runId": 50822106217,
     "goSec": 111,
-    "webSec": 0,
-    "totalSec": 111,
+    "webSec": 75,
+    "totalSec": 186,
     "at": "2026-12-21T14:32:32Z"
   },
   "557f3da0c7c283bade433e3d6ab6fcaf6da4481c": {
     "runId": 50823808845,
     "goSec": 103,
-    "webSec": 0,
-    "totalSec": 103,
+    "webSec": 78,
+    "totalSec": 181,
     "at": "2026-12-21T14:41:25Z"
   },
   "f614056d38252531d5965425384985d833c2872f": {
     "runId": 50825400029,
     "goSec": 60,
-    "webSec": 0,
-    "totalSec": 60,
+    "webSec": 74,
+    "totalSec": 134,
     "at": "2026-12-21T14:55:24Z"
   },
   "051551826ae5c658184fb504031b65364601476c": {
     "runId": 50828202125,
     "goSec": 167,
-    "webSec": 0,
-    "totalSec": 167,
+    "webSec": 65,
+    "totalSec": 232,
     "at": "2026-12-21T15:02:17Z"
   },
   "cab0e59651a16bba55508afb4f6891ca52ac99ea": {
     "runId": 50830973707,
     "goSec": 66,
-    "webSec": 0,
-    "totalSec": 66,
+    "webSec": 61,
+    "totalSec": 127,
     "at": "2026-12-21T15:18:08Z"
   },
   "a07012fd791279bfb3cc5ac968316de1b3f6f8b8": {
     "runId": 50841126451,
     "goSec": 70,
-    "webSec": 0,
-    "totalSec": 70,
+    "webSec": 76,
+    "totalSec": 146,
     "at": "2026-12-21T16:08:30Z"
   },
   "d8ba0bebe54186c0f2e1deb477bacb8fb5a7a01a": {
     "runId": 50842489153,
     "goSec": 59,
-    "webSec": 0,
-    "totalSec": 59,
+    "webSec": 65,
+    "totalSec": 124,
     "at": "2026-12-21T16:21:41Z"
   },
   "c807327fd192ea13efac4693adc6fc18f5025fa2": {
     "runId": 50847909687,
     "goSec": 52,
-    "webSec": 0,
-    "totalSec": 52,
+    "webSec": 79,
+    "totalSec": 131,
     "at": "2026-12-21T16:43:00Z"
   },
   "80333d13d48ab7ff60f91d20c3b07bcc924d4557": {
     "runId": 50925064323,
     "goSec": 128,
-    "webSec": 0,
-    "totalSec": 128,
+    "webSec": 66,
+    "totalSec": 194,
     "at": "2026-12-21T23:35:23Z"
   },
   "f508ccacff213b9f5b53173d65b3621bccc4c5dc": {
     "runId": 50927764259,
     "goSec": 154,
-    "webSec": 0,
-    "totalSec": 154,
+    "webSec": 79,
+    "totalSec": 233,
     "at": "2026-12-21T23:47:59Z"
   },
   "e8bcc3671e3d02245463f4c0341ad025bd472009": {
     "runId": 50933986178,
     "goSec": 86,
-    "webSec": 0,
-    "totalSec": 86,
+    "webSec": 58,
+    "totalSec": 144,
     "at": "2026-12-22T00:26:51Z"
   },
   "36c95077ba63a84ba938063c899b9640a6274857": {
     "runId": 50943130723,
     "goSec": 88,
-    "webSec": 0,
-    "totalSec": 88,
+    "webSec": 62,
+    "totalSec": 150,
     "at": "2026-12-22T01:22:50Z"
   },
   "68cba8144741bfe213144b788dbec110da76244b": {
     "runId": 50948464631,
     "goSec": 100,
-    "webSec": 0,
-    "totalSec": 100,
+    "webSec": 82,
+    "totalSec": 182,
     "at": "2026-12-22T01:58:31Z"
   },
   "74c1b16302e01aea81944aecebdf8e6993fee538": {
     "runId": 50957035762,
     "goSec": 92,
-    "webSec": 0,
-    "totalSec": 92,
+    "webSec": 70,
+    "totalSec": 162,
     "at": "2026-12-22T02:53:23Z"
   },
   "c6d11d82ee50f8198c79123e3ade7878a4d86728": {
     "runId": 50967421966,
     "goSec": 142,
-    "webSec": 0,
-    "totalSec": 142,
+    "webSec": 64,
+    "totalSec": 206,
     "at": "2026-12-22T04:01:16Z"
   },
   "a5a6b9818f83312b9641c7cf7612e1e12ba52238": {
     "runId": 50971497012,
     "goSec": 103,
-    "webSec": 0,
-    "totalSec": 103,
+    "webSec": 62,
+    "totalSec": 165,
     "at": "2026-12-22T04:28:24Z"
   },
   "5faf198f00257c530911011229d8d1fb882f944d": {
     "runId": 50973410313,
     "goSec": 82,
-    "webSec": 0,
-    "totalSec": 82,
+    "webSec": 86,
+    "totalSec": 168,
     "at": "2026-12-22T04:40:37Z"
   },
   "9a75fed8119b83bae1c02e11fe84a99ae0485174": {
     "runId": 50974245397,
     "goSec": 137,
-    "webSec": 0,
-    "totalSec": 137,
+    "webSec": 57,
+    "totalSec": 194,
     "at": "2026-12-22T04:47:51Z"
   },
   "edd341d23e3e02f1ec72c489ce183f0c02863bd0": {
     "runId": 50975906351,
     "goSec": 68,
-    "webSec": 0,
-    "totalSec": 68,
+    "webSec": 60,
+    "totalSec": 128,
     "at": "2026-12-22T04:58:14Z"
   },
   "7fed6dba54eff1e7806a807515899ff73473aa76": {
     "runId": 50978459912,
     "goSec": 159,
-    "webSec": 0,
-    "totalSec": 159,
+    "webSec": 58,
+    "totalSec": 217,
     "at": "2026-12-22T05:17:27Z"
   },
   "09386bb76d3b1d15caf41d5ddf53fbb2aa915963": {
     "runId": 50979995926,
     "goSec": 84,
-    "webSec": 0,
-    "totalSec": 84,
+    "webSec": 75,
+    "totalSec": 159,
     "at": "2026-12-22T05:29:28Z"
   },
   "e8d5de6fd2599b9c6acaf7c2973c9be3621a24ea": {
     "runId": 50982081682,
     "goSec": 53,
-    "webSec": 0,
-    "totalSec": 53,
+    "webSec": 79,
+    "totalSec": 132,
     "at": "2026-12-22T05:43:11Z"
   },
   "0a06e47a4b7bc717e798fa194c7a635d06cb08c1": {
     "runId": 50987840331,
     "goSec": 142,
-    "webSec": 0,
-    "totalSec": 142,
+    "webSec": 76,
+    "totalSec": 218,
     "at": "2026-12-22T06:19:39Z"
   },
   "0fc27981079e07aafc731fe79713d88ab6ca35da": {
     "runId": 50995985862,
     "goSec": 76,
-    "webSec": 0,
-    "totalSec": 76,
+    "webSec": 81,
+    "totalSec": 157,
     "at": "2026-12-22T07:09:58Z"
   }
 }
