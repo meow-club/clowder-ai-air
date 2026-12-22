@@ -2,6 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,5 +59,66 @@ func TestHTTPLogMiddlewareCaptures5xxAndPanicSkips2xx(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "ERR [http] panic method=GET path=/boom") || !strings.Contains(buf.String(), "unexpected nil pointer") {
 		t.Fatalf("unexpected panic log: %s", buf.String())
+	}
+}
+
+func TestWriteErrMapsCanceled5xxTo499WithoutAffectingTimeoutOr4xx(t *testing.T) {
+	var buf bytes.Buffer
+	restore := applog.SetOutputForTest(&buf)
+	defer restore()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/canceled-500", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("store query: %w", context.Canceled))
+	})
+	mux.HandleFunc("/deadline-500", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusInternalServerError, context.DeadlineExceeded)
+	})
+	mux.HandleFunc("/canceled-408", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusRequestTimeout, context.Canceled)
+	})
+	mux.HandleFunc("/db-closed-500", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusInternalServerError, errors.New("sql: database is closed"))
+	})
+
+	h := httpLogMiddleware(mux)
+
+	recCanceled := httptest.NewRecorder()
+	h.ServeHTTP(recCanceled, httptest.NewRequest(http.MethodGet, "/canceled-500", nil))
+	if recCanceled.Code != statusClientClosedRequest || !strings.Contains(recCanceled.Body.String(), "request canceled") {
+		t.Fatalf("canceled-500 got status=%d body=%s", recCanceled.Code, recCanceled.Body.String())
+	}
+	if strings.Contains(buf.String(), "request.5xx") {
+		t.Fatalf("canceled-500 unexpectedly logged request.5xx: %s", buf.String())
+	}
+
+	buf.Reset()
+	recDeadline := httptest.NewRecorder()
+	h.ServeHTTP(recDeadline, httptest.NewRequest(http.MethodGet, "/deadline-500", nil))
+	if recDeadline.Code != http.StatusInternalServerError {
+		t.Fatalf("deadline-500 got status=%d want 500", recDeadline.Code)
+	}
+	if !strings.Contains(buf.String(), "ERR [http] request.5xx") {
+		t.Fatalf("deadline-500 expected request.5xx log, got: %s", buf.String())
+	}
+
+	buf.Reset()
+	rec408 := httptest.NewRecorder()
+	h.ServeHTTP(rec408, httptest.NewRequest(http.MethodGet, "/canceled-408", nil))
+	if rec408.Code != http.StatusRequestTimeout {
+		t.Fatalf("canceled-408 got status=%d want 408", rec408.Code)
+	}
+	if strings.Contains(buf.String(), "request.5xx") {
+		t.Fatalf("canceled-408 unexpectedly logged request.5xx: %s", buf.String())
+	}
+
+	buf.Reset()
+	recClosed := httptest.NewRecorder()
+	h.ServeHTTP(recClosed, httptest.NewRequest(http.MethodGet, "/db-closed-500", nil))
+	if recClosed.Code != http.StatusInternalServerError {
+		t.Fatalf("db-closed-500 got status=%d want 500", recClosed.Code)
+	}
+	if !strings.Contains(buf.String(), "ERR [http] request.5xx") {
+		t.Fatalf("db-closed-500 expected request.5xx log, got: %s", buf.String())
 	}
 }

@@ -81,16 +81,6 @@ func (m *Manager) claimInstallStart(ctx context.Context, id string) (Spec, CLISt
 	return sp, cur, opCtx, op, false, nil
 }
 
-func installUnsupportedMessage(sp Spec, plan *freshInstallPlan) string {
-	if plan != nil && plan.Cap.MissingPrereq != "" {
-		return fmt.Sprintf("安装 %s 需要先安装 %s", sp.Label, plan.Cap.MissingPrereq)
-	}
-	if plan != nil && plan.Cap.Note != "" {
-		return plan.Cap.Note
-	}
-	return fmt.Sprintf("%s 暂不支持自动安装，请按官方说明手动安装", sp.Label)
-}
-
 func (m *Manager) recordInstallPlanCap(sp Spec, plan *freshInstallPlan) {
 	m.mu.Lock()
 	cur := m.items[sp.ID]
@@ -185,30 +175,11 @@ func (m *Manager) getInstallEnv() installEnv {
 	return defaultInstallEnv()
 }
 
-func resolveInstallCap(ctx context.Context, sp Spec, env installEnv) *InstallCapability {
-	plan := resolveFreshInstallPlanContext(ctx, sp, env)
-	if plan == nil {
-		return nil
-	}
-	cp := plan.Cap
-	return &cp
-}
-
-func effectiveInstallHint(sp Spec, cap *InstallCapability) string {
-	if cap != nil {
-		if strings.TrimSpace(cap.Command) != "" {
-			return cap.Command
-		}
-		if strings.TrimSpace(cap.Note) != "" {
-			return cap.Note
-		}
-	}
-	return sp.InstallHint
-}
-
 // UpdateOne upgrades a single built-in CLI in place using its detected package manager or self-updater.
 func (m *Manager) UpdateOne(ctx context.Context, id string, force bool) (CLIStatus, error) {
+	m.mu.Lock()
 	sp, ok := m.specByID[id]
+	m.mu.Unlock()
 	if !ok {
 		return CLIStatus{}, fmt.Errorf("未知 CLI %q", id)
 	}
@@ -704,9 +675,30 @@ func (m *Manager) finishSuccess(ctx context.Context, id string, st CLIStatus) CL
 	return st
 }
 
+// RecordError persists an error on a known idle/errored CLI and broadcasts the updated snapshot.
+// It never clobbers an in-flight install/upgrade/verify operation.
+func (m *Manager) RecordError(ctx context.Context, id, msg, tail string) {
+	m.mu.Lock()
+	if _, ok := m.specByID[id]; !ok {
+		m.mu.Unlock()
+		return
+	}
+	if state := m.items[id].State; state == "installing" || state == "updating" || state == "verifying" {
+		m.mu.Unlock()
+		return
+	}
+	m.setItemErrorLocked(id, msg, tail)
+	m.mu.Unlock()
+	m.emitChange(ctx)
+}
+
 func (m *Manager) setItemError(id, msg, tail string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.setItemErrorLocked(id, msg, tail)
+}
+
+func (m *Manager) setItemErrorLocked(id, msg, tail string) {
 	st := m.items[id]
 	st.State = "error"
 	st.Step = ""

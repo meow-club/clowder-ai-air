@@ -66,7 +66,8 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	fs := flag.NewFlagSet("topic spawn", flag.ContinueOnError)
 	fs.SetOutput(out)
 	apiFlag := fs.String("api", "", "Clowder API base URL")
-	sourceTopic := fs.String("source-topic", os.Getenv("CLOWDER_TOPIC_ID"), "Source topic ID")
+	envTopicID := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID"))
+	sourceTopic := fs.String("source-topic", envTopicID, "Source topic ID")
 	sourceMsg := fs.String("source-message", os.Getenv("CLOWDER_MESSAGE_ID"), "Optional source message ID")
 	var projects, targets multiStringFlag
 	fs.Var(&projects, "project", "Target project ID, name, or directory path (repeatable or comma-separated)")
@@ -93,6 +94,17 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	if srcID == "" {
 		return fmt.Errorf("missing source topic ID (set CLOWDER_TOPIC_ID or pass --source-topic <id>)")
 	}
+	sourceMsgExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "source-message" {
+			sourceMsgExplicit = true
+		}
+	})
+	srcMsgID := strings.TrimSpace(*sourceMsg)
+	if !sourceMsgExplicit && envTopicID != "" && srcID != envTopicID {
+		// Avoid attaching CLOWDER_MESSAGE_ID from the caller's own topic when --source-topic targets another topic.
+		srcMsgID = ""
+	}
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
@@ -100,7 +112,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 
 	agentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
 	payload := engine.SpawnSubtopicRequest{
-		SourceTopicID: srcID, SourceMessageID: strings.TrimSpace(*sourceMsg),
+		SourceTopicID: srcID, SourceMessageID: srcMsgID,
 		Title: title, ProjectIDs: []string(projects), Standalone: *standalone,
 		Targets: []string(targets), ThenNotify: strings.TrimSpace(*thenFlag), Prompt: strings.TrimSpace(*prompt),
 		FromAgent: agentID != "", FromAgentID: agentID,

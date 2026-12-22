@@ -144,6 +144,13 @@ func (s Sources) Scan(ctx context.Context, progress func(Snapshot)) (Snapshot, e
 	return result, nil
 }
 
+// resolvedPathKey computes a pure lexical comparison key for paths that have
+// already been resolved via resolveRoot (or joined with os.ReadDir entry names).
+// Avoids invoking GetLongPathName per file on Windows hot walk paths.
+func resolvedPathKey(p string) string {
+	return procutil.PathKeyForOS(p, goruntime.GOOS)
+}
+
 // RootKey resolves aliases for matching only. Never add a caller-supplied path to the inventory.
 func RootKey(p string) string {
 	if !filepath.IsAbs(p) {
@@ -205,7 +212,7 @@ func scanRoots(ctx context.Context, s Sources, entries []Entry, limit int, progr
 			w.finish(e)
 			continue
 		}
-		key := procutil.PathKey(p)
+		key := resolvedPathKey(p)
 		if w.roots[key] {
 			// A shared root can only be accounted for once and must remain read-only.
 			for i := range roots {

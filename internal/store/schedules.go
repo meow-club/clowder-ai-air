@@ -166,6 +166,10 @@ func normalizeScheduleDefaults(s *Schedule) {
 	if s.TopicMode != ScheduleTopicNew {
 		s.TopicMode = ScheduleTopicReuse
 	}
+	s.TopicID = strings.TrimSpace(s.TopicID)
+	if s.TopicMode == ScheduleTopicNew {
+		s.TopicID = ""
+	}
 	s.CheckCmd = strings.TrimSpace(s.CheckCmd)
 	if s.CheckTimeoutSec <= 0 {
 		s.CheckTimeoutSec = 30

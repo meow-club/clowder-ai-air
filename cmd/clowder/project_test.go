@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,9 +29,14 @@ func TestProjectCLIAddListAndRemoveByIDPathName(t *testing.T) {
 	defer srv.Close()
 
 	baseDir := t.TempDir()
-	dirA := filepath.Join(baseDir, "alpha-missing")
-	dirB := filepath.Join(baseDir, "beta-missing")
-	dirC := filepath.Join(baseDir, "gamma-missing")
+	dirA := filepath.Join(baseDir, "alpha-repo")
+	dirB := filepath.Join(baseDir, "beta-removed-later")
+	dirC := filepath.Join(baseDir, "gamma-repo")
+	for _, d := range []string{dirA, dirB, dirC} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
 
 	var out bytes.Buffer
 	if err := runProjectCLI([]string{"add", dirA, "Alpha", "--api", srv.URL, "--json"}, "", &out); err != nil {
@@ -48,6 +54,11 @@ func TestProjectCLIAddListAndRemoveByIDPathName(t *testing.T) {
 	out.Reset()
 	if err := runProjectCLI([]string{"add", dirC, "Gamma", "--api", srv.URL}, "", &out); err != nil {
 		t.Fatalf("project add C: %v", err)
+	}
+
+	// Simulate dirB being deleted from disk after registration; rm by path must still work.
+	if err := os.RemoveAll(dirB); err != nil {
+		t.Fatalf("remove dirB: %v", err)
 	}
 
 	// Remove by ID, by non-existent directory path, and by case-insensitive name (with duplicate selector deduped).
@@ -80,8 +91,21 @@ func TestProjectCLIRemoveRejectsAmbiguousOrInvalidWithoutPartialDelete(t *testin
 
 	ctx := context.Background()
 	baseDir := t.TempDir()
-	p1, _ := st.EnsureProject(ctx, "same", filepath.Join(baseDir, "one"))
-	_, _ = st.EnsureProject(ctx, "same", filepath.Join(baseDir, "two"))
+	dirOne := filepath.Join(baseDir, "one")
+	dirTwo := filepath.Join(baseDir, "two")
+	if err := os.MkdirAll(dirOne, 0o755); err != nil {
+		t.Fatalf("mkdir one: %v", err)
+	}
+	if err := os.MkdirAll(dirTwo, 0o755); err != nil {
+		t.Fatalf("mkdir two: %v", err)
+	}
+	p1, err := st.EnsureProject(ctx, "same", dirOne)
+	if err != nil {
+		t.Fatalf("ensure one: %v", err)
+	}
+	if _, err := st.EnsureProject(ctx, "same", dirTwo); err != nil {
+		t.Fatalf("ensure two: %v", err)
+	}
 
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)

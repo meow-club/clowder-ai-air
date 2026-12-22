@@ -15,6 +15,21 @@ import (
 
 const maxWorkDownloadFiles = 10000
 
+func userHomeDownloadsDir() (string, error) {
+	if host := strings.TrimSpace(os.Getenv(procutil.HostHomeEnv)); host != "" {
+		return filepath.Join(filepath.Clean(host), "Downloads"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return "", errors.New("home directory unavailable")
+	}
+	return filepath.Join(home, "Downloads"), nil
+}
+
 func (s *Server) resolveWorkDownloadRoot(create bool) (string, error) {
 	fn := s.workDownloadsFn
 	if fn == nil {

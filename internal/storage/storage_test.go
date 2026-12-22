@@ -404,10 +404,7 @@ func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
 
 func TestWorktreePRScanAndRecheck(t *testing.T) {
 	ctx := t.Context()
-	home := t.TempDir()
-	for _, key := range []string{"CLOWDER_HOST_HOME", "HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME"} {
-		t.Setenv(key, home)
-	}
+	isolateStorageEnv(t)
 	tree := t.TempDir()
 	file(t, filepath.Join(tree, "content"))
 	key := PRKey{Repo: "repo", Owner: "meow-club/clowder-ai-air", Base: "main", Head: "ab6c32a30b1537a1b982d8bfe12970737d8935b4"}

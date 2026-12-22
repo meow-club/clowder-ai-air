@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   decodeAnchorTargetId,
   githubHeadingSlug,
@@ -12,6 +13,8 @@ import {
 } from "../src/components/markdown/githubCompat.ts";
 import { preprocessMarkdown } from "../src/components/markdown/preprocess.ts";
 import { rehypeNormalizeLocalFileHrefs } from "../src/lib/fileRef.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("githubHeadingSlug matches GitHub slug rules for CJK, punctuation, and ASCII", () => {
   assert.equal(githubHeadingSlug("核心功能"), "核心功能");
@@ -153,14 +156,8 @@ test("decodeAnchorTargetId decodes percent-encoded CJK anchors safely", () => {
 });
 
 test("MarkdownContent and markdown.css preserve GitHub HTML layout primitives", () => {
-  const mdxPath = path.resolve(
-    path.dirname(new URL(import.meta.url).pathname),
-    "../src/components/markdown/MarkdownContent.tsx",
-  );
-  const cssPath = path.resolve(
-    path.dirname(new URL(import.meta.url).pathname),
-    "../src/styles/markdown.css",
-  );
+  const mdxPath = path.resolve(__dirname, "../src/components/markdown/MarkdownContent.tsx");
+  const cssPath = path.resolve(__dirname, "../src/styles/markdown.css");
   const mdx = fs.readFileSync(mdxPath, "utf8");
   const css = fs.readFileSync(cssPath, "utf8");
 
@@ -277,7 +274,7 @@ test("rehypeNormalizeLocalFileHrefs normalizes Windows paths on <video src/poste
 });
 
 test("document readers disable chat @mention decoration and CodeBlock registers extra dev languages", () => {
-  const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../src/components");
+  const rootDir = path.resolve(__dirname, "../src/components");
   const centerViewer = fs.readFileSync(path.join(rootDir, "CenterTabViewer.tsx"), "utf8");
   const workPreview = fs.readFileSync(path.join(rootDir, "WorkPreviewSurface.tsx"), "utf8");
   const codeBlock = fs.readFileSync(path.join(rootDir, "markdown/CodeBlock.tsx"), "utf8");

@@ -22,7 +22,7 @@ func TestTurnRecorderCallbackAndClear(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成本轮"})
 	})
 	ctx := context.Background()
-	proj, err := st.EnsureProject(ctx, "mem-proj", "/tmp/mem-proj")
+	proj, err := st.EnsureProject(ctx, "mem-proj", t.TempDir())
 	memTestMust(t, err == nil, "project: %v", err)
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "记忆通知测试"}, []string{proj.ID})
 	memTestMust(t, err == nil, "topic: %v", err)

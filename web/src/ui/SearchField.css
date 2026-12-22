@@ -80,8 +80,8 @@
 
 .srch-field.is-subtle:focus-within {
   background: var(--paper);
-  border-color: var(--hairline-strong);
-  box-shadow: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-tint);
 }
 
 .srch-ic {
@@ -137,6 +137,11 @@
 .srch-clear:hover {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.srch-clear:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
 }
 
 @media (pointer: coarse) {

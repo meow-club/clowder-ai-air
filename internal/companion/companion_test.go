@@ -202,7 +202,8 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 
 	// Antigravity in daily topic sees both + loops guidance + triage prompt + registered projects.
 	projDir := t.TempDir()
-	if _, err := mgr.store.EnsureProject(ctx, "clowder-ai-air", projDir); err != nil {
+	proj, err := mgr.store.EnsureProject(ctx, "clowder-ai-air", projDir)
+	if err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "头疼回访", WhenLabel: "明天上午"}); err != nil {
@@ -218,7 +219,7 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 		"--project",
 		"project list",
 		"clowder-ai-air",
-		projDir,
+		proj.Path,
 		`"$CLOWDER_BIN" companion loop done <id>`,
 		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
 		`"$CLOWDER_BIN" companion loop rm <id>...`,
@@ -1613,6 +1614,126 @@ func TestPostProactiveMessageFailureRollback(t *testing.T) {
 		r, err := mgr.PostProactiveMessage(ctx, fmt.Sprintf("恢复后正常消息-%d", i), "")
 		if err != nil || !r.Sent {
 			t.Fatalf("expected send %d after double rollback to succeed, res=%+v err=%v", i, r, err)
+		}
+	}
+}
+
+func TestHandleAgentDeletedReassignsMainAndCleansVisibility(t *testing.T) {
+	ctx := context.Background()
+	mgr, st, _, _, _ := setupCompanionTest(t)
+	eng := mgr.engine
+
+	snap, err := mgr.EnsureReady(ctx)
+	if err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+	if snap.Config.MainAgentID != "antigravity" {
+		t.Fatalf("expected initial mainAgentId antigravity, got %q", snap.Config.MainAgentID)
+	}
+
+	// Add a memory visible only to main cat, a multi-agent memory, and an all-agents memory.
+	mainOnly, err := mgr.CreateMemory(ctx, CreateMemoryInput{
+		Title:         "主猫私密",
+		Prompt:        "p",
+		VisibleAgents: []string{"antigravity"},
+		Content:       "only main",
+	})
+	if err != nil {
+		t.Fatalf("CreateMemory mainOnly: %v", err)
+	}
+	sharedMem, err := mgr.CreateMemory(ctx, CreateMemoryInput{
+		Title:         "双猫共享",
+		Prompt:        "p",
+		VisibleAgents: []string{"antigravity", "codex"},
+		Content:       "shared",
+	})
+	if err != nil {
+		t.Fatalf("CreateMemory shared: %v", err)
+	}
+	allMem, err := mgr.CreateMemory(ctx, CreateMemoryInput{
+		Title:         "全员可见",
+		Prompt:        "p",
+		VisibleAgents: []string{AllAgentsToken},
+		Content:       "all",
+	})
+	if err != nil {
+		t.Fatalf("CreateMemory all: %v", err)
+	}
+
+	sub, unsub := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsub()
+
+	// Delete antigravity from store and notify companion.
+	if err := st.DeleteAgent(ctx, "antigravity"); err != nil {
+		t.Fatalf("DeleteAgent antigravity: %v", err)
+	}
+	if err := mgr.HandleAgentDeleted(ctx, "antigravity"); err != nil {
+		t.Fatalf("HandleAgentDeleted antigravity: %v", err)
+	}
+
+	after, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot after main delete: %v", err)
+	}
+	if after.Config.MainAgentID != "codex" {
+		t.Fatalf("expected mainAgentId reassigned to codex, got %q", after.Config.MainAgentID)
+	}
+	// Daily topic should follow new main cat.
+	tp, err := st.GetTopic(ctx, after.Config.TopicID)
+	if err != nil {
+		t.Fatalf("GetTopic daily: %v", err)
+	}
+	if tp.LeadAgentID != "codex" || len(tp.PreferredAgentIDs) != 1 || tp.PreferredAgentIDs[0] != "codex" {
+		t.Fatalf("expected daily topic reassigned to codex, got lead=%q pref=%v", tp.LeadAgentID, tp.PreferredAgentIDs)
+	}
+	// Verify memory visibility updates.
+	byID := map[string]Memory{}
+	for _, m := range after.Memories {
+		byID[m.ID] = m
+	}
+	if got := byID[mainOnly.ID].VisibleAgents; len(got) != 1 || got[0] != "codex" {
+		t.Fatalf("expected main-only memory migrated to [codex], got %v", got)
+	}
+	if got := byID[sharedMem.ID].VisibleAgents; len(got) != 1 || got[0] != "codex" {
+		t.Fatalf("expected shared memory cleaned to [codex], got %v", got)
+	}
+	if got := byID[allMem.ID].VisibleAgents; len(got) != 1 || got[0] != AllAgentsToken {
+		t.Fatalf("expected all-agents memory unchanged, got %v", got)
+	}
+
+	// Verify companion_updated SSE was published.
+	gotCompanionSSE := false
+	deadline := time.After(2 * time.Second)
+	for !gotCompanionSSE {
+		select {
+		case ev := <-sub:
+			if ev.Type == "companion_updated" {
+				gotCompanionSSE = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for companion_updated SSE event")
+		}
+	}
+
+	// Delete last remaining agent (codex) -> MainAgentID must clear to "" cleanly (both on HandleAgentDeleted and EnsureReady).
+	if err := st.DeleteAgent(ctx, "codex"); err != nil {
+		t.Fatalf("DeleteAgent codex: %v", err)
+	}
+	if err := mgr.HandleAgentDeleted(ctx, "codex"); err != nil {
+		t.Fatalf("HandleAgentDeleted codex: %v", err)
+	}
+	emptySnap, err := mgr.EnsureReady(ctx)
+	if err != nil {
+		t.Fatalf("EnsureReady when no agents remain: %v", err)
+	}
+	if emptySnap.Config.MainAgentID != "" {
+		t.Fatalf("expected empty mainAgentId when all agents deleted, got %q", emptySnap.Config.MainAgentID)
+	}
+	for _, m := range emptySnap.Memories {
+		for _, vid := range m.VisibleAgents {
+			if vid == "antigravity" || vid == "codex" {
+				t.Fatalf("expected deleted agent IDs purged from memory %s visibility, got %v", m.ID, m.VisibleAgents)
+			}
 		}
 	}
 }

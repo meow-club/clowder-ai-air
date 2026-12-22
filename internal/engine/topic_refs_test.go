@@ -74,7 +74,7 @@ func TestRunTurnInjectsReferencedTopicContext(t *testing.T) {
 		"[本条消息引用的其他话题]",
 		"「内置长期记忆 MCP」",
 		refTopic.ID,
-		projDir,
+		proj.Path,
 		`session read "clowder:` + refTopic.ID + `"`,
 		`peer peek ` + refTopic.ID,
 	} {

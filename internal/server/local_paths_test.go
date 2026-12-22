@@ -145,9 +145,13 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 
 func TestParseFileURIListAndWindowsScripts(t *testing.T) {
 	t.Parallel()
-	raw := "# comment line\nfile:///home/alice/my%20video.mp4\r\nfile://localhost/tmp/%E7%AC%94%E8%AE%B0.md\nhttps://example.com/skip\nfile://remotehost/share/skip\n"
+	raw := "# comment line\nfile:///home/alice/my%20video.mp4\r\nfile://localhost/tmp/%E7%AC%94%E8%AE%B0.md\nfile://C:/Users/alice/doc.md\nfile:///C:/Users/alice/doc2.md\nhttps://example.com/skip\nfile://remotehost/share/skip\nfile://localhost/\\\\192.0.2.1\\share\n"
 	got := parseFileURIList(raw)
-	if len(got) != 2 || got[0] != "/home/alice/my video.mp4" || got[1] != "/tmp/笔记.md" {
+	if len(got) != 4 ||
+		got[0] != "/home/alice/my video.mp4" ||
+		got[1] != "/tmp/笔记.md" ||
+		got[2] != "C:/Users/alice/doc.md" ||
+		got[3] != "C:/Users/alice/doc2.md" {
 		t.Fatalf("unexpected parsed URI list: %#v", got)
 	}
 

@@ -699,6 +699,110 @@ func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
 	}
 }
 
+func TestRetryAgentRejectsArchivedTopicAndWorksAfterUnarchive(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	var calls atomic.Int32
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		n := calls.Add(1)
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: fmt.Sprintf("reply #%d", n)})
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := New(st, reg)
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "grok",
+		Name:        "Grok",
+		DisplayName: "Grok",
+		Adapter:     "mock",
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "归档重试校验"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@Grok 第一轮"}); err != nil {
+		t.Fatalf("PostUserMessage: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 agent call after initial message, got %d", got)
+	}
+
+	if _, err := eng.ArchiveTopic(ctx, tp.ID); err != nil {
+		t.Fatalf("ArchiveTopic: %v", err)
+	}
+
+	// Archived topic must reject RetryAgent without dispatching or adding messages.
+	retryErr := eng.RetryAgent(ctx, tp.ID, "grok")
+	if retryErr == nil || !strings.Contains(retryErr.Error(), "已归档") {
+		t.Fatalf("expected archived error from RetryAgent, got %v", retryErr)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("archived RetryAgent must not run agent, got %d calls", got)
+	}
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("archived RetryAgent must not create messages, got %d", len(msgs))
+	}
+	afterArchivedRetry, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic: %v", err)
+	}
+	if !afterArchivedRetry.Archived {
+		t.Fatalf("topic should stay archived after rejected RetryAgent")
+	}
+
+	// Missing topic returns store.ErrNotFound; unknown agent does not.
+	if err := eng.RetryAgent(ctx, "nonexistent-topic", "grok"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected store.ErrNotFound for missing topic, got %v", err)
+	}
+
+	// Unarchive and verify RetryAgent succeeds normally.
+	if _, err := eng.UnarchiveTopic(ctx, tp.ID); err != nil {
+		t.Fatalf("UnarchiveTopic: %v", err)
+	}
+	if err := eng.RetryAgent(ctx, tp.ID, "missing-agent"); err == nil || errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected non-ErrNotFound validation error for unknown agent, got %v", err)
+	}
+	if err := eng.RetryAgent(ctx, tp.ID, "grok"); err != nil {
+		t.Fatalf("RetryAgent after unarchive failed: %v", err)
+	}
+	eng.Wait()
+
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected 2 agent calls after unarchived RetryAgent, got %d", got)
+	}
+	msgs, err = st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages after retry: %v", err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages after unarchived retry, got %d", len(msgs))
+	}
+	if last := msgs[len(msgs)-1]; last.Status != store.StatusComplete || !strings.Contains(last.Content, "reply #2") {
+		t.Fatalf("unexpected reply after unarchived retry: %+v", last)
+	}
+}
+
 func TestEmptyReplyAfterThinkingAndToolsAutoContinues(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

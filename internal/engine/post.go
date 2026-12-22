@@ -634,16 +634,26 @@ func (e *Engine) MarkTopicUnread(ctx context.Context, topicID string) (store.Top
 // (local or draining remote) without resetting topic EndlessMode, clearing pending queue items,
 // or setting "已手动停止", so a human replacement message runs immediately after unwind.
 
+// RetryAgent re-dispatches an idle agent on the latest non-error trigger message
+// in the topic (e.g. immediately after completing an auth sign-in flow) without
+// inserting an extra synthetic human message into the chat timeline.
 func (e *Engine) RetryAgent(ctx context.Context, topicID, agentID string) error {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
 		return errors.New("agentId is required")
 	}
-	if _, err := e.store.GetTopic(ctx, topicID); err != nil {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
 		return err
+	}
+	if tp.Archived {
+		return errors.New("话题已归档，请先恢复后再重试")
 	}
 	agent, err := e.store.GetResolvedAgent(ctx, agentID)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("unknown agent %q", agentID)
+		}
 		return err
 	}
 	if e.isAgentActive(topicID, agent.ID) {

@@ -12,14 +12,13 @@ import {
   type TopicQueueSnapshot,
   type TreeListing,
 } from "../lib/api";
-import { deleteTopicDraft } from "../lib/draftStore";
+import { purgeDeletedTopicLocalCaches } from "./useTopicActions";
 import {
   DESKTOP_MESSAGES_PAGE_LIMIT,
   mergePrependedMessages,
   reconcilePagedSnapshot,
 } from "../lib/historyWindow";
 import { tr } from "../lib/i18n";
-import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
 import { upsertActiveTopic } from "../lib/topicFilter";
 import {
   applyTopicStreamEvent,
@@ -31,7 +30,7 @@ import {
   createTopicStreamBatcher,
   type StreamAgentTouch,
 } from "../lib/topicStreamBatcher";
-import { VIEW_CACHE_KEYS, deleteCached, getCached, setCached } from "../lib/viewCache";
+import { VIEW_CACHE_KEYS, getCached, setCached } from "../lib/viewCache";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_STRING_LIST: string[] = [];
@@ -406,10 +405,7 @@ function buildTopicMetaEventHandlers(params: TopicEventHandlersParams) {
       }
     },
     onTopicDeleted: ({ topicId: deletedId }: { topicId: string }) => {
-      deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${deletedId}`);
-      deleteCached(`${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${deletedId}`);
-      deleteTopicScrollSnapshot(deletedId);
-      deleteTopicDraft(deletedId);
+      purgeDeletedTopicLocalCaches(deletedId);
       setTopics((prev) => {
         const next = prev.filter((t) => t.id !== deletedId);
         setActiveTopicId((curr) => (curr === deletedId ? next[0]?.id ?? null : curr));

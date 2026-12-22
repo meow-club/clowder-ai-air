@@ -331,6 +331,11 @@
   background: var(--hover);
 }
 
+.wt-item:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
 .wt-item.is-current-topic {
   background: rgba(35, 131, 226, 0.055);
 }

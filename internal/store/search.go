@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -316,6 +317,74 @@ func (s *Store) hasTopicArchivedColumn(ctx context.Context) bool {
 	return false
 }
 
+func (s *Store) hasProjectPathKeyColumn(ctx context.Context) bool {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(projects)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == "path_key" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) findLegacyProjectIDsByPathKey(ctx context.Context, pathKey string) []string {
+	if pathKey == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, path FROM projects WHERE path_key = ''`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return ids
+		}
+		if s.projectPathKey(path) == pathKey {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (s *Store) appendProjectPathPredicate(ctx context.Context, where []string, args []any, topicIDExpr, rawProjectPath string) ([]string, []any) {
+	trimmed := strings.TrimSpace(rawProjectPath)
+	if trimmed == "" {
+		return where, args
+	}
+	cleanPath := filepath.Clean(trimmed)
+	pathKey := s.projectPathKey(cleanPath)
+	if s.hasProjectPathKeyColumn(ctx) && pathKey != "" {
+		if legacyIDs := s.findLegacyProjectIDsByPathKey(ctx, pathKey); len(legacyIDs) > 0 {
+			placeholders := strings.Repeat("?,", len(legacyIDs))
+			placeholders = placeholders[:len(placeholders)-1]
+			where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = `+topicIDExpr+` AND (p.path_key = ? OR (p.path_key = '' AND p.path = ?) OR p.id IN (`+placeholders+`)))`)
+			args = append(args, pathKey, cleanPath)
+			for _, id := range legacyIDs {
+				args = append(args, id)
+			}
+			return where, args
+		}
+		where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = `+topicIDExpr+` AND (p.path_key = ? OR (p.path_key = '' AND p.path = ?)))`)
+		args = append(args, pathKey, cleanPath)
+		return where, args
+	}
+	where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = `+topicIDExpr+` AND p.path = ?)`)
+	args = append(args, cleanPath)
+	return where, args
+}
+
 func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOptions, limit int) ([]TopicSearchHit, error) {
 	hasArchived := s.hasTopicArchivedColumn(ctx)
 	if !hasArchived && opts.Archived == "only" {
@@ -334,8 +403,7 @@ func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOpt
 		args = append(args, opts.ProjectID)
 	}
 	if opts.ProjectPath != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = t.id AND p.path = ?)`)
-		args = append(args, opts.ProjectPath)
+		where, args = s.appendProjectPathPredicate(ctx, where, args, "t.id", opts.ProjectPath)
 	}
 	if !opts.Since.IsZero() {
 		where = append(where, `t.updated_at >= ?`)
@@ -499,10 +567,10 @@ func (s *Store) buildMessageSearchPredicates(ctx context.Context, terms []string
 		args = append(args, contentArgs...)
 		where = append(where, `m.content != ''`)
 	}
-	return appendMessageSearchFilters(where, args, opts, hasArchived)
+	return s.appendMessageSearchFilters(ctx, where, args, opts, hasArchived)
 }
 
-func appendMessageSearchFilters(where []string, args []any, opts SearchOptions, hasArchived bool) ([]string, []any) {
+func (s *Store) appendMessageSearchFilters(ctx context.Context, where []string, args []any, opts SearchOptions, hasArchived bool) ([]string, []any) {
 	// Keep 1-2 rune LIKE search consistent with FTS5: exclude still-streaming partial drafts until finalized.
 	where = append(where, `m.status != 'streaming'`)
 	if opts.TopicID != "" {
@@ -514,8 +582,7 @@ func appendMessageSearchFilters(where []string, args []any, opts SearchOptions, 
 		args = append(args, opts.ProjectID)
 	}
 	if opts.ProjectPath != "" {
-		where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = m.topic_id AND p.path = ?)`)
-		args = append(args, opts.ProjectPath)
+		where, args = s.appendProjectPathPredicate(ctx, where, args, "m.topic_id", opts.ProjectPath)
 	}
 	if opts.Channel != "" {
 		where = append(where, `m.channel = ?`)

@@ -15,6 +15,11 @@ const (
 	HeaderTopicID, HeaderAgentID                        = "X-Clowder-Topic-Id", "X-Clowder-Agent-Id"
 	ProjectIssueTopicNotFound                           = "topic_not_found"
 	ProjectIssueTopicNoProject                          = "topic_no_project"
+
+	// DefaultExtractTimeout bounds a single-turn memory extraction call.
+	DefaultExtractTimeout = 60 * time.Second
+	// DefaultDreamTimeout bounds a batch consolidation (dream) run, including isolated runner startup.
+	DefaultDreamTimeout = 4 * time.Minute
 )
 
 var Kinds = []string{KindProfile, KindPreference, KindRule, KindReference, KindFact, KindProcedure, KindEpisode}
@@ -24,6 +29,7 @@ var (
 	ErrNotFound        = errors.New("not found")
 	ErrAgentRequired   = errors.New("memory agent not selected")
 	ErrContextRequired = errors.New("missing memory scope context")
+	ErrDreamTimeout    = errors.New("memory consolidation timed out")
 )
 
 // ContextError describes missing scope context (such as agent or bound project)

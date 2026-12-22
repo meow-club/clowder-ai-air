@@ -728,3 +728,144 @@ func TestConcurrentInstallSamePluginID(t *testing.T) {
 		t.Fatalf("unexpected plugin state after same-id concurrent install: %+v", list)
 	}
 }
+
+func TestNormalizeSourceAndInstallWindowsFileURIs(t *testing.T) {
+	t.Parallel()
+	allowed := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "file://C:/Users/alice/plugin-repo", want: "file://C:/Users/alice/plugin-repo"},
+		{raw: "file://c:/Users/alice/plugin-repo", want: "file://c:/Users/alice/plugin-repo"},
+		{raw: "file:///C:/Users/alice/plugin-repo", want: "file:///C:/Users/alice/plugin-repo"},
+		{raw: "FILE://D:/repos/clowder-plugin", want: "FILE://D:/repos/clowder-plugin"},
+		{raw: "file://localhost/C:/Users/alice/plugin-repo", want: "file:///C:/Users/alice/plugin-repo"},
+		{raw: "file://LOCALHOST/tmp/plugin-repo", want: "file:///tmp/plugin-repo"},
+		{raw: "FILE://LocalHost/C:/My%20Plugins/my%20repo", want: "file:///C:/My%20Plugins/my%20repo"},
+		{raw: "file://localhost/tmp/my%20plugin%20repo", want: "file:///tmp/my%20plugin%20repo"},
+		{raw: "file://localhost/C:/dir%2520name/repo", want: "file:///C:/dir%2520name/repo"},
+	}
+	for _, tc := range allowed {
+		srcType, norm := normalizeSource(tc.raw)
+		if srcType != "git" || norm != tc.want {
+			t.Errorf("normalizeSource(%q) = (%q, %q), want (\"git\", %q)", tc.raw, srcType, norm, tc.want)
+		}
+	}
+
+	mgr := NewManager(t.TempDir(), nil)
+	blocked := []string{
+		"file://server/share/repo",
+		"file://192.0.2.1/share/repo",
+		"file:////192.0.2.1/share/repo",
+		`file:///\\192.0.2.1\share\repo`,
+		`file://C:\\192.0.2.1\share`,
+		`file://C://192.0.2.1/share`,
+		`file://C:/\\192.0.2.1\share`,
+		`file://C:/??/C:/Windows`,
+		"file://C:80/share",
+		"file://user@C:/Users/alice/repo",
+		"file://user@localhost/C:/Users/alice/repo",
+		"file://localhost:80/C:/Users/alice/repo",
+		"file://localhost//server/share",
+		`file://localhost/\\server\share`,
+		"file://localhost/%2Fserver/share",
+		"file://localhost",
+		"file://localhost/C:/bad%zz",
+	}
+	for _, raw := range blocked {
+		if srcType, norm := normalizeSource(raw); srcType != "" || norm != "" {
+			t.Errorf("normalizeSource(%q) = (%q, %q), want empty", raw, srcType, norm)
+		}
+		if _, err := mgr.Install(context.Background(), InstallRequest{Source: raw}); err == nil {
+			t.Errorf("Install(%q) unexpectedly succeeded", raw)
+		}
+	}
+}
+
+func TestLegacyLocalhostFileURIRegistryCheckAndUpdate(t *testing.T) {
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := procutil.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	repoDir := filepath.Join(t.TempDir(), "plugin repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "init")
+	writeManifest := func(ver string) {
+		mf := fmt.Sprintf(`{"schemaVersion":1,"id":"legacyfile","version":%q,"name":"Legacy File","binary":{"name":"legacyfile"},"runtime":{"protocol":"acp"}}`, ver)
+		if err := os.WriteFile(filepath.Join(repoDir, ManifestFileName), []byte(mf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest("1.0.0")
+	runGit(repoDir, "add", ".")
+	runGit(repoDir, "commit", "-m", "v1.0.0")
+
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+	mgr := NewManager(pluginsDir, runners)
+
+	slashPath := strings.TrimPrefix(filepath.ToSlash(repoDir), "/")
+	localhostURI := "file://localhost/" + strings.ReplaceAll(slashPath, " ", "%20")
+	res, err := mgr.Install(context.Background(), InstallRequest{Source: localhostURI})
+	if err != nil {
+		t.Fatalf("Install(%q) failed: %v", localhostURI, err)
+	}
+	if len(res.Installed) != 1 || res.Installed[0].SourceType != "git" {
+		t.Fatalf("unexpected install result: %+v", res.Installed)
+	}
+	if !strings.HasPrefix(res.Installed[0].Source, "file:///") || strings.Contains(strings.ToLower(res.Installed[0].Source), "file://localhost/") {
+		t.Fatalf("expected normalized file:/// source, got %q", res.Installed[0].Source)
+	}
+
+	// Simulate an existing registry.json entry written before localhost normalization.
+	reg := mgr.readRegistryLocked()
+	entry := reg.Plugins["legacyfile"]
+	entry.Source = localhostURI
+	reg.Plugins["legacyfile"] = entry
+	if err := mgr.writeRegistryLocked(reg); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Reload()
+
+	writeManifest("1.1.0")
+	runGit(repoDir, "add", ".")
+	runGit(repoDir, "commit", "-m", "v1.1.0")
+
+	checks := mgr.CheckUpdates(context.Background(), "legacyfile")
+	if len(checks) != 1 || checks[0].Error != "" || !checks[0].UpdateAvailable || checks[0].LatestVersion != "1.1.0" {
+		t.Fatalf("CheckUpdates for legacy localhost file:// URI failed: %+v", checks)
+	}
+	updated, updRes, err := mgr.Update(context.Background(), "legacyfile")
+	if err != nil || updRes.Status != "updated" || updated.Version != "1.1.0" {
+		t.Fatalf("Update for legacy localhost file:// URI failed: info=%+v res=%+v err=%v", updated, updRes, err)
+	}
+
+	// Remote file:// URI injected into registry.json must still be rejected during CheckUpdates.
+	reg = mgr.readRegistryLocked()
+	entry = reg.Plugins["legacyfile"]
+	entry.Source = "file://server/share/repo"
+	reg.Plugins["legacyfile"] = entry
+	if err := mgr.writeRegistryLocked(reg); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Reload()
+
+	badChecks := mgr.CheckUpdates(context.Background(), "legacyfile")
+	if len(badChecks) != 1 || badChecks[0].Error == "" {
+		t.Fatalf("expected CheckUpdates to reject remote file:// URI in registry, got %+v", badChecks)
+	}
+}

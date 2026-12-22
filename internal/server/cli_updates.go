@@ -507,6 +507,20 @@ func (s *Server) handleCheckCLIUpdates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
 }
 
+func findCLIStatus(clis []cliupdate.CLIStatus, id string) *cliupdate.CLIStatus {
+	for i := range clis {
+		if clis[i].ID == id {
+			return &clis[i]
+		}
+	}
+	return nil
+}
+
+func (s *Server) unknownCLIError(ctx context.Context, id string) error {
+	loc := s.store.GetResolvedLocale(ctx)
+	return errors.New(i18n.Pick(loc, "未知 CLI "+id, "Unknown CLI "+id))
+}
+
 func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
@@ -522,32 +536,40 @@ func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mgr := s.ensureCLIUpdateMgr()
+	snap := mgr.Snapshot(r.Context())
+	target := findCLIStatus(snap.CLIs, id)
+	if target == nil {
+		writeErr(w, http.StatusNotFound, s.unknownCLIError(r.Context(), id))
+		return
+	}
+
 	// Pre-check working topics synchronously so the UI can show the inline confirmation bar immediately.
-	if !body.Force {
-		if wt := s.workingTopicsByAdapter(r.Context())[id]; len(wt) > 0 {
-			wtErr := &cliupdate.WorkingTopicsError{CLIID: id, Label: id, Topics: wt}
-			for _, item := range mgr.Snapshot(r.Context()).CLIs {
-				if item.ID == id {
-					wtErr.Label = item.Label
-					break
-				}
-			}
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":         wtErr.Error(),
-				"code":          "working_topics",
-				"workingTopics": wt,
-			})
-			return
+	if !body.Force && len(target.WorkingTopics) > 0 {
+		label := strings.TrimSpace(target.Label)
+		if label == "" {
+			label = id
 		}
+		wtErr := &cliupdate.WorkingTopicsError{CLIID: id, Label: label, Topics: target.WorkingTopics}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":         wtErr.Error(),
+			"code":          "working_topics",
+			"workingTopics": target.WorkingTopics,
+		})
+		return
 	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 		defer cancel()
-		_, _ = mgr.UpdateOne(ctx, id, body.Force)
+		if st, err := mgr.UpdateOne(ctx, id, body.Force); err != nil {
+			if st.State != "error" {
+				mgr.RecordError(ctx, id, err.Error(), "")
+			}
+			log.Printf("warn: cli upgrade %s failed: %v", id, err)
+		}
 	}()
 
-	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
+	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), snap))
 }
 
 func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
@@ -559,18 +581,12 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 
 	mgr := s.ensureCLIUpdateMgr()
 	snap := mgr.Snapshot(r.Context())
-	var target *cliupdate.CLIStatus
-	for i := range snap.CLIs {
-		if snap.CLIs[i].ID == id {
-			target = &snap.CLIs[i]
-			break
-		}
-	}
-	loc := s.store.GetResolvedLocale(r.Context())
+	target := findCLIStatus(snap.CLIs, id)
 	if target == nil {
-		writeErr(w, http.StatusNotFound, errors.New(i18n.Pick(loc, "未知 CLI "+id, "Unknown CLI "+id)))
+		writeErr(w, http.StatusNotFound, s.unknownCLIError(r.Context(), id))
 		return
 	}
+	loc := s.store.GetResolvedLocale(r.Context())
 	if target.Installed {
 		writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))
 		return
@@ -594,10 +610,15 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 		defer cancel()
-		_, _ = mgr.InstallOne(ctx, id)
+		if st, err := mgr.InstallOne(ctx, id); err != nil {
+			if st.State != "error" {
+				mgr.RecordError(ctx, id, err.Error(), "")
+			}
+			log.Printf("warn: cli install %s failed: %v", id, err)
+		}
 	}()
 
-	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), mgr.Snapshot(r.Context())))
+	writeJSON(w, http.StatusAccepted, s.buildCLIUpdateResponse(r.Context(), snap))
 }
 
 func (s *Server) handleCancelCLIUpdate(w http.ResponseWriter, r *http.Request) {
@@ -609,8 +630,7 @@ func (s *Server) handleCancelCLIUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureCLIUpdateMgr()
 	snap, known := mgr.Cancel(r.Context(), id)
 	if !known {
-		loc := s.store.GetResolvedLocale(r.Context())
-		writeErr(w, http.StatusNotFound, errors.New(i18n.Pick(loc, "未知 CLI "+id, "Unknown CLI "+id)))
+		writeErr(w, http.StatusNotFound, s.unknownCLIError(r.Context(), id))
 		return
 	}
 	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))

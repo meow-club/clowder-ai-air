@@ -380,7 +380,11 @@ func (s *tomlRefScanner) parseValue(key string) {
 	case '{':
 		s.parseInlineTable(key)
 	default:
+		start := s.pos
 		s.skipBareValue()
+		if v := strings.TrimSpace(s.src[start:s.pos]); (key == "requires_openai_auth" || strings.HasSuffix(key, ".requires_openai_auth")) && (v == "true" || v == "false") {
+			s.refs = append(s.refs, CodexConfigStringRef{Section: s.section, Key: key, Value: v})
+		}
 	}
 }
 
@@ -636,4 +640,92 @@ func (s *tomlRefScanner) skipToNextLine() {
 
 func isTOMLBareKeyByte(b byte) bool {
 	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+type CodexActiveProvider struct {
+	DisplayName, EnvKey string
+}
+
+func ReadCodexActiveProvider(tomlText string) (CodexActiveProvider, bool) {
+	scanner := tomlRefScanner{src: normalizeTOMLInput(tomlText)}
+	scanner.parseDocument()
+	var id string
+	for _, ref := range scanner.refs {
+		if ref.Section == "" && ref.Key == "model_provider" {
+			id = strings.TrimSpace(ref.Value)
+		}
+	}
+	switch id {
+	case "", "openai":
+		return CodexActiveProvider{}, false
+	case "ollama", "lmstudio":
+		return CodexActiveProvider{DisplayName: id}, true
+	}
+	p := CodexActiveProvider{DisplayName: id}
+	var defined bool
+	for _, ref := range scanner.refs {
+		full := ref.Key
+		if ref.Section != "" {
+			full = ref.Section + "." + full
+		}
+		key, ok := strings.CutPrefix(full, "model_providers."+id+".")
+		if !ok || strings.Contains(key, ".") {
+			continue
+		}
+		v := strings.TrimSpace(ref.Value)
+		defined = true
+		switch key {
+		case "requires_openai_auth":
+			if v == "true" {
+				return CodexActiveProvider{}, false
+			}
+		case "name":
+			if v != "" {
+				p.DisplayName = v
+			}
+		case "env_key":
+			p.EnvKey = v
+		}
+	}
+	return p, defined
+}
+
+func CodexProviderAt(home string) (CodexActiveProvider, bool) {
+	if home == "" {
+		return CodexActiveProvider{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return CodexActiveProvider{}, false
+	}
+	return ReadCodexActiveProvider(string(raw))
+}
+
+// DotEnvValue returns only the selected provider's fallback, never the entire file.
+func (p CodexActiveProvider) DotEnvValue(home string) string {
+	if p.EnvKey == "" || strings.TrimSpace(os.Getenv(p.EnvKey)) != "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".env"))
+	if err != nil {
+		return ""
+	}
+	var result string
+	for _, line := range strings.Split(string(raw), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.TrimSpace(strings.TrimPrefix(k, "export ")) != p.EnvKey {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) > 0 && (v[0] == '"' || v[0] == '\'') {
+			value, _, closed := strings.Cut(v[1:], v[:1])
+			if closed {
+				result = value
+			}
+			continue
+		}
+		value, _, _ := strings.Cut(v, " #")
+		result = strings.TrimSpace(value)
+	}
+	return result
 }

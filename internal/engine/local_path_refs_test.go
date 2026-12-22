@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -126,5 +127,47 @@ func TestRunTurnGrantsAdditionalDirsAndImagesForReferencedLocalPaths(t *testing.
 	}
 	if !foundImg {
 		t.Fatalf("expected referenced image %q in runtime attachments, got %+v", extImg, call.Attachments)
+	}
+}
+
+func TestResolveLocalFileURIsInEnginePaths(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	img := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(img, []byte{0x89, 0x50, 0x4e, 0x47}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	slashPath := filepath.ToSlash(img)
+	twoSlashURI := "file://" + slashPath
+	threeSlashURI := "file:///" + strings.TrimPrefix(slashPath, "/")
+	upperTwoSlashURI := "FILE://" + slashPath
+
+	for _, uri := range []string{twoSlashURI, threeSlashURI, upperTwoSlashURI, twoSlashURI + "#L1-L2"} {
+		got, ok := resolveExplicitExistingLocalPath(uri)
+		if !ok || got != img {
+			t.Errorf("resolveExplicitExistingLocalPath(%q) = (%q, %v), want (%q, true)", uri, got, ok, img)
+		}
+	}
+
+	for _, uri := range []string{twoSlashURI, threeSlashURI, upperTwoSlashURI} {
+		if got := resolveToolImageLocalPath(uri, dir); got != img {
+			t.Errorf("resolveToolImageLocalPath(%q) = %q, want %q", uri, got, img)
+		}
+	}
+
+	for _, bad := range []string{
+		"file://192.0.2.1/share/shot.png",
+		"file:////192.0.2.1/share/shot.png",
+		`file:///\\192.0.2.1\share\shot.png`,
+		`file://C:\\192.0.2.1\share\shot.png`,
+		`file://C://192.0.2.1/share/shot.png`,
+		`file://C:/??/C:/Windows/shot.png`,
+	} {
+		if got, ok := resolveExplicitExistingLocalPath(bad); ok {
+			t.Errorf("resolveExplicitExistingLocalPath(%q) unexpectedly resolved to %q", bad, got)
+		}
+		if got := resolveToolImageLocalPath(bad, dir); got != "" {
+			t.Errorf("resolveToolImageLocalPath(%q) unexpectedly resolved to %q", bad, got)
+		}
 	}
 }

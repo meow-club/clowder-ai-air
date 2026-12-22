@@ -224,6 +224,21 @@ Collaboration & Tooling Subcommands:
 `), formatVersionString())
 }
 
+func buildServeOptions(addr, dataPath, startExe string) localserver.Options {
+	return localserver.Options{
+		Addr:           addr,
+		DataPath:       dataPath,
+		Version:        version,
+		BuildDate:      buildDate,
+		SeedCwdProject: false,
+		Handover: &localserver.HandoverHooks{
+			LaunchSuccessor: func(exeOverride, listenAddr, dbPath string) error {
+				return spawnSuccessorServer(startExe, exeOverride, listenAddr, dbPath)
+			},
+		},
+	}
+}
+
 func runServer(args []string, defaultDB string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", defaultListenAddr, "HTTP listen address")
@@ -241,18 +256,7 @@ func runServer(args []string, defaultDB string) error {
 	startExe, _ := resolveExecutablePath()
 	startExe = strings.TrimSuffix(startExe, " (deleted)")
 
-	inst, err := localserver.Start(context.Background(), localserver.Options{
-		Addr:           *addr,
-		DataPath:       *dataPath,
-		Version:        version,
-		BuildDate:      buildDate,
-		SeedCwdProject: true,
-		Handover: &localserver.HandoverHooks{
-			LaunchSuccessor: func(exeOverride, listenAddr, dbPath string) error {
-				return spawnSuccessorServer(startExe, exeOverride, listenAddr, dbPath)
-			},
-		},
-	})
+	inst, err := localserver.Start(context.Background(), buildServeOptions(*addr, *dataPath, startExe))
 	if err != nil {
 		return err
 	}

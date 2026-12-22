@@ -18,6 +18,7 @@ import type {
   WorkCardRef,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import type { MessageTimelineBlock } from "../lib/messageTimeline";
 import { getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
@@ -531,7 +532,7 @@ export function ScheduleMessageRow({
   onOpenWork: OpenWork;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }) {
-  const { L } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const schedName = m.scheduleMeta?.scheduleName || m.senderName || L("定时任务", "Schedule");
   return (
     <article
@@ -545,7 +546,9 @@ export function ScheduleMessageRow({
           <span>{L("定时任务", "Schedule")} · {schedName}</span>
         </span>
         {m.scheduleMeta?.cronExpr && (
-          <span className="msg-event-type">{m.scheduleMeta.cronExpr}</span>
+          <span className="msg-event-type" title={m.scheduleMeta.cronExpr}>
+            {humanizeCron(m.scheduleMeta.cronExpr, resolvedLocale)}
+          </span>
         )}
         {m.scheduleMeta?.manual && <span className="msg-event-tag">{L("手动触发", "Manual")}</span>}
         <span className="msg-event-time">{formatTime(m.createdAt)}</span>

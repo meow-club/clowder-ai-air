@@ -199,6 +199,22 @@ func TestWorkPublishCrossPlatformNamesDownloadAndRoundTrip(t *testing.T) {
 	}
 }
 
+func assertJSONErrorNoPathLeak(t *testing.T, label string, raw []byte, forbidden ...string) {
+	t.Helper()
+	var errBody struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &errBody); err != nil {
+		t.Fatalf("%s: decode JSON error body: %v raw=%s", label, err, string(raw))
+	}
+	rawStr := string(raw)
+	for _, p := range forbidden {
+		if strings.Contains(errBody.Error, p) || strings.Contains(rawStr, p) {
+			t.Fatalf("%s leaked host path %q: %s", label, p, rawStr)
+		}
+	}
+}
+
 func TestUploadAndPublishErrorsDoNotLeakHostPaths(t *testing.T) {
 	t.Parallel()
 
@@ -220,9 +236,7 @@ func TestUploadAndPublishErrorsDoNotLeakHostPaths(t *testing.T) {
 		t.Fatalf("expected 500 when staging dir blocked, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	hostRoot := filepath.Dir(dbPath)
-	if strings.Contains(rec.Body.String(), hostRoot) || strings.Contains(rec.Body.String(), stagingDir) {
-		t.Fatalf("attachment upload error leaked host path: %s", rec.Body.String())
-	}
+	assertJSONErrorNoPathLeak(t, "attachment upload error", rec.Body.Bytes(), hostRoot, stagingDir)
 
 	// 2. Direct writeUploadedAttachmentFile failure must not echo targetDir path.
 	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
@@ -261,9 +275,7 @@ func TestUploadAndPublishErrorsDoNotLeakHostPaths(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 when worksRoot blocked, got %d body=%s", resp.StatusCode, string(body))
 	}
-	if strings.Contains(string(body), hostRoot) || strings.Contains(string(body), worksRoot) {
-		t.Fatalf("work publish error leaked host path: %s", string(body))
-	}
+	assertJSONErrorNoPathLeak(t, "work publish error", body, hostRoot, worksRoot)
 }
 
 func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
@@ -286,9 +298,7 @@ func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on EINVAL rename failure, got %d body=%s", resp.StatusCode, string(body))
 	}
-	if strings.Contains(string(body), worksRoot) || strings.Contains(string(body), filepath.Dir(dbPath)) {
-		t.Fatalf("rename error leaked host path: %s", string(body))
-	}
+	assertJSONErrorNoPathLeak(t, "rename error", body, worksRoot, filepath.Dir(dbPath))
 	entries, err := os.ReadDir(worksRoot)
 	if err != nil {
 		t.Fatalf("readdir worksRoot: %v", err)
@@ -314,9 +324,7 @@ func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
 	if respV2.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on v2 io failure, got %d body=%s", respV2.StatusCode, string(bodyV2))
 	}
-	if strings.Contains(string(bodyV2), worksRoot) {
-		t.Fatalf("v2 rename error leaked host path: %s", string(bodyV2))
-	}
+	assertJSONErrorNoPathLeak(t, "v2 rename error", bodyV2, worksRoot)
 	if _, err := os.Stat(filepath.Join(worksRoot, work.ID, "v2")); !os.IsNotExist(err) {
 		t.Fatalf("expected failed v2 dir removed, stat err=%v", err)
 	}

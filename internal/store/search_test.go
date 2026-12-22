@@ -16,12 +16,15 @@ func TestSearchTopicsAndMessages(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer st.Close()
+	if err := st.SeedDefaultAgents(ctx); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
 
-	projA, err := st.EnsureProject(ctx, "clowder", "/tmp/proj-a")
+	projA, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatalf("projA: %v", err)
 	}
-	projB, err := st.EnsureProject(ctx, "heinote", "/tmp/proj-b")
+	projB, err := st.EnsureProject(ctx, "heinote", t.TempDir())
 	if err != nil {
 		t.Fatalf("projB: %v", err)
 	}

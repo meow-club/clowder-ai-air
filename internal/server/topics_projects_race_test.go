@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -50,6 +52,9 @@ func TestConcurrentSetTopicProjectsSameNewPath(t *testing.T) {
 	}
 
 	newDir := filepath.Join(t.TempDir(), "brand-new-project")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	payload, err := json.Marshal(map[string]any{"projectPaths": []string{newDir}})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +125,7 @@ func TestConcurrentSetTopicProjectsSameNewPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projects) != 1 || projects[0].ID != sharedID || projects[0].Path != filepath.Clean(newDir) {
+	if len(projects) != 1 || projects[0].ID != sharedID || projects[0].Path != procutil.CanonicalPath(newDir) {
 		t.Fatalf("expected 1 deduplicated project row, got %+v", projects)
 	}
 }
@@ -129,6 +134,9 @@ func TestConcurrentCreateTopicAndProjectSameNewPath(t *testing.T) {
 	t.Parallel()
 	ts, st := newTopicRaceTestServer(t)
 	newDir := filepath.Join(t.TempDir(), "concurrent-create-repo")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	const workers = 12
 	start := make(chan struct{})

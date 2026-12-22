@@ -42,9 +42,10 @@ type AuthMethodSpec struct {
 
 // AuthStatus captures the detected local sign-in state for a CLI harness.
 type AuthStatus struct {
-	State   string `json:"state"`             // "logged_in" | "logged_out" | "unknown"
-	Account string `json:"account,omitempty"` // optional email / provider / mode
-	Detail  string `json:"detail,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	State    string `json:"state"`             // "logged_in" | "logged_out" | "unknown"
+	Account  string `json:"account,omitempty"` // optional email / provider / mode
+	Detail   string `json:"detail,omitempty"`
 }
 
 // AuthSpec defines how a built-in CLI harness checks login status and launches sign-in.

@@ -159,6 +159,9 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	if err := store.CheckMaxBytes("prompt", req.Prompt, store.MaxContentBytes); err != nil {
 		return SpawnSubtopicResult{}, err
 	}
+	if err := e.validateSpawnSubtopicInputs(ctx, src.ID, &req); err != nil {
+		return SpawnSubtopicResult{}, err
+	}
 	isAutoTitle := req.AutoTitle || rawTitle == ""
 	title := rawTitle
 	if title == "" {
@@ -230,6 +233,59 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		}
 	}
 	return res, nil
+}
+
+func (e *Engine) validateSpawnSubtopicInputs(ctx context.Context, srcTopicID string, req *SpawnSubtopicRequest) error {
+	if req.LeadAgentID != nil {
+		leadID := strings.TrimSpace(*req.LeadAgentID)
+		if leadID != "" {
+			if _, err := e.store.GetAgent(ctx, leadID); errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("unknown leadAgentId %q", leadID)
+			} else if err != nil {
+				return err
+			}
+		}
+		normalizedLead := leadID
+		req.LeadAgentID = &normalizedLead
+	}
+	if req.PreferredAgentIDs != nil {
+		normalized := make([]string, 0, len(req.PreferredAgentIDs))
+		seen := make(map[string]struct{}, len(req.PreferredAgentIDs))
+		for _, rawID := range req.PreferredAgentIDs {
+			agentID := strings.TrimSpace(rawID)
+			if agentID == "" {
+				return errors.New("preferredAgentIds must not contain empty agent ID")
+			}
+			if _, dup := seen[agentID]; dup {
+				continue
+			}
+			seen[agentID] = struct{}{}
+			if _, err := e.store.GetAgent(ctx, agentID); errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("unknown agent %q in preferredAgentIds", agentID)
+			} else if err != nil {
+				return err
+			}
+			normalized = append(normalized, agentID)
+		}
+		req.PreferredAgentIDs = normalized
+	}
+	if !req.Standalone {
+		srcMsgID := strings.TrimSpace(req.SourceMessageID)
+		if srcMsgID != "" {
+			msg, err := e.store.GetMessage(ctx, srcMsgID)
+			if errors.Is(err, store.ErrNotFound) {
+				return fmt.Errorf("unknown sourceMessageId %q", srcMsgID)
+			}
+			if err != nil {
+				return err
+			}
+			if msg.TopicID != srcTopicID {
+				return fmt.Errorf("sourceMessageId %q does not belong to sourceTopicId %q", srcMsgID, srcTopicID)
+			}
+		}
+		req.SourceMessageID = srcMsgID
+	}
+	return nil
 }
 
 func buildSpawnedTopicSpec(

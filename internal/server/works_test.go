@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -754,5 +755,148 @@ func TestWorksRawSecurityHeadersAcrossVersions(t *testing.T) {
 	_ = publish("cross-pdf-html", "board.html", htmlBody)
 	if got := getRaw(pdfV1.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != "" {
 		t.Fatalf("cross-pdf-html v1 (.pdf) CSP=%q want empty", got)
+	}
+}
+
+func TestWorksVersionRawCanceledRequestReturns499Without5xxLog(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	proj, err := st.EnsureProject(ctx, "clowder-ai", tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "作品取消读取测试"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
+
+	htmlBody := []byte("<!doctype html><html><body><h1>canceled-read-regression</h1></body></html>")
+	pubResp := uploadMultipartWork(t, ts.URL, map[string]string{
+		"slug":    "cancel-read-html",
+		"title":   "取消读取回归测试",
+		"topicId": topic.ID,
+		"silent":  "1",
+	}, "page.html", htmlBody)
+	defer pubResp.Body.Close()
+	if pubResp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(pubResp.Body)
+		t.Fatalf("publish status=%d body=%s", pubResp.StatusCode, string(b))
+	}
+	var pub workPublication
+	if err := json.NewDecoder(pubResp.Body).Decode(&pub); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := srv.Handler()
+	rawPath := pub.Work.Latest.RawURL
+
+	var logBuf bytes.Buffer
+	restoreLog := applog.SetOutputForTest(&logBuf)
+	defer restoreLog()
+
+	// 1. Canceled request on raw version & related work query paths returns 499 without request.5xx.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "raw", method: http.MethodGet, path: rawPath},
+		{name: "list", method: http.MethodGet, path: "/api/v1/works"},
+		{name: "get", method: http.MethodGet, path: "/api/v1/works/" + pub.Work.ID},
+		{name: "download", method: http.MethodPost, path: "/api/v1/works/" + pub.Work.ID + "/versions/1/download"},
+	} {
+		logBuf.Reset()
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(tc.method, "http://127.0.0.1"+tc.path, nil).WithContext(canceledCtx)
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != statusClientClosedRequest {
+			t.Fatalf("%s canceled status=%d want %d body=%s", tc.name, rec.Code, statusClientClosedRequest, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "request canceled") {
+			t.Fatalf("%s canceled body=%s want request canceled", tc.name, rec.Body.String())
+		}
+		if strings.Contains(logBuf.String(), "request.5xx") {
+			t.Fatalf("%s canceled unexpectedly logged request.5xx: %s", tc.name, logBuf.String())
+		}
+	}
+
+	// 2. Subsequent normal read succeeds with 200, exact body, and security headers intact.
+	logBuf.Reset()
+	recOK := httptest.NewRecorder()
+	handler.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+rawPath, nil))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("normal reread status=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+	if !bytes.Equal(recOK.Body.Bytes(), htmlBody) {
+		t.Fatalf("normal reread body=%q want %q", recOK.Body.String(), string(htmlBody))
+	}
+	if got := recOK.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("normal reread X-Content-Type-Options=%q want nosniff", got)
+	}
+	assertWorksHTMLCSP(t, recOK.Header().Get("Content-Security-Policy"))
+
+	// 3. Range request returns 206 Partial Content with security headers intact.
+	rangeReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+rawPath, nil)
+	rangeReq.Header.Set("Range", "bytes=0-14")
+	recRange := httptest.NewRecorder()
+	handler.ServeHTTP(recRange, rangeReq)
+	if recRange.Code != http.StatusPartialContent {
+		t.Fatalf("range status=%d body=%s", recRange.Code, recRange.Body.String())
+	}
+	if !bytes.Equal(recRange.Body.Bytes(), htmlBody[:15]) {
+		t.Fatalf("range body=%q want %q", recRange.Body.String(), string(htmlBody[:15]))
+	}
+	if got := recRange.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("range X-Content-Type-Options=%q want nosniff", got)
+	}
+	assertWorksHTMLCSP(t, recRange.Header().Get("Content-Security-Policy"))
+
+	// 4. Missing version returns 404; version 0 returns 400; neither logs request.5xx.
+	rec404 := httptest.NewRecorder()
+	handler.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/works/"+pub.Work.ID+"/versions/99/raw", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("missing version status=%d want 404", rec404.Code)
+	}
+	rec400 := httptest.NewRecorder()
+	handler.ServeHTTP(rec400, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/works/"+pub.Work.ID+"/versions/0/raw", nil))
+	if rec400.Code != http.StatusBadRequest {
+		t.Fatalf("version 0 status=%d want 400", rec400.Code)
+	}
+	if strings.Contains(logBuf.String(), "request.5xx") {
+		t.Fatalf("normal/404/400 requests unexpectedly logged request.5xx: %s", logBuf.String())
+	}
+
+	// 5. Real storage failure (closed DB) with live context still returns 500 and logs request.5xx.
+	if err := st.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	logBuf.Reset()
+	rec500 := httptest.NewRecorder()
+	handler.ServeHTTP(rec500, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+rawPath, nil))
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("closed db status=%d want 500 body=%s", rec500.Code, rec500.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "ERR [http] request.5xx") {
+		t.Fatalf("closed db expected request.5xx log, got: %s", logBuf.String())
 	}
 }

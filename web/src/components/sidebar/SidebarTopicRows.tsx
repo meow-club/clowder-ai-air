@@ -3,6 +3,7 @@ import {
   ArchiveRestore,
   Clock,
   Infinity as InfinityIcon,
+  MoreHorizontal,
   Pin,
   Plus,
 } from "lucide-react";
@@ -10,6 +11,11 @@ import { useState, type MutableRefObject, type RefObject } from "react";
 import { isCompanionDailyTopic, STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
+import {
+  computeAnchorMenuPoint,
+  computeVerticalFocusIndex,
+  resolveTopicRowKeyAction,
+} from "../../lib/sidebarKeyboard";
 import {
   collectReorderedTopicIdsForZone,
   type SidebarViewPrefs,
@@ -64,6 +70,12 @@ export interface SidebarRowContext {
   dragGuard: { filterActive: boolean; query: string; archivedOnly: boolean };
   onSelectTopic: (id: string) => void;
   onOpenContextMenu: (e: React.MouseEvent, topic: Topic) => void;
+  onOpenContextMenuAt: (
+    topic: Topic,
+    x: number,
+    y: number,
+    returnFocusEl?: HTMLElement | null,
+  ) => void;
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
@@ -72,6 +84,76 @@ export interface SidebarRowContext {
 }
 
 type LocalizeFn = (zh: string, en: string) => string;
+
+function focusAdjacentTopicRow(currentRow: HTMLElement, key: "ArrowUp" | "ArrowDown" | "Home" | "End") {
+  const container = currentRow.closest(".topic-list");
+  if (!container) return;
+  const rows = Array.from(container.querySelectorAll<HTMLElement>('.topic-row[tabindex="0"]'));
+  const curIdx = rows.indexOf(currentRow);
+  const nextIdx = computeVerticalFocusIndex(curIdx, rows.length, key, false);
+  if (nextIdx === null) return;
+  const target = rows[nextIdx];
+  if (!target || target === currentRow) return;
+  target.focus();
+  if (typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ block: "nearest", behavior: "auto" });
+  }
+}
+
+export function handleTopicRowKeyDown(
+  e: React.KeyboardEvent<HTMLElement>,
+  topic: Topic,
+  ctx: SidebarRowContext,
+  opts?: { hasChildren?: boolean; collapsed?: boolean; onLeavePreview?: () => void },
+) {
+  if (isImeComposing(e)) return;
+  const rowEl = e.currentTarget;
+  const action = resolveTopicRowKeyAction({
+    key: e.key,
+    shiftKey: e.shiftKey,
+    altKey: e.altKey,
+    ctrlKey: e.ctrlKey,
+    metaKey: e.metaKey,
+    isSelfTarget: e.target === rowEl,
+    isRenaming: ctx.renamingTopicId === topic.id,
+    hasChildren: opts?.hasChildren,
+    collapsed: opts?.collapsed,
+  });
+  if (!action) return;
+  e.preventDefault();
+  e.stopPropagation();
+  switch (action) {
+    case "select":
+      opts?.onLeavePreview?.();
+      ctx.onSelectTopic(topic.id);
+      return;
+    case "next":
+      focusAdjacentTopicRow(rowEl, "ArrowDown");
+      return;
+    case "prev":
+      focusAdjacentTopicRow(rowEl, "ArrowUp");
+      return;
+    case "first":
+      focusAdjacentTopicRow(rowEl, "Home");
+      return;
+    case "last":
+      focusAdjacentTopicRow(rowEl, "End");
+      return;
+    case "expand":
+    case "collapse":
+      ctx.onToggleParentCollapsed(topic.id);
+      return;
+    case "context-menu": {
+      opts?.onLeavePreview?.();
+      const pt = computeAnchorMenuPoint(rowEl.getBoundingClientRect(), "row");
+      ctx.onOpenContextMenuAt(topic, pt.x, pt.y, rowEl);
+      return;
+    }
+    case "focus-row":
+      rowEl.focus();
+      return;
+  }
+}
 
 export function buildTopicDragProps(
   unitDrag: UnitDragMeta | undefined,
@@ -208,6 +290,7 @@ export function CompactTopicRowActions({
   archiveTitle?: string;
   L: LocalizeFn;
 }) {
+  const isCtxOpen = ctx.ctxMenuTopicId === t.id;
   return (
     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
       {!t.archived && !isCompanionDailyTopic(t) && ctx.onSpawnSubtopic && (
@@ -256,6 +339,21 @@ export function CompactTopicRowActions({
           <Archive size={12} />
         </button>
       )}
+      <button
+        type="button"
+        className={`icon-btn sb-row-act${isCtxOpen ? " is-active" : ""}`}
+        title={L("更多操作", "More actions")}
+        aria-label={L("更多操作", "More actions")}
+        aria-haspopup="menu"
+        aria-expanded={isCtxOpen}
+        onClick={(e) => {
+          const btn = e.currentTarget;
+          const pt = computeAnchorMenuPoint(btn.getBoundingClientRect(), "button");
+          ctx.onOpenContextMenuAt(t, pt.x, pt.y, btn);
+        }}
+      >
+        <MoreHorizontal size={12} />
+      </button>
     </div>
   );
 }
@@ -284,11 +382,15 @@ function UrgentTopicRow({
   L: LocalizeFn;
 }) {
   const [hovered, setHovered] = useState(false);
-  const showActions = hovered || isSelected || isCtxOpen;
+  const [focused, setFocused] = useState(false);
+  const isRenaming = ctx.renamingTopicId === t.id;
+  const showActions = !isRenaming && (hovered || focused || isSelected || isCtxOpen);
   return (
     <div
       data-topic-id={t.id}
-      className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
+      tabIndex={isRenaming ? -1 : 0}
+      aria-current={isSelected ? "true" : undefined}
+      className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${isRenaming ? " is-renaming" : ""}`}
       onMouseEnter={(e) => {
         setHovered(true);
         if (
@@ -304,13 +406,16 @@ function UrgentTopicRow({
         setHovered(false);
         pinnedOrigin?.onLeave?.();
       }}
-      onFocus={() => setHovered(true)}
+      onFocus={() => setFocused(true)}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setHovered(false);
+          setFocused(false);
           pinnedOrigin?.onLeave?.();
         }
       }}
+      onKeyDown={(e) =>
+        handleTopicRowKeyDown(e, t, ctx, { onLeavePreview: pinnedOrigin?.onLeave })
+      }
       onClick={() => {
         pinnedOrigin?.onLeave?.();
         ctx.onSelectTopic(t.id);
@@ -341,29 +446,7 @@ function UrgentTopicRow({
             {t.unreadCount > 99 ? "99+" : t.unreadCount}
           </span>
         )}
-        {showActions && (
-          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-              title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-pressed={t.pinned}
-              onClick={() => ctx.onTogglePin(t)}
-            >
-              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn sb-row-act"
-              title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
-              aria-label={L("归档话题", "Archive topic")}
-              onClick={() => ctx.onArchiveTopic(t)}
-            >
-              <Archive size={12} />
-            </button>
-          </div>
-        )}
+        {showActions && <CompactTopicRowActions topic={t} ctx={ctx} L={L} />}
       </div>
       <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
         {t.needsReplyNote || t.statusNote || st.label}
@@ -389,6 +472,7 @@ export function SidebarTopicRow({
 }) {
   const { L } = useI18n();
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const renderTopicTitleContent = (topic: Topic) => (
     <TopicTitleContent topic={topic} ctx={ctx} L={L} />
   );
@@ -427,12 +511,15 @@ export function SidebarTopicRow({
     );
   }
 
-  const showActions = hovered || isSelected || isCtxOpen;
+  const isRenaming = ctx.renamingTopicId === t.id;
+  const showActions = !isRenaming && (hovered || focused || isSelected || isCtxOpen);
   return (
     <div
       data-topic-id={t.id}
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
-      className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      tabIndex={isRenaming ? -1 : 0}
+      aria-current={isSelected ? "true" : undefined}
+      className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${isRenaming ? " is-renaming" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
       onMouseEnter={(e) => {
         setHovered(true);
         if (
@@ -448,13 +535,16 @@ export function SidebarTopicRow({
         setHovered(false);
         pinnedOrigin?.onLeave?.();
       }}
-      onFocus={() => setHovered(true)}
+      onFocus={() => setFocused(true)}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setHovered(false);
+          setFocused(false);
           pinnedOrigin?.onLeave?.();
         }
       }}
+      onKeyDown={(e) =>
+        handleTopicRowKeyDown(e, t, ctx, { onLeavePreview: pinnedOrigin?.onLeave })
+      }
       onPointerDown={(e) => {
         pinnedOrigin?.onLeave?.();
         onPointerDown?.(e);

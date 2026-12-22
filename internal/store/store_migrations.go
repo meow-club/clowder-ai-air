@@ -4,8 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"slices"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // columnMigrationStatements holds idempotent ALTER/INDEX/backfill statements
@@ -76,6 +81,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN stream_rev INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE projects ADD COLUMN path_key TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE projects ADD COLUMN topic_groups_json TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE topics ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
@@ -106,7 +112,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateAgentCustomNames(ctx); err != nil {
 		return err
 	}
-	return s.migrateSortableTimestamps(ctx)
+	if err := s.migrateSortableTimestamps(ctx); err != nil {
+		return err
+	}
+	return s.migrateProjectPathKeys(ctx)
 }
 
 func (s *Store) migrateBaseSchema(ctx context.Context) error {
@@ -345,4 +354,256 @@ func (s *Store) migrateSeenMessagesBackfill(ctx context.Context) error {
 		return err
 	}
 	return s.SetSetting(ctx, "schema_seen_messages_backfilled", "1")
+}
+
+type projectMigrationRow struct {
+	id          string
+	path        string
+	pathKey     string
+	topicGroups []string
+	createdAt   string
+	createdTime time.Time
+}
+
+func loadProjectMigrationRows(ctx context.Context, q queryRunner) ([]projectMigrationRow, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, path, path_key, topic_groups_json, created_at FROM projects ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("scan projects for path_key migration: %w", err)
+	}
+	defer rows.Close()
+
+	var out []projectMigrationRow
+	for rows.Next() {
+		var r projectMigrationRow
+		if err := rows.Scan(&r.id, &r.path, &r.pathKey, groupList{&r.topicGroups}, &r.createdAt); err != nil {
+			return nil, err
+		}
+		r.createdTime = parseStoredTime(r.createdAt)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ti, tj := out[i].createdTime, out[j].createdTime
+		if !ti.IsZero() && !tj.IsZero() && !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		if out[i].createdAt != out[j].createdAt {
+			return out[i].createdAt < out[j].createdAt
+		}
+		return out[i].id < out[j].id
+	})
+	return out, nil
+}
+
+func mergeUniqueStringList(base []string, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	seen := make(map[string]struct{}, len(out)+len(extra))
+	for _, v := range out {
+		seen[v] = struct{}{}
+	}
+	for _, v := range extra {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func mergeDuplicateProjectTx(ctx context.Context, tx *sql.Tx, keepID, dupID string) error {
+	// Preserve minimum binding position when a topic is bound to both keepID and dupID.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE topic_projects
+		SET position = MIN(position, COALESCE((
+			SELECT d.position FROM topic_projects d
+			WHERE d.topic_id = topic_projects.topic_id AND d.project_id = ?
+		), position))
+		WHERE project_id = ?
+		  AND EXISTS (
+			SELECT 1 FROM topic_projects d
+			WHERE d.topic_id = topic_projects.topic_id AND d.project_id = ?
+		)`, dupID, keepID, dupID); err != nil {
+		return fmt.Errorf("merge topic_projects positions %s -> %s: %w", dupID, keepID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO topic_projects (topic_id, project_id, position, added_at)
+		SELECT topic_id, ?, position, added_at
+		FROM topic_projects
+		WHERE project_id = ?`, keepID, dupID); err != nil {
+		return fmt.Errorf("rebind topic_projects %s -> %s: %w", dupID, keepID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE project_id = ?`, dupID); err != nil {
+		return fmt.Errorf("delete duplicate topic_projects %s: %w", dupID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE ingress_sources SET default_project_id = ? WHERE default_project_id = ?`, keepID, dupID); err != nil {
+		return fmt.Errorf("rebind ingress_sources %s -> %s: %w", dupID, keepID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO settings (key, value, updated_at)
+		SELECT ?, value, updated_at FROM settings WHERE key = ?`, autoGroupPrefix+keepID, autoGroupPrefix+dupID); err != nil {
+		return fmt.Errorf("merge auto_group setting %s -> %s: %w", dupID, keepID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, autoGroupPrefix+dupID); err != nil {
+		return fmt.Errorf("delete duplicate auto_group setting %s: %w", dupID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, dupID); err != nil {
+		return fmt.Errorf("delete duplicate project %s: %w", dupID, err)
+	}
+	return nil
+}
+
+// migrateProjectPathKeys backfills projects.path_key using procutil.PathKey, merges any
+// duplicate project rows that collapse onto the same normalized path key (keeping the
+// earliest created_at, tie-broken by id), and ensures the partial unique index exists.
+// Using a partial unique index (WHERE path_key != ”) preserves ADR 014 hot-handover
+// compatibility if a draining predecessor binary inserts a row without path_key.
+func (s *Store) migrateProjectPathKeys(ctx context.Context) error {
+	var idxExists int
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_projects_path_key')`,
+	).Scan(&idxExists); err != nil {
+		return fmt.Errorf("check idx_projects_path_key: %w", err)
+	}
+
+	probeRows, err := loadProjectMigrationRows(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	needsWork := idxExists == 0
+	if !needsWork {
+		seen := make(map[string]struct{}, len(probeRows))
+		for _, r := range probeRows {
+			key := s.projectPathKey(r.path)
+			if key == "" {
+				continue
+			}
+			if r.pathKey != key {
+				needsWork = true
+				break
+			}
+			if _, dup := seen[key]; dup {
+				needsWork = true
+				break
+			}
+			seen[key] = struct{}{}
+		}
+	}
+	if !needsWork {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin project path_key migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := loadProjectMigrationRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	groups := make(map[string][]projectMigrationRow, len(rows))
+	keyOrder := make([]string, 0, len(rows))
+	for _, r := range rows {
+		key := s.projectPathKey(r.path)
+		if key == "" {
+			continue
+		}
+		if _, exists := groups[key]; !exists {
+			keyOrder = append(keyOrder, key)
+		}
+		groups[key] = append(groups[key], r)
+	}
+
+	type survivorUpdate struct {
+		id         string
+		oldPath    string
+		oldPathKey string
+		newPath    string
+		newPathKey string
+	}
+	var updates []survivorUpdate
+
+	// Phase 1: merge duplicates and delete redundant rows first so UNIQUE(path) and
+	// UNIQUE(path_key) are clear before updating surviving rows.
+	for _, key := range keyOrder {
+		group := groups[key]
+		keep := group[0]
+		if len(group) > 1 {
+			mergedGroups := slices.Clone(keep.topicGroups)
+			for _, dup := range group[1:] {
+				mergedGroups = mergeUniqueStringList(mergedGroups, dup.topicGroups)
+				if err := mergeDuplicateProjectTx(ctx, tx, keep.id, dup.id); err != nil {
+					return err
+				}
+			}
+			if !slices.Equal(keep.topicGroups, mergedGroups) {
+				if _, err := tx.ExecContext(ctx, `UPDATE projects SET topic_groups_json = ? WHERE id = ?`, marshalJSON(mergedGroups, "[]"), keep.id); err != nil {
+					return fmt.Errorf("update merged topic_groups_json for %s: %w", keep.id, err)
+				}
+			}
+		}
+		newPath := keep.path
+		if s.pathKeyFn == nil && !procutil.IsUNCOrDevicePath(keep.path) {
+			if st, statErr := os.Stat(keep.path); statErr == nil && st.IsDir() {
+				if canon := procutil.CanonicalPath(keep.path); canon != "" &&
+					!procutil.IsUNCOrDevicePath(canon) &&
+					!procutil.IsFilesystemRoot(canon) {
+					newPath = canon
+				}
+			}
+		}
+		if keep.pathKey != key || newPath != keep.path {
+			updates = append(updates, survivorUpdate{
+				id:         keep.id,
+				oldPath:    keep.path,
+				oldPathKey: keep.pathKey,
+				newPath:    newPath,
+				newPathKey: key,
+			})
+		}
+	}
+
+	// Phase 2: clear path_key on rows whose key is changing (allowed by the partial
+	// unique index WHERE path_key != '') so cross-row key swaps never trip UNIQUE(path_key).
+	for _, u := range updates {
+		if u.oldPathKey != u.newPathKey && u.oldPathKey != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET path_key = '' WHERE id = ?`, u.id); err != nil {
+				return fmt.Errorf("clear stale path_key for %s: %w", u.id, err)
+			}
+		}
+	}
+
+	// Phase 3: write canonical path_key (and normalized display path when safe).
+	for _, u := range updates {
+		if u.newPath != u.oldPath {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE projects SET path = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM projects WHERE path = ? AND id != ?)`,
+				u.newPath, u.id, u.newPath, u.id,
+			); err != nil {
+				return fmt.Errorf("normalize path for %s: %w", u.id, err)
+			}
+		}
+		if u.oldPathKey != u.newPathKey {
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET path_key = ? WHERE id = ?`, u.newPathKey, u.id); err != nil {
+				return fmt.Errorf("backfill path_key for %s: %w", u.id, err)
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_path_key ON projects(path_key) WHERE path_key != ''`); err != nil {
+		return fmt.Errorf("create idx_projects_path_key: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit project path_key migration: %w", err)
+	}
+	return nil
 }

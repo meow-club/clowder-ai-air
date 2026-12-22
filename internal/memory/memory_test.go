@@ -629,3 +629,157 @@ func TestMemoryMissingContextErrorsAndCrossProjectDenial(t *testing.T) {
 	err = svc.Forget(ctx, Actor{Agent: "codex"}, saved.ID)
 	must(t, errors.Is(err, ErrDenied) && !errors.Is(err, ErrContextRequired), "forget without project must stay ErrDenied: %v", err)
 }
+
+func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
+	must(t, DefaultExtractTimeout == 60*time.Second && DefaultDreamTimeout > DefaultExtractTimeout,
+		"expected DefaultDreamTimeout (%v) > DefaultExtractTimeout (%v)", DefaultDreamTimeout, DefaultExtractTimeout)
+
+	t.Run("slow_success_past_60s_within_default_dream_budget", func(t *testing.T) {
+		dir := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			var extractRem, dreamRem time.Duration
+			var events chan<- Event
+			comp := func(ctx context.Context, _, system, _ string) (string, error) {
+				dl, ok := ctx.Deadline()
+				must(t, ok, "expected deadline on %s call", system)
+				rem := time.Until(dl)
+				if system == extractSystem {
+					extractRem = rem
+					return `{"summary":"","facts":[]}`, nil
+				}
+				dreamRem = rem
+				// Take 65s (> old 60s hard cutoff, < default 4m dream budget).
+				select {
+				case <-time.After(65 * time.Second):
+					return `{"proposals":[]}`, nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			svc, err := NewService(dir, WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(comp))
+			must(t, err == nil, "NewService: %v", err)
+			defer func() { _ = svc.Close() }()
+
+			ctx := context.Background()
+			_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+			must(t, err == nil, "SetConfig: %v", err)
+
+			actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj-slow")}
+			events <- Event{Kind: "turn", TopicID: "t1", AgentID: actor.Agent, Project: actor.Project, Channel: "public", UserText: "hello", AssistantText: "world"}
+			synctest.Wait()
+			must(t, extractRem > 55*time.Second && extractRem <= DefaultExtractTimeout, "extract budget = %v", extractRem)
+
+			save(t, svc, actor, Input{Text: "缓存使用 Redis 集群", Scope: ScopeProject})
+			save(t, svc, actor, Input{Text: "缓存使用Redis集群。", Scope: ScopeProject})
+
+			runs, err := svc.Dream(ctx)
+			must(t, err == nil && len(runs) == 1 && strings.Contains(runs[0].Summary, "去重合并"), "slow dream failed: err=%v runs=%+v", err, runs)
+			must(t, dreamRem > 3*time.Minute && dreamRem <= DefaultDreamTimeout, "dream budget = %v", dreamRem)
+		})
+	})
+
+	t.Run("timeout_after_first_scope_does_not_replay_committed_scope", func(t *testing.T) {
+		dir := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			callsByText := map[string]int{}
+			comp := func(ctx context.Context, _, _, user string) (string, error) {
+				mu.Lock()
+				switch {
+				case strings.Contains(user, "SCOPE-A"):
+					callsByText["A"]++
+				case strings.Contains(user, "SCOPE-B"):
+					callsByText["B"]++
+				}
+				mu.Unlock()
+				if strings.Contains(user, "SCOPE-A") {
+					select {
+					case <-time.After(10 * time.Second):
+						return `{"proposals":[]}`, nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				}
+				// Scope B exceeds the default dream budget.
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			svc, err := NewService(dir, WithCompleter(comp))
+			must(t, err == nil, "NewService: %v", err)
+			defer func() { _ = svc.Close() }()
+
+			ctx := context.Background()
+			_, err = svc.SetConfig(ctx, Config{DreamIntervalMinutes: 60, AgentID: "agent-a"})
+			must(t, err == nil, "SetConfig: %v", err)
+
+			// Scope A has newer timestamp so scopeGroups orders it first.
+			projB := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj-b")}
+			save(t, svc, projB, Input{Text: "SCOPE-B 记忆一", Scope: ScopeProject})
+			save(t, svc, projB, Input{Text: "SCOPE-B 记忆二", Scope: ScopeProject})
+			time.Sleep(10 * time.Millisecond)
+			projA := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj-a")}
+			save(t, svc, projA, Input{Text: "SCOPE-A 重复内容", Scope: ScopeProject})
+			save(t, svc, projA, Input{Text: "SCOPE-A重复内容。", Scope: ScopeProject})
+
+			start := time.Now()
+			runs, err := svc.Dream(ctx)
+			elapsed := time.Since(start)
+			must(t, errors.Is(err, ErrDreamTimeout) && errors.Is(err, context.DeadlineExceeded), "expected ErrDreamTimeout, got %v", err)
+			must(t, elapsed >= DefaultDreamTimeout-time.Second && elapsed <= DefaultDreamTimeout+time.Second, "unexpected elapsed %v", elapsed)
+			must(t, len(runs) == 1 && strings.Contains(runs[0].Summary, "去重合并"), "committed scope A run missing: %+v", runs)
+
+			mu.Lock()
+			gotA, gotB := callsByText["A"], callsByText["B"]
+			mu.Unlock()
+			must(t, gotA == 1 && gotB == 1, "expected each scope called once without replay: A=%d B=%d", gotA, gotB)
+
+			persistedRuns, err := svc.ListDreams(ctx)
+			must(t, err == nil && len(persistedRuns) == 1 && persistedRuns[0].ID == runs[0].ID, "persisted runs=%+v err=%v", persistedRuns, err)
+			itemsA, err := svc.ListItems(ctx, "SCOPE-A", ScopeProject)
+			must(t, err == nil && len(itemsA) == 1, "scope A dedup not persisted: %+v %v", itemsA, err)
+			itemsB, err := svc.ListItems(ctx, "SCOPE-B", ScopeProject)
+			must(t, err == nil && len(itemsB) == 2, "scope B unexpectedly mutated: %+v %v", itemsB, err)
+		})
+	})
+
+	t.Run("respects_shorter_caller_deadline_and_explicit_cancel", func(t *testing.T) {
+		dir := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			comp := func(ctx context.Context, _, _, _ string) (string, error) {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			svc, err := NewService(dir, WithCompleter(comp))
+			must(t, err == nil, "NewService: %v", err)
+			defer func() { _ = svc.Close() }()
+
+			ctx := context.Background()
+			_, err = svc.SetConfig(ctx, Config{DreamIntervalMinutes: 60, AgentID: "agent-a"})
+			must(t, err == nil, "SetConfig: %v", err)
+			actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "proj-c")}
+			save(t, svc, actor, Input{Text: "待整理条目一", Scope: ScopeProject})
+			save(t, svc, actor, Input{Text: "待整理条目二", Scope: ScopeProject})
+
+			// Shorter caller deadline (20s < 4m default) must be respected.
+			shortCtx, shortCancel := context.WithTimeout(ctx, 20*time.Second)
+			defer shortCancel()
+			start := time.Now()
+			_, err = svc.Dream(shortCtx)
+			elapsed := time.Since(start)
+			must(t, errors.Is(err, ErrDreamTimeout) && errors.Is(err, context.DeadlineExceeded), "short deadline err: %v", err)
+			must(t, elapsed >= 19*time.Second && elapsed <= 21*time.Second, "short deadline elapsed=%v", elapsed)
+
+			// Explicit caller cancel must return context.Canceled, not ErrDreamTimeout.
+			cancelCtx, cancel := context.WithCancel(ctx)
+			go func() {
+				time.Sleep(5 * time.Second)
+				cancel()
+			}()
+			start = time.Now()
+			_, err = svc.Dream(cancelCtx)
+			elapsed = time.Since(start)
+			must(t, errors.Is(err, context.Canceled) && !errors.Is(err, ErrDreamTimeout), "cancel err: %v", err)
+			must(t, elapsed >= 4*time.Second && elapsed <= 6*time.Second, "cancel elapsed=%v", elapsed)
+		})
+	})
+}

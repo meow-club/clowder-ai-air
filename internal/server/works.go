@@ -54,22 +54,16 @@ func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int
 	if m, ok := workAudioVideoMIMEs[ext]; ok {
 		return store.WorkKindMedia, m, maxWorkMediaBytes
 	}
-	if ext == ".md" || ext == ".markdown" {
-		return store.WorkKindDoc, "text/markdown; charset=utf-8", maxWorkFileBytes
-	}
 	if ext == ".pdf" {
 		return store.WorkKindDoc, "application/pdf", maxWorkFileBytes
-	}
-	if ext == ".txt" || ext == ".log" {
-		return store.WorkKindDoc, "text/plain; charset=utf-8", maxWorkFileBytes
 	}
 	if ext == ".json" {
 		return store.WorkKindDoc, "application/json; charset=utf-8", maxWorkFileBytes
 	}
-	if ext == ".csv" {
-		return store.WorkKindDoc, "text/csv; charset=utf-8", maxWorkFileBytes
+	if m, ok := safeTextMIMEs[ext]; ok {
+		return store.WorkKindDoc, m + "; charset=utf-8", maxWorkFileBytes
 	}
-	if _, ok := extToLang[ext]; ok {
+	if _, ok := extToLang[ext]; ok && !activeDocumentExts[ext] {
 		return store.WorkKindDoc, "text/plain; charset=utf-8", maxWorkFileBytes
 	}
 
@@ -637,7 +631,9 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 	ext := strings.ToLower(filepath.Ext(ver.FileName))
 	contentType := strings.TrimSpace(ver.MimeType)
 	if contentType == "" {
-		if byExt := mime.TypeByExtension(ext); byExt != "" {
+		if m, ok := deterministicAttachmentMIME(ext); ok {
+			contentType = m
+		} else if byExt := mime.TypeByExtension(ext); byExt != "" {
 			contentType = byExt
 		} else {
 			contentType = "application/octet-stream"

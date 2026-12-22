@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 )
 
 func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
@@ -669,4 +670,195 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 	if remoteHits.Load() == 0 || finalSnap.UpdatableCount != 1 {
 		t.Fatalf("expected re-enabling autoCheck to run remote check, remoteHits=%d snap=%+v", remoteHits.Load(), finalSnap)
 	}
+}
+
+func TestServerUpgradeOneCLIUnknownReturns404(t *testing.T) {
+	t.Parallel()
+	srv := newUpdateTestServer(t)
+	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		Specs: []cliupdate.Spec{
+			{ID: "qa-known", Label: "QA Known CLI", Binary: "qa-known-missing-bin", InstallHint: "qa-known"},
+		},
+		WorkingTopicsFn: srv.workingTopicsByAdapter,
+		OnChange:        srv.publishCLIUpdateState,
+	})
+	// Even if a stale working-topic map carries an unknown adapter key, 404 must take precedence over 409.
+	srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
+		return map[string][]cliupdate.WorkingTopicRef{
+			"ghost": {{TopicID: "tp_ghost", Title: "幽灵话题"}},
+		}
+	}
+
+	beforeRev := srv.cliUpdateMgr.Snapshot(context.Background()).Revision
+
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+		want int
+	}{
+		{name: "blank id", path: "/api/v1/cli-updates/%20/upgrade", body: `{}`, want: http.StatusBadRequest},
+		{name: "unknown empty body", path: "/api/v1/cli-updates/ghost/upgrade", body: "", want: http.StatusNotFound},
+		{name: "unknown without force", path: "/api/v1/cli-updates/ghost/upgrade", body: `{}`, want: http.StatusNotFound},
+		{name: "unknown with force", path: "/api/v1/cli-updates/ghost/upgrade", body: `{"force":true}`, want: http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != tc.want {
+			t.Fatalf("%s: status=%d want=%d body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+		if tc.want == http.StatusNotFound {
+			var errResp struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("%s: unmarshal err body: %v", tc.name, err)
+			}
+			if errResp.Error != "未知 CLI ghost" {
+				t.Fatalf("%s: error=%q want %q", tc.name, errResp.Error, "未知 CLI ghost")
+			}
+		}
+	}
+
+	after := srv.cliUpdateMgr.Snapshot(context.Background())
+	if after.Revision != beforeRev || len(after.CLIs) != 1 || after.CLIs[0].State != "idle" {
+		t.Fatalf("unknown upgrade mutated manager state: beforeRev=%d after=%+v", beforeRev, after)
+	}
+}
+
+func TestServerUpgradeOneCLIAsyncErrorsExposedViaStatusAndSSE(t *testing.T) {
+	t.Parallel()
+
+	waitSSEError := func(t *testing.T, events <-chan engine.SSEEvent, id string) cliupdate.CLIStatus {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Type != "cli_update_state" {
+					continue
+				}
+				resp, ok := ev.Data.(cliUpdateSnapshotResponse)
+				if !ok {
+					continue
+				}
+				for _, c := range resp.CLIs {
+					if c.ID == id && c.State == "error" && strings.TrimSpace(c.Error) != "" {
+						return c
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE cli_update_state error for %s", id)
+			}
+		}
+	}
+
+	t.Run("missing binary failure surfaced via status and SSE", func(t *testing.T) {
+		t.Parallel()
+		srv := newUpdateTestServer(t)
+		srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+			Specs: []cliupdate.Spec{
+				{
+					ID:            "qa-missing",
+					Label:         "QA Missing CLI",
+					Binary:        "qa-missing-bin",
+					InstallHint:   "qa-missing",
+					ResolveBinary: func() (string, bool) { return "", false },
+				},
+			},
+			WorkingTopicsFn: srv.workingTopicsByAdapter,
+			OnChange:        srv.publishCLIUpdateState,
+		})
+
+		events, unsub := srv.engine.Broker().Subscribe(engine.GlobalTopicKey)
+		defer unsub()
+
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/cli-updates/qa-missing/upgrade",
+			strings.NewReader(`{}`),
+		))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 Accepted, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		sseStatus := waitSSEError(t, events, "qa-missing")
+		if !strings.Contains(sseStatus.Error, "QA Missing CLI") {
+			t.Fatalf("unexpected SSE error message: %+v", sseStatus)
+		}
+
+		getRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/cli-updates status=%d", getRec.Code)
+		}
+		var snap cliUpdateSnapshotResponse
+		if err := json.Unmarshal(getRec.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.CLIs) != 1 || snap.CLIs[0].State != "error" || !strings.Contains(snap.CLIs[0].Error, "QA Missing CLI") {
+			t.Fatalf("GET snapshot missing async error: %+v", snap.CLIs)
+		}
+	})
+
+	t.Run("concurrent WorkingTopicsError race surfaced via status and SSE", func(t *testing.T) {
+		t.Parallel()
+		srv := newUpdateTestServer(t)
+		var workingCalls atomic.Int32
+		srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
+			// Call 1 happens in handleUpgradeOneCLI's synchronous Snapshot pre-check (idle).
+			// Subsequent calls happen in background mgr.UpdateOne (a topic started working in between).
+			if workingCalls.Add(1) == 1 {
+				return nil
+			}
+			return map[string][]cliupdate.WorkingTopicRef{
+				"qa-race": {{TopicID: "tp_race", Title: "竞态实验", AgentID: "qa-race", AgentName: "斑斑"}},
+			}
+		}
+		srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+			Specs: []cliupdate.Spec{
+				{
+					ID:            "qa-race",
+					Label:         "QA Race CLI",
+					Binary:        "qa-race-bin",
+					InstallHint:   "qa-race",
+					ResolveBinary: func() (string, bool) { return "", false },
+				},
+			},
+			WorkingTopicsFn: srv.workingTopicsByAdapter,
+			OnChange:        srv.publishCLIUpdateState,
+		})
+
+		events, unsub := srv.engine.Broker().Subscribe(engine.GlobalTopicKey)
+		defer unsub()
+
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/cli-updates/qa-race/upgrade",
+			strings.NewReader(`{"force":false}`),
+		))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 Accepted before race, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		sseStatus := waitSSEError(t, events, "qa-race")
+		if !strings.Contains(sseStatus.Error, "竞态实验") {
+			t.Fatalf("expected WorkingTopicsError message in SSE, got %+v", sseStatus)
+		}
+
+		getRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/cli-updates status=%d", getRec.Code)
+		}
+		var snap cliUpdateSnapshotResponse
+		if err := json.Unmarshal(getRec.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.CLIs) != 1 || snap.CLIs[0].State != "error" || !strings.Contains(snap.CLIs[0].Error, "竞态实验") {
+			t.Fatalf("GET snapshot missing raced WorkingTopicsError: %+v", snap.CLIs)
+		}
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // Subscriber receives live PTY output chunks and exit notification for one WS client.
@@ -202,7 +203,7 @@ func NewManager() *Manager {
 
 func resolveWorkingDir(raw string) string {
 	cleaned := strings.TrimSpace(raw)
-	if cleaned != "" {
+	if cleaned != "" && !procutil.IsUNCOrDevicePath(cleaned) {
 		if st, err := os.Stat(cleaned); err == nil {
 			if st.IsDir() {
 				return filepath.Clean(cleaned)

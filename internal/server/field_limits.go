@@ -8,7 +8,7 @@ import (
 )
 
 func writeStoreErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrFieldTooLong) {
+	if errors.Is(err, store.ErrFieldTooLong) || errors.Is(err, store.ErrInvalidTopicStatus) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

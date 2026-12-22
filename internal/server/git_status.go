@@ -82,6 +82,9 @@ func inspectGitRepoStatusWithRunner(ctx context.Context, proj store.Project, run
 		ProjectPath: proj.Path,
 		Files:       []gitChangeFile{},
 	}
+	if procutil.IsUNCOrDevicePath(proj.Path) {
+		return res
+	}
 	porcelain, err := runner(ctx, proj.Path, "status", "--porcelain=v2", "--branch", "-uall", "-z")
 	if err != nil {
 		if isNotGitRepoError(err) {

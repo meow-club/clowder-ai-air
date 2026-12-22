@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from "react";
+import React, { Suspense, lazy, useLayoutEffect, useRef } from "react";
 import { DataView } from "../DataView";
 import { FriendsView } from "../FriendsView";
 import { LibraryView } from "../LibraryView";
@@ -6,10 +6,13 @@ import { NavRail } from "../NavRail";
 import { NewTopicDraft } from "../NewTopicDraft";
 import { PaneResizer } from "../../ui/PaneResizer";
 import { PluginViewFrame } from "../../ui/PluginViewFrame";
-import { SchedulesView } from "../SchedulesView";
 import { Sidebar } from "../Sidebar";
 import { UsagePage } from "../UsagePage";
 import { WorksLibrary } from "../WorksLibrary";
+
+const SchedulesView = lazy(() =>
+  import("../SchedulesView").then((m) => ({ default: m.SchedulesView })),
+);
 import { AppModals } from "./AppModals";
 import { TopicWorkbenchPane } from "./TopicWorkbenchPane";
 import type { useAppModals } from "../../hooks/useAppModals";
@@ -335,16 +338,18 @@ function AppSecondaryView(props: SecondaryViewProps) {
   }
   if (nav.schedulesOpen) {
     return (
-      <SchedulesView
-        agents={workspace.agents}
-        projects={workspace.projects}
-        topics={workspace.topics}
-        schedules={workspace.schedules}
-        paseoAvailable={workspace.paseoAvailable}
-        refreshRevision={workspace.schedulesRevision}
-        onRefresh={workspace.refreshSchedules}
-        onJumpToTopic={jumpToTopic}
-      />
+      <Suspense fallback={null}>
+        <SchedulesView
+          agents={workspace.agents}
+          projects={workspace.projects}
+          topics={workspace.topics}
+          schedules={workspace.schedules}
+          paseoAvailable={workspace.paseoAvailable}
+          refreshRevision={workspace.schedulesRevision}
+          onRefresh={workspace.refreshSchedules}
+          onJumpToTopic={jumpToTopic}
+        />
+      </Suspense>
     );
   }
   return <AppKnowledgeSecondaryView {...props} jumpToTopic={jumpToTopic} />;

@@ -270,10 +270,29 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 
 	leadID := ""
 	if body.LeadAgentID != nil {
-		leadID = strings.TrimSpace(*body.LeadAgentID)
+		var err error
+		leadID, err = s.validateTopicLeadAgentID(r.Context(), *body.LeadAgentID, "")
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
 	}
 	if body.EndlessMode && leadID == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
+		return
+	}
+	preferredAgentIDs, err := s.validateTopicPreferredAgentIDs(r.Context(), body.PreferredAgentIDs, nil)
+	if err != nil {
+		writeTopicValidationErr(w, err)
+		return
+	}
+	sourceTopicID, sourceMessageID, err := s.validateTopicSourceRefs(r.Context(), body.SourceTopicID, body.SourceMessageID)
+	if err != nil {
+		writeTopicValidationErr(w, err)
+		return
+	}
+	if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, nil); err != nil {
+		writeTopicValidationErr(w, err)
 		return
 	}
 
@@ -295,7 +314,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	pinned := false
 	if body.Pinned != nil {
 		pinned = *body.Pinned
-	} else if strings.TrimSpace(body.SourceTopicID) == "" {
+	} else if sourceTopicID == "" {
 		value, err := s.store.GetSetting(r.Context(), settingTopicAutoPin)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -313,9 +332,9 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
 		Pinned:            pinned,
-		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
-		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
-		PreferredAgentIDs: body.PreferredAgentIDs,
+		SourceTopicID:     sourceTopicID,
+		SourceMessageID:   sourceMessageID,
+		PreferredAgentIDs: preferredAgentIDs,
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
 	if err != nil {
@@ -377,8 +396,34 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if body.LeadAgentID != nil {
+		leadID, err := s.validateTopicLeadAgentID(r.Context(), *body.LeadAgentID, existing.LeadAgentID)
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+		body.LeadAgentID = &leadID
+	}
+	if body.PreferredAgentIDs != nil {
+		preferredIDs, err := s.validateTopicPreferredAgentIDs(r.Context(), body.PreferredAgentIDs, existing.PreferredAgentIDs)
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+		body.PreferredAgentIDs = preferredIDs
+	}
+	if body.AgentEfforts != nil {
+		if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, existing.AgentEfforts); err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+	}
 	if err := applyTopicUpdatePatch(&existing, body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.Status != nil && existing.Status == store.TopicIdle && len(s.engine.ActiveAgents(id)) > 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("cannot set topic status to idle while agents are active; use POST /api/v1/topics/{id}/cancel"))
 		return
 	}
 
@@ -429,7 +474,15 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		existing.TitleSource = store.TitleSourceManual
 	}
 	if body.Status != nil {
-		existing.Status = *body.Status
+		nextStatus, err := validateTopicPatchStatus(*body.Status)
+		if err != nil {
+			return err
+		}
+		if existing.Status != nextStatus {
+			existing.StatusNote = ""
+		}
+		existing.Status = nextStatus
+		existing.NeedsReplyNote = ""
 	}
 	if body.StatusNote != nil {
 		nextNote := strings.TrimSpace(*body.StatusNote)
@@ -550,8 +603,32 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.engine.Cancel(id, "")
-	err := s.store.DeleteTopic(r.Context(), id)
+	tp, err := s.store.GetTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if strings.TrimSpace(tp.ExternalKey) == store.CompanionTopicExternalKey {
+		writeErr(w, http.StatusBadRequest, errors.New("主猫日常话题受保护，不能彻底删除"))
+		return
+	}
+	var directChildIDs []string
+	if rels, rErr := s.store.ListRelatedTopics(r.Context(), tp); rErr == nil {
+		for _, rel := range rels {
+			if rel.Role == store.TopicRelChild {
+				directChildIDs = append(directChildIDs, rel.Topic.ID)
+			}
+		}
+	}
+	if s.engine != nil {
+		s.engine.Cancel(id, "")
+		s.engine.CancelEndlessTimer(id)
+	}
+	err = s.store.DeleteTopic(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -566,6 +643,13 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
 		s.engine.Broker().Publish(id, ev)
 		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+		for _, childID := range directChildIDs {
+			if child, cErr := s.store.GetTopic(r.Context(), childID); cErr == nil {
+				childEv := engine.SSEEvent{Type: "topic_updated", Data: child}
+				s.engine.Broker().Publish(child.ID, childEv)
+				s.engine.Broker().Publish(engine.GlobalTopicKey, childEv)
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

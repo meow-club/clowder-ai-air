@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -438,5 +439,89 @@ func TestDefaultWorkDownloadsDir(t *testing.T) {
 	}
 	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		t.Fatalf("expected absolute downloads dir, got %q", dir)
+	}
+}
+
+func TestWorkDownloadMissingDownloadsDirCreateAndRevealSemantics(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	missingRoot := filepath.Join(t.TempDir(), "isolated-home", "Downloads")
+	env.downloads = missingRoot
+	env.srv.workDownloadsFn = func() (string, error) { return missingRoot, nil }
+
+	work, _ := publishWorkForDownloadTest(t, env.ts.URL, "missing-dir-board", "note.md", []byte("# hello"))
+	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
+	revealURL := downloadURL + "/reveal"
+
+	if _, err := env.srv.resolveWorkDownloadRoot(false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolveWorkDownloadRoot(false) err = %v, want os.ErrNotExist", err)
+	}
+	if _, err := os.Stat(missingRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolveWorkDownloadRoot(false) created missing directory: stat err=%v", err)
+	}
+
+	var revealed []string
+	env.srv.revealFileFn = func(path string) error {
+		revealed = append(revealed, path)
+		return nil
+	}
+	rec := doLocalRequest(t, env.handler, http.MethodPost, revealURL, `{"index":0}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("reveal when Downloads missing: expected 404, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(missingRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reveal created missing directory: stat err=%v", err)
+	}
+
+	savedPath, idx := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil))
+	if idx != 0 {
+		t.Fatalf("expected index 0, got %d", idx)
+	}
+	root, err := resolveWithinRoot(missingRoot, missingRoot)
+	if err != nil {
+		t.Fatalf("downloads dir not created: %v", err)
+	}
+	if !procutil.SamePath(savedPath, filepath.Join(root, "note.md")) {
+		t.Fatalf("savedPath = %q, want %q", savedPath, filepath.Join(root, "note.md"))
+	}
+	if got, err := os.ReadFile(savedPath); err != nil || string(got) != "# hello" {
+		t.Fatalf("saved content = %q err=%v", string(got), err)
+	}
+
+	rec = doLocalRequest(t, env.handler, http.MethodPost, revealURL, `{"index":0}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reveal after download: expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(revealed) != 1 || !procutil.SamePath(revealed[0], savedPath) {
+		t.Fatalf("revealed = %+v, want [%q]", revealed, savedPath)
+	}
+}
+
+func TestUserHomeDownloadsDirPrefersClowderHostHome(t *testing.T) {
+	hostHome := filepath.Join(t.TempDir(), "host-home")
+	t.Setenv(procutil.HostHomeEnv, hostHome)
+
+	got, err := userHomeDownloadsDir()
+	if err != nil {
+		t.Fatalf("userHomeDownloadsDir() err = %v", err)
+	}
+	want := filepath.Join(hostHome, "Downloads")
+	if !procutil.SamePath(got, want) {
+		t.Fatalf("userHomeDownloadsDir() = %q, want %q", got, want)
+	}
+
+	t.Setenv(procutil.HostHomeEnv, "")
+	otherHome := filepath.Join(t.TempDir(), "user-home")
+	t.Setenv("HOME", otherHome)
+	t.Setenv("USERPROFILE", otherHome)
+	got, err = userHomeDownloadsDir()
+	if err != nil {
+		t.Fatalf("userHomeDownloadsDir() without host env err = %v", err)
+	}
+	want = filepath.Join(otherHome, "Downloads")
+	if !procutil.SamePath(got, want) {
+		t.Fatalf("userHomeDownloadsDir() without host env = %q, want %q", got, want)
 	}
 }

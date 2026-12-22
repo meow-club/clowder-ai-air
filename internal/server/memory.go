@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const memoryCompleterTimeout = 60 * time.Second
+const memoryCompleterTimeout = memory.DefaultExtractTimeout
 
 var memoryStripEnv = []string{"CLOWDER_TOPIC_ID", "CLOWDER_MESSAGE_ID", "CLOWDER_AGENT_ID", "CLOWDER_VISUAL_DIR", "ORCA_CHAT_SCRATCH_DIR", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_BIN"}
 
@@ -43,6 +43,28 @@ func (s *Server) ResumeMemory() {
 		s.initMemoryLocked(true)
 	}
 }
+
+func (s *Server) clearDeletedAgentFromMemory(ctx context.Context, deletedID string) {
+	deletedID = strings.TrimSpace(deletedID)
+	if deletedID == "" {
+		return
+	}
+	s.memoryMu.Lock()
+	svc := s.memory
+	s.memoryMu.Unlock()
+	if svc == nil {
+		return
+	}
+	st, err := svc.Status(ctx)
+	if err != nil || strings.TrimSpace(st.Config.AgentID) != deletedID {
+		return
+	}
+	cfg := st.Config
+	cfg.AgentID = ""
+	cfg.Enabled = false
+	cfg.DreamEnabled = false
+	_, _ = svc.SetConfig(ctx, cfg)
+}
 func (s *Server) initMemoryLocked(requireExisting bool) {
 	dir := strings.TrimSpace(s.memoryDir)
 	if dir == "" && s.store != nil {
@@ -66,10 +88,26 @@ func (s *Server) openMemoryLocked(dir string) {
 		_ = s.memory.Close()
 	}
 	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
+	if s.memoryExtractTimeout > 0 {
+		opts = append(opts, memory.WithExtractTimeout(s.memoryExtractTimeout))
+	}
+	if s.memoryDreamTimeout > 0 {
+		opts = append(opts, memory.WithDreamTimeout(s.memoryDreamTimeout))
+	}
 	if s.engine != nil {
 		opts = append(opts, memory.WithNotifier(s.bindMemoryNotifier))
 	}
 	s.memory, _ = memory.NewService(dir, opts...)
+}
+
+func (s *Server) memoryFallbackTimeout() time.Duration {
+	s.memoryMu.RLock()
+	d := s.memoryExtractTimeout
+	s.memoryMu.RUnlock()
+	if d > 0 {
+		return d
+	}
+	return memoryCompleterTimeout
 }
 func (s *Server) memoryService() *memory.Service {
 	s.memoryMu.RLock()
@@ -146,8 +184,11 @@ func (s *Server) completeMemory(ctx context.Context, agentID, systemPrompt, user
 	if s.store == nil || s.runners == nil {
 		return "", errors.New("memory runtime not ready")
 	}
-	ctx, cancel := context.WithTimeout(ctx, memoryCompleterTimeout)
-	defer cancel()
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.memoryFallbackTimeout())
+		defer cancel()
+	}
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if errors.Is(err, store.ErrNotFound) {
 		return "", fmt.Errorf("%w: %w", memory.ErrAgentRequired, err)
@@ -220,6 +261,9 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 			if ev.Kind == runtime.EventTextDelta {
 				out.WriteString(ev.Text)
 			} else if ev.Kind == runtime.EventError {
+				if err := ctx.Err(); err != nil {
+					return "", fmt.Errorf("isolated agent run: %w", err)
+				}
 				if strings.TrimSpace(ev.Err) != "" {
 					return "", fmt.Errorf("isolated agent run: %s", ev.Err)
 				}
@@ -278,7 +322,7 @@ func (s *Server) memoryRoute(fn func(*http.Request, *memory.Service) (any, error
 		}
 		v, err := fn(r, svc)
 		if err != nil {
-			writeMemoryError(w, err)
+			writeMemoryError(w, r.Context(), err)
 			return
 		}
 		if v == nil {
@@ -308,12 +352,12 @@ func (s *Server) registerMemoryRoutes() {
 		svc.ServeMCP(w, r, s.memoryActor(r))
 	})
 }
-func writeMemoryError(w http.ResponseWriter, err error) {
+func writeMemoryError(w http.ResponseWriter, reqCtx context.Context, err error) {
 	if _, ok := isRequestBodyTooLarge(err); ok {
 		writeErr(w, http.StatusRequestEntityTooLarge, err)
 		return
 	}
-	status, msg := http.StatusInternalServerError, "internal error"
+	status, msg, code := http.StatusInternalServerError, "internal error", ""
 	switch {
 	case errors.Is(err, memory.ErrInvalid):
 		status, msg = http.StatusBadRequest, "invalid input"
@@ -325,8 +369,18 @@ func writeMemoryError(w http.ResponseWriter, err error) {
 		status, msg = http.StatusNotFound, "not found"
 	case errors.Is(err, memory.ErrDenied):
 		status, msg = http.StatusForbidden, "access denied"
+	case errors.Is(err, memory.ErrDreamTimeout):
+		status, msg, code = http.StatusGatewayTimeout, "memory consolidation timed out", "memory_dream_timeout"
+	case errors.Is(err, context.DeadlineExceeded):
+		status, msg, code = http.StatusGatewayTimeout, "memory operation timed out", "memory_timeout"
+	case errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)):
+		status, msg, code = statusClientClosedRequest, "request canceled", "request_canceled"
 	}
-	writeJSON(w, status, map[string]string{"error": msg})
+	payload := map[string]string{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	writeJSON(w, status, payload)
 }
 func (s *Server) memStatus(r *http.Request, svc *memory.Service) (any, error) {
 	return svc.Status(r.Context())

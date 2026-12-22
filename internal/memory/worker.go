@@ -71,7 +71,9 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 		return err
 	}
 	ev = sanitizeEvent(ev)
-	analysis, err := extractWith(ctx, comp, cfg.AgentID, ev)
+	extractCtx, cancel := withBudget(ctx, s.extractTimeout)
+	defer cancel()
+	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, ev)
 	if err != nil {
 		return err
 	}
@@ -90,7 +92,9 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 	})
 }
 func (s *Service) autoDream(ctx context.Context, st *Store, cfg Config, comp Completer) error {
-	groups, err := st.scopeGroups(ctx)
+	dreamCtx, cancel := withBudget(ctx, s.dreamTimeout)
+	defer cancel()
+	groups, err := st.scopeGroups(dreamCtx)
 	if err != nil {
 		return err
 	}
@@ -98,11 +102,14 @@ func (s *Service) autoDream(ctx context.Context, st *Store, cfg Config, comp Com
 		if g.Count < 2 {
 			continue
 		}
-		last, err := st.lastDreamAt(ctx, g.Scope, g.Owner)
+		if dreamCtx.Err() != nil {
+			return nil
+		}
+		last, err := st.lastDreamAt(dreamCtx, g.Scope, g.Owner)
 		if err != nil || g.Updated <= last {
 			continue
 		}
-		if _, err := s.dreamScope(ctx, cfg, comp, g.Scope, g.Owner, "idle"); err != nil && ctx.Err() != nil {
+		if _, err := s.dreamScope(dreamCtx, cfg, comp, g.Scope, g.Owner, "idle"); err != nil && dreamCtx.Err() != nil {
 			return nil
 		}
 	}

@@ -31,6 +31,8 @@ import type {
   PluginUpdateResult,
   Schedule,
   ScheduleCheckResult,
+  SchedulePreviewRequest,
+  SchedulePreviewResponse,
   ScheduleRunSummary,
   ScheduleTopicMode,
   StartLegacyMigrationResponse,
@@ -433,5 +435,11 @@ export const systemApi = {
   importPaseoSchedules: () =>
     req<{ imported: Schedule[]; skipped: number }>("/api/v1/schedules/import-paseo", {
       method: "POST",
+    }),
+  previewSchedule: (body: SchedulePreviewRequest, opts?: { signal?: AbortSignal }) =>
+    req<SchedulePreviewResponse>("/api/v1/schedules/preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal: opts?.signal,
     }),
 };

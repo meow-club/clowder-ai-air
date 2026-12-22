@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -563,5 +566,147 @@ func TestGetLibraryConcurrentHTTP(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatalf("concurrent GET /api/v1/library failed: %v", err)
+	}
+}
+
+func TestLibraryProjectsHTTPPathDedupAndDelete(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	projDir := filepath.Join(home, "CaseProj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Seed a skill & MCP server for project override calls.
+	skillSrc := filepath.Join(t.TempDir(), "proj-http-skill")
+	if err := os.MkdirAll(skillSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillSrc, "SKILL.md"), []byte("---\nname: proj-http-skill\ndescription: hi\n---\nBody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/library/skills/import", map[string]any{
+		"source": skillSrc,
+		"agents": []string{"claude"},
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("import skill: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name":      "proj-http-mcp",
+		"transport": "stdio",
+		"command":   "echo",
+		"agents":    []string{"claude"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("upsert mcp: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// On Windows test case + slash variants directly (issue #235); on POSIX test cleaned path variants.
+	altDir := projDir + string(filepath.Separator)
+	altDir2 := filepath.Join(projDir, "sub", "..")
+	if goruntime.GOOS == "windows" {
+		altDir = strings.ToLower(projDir)
+		altDir2 = strings.ToUpper(filepath.ToSlash(projDir))
+	}
+
+	// Register twice with equivalent paths -> must keep a single project entry.
+	if rec := doReq(http.MethodPost, "/api/v1/library/projects", map[string]any{"dir": projDir}); rec.Code != http.StatusOK {
+		t.Fatalf("POST project primary: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/library/projects", map[string]any{"dir": altDir}); rec.Code != http.StatusOK {
+		t.Fatalf("POST project alt: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Project mutations using path variants must target the same entry.
+	if rec := doReq(http.MethodPut, "/api/v1/library/projects/instructions", map[string]any{
+		"dir":    altDir,
+		"instr":  "HTTP rule",
+		"agents": []string{"codex"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT project instr: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPut, "/api/v1/library/projects/skills", map[string]any{
+		"dir":    altDir2,
+		"skill":  "proj-http-skill",
+		"agents": []string{"claude"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT project skill: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPut, "/api/v1/library/projects/mcp", map[string]any{
+		"dir":    altDir,
+		"server": "proj-http-mcp",
+		"agents": []string{"claude"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT project mcp: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := doReq(http.MethodGet, "/api/v1/library", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET library: %d %s", rec.Code, rec.Body.String())
+	}
+	var view library.View
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Projects) != 1 {
+		t.Fatalf("expected 1 project in view, got %d: %+v", len(view.Projects), view.Projects)
+	}
+	wantDir := procutil.CanonicalPath(projDir)
+	if view.Projects[0].Dir != wantDir {
+		t.Fatalf("expected canonical dir %q, got %q", wantDir, view.Projects[0].Dir)
+	}
+	if view.Projects[0].Instr != "HTTP rule" || len(view.Projects[0].Skills["proj-http-skill"]) != 1 || len(view.Projects[0].Servers["proj-http-mcp"]) != 1 {
+		t.Fatalf("unexpected merged project view: %+v", view.Projects[0])
+	}
+
+	// Delete using the alternate variant via query parameter -> must succeed (200) and leave 0 projects.
+	delPath := "/api/v1/library/projects?dir=" + url.QueryEscape(altDir)
+	if rec := doReq(http.MethodDelete, delPath, nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE project (%q): %d %s", altDir, rec.Code, rec.Body.String())
+	}
+
+	rec = doReq(http.MethodGet, "/api/v1/library", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET library after delete: %d %s", rec.Code, rec.Body.String())
+	}
+	view = library.View{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Projects) != 0 {
+		t.Fatalf("expected 0 projects after delete, got %+v", view.Projects)
 	}
 }

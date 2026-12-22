@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +35,9 @@ func TestHTTPProjectLifecyclePublishesSSEAndPreservesTopics(t *testing.T) {
 
 	// 1. Create project via HTTP -> broadcasts projects_changed.
 	projDir := filepath.Join(t.TempDir(), "demo-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir project dir: %v", err)
+	}
 	createBody, _ := json.Marshal(map[string]string{"name": "demo-repo", "path": projDir})
 	resp, err := http.Post(ts.URL+"/api/v1/projects", "application/json", strings.NewReader(string(createBody)))
 	if err != nil || resp.StatusCode != http.StatusCreated {

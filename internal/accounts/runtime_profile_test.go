@@ -133,7 +133,17 @@ func TestPrepareDefaultCodexRuntimeIsolatesActiveAccountAndSyncsBack(t *testing.
 	}
 
 	// Auto-switch mode (stripAPIKeyEnv=true) must keep StripEnv so env API keys cannot override the switched account.
+	t.Setenv("OPENAI_API_KEY", "")
+	if err := os.WriteFile(filepath.Join(hostHome, "config.toml"), []byte("model_provider='x'\n[model_providers.x]\nname='demo'\nenv_key='OPENAI_API_KEY'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, ".env"), []byte("OPENAI_API_KEY=fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	prepSwitched, err := m.PrepareDefaultCodexRuntime(ctx, active.ID, true)
+	if _, ok := prepSwitched.ExtraEnv["OPENAI_API_KEY"]; ok {
+		t.Fatal("host key injected into bound profile")
+	}
 	if err != nil {
 		t.Fatalf("PrepareDefaultCodexRuntime(strip=true): %v", err)
 	}
@@ -250,5 +260,55 @@ func TestCodexKeychainRespectsAllowKeychainFlag(t *testing.T) {
 	}
 	if !strings.Contains(joined, "security add-generic-password -U -s Codex Auth -a "+wantAcct+" -w") {
 		t.Fatalf("expected add-generic-password call for %s, got:\n%s", wantAcct, joined)
+	}
+}
+
+func TestDefaultCodexProviderEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("RD_KEY", "")
+	m := NewManager(filepath.Join(t.TempDir(), "accounts.json"))
+	m.codexHomeFn = func() string { return home }
+	for name, value := range map[string]string{"config.toml": "model_instructions_file='.env'\nmodel_provider='demo'\n[model_providers.demo]\nname='demo'\nbase_url='http://localhost:1234/v1'\nenv_key='RD_KEY'\nexperimental_bearer_token='fixture'", ".env": "RD_KEY=\nRD_KEY=fixture\nOTHER=unused"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prep, err := m.PrepareDefaultCodexRuntime(t.Context(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prep.Cleanup()
+	if len(prep.ExtraEnv) != 2 || prep.ExtraEnv["RD_KEY"] != "fixture" {
+		t.Fatal("expected only selected provider variable and CODEX_HOME")
+	}
+	if _, err := os.Lstat(filepath.Join(prep.ExtraEnv["CODEX_HOME"], ".env")); !os.IsNotExist(err) {
+		t.Fatal("unexpected profile .env", err)
+	}
+}
+
+func TestCodexNestedDotEnvExcluded(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", ".ENV", "ok.txt"} {
+		if err := os.WriteFile(filepath.Join(home, "sub", name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := "a='sub/.env'\nb='sub\\.ENV'\nc='sub/ok.txt'"
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareCodexProfileDir(home, dir, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env", ".ENV"} {
+		if _, err := os.Lstat(filepath.Join(dir, "sub", name)); !os.IsNotExist(err) {
+			t.Fatal("copied dotenv", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub", "ok.txt")); err != nil {
+		t.Fatal(err)
 	}
 }

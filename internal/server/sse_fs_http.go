@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -371,7 +372,15 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 			target = home
 		}
 	}
+	if procutil.IsUNCOrDevicePath(target) {
+		writeErr(w, http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported"))
+		return
+	}
 	clean := filepath.Clean(target)
+	if procutil.IsUNCOrDevicePath(clean) {
+		writeErr(w, http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported"))
+		return
+	}
 	entries, err := os.ReadDir(clean)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -410,6 +419,10 @@ func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.URL.Query().Get("path"))
 	if target == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
+		return
+	}
+	if procutil.IsUNCOrDevicePath(target) {
+		writeErr(w, http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported"))
 		return
 	}
 	includeHidden := r.URL.Query().Get("hidden") == "1" || r.URL.Query().Get("hidden") == "true"
@@ -621,11 +634,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+const statusClientClosedRequest = 499
+
 func writeErr(w http.ResponseWriter, status int, err error) {
 	if maxErr, ok := isRequestBodyTooLarge(err); ok {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit),
 		})
+		return
+	}
+	if status >= http.StatusInternalServerError && errors.Is(err, context.Canceled) {
+		writeJSON(w, statusClientClosedRequest, map[string]string{"error": "request canceled"})
 		return
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})

@@ -59,6 +59,27 @@ func TestParseFileRefSpecCrossPlatform(t *testing.T) {
 			wantEnd:   20,
 		},
 		{
+			name:      "windows two-slash file URI preserves drive letter without UNC prefix",
+			raw:       "file://C:/Users/alice/repo/DESIGN.md#L10-L20",
+			wantPath:  filepath.Clean("C:/Users/alice/repo/DESIGN.md"),
+			wantStart: 10,
+			wantEnd:   20,
+		},
+		{
+			name:      "windows lowercase two-slash file URI preserves drive letter",
+			raw:       "file://c:/Users/alice/repo/DESIGN.md#L10-L20",
+			wantPath:  filepath.Clean("c:/Users/alice/repo/DESIGN.md"),
+			wantStart: 10,
+			wantEnd:   20,
+		},
+		{
+			name:      "remote file URI remains untouched for upstream UNC rejection",
+			raw:       "file://192.0.2.1/share/secret.md#L10",
+			wantPath:  "file://192.0.2.1/share/secret.md#L10",
+			wantStart: 0,
+			wantEnd:   0,
+		},
+		{
 			name:      "windows path with line and col keeps drive letter",
 			raw:       `C:\Users\alice\repo\main.go:42:7`,
 			wantPath:  filepath.Clean(`C:\Users\alice\repo\main.go`),

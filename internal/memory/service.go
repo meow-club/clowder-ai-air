@@ -3,6 +3,8 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -16,25 +18,35 @@ type Option func(*Service)
 func WithCompleter(c Completer) Option           { return func(s *Service) { s.comp = c } }
 func WithNotifier(set func(chan<- Event)) Option { return func(s *Service) { s.notify = set } }
 func WithNow(fn func() time.Time) Option         { return func(s *Service) { s.nowFn = fn } }
+func WithExtractTimeout(d time.Duration) Option  { return func(s *Service) { s.extractTimeout = d } }
+func WithDreamTimeout(d time.Duration) Option    { return func(s *Service) { s.dreamTimeout = d } }
 func withTickInterval(d time.Duration) Option    { return func(s *Service) { s.tickInterval = d } }
 
 type Service struct {
 	*Store
-	mu           sync.Mutex
-	openErr      error
-	closed       bool
-	closeErr     error
-	cfg          Config
-	comp         Completer
-	notify       func(chan<- Event)
-	nowFn        func() time.Time
-	tickInterval time.Duration
-	cancel       context.CancelFunc
-	done         chan struct{}
+	mu             sync.Mutex
+	openErr        error
+	closed         bool
+	closeErr       error
+	cfg            Config
+	comp           Completer
+	notify         func(chan<- Event)
+	nowFn          func() time.Time
+	tickInterval   time.Duration
+	extractTimeout time.Duration
+	dreamTimeout   time.Duration
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
 func NewService(dir string, opts ...Option) (*Service, error) {
-	s := &Service{cfg: DefaultConfig(), nowFn: time.Now, tickInterval: defaultWorkerTickInterval}
+	s := &Service{
+		cfg:            DefaultConfig(),
+		nowFn:          time.Now,
+		tickInterval:   defaultWorkerTickInterval,
+		extractTimeout: DefaultExtractTimeout,
+		dreamTimeout:   DefaultDreamTimeout,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -45,6 +57,12 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 	}
 	if s.tickInterval <= 0 {
 		s.tickInterval = defaultWorkerTickInterval
+	}
+	if s.extractTimeout <= 0 {
+		s.extractTimeout = DefaultExtractTimeout
+	}
+	if s.dreamTimeout <= 0 {
+		s.dreamTimeout = DefaultDreamTimeout
 	}
 	st, err := openStore(strings.TrimSpace(dir))
 	if err != nil {
@@ -147,39 +165,67 @@ func (s *Service) dreamScope(ctx context.Context, cfg Config, comp Completer, sc
 	return run, err
 }
 
+func withBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	if budget <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+func classifyDreamError(parentCtx, dreamCtx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if parentCtx != nil && errors.Is(parentCtx.Err(), context.Canceled) {
+		return fmt.Errorf("memory dream canceled: %w", context.Canceled)
+	}
+	if (dreamCtx != nil && errors.Is(dreamCtx.Err(), context.DeadlineExceeded)) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrDreamTimeout, context.DeadlineExceeded)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("memory dream canceled: %w", context.Canceled)
+	}
+	return err
+}
+
 // Dream immediately consolidates memories using the configured agent and returns actual runs.
 func (s *Service) Dream(ctx context.Context) ([]DreamRunView, error) {
 	if s.Store == nil {
 		return nil, s.openErr
 	}
 	s.mu.Lock()
-	cfg, comp := s.cfg, s.comp
+	cfg, comp, timeout := s.cfg, s.comp, s.dreamTimeout
 	s.mu.Unlock()
 	if cfg.AgentID == "" {
 		return nil, ErrAgentRequired
 	}
-	groups, err := s.scopeGroups(ctx)
+	dreamCtx, cancel := withBudget(ctx, timeout)
+	defer cancel()
+	groups, err := s.scopeGroups(dreamCtx)
 	if err != nil {
-		return nil, err
+		return nil, classifyDreamError(ctx, dreamCtx, err)
 	}
 	runs := []DreamRunView{}
 	for _, g := range groups {
 		if g.Count < 2 {
 			continue
 		}
-		run, err := s.dreamScope(ctx, cfg, comp, g.Scope, g.Owner, "manual")
+		if err := dreamCtx.Err(); err != nil {
+			return runs, classifyDreamError(ctx, dreamCtx, err)
+		}
+		run, err := s.dreamScope(dreamCtx, cfg, comp, g.Scope, g.Owner, "manual")
 		if err != nil {
-			return runs, err
+			return runs, classifyDreamError(ctx, dreamCtx, err)
 		}
 		runs = append(runs, run)
 	}
 	if len(runs) == 0 {
 		var run DreamRunView
-		if err := s.write(ctx, func(tx *sql.Tx) error {
-			run, err = s.recordDream(ctx, tx, ScopeGlobal, "", "manual", "无需整理", nil)
+		if err := s.write(dreamCtx, func(tx *sql.Tx) error {
+			run, err = s.recordDream(dreamCtx, tx, ScopeGlobal, "", "manual", "无需整理", nil)
 			return err
 		}); err != nil {
-			return nil, err
+			return nil, classifyDreamError(ctx, dreamCtx, err)
 		}
 		runs = append(runs, run)
 	}

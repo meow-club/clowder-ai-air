@@ -9,9 +9,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
+func isolateStorageEnv(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	for _, key := range []string{"CLOWDER_HOST_HOME", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CACHE_HOME"} {
+		t.Setenv(key, home)
+	}
+}
+
 func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
+	isolateStorageEnv(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +42,9 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 	deadline := time.Now().Add(15 * time.Second)
 	for m1.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
+	}
+	if s := m1.Snapshot(); s.Status != "done" {
+		t.Fatalf("expected initial scan to finish done, got status=%s err=%q", s.Status, s.Error)
 	}
 	m1.Close()
 
@@ -54,7 +68,7 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 
 	// 2. Tamper cache with a forged CleanTargetID and stale runtime fields.
 	for i := range dc.Snapshot.Entries {
-		if dc.Snapshot.Entries[i].Path == logPath {
+		if procutil.SamePath(dc.Snapshot.Entries[i].Path, logPath) {
 			dc.Snapshot.Entries[i].CleanTargetID = "forged-token"
 		}
 	}
@@ -123,7 +137,7 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 		t.Fatalf("expected fresh scan, got status=%s cached=%v calls=%d", fresh.Status, fresh.Cached, scanCalls.Load())
 	}
 	var revealed bool
-	if err := m2.Reveal(db, func(p string) error { revealed = p == db; return nil }); err != nil || !revealed {
+	if err := m2.Reveal(db, func(p string) error { revealed = procutil.SamePath(p, db); return nil }); err != nil || !revealed {
 		t.Fatalf("Reveal should unlock after live scan: err=%v revealed=%v", err, revealed)
 	}
 
@@ -156,6 +170,7 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 }
 
 func TestStorageCacheCorruptIgnoredAndCleanupNoResurrection(t *testing.T) {
+	isolateStorageEnv(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -185,10 +200,13 @@ func TestStorageCacheCorruptIgnoredAndCleanupNoResurrection(t *testing.T) {
 	for m.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
+	if s := m.Snapshot(); s.Status != "done" {
+		t.Fatalf("expected scan to finish done, got status=%s err=%q", s.Status, s.Error)
+	}
 	origScannedAt := m.Snapshot().ScannedAt
 	var target Target
 	for _, e := range m.Snapshot().Entries {
-		if e.Path == logPath {
+		if procutil.SamePath(e.Path, logPath) {
 			target = Target{Kind: e.CleanKind, TargetID: e.CleanTargetID}
 		}
 	}
@@ -211,9 +229,71 @@ func TestStorageCacheCorruptIgnoredAndCleanupNoResurrection(t *testing.T) {
 		t.Fatalf("cleanup should preserve original ScannedAt: want=%v got=%v", origScannedAt, got.ScannedAt)
 	}
 	for _, e := range got.Entries {
-		if e.Path == logPath {
+		if procutil.SamePath(e.Path, logPath) {
 			t.Fatalf("deleted entry resurrected from cache: %+v", e)
 		}
+	}
+}
+
+// TestStorageCacheAndCleanupRawTempDirPath verifies scan, cache persistence/restore,
+// Reveal, and rotated_log cleanup work when DataPath uses an unexpanded path
+// (such as a Windows 8.3 short-name %TEMP% directory).
+func TestStorageCacheAndCleanupRawTempDirPath(t *testing.T) {
+	isolateStorageEnv(t)
+	dir := t.TempDir()
+	db := filepath.Join(dir, "clowder.db")
+	logPath := filepath.Join(dir, "server.log.1")
+	file(t, logPath)
+	file(t, db)
+	src := Sources{DataPath: db}
+
+	m := New(func(ctx context.Context, _ string, _ bool, emit func(Snapshot)) (Snapshot, error) {
+		return src.Scan(ctx, emit)
+	}, func(Snapshot) {})
+	m.SetCachePath(func() string { return db })
+	m.StartScan("", false)
+	deadline := time.Now().Add(15 * time.Second)
+	for m.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	snap := m.Snapshot()
+	if snap.Status != "done" {
+		t.Fatalf("expected scan done, got status=%s err=%q", snap.Status, snap.Error)
+	}
+	if _, err := os.Stat(filepath.Join(dir, cacheFile)); err != nil {
+		t.Fatalf("expected cache file in raw temp dir: %v", err)
+	}
+	var target Target
+	wantLogKey := RootKey(logPath)
+	for _, e := range snap.Entries {
+		if procutil.PathKey(e.Path) == wantLogKey {
+			target = Target{Kind: e.CleanKind, TargetID: e.CleanTargetID}
+		}
+	}
+	if target.TargetID == "" {
+		t.Fatalf("missing clean target for rotated log %q in %+v", logPath, snap.Entries)
+	}
+	var revealed bool
+	wantDBKey := RootKey(db)
+	if err := m.Reveal(db, func(p string) error { revealed = procutil.PathKey(p) == wantDBKey; return nil }); err != nil || !revealed {
+		t.Fatalf("Reveal(%q) failed: err=%v revealed=%v", db, err, revealed)
+	}
+	if _, err := m.Clean(t.Context(), src, target); err != nil {
+		t.Fatalf("Clean rotated log failed: %v", err)
+	}
+	m.Close()
+
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("expected rotated log deleted, stat err=%v", err)
+	}
+	mReload := New(func(context.Context, string, bool, func(Snapshot)) (Snapshot, error) {
+		t.Fatal("unexpected scan")
+		return Snapshot{}, nil
+	}, func(Snapshot) {})
+	mReload.SetCachePath(func() string { return db })
+	defer mReload.Close()
+	if got := mReload.Snapshot(); got.Status != "done" || !got.Cached {
+		t.Fatalf("expected restored cache snapshot, got %+v", got)
 	}
 }
 

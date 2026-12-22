@@ -120,7 +120,7 @@ func seedServerBench(b *testing.B, topicCount, hotMsgCount int) (*Server, string
 
 	projs := make([]store.Project, 5)
 	for i := range projs {
-		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), filepath.Join(b.TempDir(), fmt.Sprintf("p%d", i)))
+		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), b.TempDir())
 		if err != nil {
 			b.Fatalf("ensure project: %v", err)
 		}

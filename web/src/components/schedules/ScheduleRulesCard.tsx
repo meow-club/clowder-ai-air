@@ -3,22 +3,22 @@ import type { Agent, Project, Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { SelectField } from "../../ui/SelectField";
+import { ScheduleTimeEditor } from "./ScheduleTimeEditor";
+import type { TimeGateState } from "./scheduleEditorGuards";
 import { tildePath, type DraftState } from "./scheduleUtils";
 
 export interface ScheduleRulesCardProps {
   draft: DraftState;
-  cronPresets: { label: string; expr: string }[];
-  customCronOpen: boolean;
   checkSectionOpen: boolean;
   availableAgents: Agent[];
   topics: Topic[];
   topicMap: Map<string, Topic>;
   projects: Project[];
-  onToggleCustomCron: () => void;
   onOpenCheckSection: () => void;
   onUpdateImmediate: (updater: (prev: DraftState) => DraftState) => void;
-  onUpdateDebounced: (updater: (prev: DraftState) => DraftState) => void;
-  onFlushText: () => void;
+  onCommitTime: (originScheduleId: string, next: { cronExpr?: string; timezone?: string }) => void;
+  onTimeGateChange: (gate: TimeGateState) => void;
+  onRegisterFocusTimeError: (fn: (() => void) | null) => void;
   onPickProjectDir: () => void;
   onJumpToTopic: (topicId: string) => void;
 }
@@ -120,42 +120,22 @@ function ScheduleProjectsRow({
 
 export function ScheduleRulesCard(props: ScheduleRulesCardProps) {
   const {
-    draft, cronPresets, customCronOpen, checkSectionOpen, availableAgents,
-    onToggleCustomCron, onOpenCheckSection, onUpdateImmediate, onUpdateDebounced, onFlushText,
+    draft, checkSectionOpen, availableAgents,
+    onOpenCheckSection, onUpdateImmediate, onCommitTime, onTimeGateChange, onRegisterFocusTimeError,
   } = props;
   const { L } = useI18n();
 
   return (
     <div className="sched-inset-group">
-      <div className="sched-inset-row">
-        <span className="sched-inset-label">{L("执行周期", "Frequency")}</span>
-        <div className="sched-inset-ctrl">
-          {cronPresets.map((p) => (
-            <button key={p.expr} type="button" className={`sched-preset-btn${draft.cronExpr.trim() === p.expr ? " is-on" : ""}`} onClick={() => onUpdateImmediate((prev) => ({ ...prev, cronExpr: p.expr }))}>
-              {p.label}
-            </button>
-          ))}
-          <button type="button" className="sched-link" onClick={onToggleCustomCron}>
-            {customCronOpen ? L("收起 Cron", "Hide Cron") : L("自定义", "Custom")}
-          </button>
-        </div>
-      </div>
-
-      {customCronOpen && (
-        <>
-          <div className="sched-inset-div" />
-          <div className="sched-inset-row">
-            <span className="sched-inset-label">
-              {L("Cron 与时区", "Cron & Timezone")}
-              <span className="sched-inset-hint">{L("分 时 日 月 周", "min hr dom mon dow")}</span>
-            </span>
-            <div className="sched-inset-ctrl">
-              <input className="sched-inset-input is-mono" style={{ width: 132 }} value={draft.cronExpr} placeholder="0 3 * * *" onChange={(e) => onUpdateDebounced((prev) => ({ ...prev, cronExpr: e.target.value }))} onBlur={onFlushText} />
-              <input className="sched-inset-input is-mono" style={{ width: 132 }} value={draft.timezone} placeholder="Asia/Shanghai" onChange={(e) => onUpdateDebounced((prev) => ({ ...prev, timezone: e.target.value }))} onBlur={onFlushText} />
-            </div>
-          </div>
-        </>
-      )}
+      <ScheduleTimeEditor
+        key={draft.id}
+        scheduleId={draft.id}
+        cronExpr={draft.cronExpr}
+        timezone={draft.timezone}
+        onCommitTime={onCommitTime}
+        onTimeGateChange={onTimeGateChange}
+        onRegisterFocusError={onRegisterFocusTimeError}
+      />
 
       <div className="sched-inset-div" />
       <div className="sched-inset-row">

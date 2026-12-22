@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   DUP_MAX_IDIOM_FILES,
   DuplicationTracker,
@@ -1353,7 +1354,7 @@ test("debt split ignores SkippedCount, isolates t.Skip to test files, and blocks
 });
 
 test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no undefined CSS vars/badge-danger, no keyframes/setInterval", () => {
-  const dir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  const dir = path.dirname(fileURLToPath(import.meta.url));
   const tpl = fs.readFileSync(path.join(dir, "template.html"), "utf8");
   const css = fs.readFileSync(path.join(dir, "health.css"), "utf8");
   const js = fs.readFileSync(path.join(dir, "health.js"), "utf8");

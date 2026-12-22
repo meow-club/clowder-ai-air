@@ -225,6 +225,8 @@ func readLibraryFromDisk(metaPath string, loc i18n.Locale) (*Library, bool, erro
 	}
 	if lib.Projects == nil {
 		lib.Projects = []*Project{}
+	} else {
+		lib.Projects = dedupeProjects(lib.Projects)
 	}
 	if lib.Applied == nil {
 		lib.Applied = map[string]Applied{}

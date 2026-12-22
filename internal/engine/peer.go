@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -262,8 +263,8 @@ func collectTopicProjectPaths(topics []store.Topic, currentTopicID string) map[s
 	for _, t := range topics {
 		if t.ID == curID {
 			for _, p := range t.Projects {
-				if cp := cleanProjectPath(p.Path); cp != "" {
-					currentPaths[cp] = struct{}{}
+				if key := procutil.PathKey(p.Path); key != "" {
+					currentPaths[key] = struct{}{}
 				}
 			}
 			break
@@ -296,7 +297,7 @@ func (e *Engine) buildPeerTopicSummary(
 		if p.Path != "" {
 			projPaths = append(projPaths, p.Path)
 		}
-		if _, ok := currentPaths[cleanProjectPath(p.Path)]; ok {
+		if _, ok := currentPaths[procutil.PathKey(p.Path)]; ok {
 			sameProject = true
 		}
 	}
@@ -449,8 +450,8 @@ func (e *Engine) SameProjectActivePeers(ctx context.Context, currentTopic store.
 
 	curPaths := map[string]struct{}{}
 	for _, p := range currentTopic.Projects {
-		if cp := cleanProjectPath(p.Path); cp != "" {
-			curPaths[cp] = struct{}{}
+		if key := procutil.PathKey(p.Path); key != "" {
+			curPaths[key] = struct{}{}
 		}
 	}
 	if len(curPaths) == 0 {
@@ -465,7 +466,7 @@ func (e *Engine) SameProjectActivePeers(ctx context.Context, currentTopic store.
 		}
 		shared := false
 		for _, p := range tp.Projects {
-			if _, ok := curPaths[cleanProjectPath(p.Path)]; ok {
+			if _, ok := curPaths[procutil.PathKey(p.Path)]; ok {
 				shared = true
 				break
 			}
