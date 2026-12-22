@@ -20,10 +20,10 @@ func (s *Server) autoGroupEffort(ctx context.Context, a store.Agent) (string, er
 	s.harnessesMu.Lock()
 	cached := s.harnessesCache
 	s.harnessesMu.Unlock()
-	// Reuse shared detection without provisioning unrelated agents during grouping.
+	// Reuse shared detection when cache is cold.
 	if len(cached) == 0 && len(spec.DefaultEffortLevels) == 0 {
 		var err error
-		cached, err = s.getHarnessesWithOptions(ctx, false, false)
+		cached, err = s.getHarnesses(ctx, false)
 		if err != nil {
 			return "", err
 		}

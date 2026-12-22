@@ -11,9 +11,36 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+type stubApprovalActionHandler struct {
+	actionType string
+	label      string
+	wakePolicy store.ApprovalWakePolicy
+}
+
+func (h stubApprovalActionHandler) ActionType() string { return h.actionType }
+func (h stubApprovalActionHandler) ActionLabel() string {
+	if h.label != "" {
+		return h.label
+	}
+	return "测试动作"
+}
+func (h stubApprovalActionHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
+	if h.wakePolicy != "" {
+		return h.wakePolicy
+	}
+	return store.ApprovalWakeOnReject
+}
+func (h stubApprovalActionHandler) Validate(_ context.Context, _ store.Topic, _ json.RawMessage) (ApprovalValidation, error) {
+	return ApprovalValidation{}, nil
+}
+func (h stubApprovalActionHandler) Execute(_ context.Context, _ store.Approval) (any, string, error) {
+	return map[string]any{"ok": true}, "stub executed", nil
+}
 
 func setupApprovalEngineTest(t *testing.T) (*Engine, *store.Store, store.Topic, string) {
 	t.Helper()
@@ -313,6 +340,7 @@ func TestDecisionApprovalWorkRefsValidationAndForgeryStrip(t *testing.T) {
 	}
 
 	// Action approvals keep their payload untouched (no decision workRefs normalization).
+	eng.RegisterApprovalHandler(stubApprovalActionHandler{actionType: "test.action"})
 	actionPayload := `{"workRefs":[{"workId":"wk_forged"}],"works":["missing-slug"],"custom":true}`
 	action, err := eng.CreateApproval(ctx, CreateApprovalInput{
 		TopicID:    tp.ID,
@@ -326,5 +354,183 @@ func TestDecisionApprovalWorkRefsValidationAndForgeryStrip(t *testing.T) {
 	}
 	if action.PayloadJSON != actionPayload {
 		t.Fatalf("action payload must stay untouched, got %s", action.PayloadJSON)
+	}
+}
+
+func TestActionApprovalRejectsUnregisteredActionType(t *testing.T) {
+	t.Parallel()
+	eng, st, tp, _ := setupApprovalEngineTest(t)
+	ctx := context.Background()
+
+	// No handlers registered yet.
+	if _, err := eng.CreateApproval(ctx, CreateApprovalInput{
+		TopicID:    tp.ID,
+		Kind:       store.ApprovalKindAction,
+		ActionType: "nope.nope",
+		Title:      "ghost action",
+	}); err == nil {
+		t.Fatalf("expected error for unregistered actionType when registry is empty")
+	} else if !strings.Contains(err.Error(), "nope.nope") {
+		t.Fatalf("expected error mentioning nope.nope, got %q", err.Error())
+	}
+
+	// Register handlers out of order; error must list available types in sorted order.
+	eng.RegisterApprovalHandler(stubApprovalActionHandler{actionType: "zeta.run"})
+	eng.RegisterApprovalHandler(stubApprovalActionHandler{actionType: "alpha.create"})
+	eng.RegisterApprovalHandler(stubApprovalActionHandler{actionType: "mid.update"})
+
+	_, err := eng.CreateApproval(ctx, CreateApprovalInput{
+		TopicID:    tp.ID,
+		Kind:       store.ApprovalKindAction,
+		ActionType: "nope.nope",
+		Title:      "ghost action",
+	})
+	if err == nil {
+		t.Fatalf("expected error for unregistered actionType")
+	}
+	wantList := "alpha.create, mid.update, zeta.run"
+	if !strings.Contains(err.Error(), "nope.nope") || !strings.Contains(err.Error(), wantList) {
+		t.Fatalf("expected error listing sorted available actionTypes (%q), got %q", wantList, err.Error())
+	}
+
+	// Verify nothing was persisted.
+	list, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("unregistered actionType must not persist approval, got %+v", list)
+	}
+}
+
+func TestApprovedActionMissingHandlerMarksFailedAndReceiptsBothLocales(t *testing.T) {
+	t.Parallel()
+	eng, st, tp, _ := setupApprovalEngineTest(t)
+	ctx := context.Background()
+
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "mock-cat",
+		Name:        "mock-cat",
+		DisplayName: "斑斑",
+		Adapter:     "mock",
+		Model:       "mock-v1",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy/unregistered action approval resolved under Chinese locale.
+	legacyZh, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "mock-cat",
+		AgentName:   "斑斑",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "legacy.removed",
+		ActionLabel: "旧动作",
+		Title:       "历史遗留提案",
+		PayloadJSON: "{}",
+		Status:      store.ApprovalPending,
+		ExecStatus:  store.ApprovalExecNone,
+		WakePolicy:  store.ApprovalWakeOnReject,
+	})
+	if err != nil {
+		t.Fatalf("seed legacy approval: %v", err)
+	}
+
+	settledZh, err := eng.ResolveApproval(ctx, ResolveApprovalInput{
+		ApprovalID: legacyZh.ID,
+		Decision:   "approve",
+	})
+	if err != nil {
+		t.Fatalf("ResolveApproval(zh): %v", err)
+	}
+	eng.Wait()
+
+	if settledZh.Status != store.ApprovalApproved || settledZh.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected approved + execStatus=failed, got %+v", settledZh)
+	}
+	if !strings.Contains(settledZh.ExecError, "legacy.removed") {
+		t.Fatalf("expected execError mentioning legacy.removed, got %q", settledZh.ExecError)
+	}
+	reloadedZh, err := st.GetApproval(ctx, legacyZh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedZh.ExecStatus != store.ApprovalExecFailed || reloadedZh.ExecError != settledZh.ExecError {
+		t.Fatalf("expected persisted failed execution state, got %+v", reloadedZh)
+	}
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundZhReceipt, foundAgentWake := false, false
+	for _, m := range msgs {
+		if m.SenderType == store.SenderSystem &&
+			strings.Contains(m.Content, "【审批回执】已批准「历史遗留提案」（legacy.removed）") &&
+			strings.Contains(m.Content, "执行失败：") &&
+			strings.Contains(m.Content, "legacy.removed") {
+			foundZhReceipt = true
+		}
+		if m.SenderType == store.SenderAgent && m.AgentID == "mock-cat" && m.Status == store.StatusComplete {
+			foundAgentWake = true
+		}
+	}
+	if !foundZhReceipt {
+		t.Fatalf("expected Chinese failure receipt in topic messages, got %+v", msgs)
+	}
+	if !foundAgentWake {
+		t.Fatalf("expected wakePolicy=on_reject to wake agent when execStatus=failed")
+	}
+
+	// 2. Legacy/unregistered action approval resolved under English locale.
+	if err := st.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+		t.Fatalf("set locale en: %v", err)
+	}
+	legacyEn, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "mock-cat",
+		AgentName:   "斑斑",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "legacy.removed.en",
+		ActionLabel: "Legacy",
+		Title:       "Legacy English Proposal",
+		PayloadJSON: "{}",
+		Status:      store.ApprovalPending,
+		ExecStatus:  store.ApprovalExecNone,
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatalf("seed legacy en approval: %v", err)
+	}
+
+	settledEn, err := eng.ResolveApproval(ctx, ResolveApprovalInput{
+		ApprovalID: legacyEn.ID,
+		Decision:   "approve",
+	})
+	if err != nil {
+		t.Fatalf("ResolveApproval(en): %v", err)
+	}
+	if settledEn.Status != store.ApprovalApproved || settledEn.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected approved + execStatus=failed (en), got %+v", settledEn)
+	}
+	if !strings.Contains(settledEn.ExecError, `unregistered actionType "legacy.removed.en"`) {
+		t.Fatalf("expected English execError mentioning unregistered actionType, got %q", settledEn.ExecError)
+	}
+	msgs, err = st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundEnReceipt := false
+	for _, m := range msgs {
+		if m.SenderType == store.SenderSystem &&
+			strings.Contains(m.Content, `[Approval Receipt] Approved "Legacy English Proposal" (legacy.removed.en)`) &&
+			strings.Contains(m.Content, `Execution failed: unregistered actionType "legacy.removed.en"`) {
+			foundEnReceipt = true
+			break
+		}
+	}
+	if !foundEnReceipt {
+		t.Fatalf("expected English failure receipt in topic messages, got %+v", msgs)
 	}
 }

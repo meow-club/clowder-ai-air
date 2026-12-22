@@ -822,3 +822,106 @@ func TestScheduleApprovalTimezoneAndReuseTopicValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestUnregisteredActionTypeRejectedAndLegacyMissingHandlerFailsExplicitly(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	// 1. POST /api/v1/approvals with an unregistered actionType (explicit kind=action and inferred kind) returns 400.
+	wantAvailable := "migration.import_providers, schedule.create, schedule.delete, schedule.update"
+	for _, reqBody := range []map[string]any{
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "nope.nope",
+			"title":       "ghost action",
+		},
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"actionType":  "schedule.creat",
+			"title":       "typo action",
+		},
+	} {
+		rawBody, _ := json.Marshal(reqBody)
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(rawBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unregistered actionType %v, got %d body=%s", reqBody["actionType"], resp.StatusCode, string(raw))
+		}
+		if !strings.Contains(string(raw), reqBody["actionType"].(string)) || !strings.Contains(string(raw), wantAvailable) {
+			t.Fatalf("expected 400 body to list available actionTypes %q, got %s", wantAvailable, string(raw))
+		}
+	}
+	if list, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Limit: 50}); err != nil || len(list) != 0 {
+		t.Fatalf("unregistered action approvals must not persist, got %+v (err=%v)", list, err)
+	}
+
+	// 2. Existing/legacy pending approval whose handler is missing marks execStatus=failed with explicit receipt & wakes agent.
+	legacy, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "mock-cat",
+		AgentName:   "斑斑",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "legacy.missing",
+		ActionLabel: "旧动作",
+		Title:       "存量失效动作",
+		PayloadJSON: "{}",
+		Status:      store.ApprovalPending,
+		ExecStatus:  store.ApprovalExecNone,
+		WakePolicy:  store.ApprovalWakeOnReject,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolveResp, err := http.Post(ts.URL+"/api/v1/approvals/"+legacy.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolveResp.Body.Close()
+	if resolveResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resolveResp.Body)
+		t.Fatalf("expected 200 on resolve, got %d body=%s", resolveResp.StatusCode, string(b))
+	}
+	var settled store.Approval
+	if err := json.NewDecoder(resolveResp.Body).Decode(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != store.ApprovalApproved || settled.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected approved + execStatus=failed, got %+v", settled)
+	}
+	if !strings.Contains(settled.ExecError, "legacy.missing") {
+		t.Fatalf("expected execError containing legacy.missing, got %q", settled.ExecError)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	foundReceipt, foundReply := false, false
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		for _, m := range msgs {
+			if m.SenderType == store.SenderSystem &&
+				strings.Contains(m.Content, "【审批回执】已批准「存量失效动作」（legacy.missing）") &&
+				strings.Contains(m.Content, "执行失败：") &&
+				strings.Contains(m.Content, "legacy.missing") {
+				foundReceipt = true
+			}
+			if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && m.AgentID == "mock-cat" {
+				foundReply = true
+			}
+		}
+		if foundReceipt && foundReply {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundReceipt || !foundReply {
+		t.Fatalf("expected failure receipt and agent wake reply (receipt=%v, reply=%v)", foundReceipt, foundReply)
+	}
+}

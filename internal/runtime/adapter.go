@@ -29,8 +29,6 @@ type AdapterSpec struct {
 	PluginVersion       string
 	SupportsSteer       bool
 	SkipVersionProbe    bool
-	MinVersion          string // verified upstream protocol floor (semver without leading "v"); empty means rely on Stage 2 runtime errors
-	NPMPackages         []string
 	FallbackModels      []string
 	DefaultEffortLevels []string
 	DefaultEffort       string
@@ -149,8 +147,6 @@ func builtinPrimaryAdapterSpecs() []AdapterSpec {
 			Binary:              "claude",
 			Color:               "#D97757",
 			SupportsSteer:       true,
-			MinVersion:          "1.0.55", // `--system-prompt-file` runtime floor; auth subcommand (`auth status`/`login`) requires 2.1.41+ (checked separately so API Key users stay callable)
-			NPMPackages:         []string{"@anthropic-ai/claude-code"},
 			FallbackModels:      []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeClaudeModels,
@@ -169,8 +165,6 @@ func builtinPrimaryAdapterSpecs() []AdapterSpec {
 			Binary:              "codex",
 			Color:               "#171715",
 			SupportsSteer:       true,
-			MinVersion:          "0.56.0", // 2025-11-07 introduced app-server v2 (`thread/start` + `model/list`, default stdio://)
-			NPMPackages:         []string{"@openai/codex"},
 			FallbackModels:      []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
 			ResolveBinary:       resolveCodexBinaryPath,
@@ -326,8 +320,6 @@ func builtinAdditionalAdapterSpecs() []AdapterSpec {
 			Label:            "Gemini CLI",
 			Binary:           "gemini",
 			Color:            "#3186FF",
-			MinVersion:       "", // withdrawn 0.50.0 (upstream v0.25.0 already supports `--output-format stream-json`); rely on Stage 2 runtime errors
-			NPMPackages:      []string{"@google/gemini-cli"},
 			FallbackModels:   []string{"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"},
 			ProbeModels:      probeGeminiModels,
 			Auth: &AuthSpec{

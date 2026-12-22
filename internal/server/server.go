@@ -238,12 +238,13 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	}
 	s.loginMgr = runtime.NewLoginManager(func(adapter string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
-		// Auto-provisioning runs inside probeAndCacheHarnesses -> readyAdaptersFromHarnesses so
-		// login completion always goes through the exact same Stage 1 + Stage 2 compatibility gate.
 		s.ClearAdapterAuthFailures(adapter)
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
+		if s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adapter) > 0 {
+			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
+		}
 		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
 	})
 	s.loadBrowserConfig()

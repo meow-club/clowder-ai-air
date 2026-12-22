@@ -413,3 +413,133 @@ func TestScheduleCheckCLIProposeTestAndRun(t *testing.T) {
 		t.Fatalf("expected checkCmd cleared after update approval, got %+v (err=%v)", updated, err)
 	}
 }
+
+func TestAskCLIDoubleDashPreservesDashTitle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-ask-dd.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "mock-cli", Name: "mock-cli", DisplayName: "斑斑",
+		Adapter: "mock", Model: "mock-v1", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "CLI -- 拍板测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for _, want := range []string{"- 是否直接合入？", "--help"} {
+		var out bytes.Buffer
+		err := runAskCLI([]string{
+			"--api", ts.URL,
+			"--topic", tp.ID,
+			"--from", "mock-cli",
+			"--option", "是",
+			"--option", "否",
+			"--json",
+			"--",
+			want,
+		}, dbPath, &out)
+		if err != nil {
+			t.Fatalf("runAskCLI(-- %q) failed: %v", want, err)
+		}
+		var res store.Approval
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("decode ask JSON: %v (%s)", err, out.String())
+		}
+		if res.Title != want {
+			t.Fatalf("ask title = %q, want %q", res.Title, want)
+		}
+	}
+}
+
+func TestApproveCLIRejectsUnknownActionAndSurfacesExecFailure(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-approve-unregistered.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "mock-cli", Name: "mock-cli", DisplayName: "斑斑",
+		Adapter: "mock", Model: "mock-v1", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "CLI 失败回执测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. approve propose with unregistered actionType must fail and list available types.
+	var propOut bytes.Buffer
+	err = runApproveCLI([]string{
+		"propose",
+		"--api", ts.URL,
+		"--topic", tp.ID,
+		"--from", "mock-cli",
+		"--action", "nope.nope",
+		"--title", "ghost action",
+	}, dbPath, &propOut)
+	if err == nil {
+		t.Fatalf("expected error for unregistered actionType")
+	}
+	if !strings.Contains(err.Error(), "nope.nope") || !strings.Contains(err.Error(), "schedule.create") {
+		t.Fatalf("expected error mentioning nope.nope and available types, got %v", err)
+	}
+
+	// 2. Resolving a legacy approval with missing handler reports failure in both resolve and list CLI outputs.
+	legacy, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "mock-cli",
+		AgentName:   "斑斑",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "legacy.cli",
+		Title:       "旧审批单",
+		PayloadJSON: "{}",
+		Status:      store.ApprovalPending,
+		ExecStatus:  store.ApprovalExecNone,
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var resolveOut bytes.Buffer
+	if err := runApproveCLI([]string{"resolve", legacy.ID, "--api", ts.URL, "--approve"}, dbPath, &resolveOut); err != nil {
+		t.Fatalf("approve resolve failed: %v", err)
+	}
+	if !strings.Contains(resolveOut.String(), "执行失败") || !strings.Contains(resolveOut.String(), "legacy.cli") {
+		t.Fatalf("expected CLI resolve output to surface execution failure, got:\n%s", resolveOut.String())
+	}
+
+	var listOut bytes.Buffer
+	if err := runApproveCLI([]string{"list", "--api", ts.URL, "--status", "handled"}, dbPath, &listOut); err != nil {
+		t.Fatalf("approve list failed: %v", err)
+	}
+	if !strings.Contains(listOut.String(), "执行失败") || !strings.Contains(listOut.String(), "legacy.cli") {
+		t.Fatalf("expected CLI list output to surface execution failure, got:\n%s", listOut.String())
+	}
+}

@@ -204,7 +204,6 @@ export interface CLIInstalledRowProps {
   onUpgrade: (force: boolean) => void;
   onDismissWarn: () => void;
   onCopy: (id: string, text: string) => void;
-  onAddMember?: () => void;
 }
 
 function CLIInstalledRowExtras({
@@ -263,9 +262,6 @@ function CLIInstalledRowExtras({
             <div className="cli-detail-row">
               <span className="cli-detail-lbl">{L("路径", "Path")}</span>
               <span className="cli-detail-val" title={pathDisplay}>{pathDisplay}</span>
-              <button type="button" className="btn ghost btn-sm" onClick={() => onCopy(`${c.id}:path`, c.realPath || c.path || "")}>
-                <Copy size={11} /><span>{copiedId === `${c.id}:path` ? L("已复制", "Copied") : L("复制路径", "Copy path")}</span>
-              </button>
             </div>
           )}
           <div className="cli-detail-row">
@@ -288,7 +284,7 @@ function CLIInstalledRowExtras({
 export function CLIInstalledRow({
   c, idx, expanded, isFocused, focusRow, rowAgents, hasTopPrimaryCTA,
   isCancelling, copiedId, warnTopics,
-  onToggleExpand, onCancel, onUpgrade, onDismissWarn, onCopy, onAddMember,
+  onToggleExpand, onCancel, onUpgrade, onDismissWarn, onCopy,
 }: CLIInstalledRowProps) {
   const { L } = useI18n();
   const isBusy = c.state === "updating" || c.state === "verifying";
@@ -324,11 +320,6 @@ export function CLIInstalledRow({
           </div>
           <div className="cli-ver-line">
             <span>{c.version || L("未知版本", "Unknown version")}</span>
-            {c.belowMinVersion && c.minVersion && (
-              <span className="cli-via is-warn">
-                {L(`需 ≥ ${c.minVersion.startsWith("v") ? c.minVersion : `v${c.minVersion}`}`, `≥ ${c.minVersion.startsWith("v") ? c.minVersion : `v${c.minVersion}`} required`)}
-              </span>
-            )}
             {c.updateAvailable && c.latest && (
               <>
                 <span className="cli-ver-arrow">→</span>
@@ -339,11 +330,6 @@ export function CLIInstalledRow({
           </div>
         </div>
         <div className="cli-right" onClick={(e) => e.stopPropagation()}>
-          {!isBusy && !c.updateAvailable && !c.belowMinVersion && rowAgents.length === 0 && onAddMember && (
-            <button type="button" className="btn soft btn-sm" onClick={onAddMember}>
-              <span>{L("添加成员", "Add member")}</span>
-            </button>
-          )}
           <CLIInstalledRightControl
             c={c} isBusy={isBusy} isCancelling={isCancelling}
             hasTopPrimaryCTA={hasTopPrimaryCTA} isWorking={isWorking}

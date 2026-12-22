@@ -64,31 +64,27 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 	}
 	defer func() { _ = inst.Close(context.Background()) }()
 
-	// Wait briefly for the async WarmHarnesses pipeline to finish probing.
-	// Auto-provisioning strictly requires confirmed compatible + logged_in; stub binaries
-	// that fail Stage 2 protocol probing (compatStatus=unknown) MUST NOT be auto-provisioned.
-	deadline := time.Now().Add(2 * time.Second)
+	resp, err := http.Get(inst.URL() + "/api/v1/agents")
+	if err != nil {
+		t.Fatalf("GET /api/v1/agents: %v", err)
+	}
+	defer resp.Body.Close()
+
 	var out struct {
 		Agents []store.Agent `json:"agents"`
 	}
-	for {
-		resp, err := http.Get(inst.URL() + "/api/v1/agents")
-		if err != nil {
-			t.Fatalf("GET /api/v1/agents: %v", err)
-		}
-		out.Agents = nil
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			resp.Body.Close()
-			t.Fatalf("decode agents: %v", err)
-		}
-		resp.Body.Close()
-		if len(out.Agents) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode agents: %v", err)
 	}
-	if len(out.Agents) != 0 {
-		t.Fatalf("expected 0 auto-provisioned agents for unverified stub CLIs (compat=unknown), got %+v", out.Agents)
+	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
+	want := []string{"deepseek", "claude", "codex"}
+	if len(out.Agents) != len(want) {
+		t.Fatalf("expected %d auto-provisioned agents (%v), got %+v", len(want), want, out.Agents)
+	}
+	for i, w := range want {
+		if out.Agents[i].Adapter != w {
+			t.Fatalf("agent[%d].Adapter = %q, want %q", i, out.Agents[i].Adapter, w)
+		}
 	}
 }
 

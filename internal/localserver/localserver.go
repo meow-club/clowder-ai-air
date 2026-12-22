@@ -429,6 +429,25 @@ func bootstrapRuntimeAndAgents(ctx context.Context, st *store.Store, absData str
 		log.Printf("loaded %d external plugin(s) from %s", len(loadedPlugins), pluginMgr.Dir())
 	}
 
+	autoCtx, autoCancel := context.WithTimeout(ctx, 4*time.Second)
+	readyAdapters, _, skippedUnauth := runtime.DetectReadyAdapters(autoCtx)
+	autoCancel()
+	if seeded, err := st.AutoProvisionAgents(ctx, readyAdapters); err != nil {
+		return nil, nil, fmt.Errorf("auto-provision agents: %w", err)
+	} else if len(seeded) > 0 {
+		names := make([]string, 0, len(seeded))
+		for _, a := range seeded {
+			names = append(names, a.DisplayName)
+		}
+		if len(skippedUnauth) > 0 {
+			log.Printf("auto-provisioned %d agent(s) from ready local CLIs: %s (skipped unauthenticated: %s)", len(seeded), strings.Join(names, ", "), strings.Join(skippedUnauth, ", "))
+		} else {
+			log.Printf("auto-provisioned %d agent(s) from ready local CLIs: %s", len(seeded), strings.Join(names, ", "))
+		}
+	} else if len(skippedUnauth) > 0 {
+		log.Printf("skipped auto-provisioning %d unauthenticated local CLI(s): %s", len(skippedUnauth), strings.Join(skippedUnauth, ", "))
+	}
+
 	if seedCwd {
 		if projs, err := st.ListProjects(ctx); err == nil && len(projs) == 0 {
 			if wd, err := os.Getwd(); err == nil && wd != "" && filepath.Dir(wd) != wd {

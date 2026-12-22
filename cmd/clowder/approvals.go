@@ -279,7 +279,14 @@ func runApproveListCLI(args []string, defaultDB string, out io.Writer) error {
 		return nil
 	}
 	for _, a := range payload.Approvals {
-		fmt.Fprintf(out, "%s  [%s/%s]  %s  (%s)\n", a.ID, a.Status, a.ActionType, a.Title, a.TopicTitle)
+		execSuffix := ""
+		if a.ExecStatus == store.ApprovalExecFailed {
+			execSuffix = "  [执行失败]"
+			if a.ExecError != "" {
+				execSuffix = fmt.Sprintf("  [执行失败: %s]", a.ExecError)
+			}
+		}
+		fmt.Fprintf(out, "%s  [%s/%s]  %s  (%s)%s\n", a.ID, a.Status, a.ActionType, a.Title, a.TopicTitle, execSuffix)
 	}
 	return nil
 }
@@ -344,7 +351,17 @@ func runApproveResolveCLI(args []string, defaultDB string, out io.Writer) error 
 		enc.SetIndent("", "  ")
 		return enc.Encode(settled)
 	}
-	fmt.Fprintf(out, "已处理审批 %s -> %s\n", settled.ID, settled.Status)
+	if settled.ExecStatus == store.ApprovalExecFailed {
+		if settled.ExecError != "" {
+			fmt.Fprintf(out, "已处理审批 %s -> %s（执行失败：%s）\n", settled.ID, settled.Status, settled.ExecError)
+		} else {
+			fmt.Fprintf(out, "已处理审批 %s -> %s（执行失败）\n", settled.ID, settled.Status)
+		}
+	} else if settled.ExecStatus == store.ApprovalExecSucceeded && settled.ExecSummary != "" {
+		fmt.Fprintf(out, "已处理审批 %s -> %s（%s）\n", settled.ID, settled.Status, settled.ExecSummary)
+	} else {
+		fmt.Fprintf(out, "已处理审批 %s -> %s\n", settled.ID, settled.Status)
+	}
 	return nil
 }
 

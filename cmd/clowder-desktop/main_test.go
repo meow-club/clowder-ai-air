@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -141,6 +143,18 @@ func TestDesktopFallbackOnWebViewInitFailure(t *testing.T) {
 			t.Error("run WebView init error did not fall back")
 		}
 	})
+	for _, msg := range []string{
+		"failed to create WebView2 environment: HRESULT 0x80070005",
+		"error getting Webview2 runtime version: not found",
+		"error creating controller with 80004005: E_FAIL",
+		"composition controller setup failed: unsupported",
+	} {
+		exerciseDesktopFallback(t, true, func(cleanup func()) {
+			if !handleDesktopError(errors.New(msg), false, false, false, func() string { return testBackendURL }, cleanup) {
+				t.Errorf("ErrorHandler WebView init error %q did not fall back", msg)
+			}
+		})
+	}
 }
 
 func TestDesktopFallbackSafety(t *testing.T) {
@@ -151,9 +165,69 @@ func TestDesktopFallbackSafety(t *testing.T) {
 	openDesktopBrowser, waitDesktopExit = func(string) error { t.Error("opened browser"); return nil }, func() {}
 	t.Cleanup(func() { openDesktopBrowser, waitDesktopExit = openDefaultBrowser, waitForDesktopExitSignal })
 	noop := func() {}
-	if handleDesktopError(errors.New("error getting WebView2 version"), false, false, false, func() string { return testBackendURL }, noop) {
-		t.Fatal("non-init error fell back")
+	if handleDesktopError(errors.New("unrelated runtime error"), false, false, false, func() string { return testBackendURL }, noop) {
+		t.Fatal("unrelated error fell back")
 	}
+	if handleDesktopError(errors.New("failed to create WebView2 environment"), false, false, true, func() string { return testBackendURL }, noop) {
+		t.Fatal("post-uiReady WebView error fell back")
+	}
+	if handleDesktopError(errors.New("failed to create WebView2 environment"), false, true, false, func() string { return testBackendURL }, noop) {
+		t.Fatal("quitting WebView error fell back")
+	}
+}
+
+func TestWatchStartupUIReadyDiagnostics(t *testing.T) {
+	t.Run("fires timeout when uiReady stays false", func(t *testing.T) {
+		stopCh := make(chan struct{})
+		defer close(stopCh)
+		var quitting, uiReady, navCompleted atomic.Bool
+		navCompleted.Store(true)
+		got := make(chan bool, 1)
+		watchStartupUIReady(false, 15*time.Millisecond, stopCh, &quitting, &uiReady, &navCompleted, func(navDone bool) {
+			got <- navDone
+		})
+		select {
+		case navDone := <-got:
+			if !navDone {
+				t.Fatal("expected navDone=true")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for startup diagnostic callback")
+		}
+	})
+
+	t.Run("does not fire when uiReady or hidden or stopped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			startHidden bool
+			setReady    bool
+			closeStop   bool
+		}{
+			{name: "uiReady", setReady: true},
+			{name: "startHidden", startHidden: true},
+			{name: "stopped", closeStop: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stopCh := make(chan struct{})
+				var quitting, uiReady, navCompleted atomic.Bool
+				uiReady.Store(tc.setReady)
+				fired := make(chan struct{}, 1)
+				watchStartupUIReady(tc.startHidden, 20*time.Millisecond, stopCh, &quitting, &uiReady, &navCompleted, func(bool) {
+					fired <- struct{}{}
+				})
+				if tc.closeStop {
+					close(stopCh)
+				} else {
+					defer close(stopCh)
+				}
+				select {
+				case <-fired:
+					t.Fatalf("diagnostic callback should not fire for %s", tc.name)
+				case <-time.After(60 * time.Millisecond):
+				}
+			})
+		}
+	})
 }
 
 func TestHideHandedOverDesktopUIOrder(t *testing.T) {

@@ -222,6 +222,17 @@ func TestDecodeJSONWithLimitBoundary(t *testing.T) {
 	}
 }
 
+type countedJSONBody struct {
+	io.ReadCloser
+	n int64
+}
+
+func (b *countedJSONBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	return n, err
+}
+
 func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
@@ -262,8 +273,7 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 		t.Fatalf("create topic: %v", err)
 	}
 
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
+	handler := srv.Handler()
 
 	const oversizedBytes int64 = 32 << 20 // 32 MiB virtual stream
 
@@ -298,6 +308,15 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Measure handler reads independently of TCP send/receive buffers.
+			reads := make(chan int64, 1)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := &countedJSONBody{ReadCloser: r.Body}
+				r.Body = body
+				handler.ServeHTTP(w, r)
+				reads <- body.n
+			}))
+			defer ts.Close()
 			reader := newOversizedJSONReader(oversizedBytes)
 			req, err := http.NewRequest(tc.method, ts.URL+tc.path, reader)
 			if err != nil {
@@ -312,17 +331,23 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 			}
 
 			resp, err := http.DefaultClient.Do(req)
+			if got := reader.bytesRead.Load(); got >= oversizedBytes/2 {
+				t.Errorf("client consumed %d of %d bytes before rejection", got, oversizedBytes)
+			}
 			if err != nil {
 				// When the server enforces MaxBytesReader and closes the connection early
 				// while the client is still streaming 32 MiB, Go's http.Client can surface
 				// a write/broken-pipe error after/before reading the 413 response. Verify
 				// via httptest.ResponseRecorder in that case.
 				rec := httptest.NewRecorder()
-				fallbackReader := newOversizedJSONReader(tc.limit + 1024)
+				fallbackReader := newOversizedJSONReader(oversizedBytes)
 				fallbackReq := httptest.NewRequest(tc.method, tc.path, fallbackReader)
 				fallbackReq.Header.Set("Content-Type", "application/json")
 				fallbackReq.ContentLength = -1
-				srv.Handler().ServeHTTP(rec, fallbackReq)
+				handler.ServeHTTP(rec, fallbackReq)
+				if got := fallbackReader.bytesRead.Load(); got > tc.limit+1 {
+					t.Fatalf("fallback read %d bytes, want <= %d", got, tc.limit+1)
+				}
 				if rec.Code != http.StatusRequestEntityTooLarge {
 					t.Fatalf("fallback expected 413, got %d (body=%s)", rec.Code, rec.Body.String())
 				}
@@ -334,11 +359,9 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 				t.Fatalf("expected 413 for %s %s, got %d (body=%s)", tc.method, tc.path, resp.StatusCode, string(bodyBytes))
 			}
 
-			// Verify memory amplification is bounded: client reader must never be drained to 32 MiB.
-			// Allow a small transport buffer margin above the route limit.
-			maxExpectedRead := tc.limit + (2 << 20)
-			if got := reader.bytesRead.Load(); got > maxExpectedRead {
-				t.Fatalf("expected bounded read <= %d bytes, but client read %d bytes out of %d", maxExpectedRead, got, oversizedBytes)
+			// MaxBytesReader probes one extra byte to detect overflow.
+			if got := <-reads; got > tc.limit+1 {
+				t.Fatalf("handler read %d bytes, want <= %d", got, tc.limit+1)
 			}
 
 			if tc.name == "topic messages" {
@@ -355,6 +378,8 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 
 	// Verify large legitimate instruction set (1.5 MiB > 1 MiB default, < 4 MiB large limit) still succeeds.
 	t.Run("large legitimate instruction set allowed up to 4MiB", func(t *testing.T) {
+		ts := httptest.NewServer(handler)
+		defer ts.Close()
 		largeText := strings.Repeat("a", 1500*1024)
 		payload, _ := json.Marshal(map[string]any{
 			"name": "large-instr",

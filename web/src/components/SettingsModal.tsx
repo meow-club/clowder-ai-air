@@ -39,6 +39,7 @@ import { useDialogFocusTrap } from "../lib/useDialogFocusTrap";
 import { VIEW_CACHE_KEYS, fetchCached, getCached, setCached, subscribeCached, type HostRelayPolicyCache } from "../lib/viewCache";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
+import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
@@ -50,9 +51,6 @@ import { MembersPane } from "./settings/MembersPane";
 import { useMembersDraft } from "./settings/useMembersDraft";
 import "./SettingsModal.css";
 
-const CLIToolsSettingsTab = lazy(() =>
-  import("./CLIToolsSettingsTab").then((m) => ({ default: m.CLIToolsSettingsTab })),
-);
 const FeedbackView = lazy(() =>
   import("./FeedbackView").then((m) => ({ default: m.FeedbackView })),
 );
@@ -473,16 +471,12 @@ function SettingsTabContent(c: SettingsTabContentProps) {
   }
   if (tab === "cli") {
     return (
-      <Suspense fallback={null}>
-        <CLIToolsSettingsTab
-          focusAdapter={cliFocusAdapter}
-          agents={props.agents}
-          harnesses={c.harnesses}
-          onClose={handleCloseModal}
-          onUpgraded={() => void loadHarnesses(true)}
-          onAgentsChanged={() => void onAgentsChangedRef.current()}
-        />
-      </Suspense>
+      <CLIToolsSettingsTab
+        focusAdapter={cliFocusAdapter}
+        agents={props.agents}
+        onClose={handleCloseModal}
+        onUpgraded={() => void loadHarnesses(true)}
+      />
     );
   }
   if (tab === "accounts") {

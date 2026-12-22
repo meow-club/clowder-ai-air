@@ -461,6 +461,20 @@ func (s *Server) staticUIHandler() http.Handler {
 	return newStaticUIHandler(sub)
 }
 
+var staticAssetExts = map[string]bool{
+	".js": true, ".mjs": true, ".cjs": true, ".css": true, ".map": true,
+	".wasm": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+	".svg": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".ico": true,
+	".json": true, ".webmanifest": true,
+}
+
+func isStaticAssetRequest(reqPath string) bool {
+	if reqPath == "assets" || strings.HasPrefix(reqPath, "assets/") {
+		return true
+	}
+	return staticAssetExts[strings.ToLower(path.Ext(reqPath))]
+}
+
 func newStaticUIHandler(sub fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 
@@ -476,8 +490,19 @@ func newStaticUIHandler(sub fs.FS) http.Handler {
 			return
 		}
 		reqPath := staticAssetPath(r.URL.Path)
-		if _, err := fs.Stat(sub, reqPath); err != nil {
+		info, err := fs.Stat(sub, reqPath)
+		serveIndex := reqPath == "index.html"
+		if err != nil || info.IsDir() {
+			if isStaticAssetRequest(reqPath) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.NotFound(w, r)
+				return
+			}
 			r.URL.Path = "/"
+			serveIndex = true
+		}
+		if serveIndex {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		}
 		fileServer.ServeHTTP(w, r)
 	})

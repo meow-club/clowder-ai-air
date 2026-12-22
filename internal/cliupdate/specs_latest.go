@@ -16,7 +16,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
-	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // ---- Registry latest-version fetchers ----
@@ -434,7 +433,15 @@ func findNodeModulesForShim(shimPath, pkg string) string {
 }
 
 func shimNamesPackage(bin, pkg string) bool {
-	return runtime.ShimNamesPackage(bin, pkg)
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() || st.Size() > 64<<10 {
+		return false
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ReplaceAll(string(b), `\`, "/"), "node_modules/"+pkg+"/")
 }
 
 func bunxNamesPackage(bin, pkg string) bool {

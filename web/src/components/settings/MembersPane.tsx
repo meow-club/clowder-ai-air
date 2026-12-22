@@ -214,35 +214,20 @@ function MemberDetailPanel({
           <div className="msg-error" style={{ marginLeft: 0 }}>{members.memberErr}</div>
         )}
 
-        {selectedAgent?.runtimeUnavailable && (() => {
-          const isOutdated =
-            selectedAgent.runtimeUnavailableKind === "outdated_cli" ||
-            currentHarness?.compatStatus === "outdated" ||
-            currentHarness?.compatStatus === "incompatible";
-          const isMissing =
-            !isOutdated &&
-            (selectedAgent.runtimeUnavailableKind === "missing_cli" || currentHarness?.installed === false);
-          const targetTab: SettingsTab = isOutdated || isMissing ? "cli" : "accounts";
-          const actionLabel = isOutdated
-            ? L("去升级", "Upgrade")
-            : isMissing
-              ? L("去安装", "Install")
-              : L("去配置", "Configure");
-          return (
-            <div className="member-unready-banner" role="status">
-              <span className="member-unready-text">
-                {L("已从默认成员中隐藏：", "Hidden from default members: ")}
-                {selectedAgent.runtimeUnavailableReason || L("未登录或缺少有效凭证", "Not signed in or missing valid credentials")}
-              </span>
-              <button
-                type="button" className="member-unready-action"
-                onClick={() => onSelectTab(targetTab, draft.adapter)}
-              >
-                {actionLabel}
-              </button>
-            </div>
-          );
-        })()}
+        {selectedAgent?.runtimeUnavailable && (
+          <div className="member-unready-banner" role="status">
+            <span className="member-unready-text">
+              {L("已从默认成员中隐藏：", "Hidden from default members: ")}
+              {selectedAgent.runtimeUnavailableReason || L("未登录或缺少有效凭证", "Not signed in or missing valid credentials")}
+            </span>
+            <button
+              type="button" className="member-unready-action"
+              onClick={() => onSelectTab(currentHarness?.installed === false ? "cli" : "accounts", draft.adapter)}
+            >
+              {currentHarness?.installed === false ? L("去安装", "Install") : L("去配置", "Configure")}
+            </button>
+          </div>
+        )}
 
         <MemberHeroHeader
           draft={draft} aliasesText={members.aliasesText} presets={presets} uiStyle={uiStyle}
@@ -348,14 +333,12 @@ export function MembersPane({
       ) : (
         <MemberEmptyState
           unaddedInstalledHarnesses={members.unaddedInstalledHarnesses}
-          outdatedInstalledHarnesses={members.outdatedInstalledHarnesses}
           unauthInstalledHarnesses={members.unauthInstalledHarnesses}
-          unknownInstalledHarnesses={members.unknownInstalledHarnesses}
           scanning={scanning} syncingDetected={members.syncingDetected}
           scanFeedback={members.scanFeedback} memberErr={members.memberErr}
-          onSyncDetected={(adapters) => void members.handleSyncDetected(adapters)}
+          onSyncDetected={() => void members.handleSyncDetected()}
           onRescanHarnesses={() => void loadHarnesses(true)}
-          onOpenCLITools={(adapter) => onSelectTab("cli", adapter)}
+          onOpenCLITools={() => onSelectTab("cli")}
           onOpenAccounts={(adapter) => onSelectTab("accounts", adapter)}
           onRequestHarnessLogin={onRequestHarnessLogin}
         />

@@ -67,6 +67,18 @@ func TestMemoryCLIAndStdioBridge(t *testing.T) {
 	if gotTool != "memory_save" || gotArgs["text"] != "remember this" || gotArgs["kind"] != "rule" {
 		t.Fatalf("save %v", gotArgs)
 	}
+	run("save", "--kind", "fact", "--", "-x")
+	if gotTool != "memory_save" || gotArgs["text"] != "-x" || gotArgs["kind"] != "fact" {
+		t.Fatalf("save -- -x: %v", gotArgs)
+	}
+	run("save", "--scope", "global", "--", "- memory bullet")
+	if gotTool != "memory_save" || gotArgs["text"] != "- memory bullet" || gotArgs["scope"] != "global" {
+		t.Fatalf("save -- - memory bullet: %v", gotArgs)
+	}
+	run("save", "--", "--help")
+	if gotTool != "memory_save" || gotArgs["text"] != "--help" {
+		t.Fatalf("save -- --help: %v", gotArgs)
+	}
 	if s := run("forget", "m1"); !strings.Contains(s, "m1") || gotTool != "memory_forget" {
 		t.Fatalf("forget %s", s)
 	}

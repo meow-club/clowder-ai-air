@@ -9,6 +9,7 @@ import (
 	"flag"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -117,15 +118,13 @@ func defaultMagpieLoginsPath() string {
 }
 
 func runCmdDefault(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
-	cmd := procutil.CommandContextTree(ctx, name, args...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	if env != nil {
-		cmd.Env = clowderruntime.ApplyNonInteractiveProbeEnv(env)
-	} else {
-		cmd.Env = clowderruntime.NonInteractiveProbeEnv()
+		cmd.Env = env
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

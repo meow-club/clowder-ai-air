@@ -230,6 +230,48 @@ func TestResolveNamedTargetsActiveDefaultBeatsImplicitCrossLocale(t *testing.T) 
 	if skippedZh != "【拍板回执】已跳过「方案确认」" {
 		t.Fatalf("unexpected Chinese skipped decision receipt: %q", skippedZh)
 	}
+	actionFailedEn := formatApprovalReceiptForLocale(store.Approval{
+		Kind:       store.ApprovalKindAction,
+		Status:     store.ApprovalApproved,
+		ActionType: "nope.nope",
+		Title:      "Ghost Action",
+		ExecStatus: store.ApprovalExecFailed,
+		ExecError:  `unregistered actionType "nope.nope"; not executed on server`,
+	}, i18n.LocaleEn)
+	if actionFailedEn != `[Approval Receipt] Approved "Ghost Action" (nope.nope) · Execution failed: unregistered actionType "nope.nope"; not executed on server` {
+		t.Fatalf("unexpected English failed action receipt: %q", actionFailedEn)
+	}
+	actionFailedZh := formatApprovalReceiptForLocale(store.Approval{
+		Kind:       store.ApprovalKindAction,
+		Status:     store.ApprovalApproved,
+		ActionType: "nope.nope",
+		Title:      "幽灵动作",
+		ExecStatus: store.ApprovalExecFailed,
+		ExecError:  `未注册的 actionType "nope.nope"，服务端未执行`,
+	}, i18n.LocaleZhCN)
+	if actionFailedZh != `【审批回执】已批准「幽灵动作」（nope.nope） · 执行失败：未注册的 actionType "nope.nope"，服务端未执行` {
+		t.Fatalf("unexpected Chinese failed action receipt: %q", actionFailedZh)
+	}
+	actionFailedNoErrEn := formatApprovalReceiptForLocale(store.Approval{
+		Kind:       store.ApprovalKindAction,
+		Status:     store.ApprovalApproved,
+		ActionType: "nope.nope",
+		Title:      "Ghost Action",
+		ExecStatus: store.ApprovalExecFailed,
+	}, i18n.LocaleEn)
+	if actionFailedNoErrEn != `[Approval Receipt] Approved "Ghost Action" (nope.nope) · Execution failed` {
+		t.Fatalf("unexpected English failed action receipt without error: %q", actionFailedNoErrEn)
+	}
+	actionFailedNoErrZh := formatApprovalReceiptForLocale(store.Approval{
+		Kind:       store.ApprovalKindAction,
+		Status:     store.ApprovalApproved,
+		ActionType: "nope.nope",
+		Title:      "幽灵动作",
+		ExecStatus: store.ApprovalExecFailed,
+	}, i18n.LocaleZhCN)
+	if actionFailedNoErrZh != `【审批回执】已批准「幽灵动作」（nope.nope） · 执行失败` {
+		t.Fatalf("unexpected Chinese failed action receipt without error: %q", actionFailedNoErrZh)
+	}
 	ref := formatReferencedTopicsBlockForLocale([]ReferencedTopicHint{{
 		TopicID: "t-1",
 		Title:   "API Refactor",

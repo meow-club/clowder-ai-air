@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
@@ -84,6 +85,17 @@ func (e *Engine) lookupApprovalHandler(actionType string) (ApprovalActionHandler
 	defer e.approvalHandlersMu.RUnlock()
 	h, ok := e.approvalHandlers[strings.TrimSpace(actionType)]
 	return h, ok
+}
+
+func (e *Engine) registeredApprovalActionTypes() []string {
+	e.approvalHandlersMu.RLock()
+	defer e.approvalHandlersMu.RUnlock()
+	types := make([]string, 0, len(e.approvalHandlers))
+	for k := range e.approvalHandlers {
+		types = append(types, k)
+	}
+	sort.Strings(types)
+	return types
 }
 
 // CreateApproval validates and persists a structured decision or action proposal,
@@ -299,29 +311,35 @@ func (e *Engine) populateActionApproval(ctx context.Context, tp store.Topic, rec
 	if record.ActionType == "" {
 		return errors.New("副作用提案必须指定 actionType")
 	}
-	if handler, ok := e.lookupApprovalHandler(record.ActionType); ok {
-		val, vErr := handler.Validate(ctx, tp, json.RawMessage(record.PayloadJSON))
-		if vErr != nil {
-			return vErr
+	handler, ok := e.lookupApprovalHandler(record.ActionType)
+	if !ok {
+		avail := e.registeredApprovalActionTypes()
+		if len(avail) == 0 {
+			return fmt.Errorf("未注册的 actionType %q（当前无可用的审批动作类型）", record.ActionType)
 		}
-		if record.Title == "" {
-			record.Title = strings.TrimSpace(val.Title)
-		}
-		if record.Summary == "" {
-			record.Summary = strings.TrimSpace(val.Summary)
-		}
-		if len(record.Preview) == 0 {
-			record.Preview = val.Preview
-		}
-		if len(val.NormalizedPayload) > 0 {
-			record.PayloadJSON = string(val.NormalizedPayload)
-		}
-		if record.ActionLabel == "" {
-			record.ActionLabel = handler.ActionLabel()
-		}
-		if record.WakePolicy == "" {
-			record.WakePolicy = handler.DefaultWakePolicy()
-		}
+		return fmt.Errorf("未注册的 actionType %q（可用：%s）", record.ActionType, strings.Join(avail, ", "))
+	}
+	val, vErr := handler.Validate(ctx, tp, json.RawMessage(record.PayloadJSON))
+	if vErr != nil {
+		return vErr
+	}
+	if record.Title == "" {
+		record.Title = strings.TrimSpace(val.Title)
+	}
+	if record.Summary == "" {
+		record.Summary = strings.TrimSpace(val.Summary)
+	}
+	if len(record.Preview) == 0 {
+		record.Preview = val.Preview
+	}
+	if len(val.NormalizedPayload) > 0 {
+		record.PayloadJSON = string(val.NormalizedPayload)
+	}
+	if record.ActionLabel == "" {
+		record.ActionLabel = handler.ActionLabel()
+	}
+	if record.WakePolicy == "" {
+		record.WakePolicy = handler.DefaultWakePolicy()
 	}
 	if record.Title == "" {
 		return errors.New("审批标题不能为空")

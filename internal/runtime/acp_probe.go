@@ -49,7 +49,6 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 
 	conn, err := startJSONRPCConn(tctx, binary, args, cwd, env, nil, jsonrpcHandlers{})
 	if err != nil {
-		recordProbeError(ctx, err.Error())
 		return probedModelsResult{}, false
 	}
 	defer closeJSONRPCProbe(conn, cancel)
@@ -59,11 +58,6 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]any{"name": "clowder-probe", "version": "2.0"},
 	}); err != nil {
-		if IsCoreRPCMethodNotFound(err.Error()) {
-			recordProbeError(ctx, `unknown command "acp"`)
-		} else if tail := conn.StderrTail(); IsProtocolIncompatibleError(tail) {
-			recordProbeError(ctx, tail)
-		}
 		return probedModelsResult{}, false
 	}
 
@@ -72,11 +66,6 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 		"mcpServers": []any{},
 	})
 	if err != nil {
-		if IsCoreRPCMethodNotFound(err.Error()) {
-			recordProbeError(ctx, `unknown command "acp"`)
-		} else if tail := conn.StderrTail(); IsProtocolIncompatibleError(tail) {
-			recordProbeError(ctx, tail)
-		}
 		return probedModelsResult{}, false
 	}
 
