@@ -444,7 +444,18 @@ export interface LegacySource {
   catCafeDir: string;
   kind: string;
   epoch: number;
-  counts: { cats: number; providers: number; skills: number; mcps?: number; memories: number; transcripts: number };
+  counts: {
+    cats: number;
+    providers: number;
+    skills: number;
+    skillsOptional?: number;
+    skillsSkipped?: number;
+    mcps?: number;
+    mcpsOptional?: number;
+    mcpsSkipped?: number;
+    memories: number;
+    transcripts: number;
+  };
   files: {
     catCatalog: string;
     accounts: string[];

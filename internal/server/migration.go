@@ -23,8 +23,12 @@ const (
 
 func (s *Server) registerMigration() {
 	s.mux.HandleFunc("GET /api/v1/migration/legacy-detect", func(w http.ResponseWriter, r *http.Request) {
-		candidates := migration.Detect(r.URL.Query().Get("path"))
-		var active *migration.Source
+		rawCandidates := migration.Detect(r.URL.Query().Get("path"))
+		candidates := make([]migration.SlimSource, len(rawCandidates))
+		for i, c := range rawCandidates {
+			candidates[i] = c.SlimForREST()
+		}
+		var active *migration.SlimSource
 		if len(candidates) > 0 {
 			active = &candidates[0]
 		}
@@ -97,19 +101,21 @@ func (s *Server) startMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt := fmt.Sprintf(
-		"请统筹帮我从旧版 Clowder AI（`%s`）搬家到 Clowder Air：先只读清点成员、项目、技能、外部 MCP、服务商与旧记忆，发拍板卡让我确认搬家范围后再动手写入。\n\n"+
+		"请统筹帮我从旧版 Clowder AI（`%s`）搬家到 Clowder Air：先只读清点成员、画像、头像、项目、技能（区分用户自装 / 通用可选 / 旧版跳过）、外部 MCP、服务商与旧记忆，发拍板卡让我确认搬家范围后再动手写入。\n\n"+
 			"<details>\n<summary>搬家执行指引（供猫猫小队查阅）</summary>\n\n"+
 			"- **只读与安全红线**：旧目录始终只读，严禁执行其中脚本，严禁读取或输出账号、凭据、环境文件及含密钥的原文。\n"+
-			"- **先清点再拍板**：运行 `clowder migrate detect \"%s\"`（已包含脱敏后的成员、外部 MCP、服务商与记忆库摘要，无需自行写脚本解析旧配置 JSON），再用 `clowder ask` 请人类确认范围后再写入。可 `handoff` 分工，单猫也可独立完成。\n"+
-			"- **目标写入命令**（写入前先查重，冲突先询问）：\n"+
+			"- **先清点与查重，再拍板**：运行 `clowder migrate detect \"%s\"`（需提取 `profiles/` 胶囊摘录时加 `--include-profiles`），并对照 `clowder agent list` 与 `clowder library` 查重。再用 `clowder ask` 提供「按推荐范围搬家 / 调整范围 / 取消」确认后再写入。可 `handoff` 分工，单猫也可独立完成。\n"+
+			"- **目标写入命令**（遇同名/409 冲突先询问，勿静默覆盖）：\n"+
 			"  - 服务商：`clowder migrate import-providers \"%s\"`（走本地审批安全导入，明文密钥不进对话）\n"+
+			"  - 成员与昵称：`clowder agent create` / `clowder agent update`（改名须显式带 `--custom-name true`；同名冲突可用「昵称 · 原显示名」区分；仅迁真实用户成员，不计模板猫）\n"+
+			"  - 头像：内置路径直接用映射后的 `/avatars/family/*.png`；本地上传头像走 `clowder migrate import-avatar \"%s\" \"<旧catId>\" \"<Air成员ID>\"`（自动缩图至 160×160、≤64 KiB）；**>64 KiB 的 WebP 与 Canon 资产库头像列为非阻断待补项**，提示人类在设置 → 成员手动补传\n"+
+			"  - 成员画像：`clowder agent profile set`（留意字段截断提示；遇 `423 Locked` 跳过并在回执说明）\n"+
 			"  - 项目：`clowder project add \"<项目目录>\" \"<名称>\"`\n"+
-			"  - 成员：`clowder agent list`、`clowder agent create` / `clowder agent update`（支持具名参数或 `-` 从 stdin 读 JSON）、`clowder agent profile set`\n"+
-			"  - 技能与外部 MCP：`clowder library`（写入后按需执行 `clowder library sync`）\n"+
-			"  - 记忆提炼：仅提炼获准的非敏感摘要，固定个人画像、边界与挂念写入主猫活记忆 `clowder companion memory set`，事实、规则、参考、流程与经历等原子条目写入按需检索、平时不占上下文的长尾记忆 `clowder memory save`，跨项目结构化公共表与里程碑结晶写入共享库 `clowder db`\n"+
-			"- **跳过与验收**：跳过 Redis 聊天流、OAuth 会话及不支持的协议；完成后逐项回读验收，汇报已迁、跳过、失败项与回退方式。\n\n"+
+			"  - 技能与外部 MCP：`clowder library`（写入后按需执行 `clowder library sync`）。默认仅推荐用户自装技能与非插件/非禁用外部 MCP；`optional` 通用技能迁移后提示旧相对引用（`../.cat-cafe-shared-refs/`）与工具名微调，`overlap` 重叠 MCP 仅在用户点选时导入\n"+
+			"  - 记忆提炼：仅提炼获准的非敏感摘要，固定个人画像、边界与挂念写入主猫活记忆 `clowder companion memory set`，原子条目写入长尾记忆 `clowder memory save`，跨项目结构化结晶写入共享库 `clowder db`\n"+
+			"- **跳过与验收**：跳过 Redis 聊天流、OAuth 会话、不支持的协议与已禁用的旧插件 MCP；完成后按**成功 / 复用 / 跳过 / 失败 / 待补**逐项回读验收并汇报回退方式。\n\n"+
 			"</details>",
-		src.Root, src.Root, src.Root,
+		src.Root, src.Root, src.Root, src.Root,
 	)
 	if _, err = s.engine.PostUserMessage(ctx, engine.PostInput{TopicID: topic.ID, Content: prompt}); err != nil {
 		writeErr(w, 500, errors.Join(err, s.store.DeleteTopic(context.WithoutCancel(ctx), topic.ID)))
@@ -117,7 +123,7 @@ func (s *Server) startMigration(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.SetSetting(ctx, lastTopicSettingKey, topic.ID)
 	_ = s.store.SetSetting(ctx, dismissedKey, "true")
-	writeJSON(w, 201, map[string]any{"topic": topic, "source": src})
+	writeJSON(w, 201, map[string]any{"topic": topic, "source": src.SlimForREST()})
 }
 
 type providerImport struct{ s *Server }

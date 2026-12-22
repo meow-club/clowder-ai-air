@@ -131,9 +131,9 @@ func TestExternalMCPsAndEmptyCapabilities(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected 1 source, got %+v", got)
 	}
-	wantMCPs := []string{"magpie-memory", "pencil-mcp", "resolved-mcp"}
-	if got[0].Counts["mcps"] != 3 || !slices.Equal(got[0].Summary.MCPs, wantMCPs) {
-		t.Fatalf("unexpected mcps: count=%d list=%+v", got[0].Counts["mcps"], got[0].Summary.MCPs)
+	wantMCPs := []string(nil)
+	if got[0].Counts["mcps"] != 0 || got[0].Counts["mcpsOptional"] != 3 || got[0].Counts["mcpsSkipped"] != 2 || !slices.Equal(got[0].Summary.MCPs, wantMCPs) {
+		t.Fatalf("unexpected mcps: counts=%+v list=%+v", got[0].Counts, got[0].Summary.MCPs)
 	}
 	b, _ := json.Marshal(got)
 	if strings.Contains(string(b), "super-secret-value") || strings.Contains(string(b), "another-secret") {

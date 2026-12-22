@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, isAgentReady, type Agent, type LegacyDetectResponse, type Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
@@ -19,38 +20,84 @@ interface Props {
 type LegacyBusy = "scan" | "pick" | "start" | "dismiss" | null;
 type LegacySource = NonNullable<LegacyDetectResponse["activeSource"]>;
 
-function formatLegacySummary(
+interface SummaryLines {
+  primary: string;
+  secondary: string;
+  isZeroRecommended: boolean;
+}
+
+function buildSummaryLines(
   counts: LegacySource["counts"] | undefined,
   L: (zh: string, en: string) => string,
-): string {
-  if (!counts) return "";
-  const mcpCount = counts.mcps ?? 0;
-  return [
-    counts.cats > 0 ? L(`${counts.cats} 只猫`, `${counts.cats} ${counts.cats === 1 ? "member" : "members"}`) : "",
-    counts.providers > 0 ? L(`${counts.providers} 个服务商`, `${counts.providers} ${counts.providers === 1 ? "provider" : "providers"}`) : "",
-    counts.skills > 0 ? L(`${counts.skills} 个技能`, `${counts.skills} ${counts.skills === 1 ? "skill" : "skills"}`) : "",
-    mcpCount > 0 ? L(`${mcpCount} 个外部 MCP`, `${mcpCount} external MCP`) : "",
-    counts.memories > 0 ? L(`${counts.memories} 份记忆`, `${counts.memories} ${counts.memories === 1 ? "memory" : "memories"}`) : "",
-    counts.transcripts > 0 ? L(`${counts.transcripts} 份对话记录`, `${counts.transcripts} ${counts.transcripts === 1 ? "transcript" : "transcripts"}`) : "",
-  ].filter(Boolean).join(" · ");
+): SummaryLines {
+  if (!counts) return { primary: "", secondary: "", isZeroRecommended: false };
+  const cats = counts.cats ?? 0;
+  const providers = counts.providers ?? 0;
+  const skills = counts.skills ?? 0;
+  const skillsOpt = counts.skillsOptional ?? 0;
+  const skillsSkip = counts.skillsSkipped ?? 0;
+  const mcps = counts.mcps ?? 0;
+  const mcpsOpt = counts.mcpsOptional ?? 0;
+  const mcpsSkip = counts.mcpsSkipped ?? 0;
+  const memories = counts.memories ?? 0;
+  const transcripts = counts.transcripts ?? 0;
+
+  const isZeroRecommended = cats === 0 && providers === 0 && skills === 0 && mcps === 0;
+  const primaryParts = [
+    cats > 0
+      ? L(`${cats} 只成员`, `${cats} ${cats === 1 ? "member" : "members"}`)
+      : L("未发现用户成员", "No user members"),
+    providers > 0 ? L(`${providers} 个服务商`, `${providers} ${providers === 1 ? "provider" : "providers"}`) : "",
+    skills > 0 ? L(`推荐 ${skills} 个技能`, `${skills} recommended ${skills === 1 ? "skill" : "skills"}`) : "",
+    mcps > 0 ? L(`推荐 ${mcps} 个外部 MCP`, `${mcps} recommended external MCP`) : "",
+  ].filter(Boolean);
+
+  if (isZeroRecommended) {
+    primaryParts.push(L("推荐 0 个技能 · 0 个外部 MCP", "0 recommended skills · 0 external MCP"));
+  }
+
+  const totalOpt = skillsOpt + mcpsOpt;
+  const totalSkip = skillsSkip + mcpsSkip;
+  const secondaryParts: string[] = [];
+  if (isZeroRecommended) {
+    secondaryParts.push(L("已过滤旧版专属项", "Legacy built-in items filtered"));
+  }
+  if (totalOpt > 0) {
+    secondaryParts.push(L(`另有 ${totalOpt} 项可选`, `${totalOpt} optional`));
+  }
+  if (totalSkip > 0) {
+    secondaryParts.push(L(`已跳过 ${totalSkip} 项`, `${totalSkip} skipped`));
+  }
+  if (memories > 0) {
+    secondaryParts.push(L(`${memories} 份记忆`, `${memories} ${memories === 1 ? "memory" : "memories"}`));
+  }
+  if (transcripts > 0) {
+    secondaryParts.push(L(`${transcripts} 份对话记录`, `${transcripts} ${transcripts === 1 ? "transcript" : "transcripts"}`));
+  }
+
+  return {
+    primary: primaryParts.join(" · "),
+    secondary: secondaryParts.join(" · "),
+    isZeroRecommended,
+  };
 }
 
 function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => void) {
   const { L } = useI18n();
   const readyAgents = useMemo(() => agents.filter(isAgentReady), [agents]);
+  const initialCached = getCached<LegacyDetectResponse>(VIEW_CACHE_KEYS.legacyMigrationDetect);
+  const initialRoot = initialCached?.found ? (initialCached.activeSource?.rootDir ?? "") : "";
 
-  const [path, setPath] = useState("");
-  const [scan, setScan] = useState<{ path: string; force?: boolean }>({ path: "", force: false });
-  const [result, setResult] = useState<LegacyDetectResponse | undefined>(() =>
-    getCached<LegacyDetectResponse>(VIEW_CACHE_KEYS.legacyMigrationDetect),
-  );
+  const [path, setPath] = useState(initialRoot);
+  const [appliedPath, setAppliedPath] = useState(initialRoot);
+  const [scan, setScan] = useState<{ path: string; force?: boolean; seq: number }>({ path: "", force: false, seq: 0 });
+  const [result, setResult] = useState<LegacyDetectResponse | undefined>(initialCached);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [selectedLeadId, setSelectedLeadId] = useState("");
-  const [busy, setBusy] = useState<LegacyBusy>(() =>
-    getCached<LegacyDetectResponse>(VIEW_CACHE_KEYS.legacyMigrationDetect) ? null : "scan",
-  );
+  const [busy, setBusy] = useState<LegacyBusy>(() => (initialCached ? null : "scan"));
   const [error, setError] = useState("");
   const [needsAgent, setNeedsAgent] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -58,8 +105,11 @@ function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => v
     if (isDefault && !scan.force) {
       const cached = getCached<LegacyDetectResponse>(VIEW_CACHE_KEYS.legacyMigrationDetect);
       if (cached) {
+        const autoRoot = cached.found ? (cached.activeSource?.rootDir ?? "") : "";
         setResult(cached);
         setSelectedIdx(0);
+        setPath(autoRoot);
+        setAppliedPath(autoRoot);
         setError("");
         setBusy(null);
         return () => { active = false; };
@@ -75,8 +125,23 @@ function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => v
         })
       : api.detectLegacyMigration(scan.path);
     req.then(
-      (data) => { if (active) setResult(data); },
-      (err: Error) => { if (active) setError(err.message); },
+      (data) => {
+        if (!active) return;
+        setResult(data);
+        if (isDefault) {
+          const autoRoot = data.found ? (data.activeSource?.rootDir ?? "") : "";
+          setPath(autoRoot);
+          setAppliedPath(autoRoot);
+        } else {
+          setAppliedPath(scan.path);
+        }
+      },
+      (err: Error) => {
+        if (!active) return;
+        setResult(undefined);
+        setAppliedPath(scan.path);
+        setError(err.message);
+      },
     ).finally(() => { if (active) setBusy(null); });
     return () => { active = false; };
   }, [scan]);
@@ -86,11 +151,31 @@ function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => v
     setSelectedLeadId((curr) => (curr && readyAgents.some((a) => a.id === curr) ? curr : (readyAgents[0]?.id ?? "")));
   }, [readyAgents]);
 
-  const dirty = path.trim() !== scan.path;
+  const dirty = path.trim() !== appliedPath;
   const candidates = !dirty && result?.candidates ? result.candidates : [];
   const source = !dirty && result?.found ? (candidates[selectedIdx] ?? result.activeSource ?? null) : null;
   const canRun = readyAgents.length > 0 && !needsAgent;
   const lastTopicId = result?.lastTopicId?.trim() || "";
+
+  function triggerRescan(nextPath: string) {
+    setScan((prev) => ({ path: nextPath.trim(), force: true, seq: prev.seq + 1 }));
+  }
+
+  function selectCandidate(idx: number) {
+    setSelectedIdx(idx);
+    const chosen = candidates[idx];
+    if (chosen?.rootDir) {
+      setPath(chosen.rootDir);
+      setAppliedPath(chosen.rootDir);
+      setError("");
+    }
+  }
+
+  function clearPath() {
+    setPath("");
+    setError("");
+    inputRef.current?.focus();
+  }
 
   async function act(action: "pick" | "start" | "dismiss") {
     setBusy(action);
@@ -101,7 +186,7 @@ function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => v
         if (picked.unsupported) setError(L("请直接输入目录路径。", "Enter the folder path manually."));
         if (picked.path) {
           setPath(picked.path);
-          setScan({ path: picked.path, force: true });
+          triggerRescan(picked.path);
         }
       } else if (action === "dismiss") {
         await api.dismissLegacyMigration();
@@ -129,7 +214,8 @@ function useLegacyMigrationState(agents: Agent[], onStarted: (topic: Topic) => v
   }
 
   return {
-    readyAgents, path, setPath, scan, setScan, result, selectedIdx, setSelectedIdx,
+    readyAgents, path, setPath, appliedPath, scan, triggerRescan, result,
+    selectedIdx, selectCandidate, clearPath, inputRef,
     selectedLeadId, setSelectedLeadId, busy, error, setError, dirty, candidates,
     source, canRun, lastTopicId, act,
   };
@@ -174,29 +260,100 @@ function LegacyMigrationResultRow({
   state, summary, configureLabel, onConfigure, onOpenTopic,
 }: {
   state: ReturnType<typeof useLegacyMigrationState>;
-  summary: string;
+  summary: SummaryLines;
   configureLabel?: string;
   onConfigure?: () => void;
   onOpenTopic?: (topicId: string) => void;
 }) {
   const { L } = useI18n();
-  const { readyAgents, scan, selectedLeadId, setSelectedLeadId, busy, error, dirty, source, canRun, lastTopicId, act } = state;
+  const { readyAgents, path, scan, selectedLeadId, setSelectedLeadId, busy, error, dirty, source, canRun, lastTopicId, act } = state;
+
+  if (busy === "scan") {
+    return (
+      <div className="general-inset-row legacy-result-row">
+        <div className="legacy-result-main" role="status">
+          <div className="general-row-hint">{L("正在扫描旧版数据…", "Scanning legacy data…")}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (dirty) {
+    return (
+      <div className="general-inset-row legacy-result-row">
+        <div className="legacy-result-main" role="status">
+          <div className="general-row-hint">
+            {path.trim()
+              ? L("路径已修改，点击「重新扫描」检查该目录。", "Path changed. Click Rescan to check this folder.")
+              : L("已清空路径，点击「重新扫描」自动查找默认目录。", "Path cleared. Click Rescan to search default folders.")}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="general-inset-row legacy-result-row">
+        <div className="legacy-result-main" role="alert">
+          <div className="legacy-error">{error}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!source) {
+    return (
+      <div className="general-inset-row legacy-result-row">
+        <div className="legacy-result-main" role="status">
+          <div className="general-row-hint">
+            {scan.path
+              ? L("该目录下未发现旧版数据", "No legacy data in this folder")
+              : L("未发现旧版数据", "No legacy data found")}
+          </div>
+        </div>
+        {lastTopicId && onOpenTopic && (
+          <div className="legacy-result-ctrl">
+            <button type="button" className="btn btn-sm" onClick={() => onOpenTopic(lastTopicId)}>
+              {L("查看上次搬家", "Open last move")}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const showSubpath = Boolean(source.activeDir && source.activeDir !== source.rootDir);
+  const ctaLabel = summary.isZeroRecommended
+    ? L("查看可选项", "Review options")
+    : lastTopicId
+      ? L("重新搬家", "Move again")
+      : L("开始搬家", "Start move");
 
   return (
-    <div className="general-inset-row legacy-migration-result-row">
-      {source ? (
-        <>
-          <div className="general-row-copy" role="status">
-            <span className="general-row-title">{L("发现旧版 Clowder AI 数据", "Clowder AI data found")}</span>
-            {summary && <div className="legacy-summary">{summary}</div>}
-            <div className="legacy-path-meta">{source.activeDir}</div>
-            {!canRun && (
-              <div className="general-row-feedback">
-                {L("搬家需要至少一位就绪成员。", "Set up a ready member to start the move.")}
-              </div>
-            )}
+    <div className="general-inset-row legacy-result-row">
+      <div className="legacy-result-main" role="status">
+        <div className={`legacy-primary-line${summary.isZeroRecommended ? " is-muted" : ""}`}>
+          {summary.primary}
+        </div>
+        {summary.secondary && (
+          <div className="legacy-secondary-line">{summary.secondary}</div>
+        )}
+        {showSubpath && (
+          <div className="legacy-subpath-line">
+            {L("数据目录：", "Data dir: ")}
+            {source.activeDir}
           </div>
-          <div className="legacy-result-bar">
+        )}
+        {!canRun && (
+          <div className="general-row-feedback">
+            {L("搬家需要至少一位就绪成员。", "Set up a ready member to start the move.")}
+          </div>
+        )}
+      </div>
+      <div className="legacy-result-ctrl">
+        {canRun ? (
+          <>
             <LegacyLeadPicker
               canRun={canRun} readyAgents={readyAgents}
               selectedLeadId={selectedLeadId} busy={busy} onSelect={setSelectedLeadId}
@@ -204,47 +361,24 @@ function LegacyMigrationResultRow({
             <div className="legacy-actions">
               {lastTopicId && onOpenTopic && (
                 <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => onOpenTopic(lastTopicId)}>
-                  {L("查看上次搬家话题", "Open last move")}
+                  {L("查看上次搬家", "Open last move")}
                 </button>
               )}
-              {canRun ? (
-                <button type="button" className="btn btn-sm primary" disabled={!!busy} onClick={() => act("start")}>
-                  {busy === "start" ? L("创建话题中…", "Creating topic…") : lastTopicId ? L("重新搬家", "Move again") : L("开始搬家", "Start move")}
-                </button>
-              ) : (
-                onConfigure && (
-                  <button type="button" className="btn btn-sm" onClick={onConfigure}>
-                    {configureLabel || L("成员设置", "Members")}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-        </>
-      ) : !busy && !error ? (
-        <>
-          <div className="general-row-copy" role="status">
-            <div className="general-row-hint">
-              {dirty
-                ? L("请重新扫描所填目录。", "Rescan to check this folder.")
-                : scan.path
-                  ? L("该目录下未发现旧版数据。", "No legacy data in this folder.")
-                  : L("默认目录下未发现旧版数据。", "No legacy data in the default folders.")}
-            </div>
-          </div>
-          {lastTopicId && onOpenTopic && (
-            <div className="general-row-ctrl">
-              <button type="button" className="btn btn-sm" onClick={() => onOpenTopic(lastTopicId)}>
-                {L("查看上次搬家话题", "Open last move")}
+              <button type="button" className="btn btn-sm primary" disabled={!!busy} onClick={() => act("start")}>
+                {busy === "start" ? L("创建话题中…", "Creating topic…") : ctaLabel}
               </button>
             </div>
-          )}
-        </>
-      ) : busy === "scan" ? (
-        <div className="general-row-copy" role="status">
-          <div className="general-row-hint">{L("正在检查旧版数据…", "Checking legacy data…")}</div>
-        </div>
-      ) : null}
+          </>
+        ) : (
+          onConfigure && (
+            <div className="legacy-actions">
+              <button type="button" className="btn btn-sm" onClick={onConfigure}>
+                {configureLabel || L("成员设置", "Members")}
+              </button>
+            </div>
+          )
+        )}
+      </div>
     </div>
   );
 }
@@ -253,13 +387,13 @@ function LegacyMigrationSettingsView({
   state, summary, configureLabel, onConfigure, onOpenTopic,
 }: {
   state: ReturnType<typeof useLegacyMigrationState>;
-  summary: string;
+  summary: SummaryLines;
   configureLabel?: string;
   onConfigure?: () => void;
   onOpenTopic?: (topicId: string) => void;
 }) {
   const { L } = useI18n();
-  const { path, setPath, setScan, selectedIdx, setSelectedIdx, busy, error, setError, candidates, act } = state;
+  const { path, setPath, triggerRescan, selectedIdx, selectCandidate, clearPath, inputRef, busy, setError, candidates, act } = state;
 
   return (
     <div className="inset-group legacy-migration-group" aria-busy={!!busy}>
@@ -267,18 +401,32 @@ function LegacyMigrationSettingsView({
         className="general-inset-row legacy-migration-scan-row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!busy) setScan({ path: path.trim(), force: true });
+          if (!busy) triggerRescan(path);
         }}
       >
         <span className="general-row-title">{L("旧版目录", "Legacy folder")}</span>
-        <input
-          className="legacy-path-input"
-          aria-label={L("旧版目录", "Legacy folder")}
-          placeholder={L("留空自动查找旧版目录", "Leave blank to search default folders")}
-          disabled={!!busy}
-          value={path}
-          onChange={(e) => { setPath(e.target.value); setError(""); }}
-        />
+        <div className="legacy-path-field">
+          <input
+            ref={inputRef}
+            className="legacy-path-input"
+            aria-label={L("旧版目录", "Legacy folder")}
+            placeholder={L("留空自动查找旧版目录", "Leave blank to search default folders")}
+            disabled={!!busy}
+            value={path}
+            onChange={(e) => { setPath(e.target.value); setError(""); }}
+          />
+          {path && !busy && (
+            <button
+              type="button"
+              className="legacy-path-clear"
+              aria-label={L("清空路径", "Clear path")}
+              title={L("清空路径", "Clear path")}
+              onClick={clearPath}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
         <div className="general-row-ctrl">
           <button className="btn btn-sm" type="button" disabled={!!busy} onClick={() => act("pick")}>
             {L("选择目录", "Choose folder")}
@@ -296,7 +444,7 @@ function LegacyMigrationSettingsView({
             <div className="general-row-copy">
               <div className="general-row-inline">
                 <span className="general-row-title">{L("候选目录", "Found folders")}</span>
-                <span className="general-row-hint">
+                <span className="general-row-hint legacy-tabular">
                   {L(`共检测到 ${candidates.length} 个旧版目录`, `${candidates.length} legacy folders detected`)}
                 </span>
               </div>
@@ -307,11 +455,11 @@ function LegacyMigrationSettingsView({
                 ariaLabel={L("选择旧版目录", "Select legacy folder")}
                 disabled={!!busy}
                 value={String(selectedIdx)}
-                onChange={(next) => setSelectedIdx(Number(next))}
+                onChange={(next) => selectCandidate(Number(next))}
                 maxWidth={320}
                 options={candidates.map((c, idx) => ({
                   value: String(idx),
-                  label: `${c.kind} · ${c.activeDir}`,
+                  label: `${c.kind} · ${c.rootDir}`,
                 }))}
               />
             </div>
@@ -324,15 +472,6 @@ function LegacyMigrationSettingsView({
         state={state} summary={summary}
         configureLabel={configureLabel} onConfigure={onConfigure} onOpenTopic={onOpenTopic}
       />
-
-      {error && (
-        <>
-          <div className="inset-div" />
-          <div className="general-inset-row">
-            <div className="legacy-error" role="alert">{error}</div>
-          </div>
-        </>
-      )}
     </div>
   );
 }
@@ -355,7 +494,7 @@ export function LegacyMigration({
     if (!state.source || state.result?.dismissed || state.lastTopicId) return null;
   }
 
-  const summary = formatLegacySummary(state.source?.counts, L);
+  const summary = buildSummaryLines(state.source?.counts, L);
   if (isSettings) {
     return (
       <LegacyMigrationSettingsView
@@ -365,36 +504,49 @@ export function LegacyMigration({
     );
   }
 
+  const ctaLabel = summary.isZeroRecommended
+    ? L("查看可选项", "Review options")
+    : L("开始搬家", "Start move");
+
   return (
     <div className="legacy-migration-banner" aria-busy={!!state.busy}>
       <div className="legacy-copy" role="status">
         <strong>{L("发现旧版 Clowder AI 数据", "Clowder AI data found")}</strong>
-        {summary && <div className="legacy-summary">{summary}</div>}
+        {summary.primary && (
+          <div className={`legacy-summary${summary.isZeroRecommended ? " is-muted" : ""}`}>
+            {summary.primary}
+          </div>
+        )}
+        {summary.secondary && (
+          <div className="legacy-secondary-line">{summary.secondary}</div>
+        )}
         {!state.canRun && (
           <div className="legacy-summary">
             {L("搬家需要至少一位就绪成员。", "Set up a ready member to start the move.")}
           </div>
         )}
       </div>
-      <div className="legacy-actions">
+      <div className="legacy-result-ctrl">
         <LegacyLeadPicker
           canRun={state.canRun} readyAgents={state.readyAgents}
           selectedLeadId={state.selectedLeadId} busy={state.busy} onSelect={state.setSelectedLeadId}
         />
-        {state.canRun ? (
-          <button type="button" className="btn btn-sm primary" disabled={!!state.busy} onClick={() => state.act("start")}>
-            {state.busy === "start" ? L("创建话题中…", "Creating topic…") : L("开始搬家", "Start move")}
-          </button>
-        ) : (
-          onConfigure && (
-            <button type="button" className="btn btn-sm" onClick={onConfigure}>
-              {configureLabel || L("成员设置", "Members")}
+        <div className="legacy-actions">
+          {state.canRun ? (
+            <button type="button" className="btn btn-sm primary" disabled={!!state.busy} onClick={() => state.act("start")}>
+              {state.busy === "start" ? L("创建话题中…", "Creating topic…") : ctaLabel}
             </button>
-          )
-        )}
-        <button type="button" className="btn btn-sm ghost" disabled={!!state.busy} onClick={() => state.act("dismiss")}>
-          {L("暂不", "Not now")}
-        </button>
+          ) : (
+            onConfigure && (
+              <button type="button" className="btn btn-sm" onClick={onConfigure}>
+                {configureLabel || L("成员设置", "Members")}
+              </button>
+            )
+          )}
+          <button type="button" className="btn btn-sm ghost" disabled={!!state.busy} onClick={() => state.act("dismiss")}>
+            {L("暂不", "Not now")}
+          </button>
+        </div>
       </div>
       {state.error && <div className="legacy-error" role="alert">{state.error}</div>}
     </div>

@@ -15,15 +15,6 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
-type CatSummary struct {
-	ID       string `json:"id,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Nickname string `json:"nickname,omitempty"`
-	ClientID string `json:"clientId,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Role     string `json:"role,omitempty"`
-}
-
 type ProviderPreview struct {
 	Name        string `json:"name"`
 	Protocol    string `json:"protocol"`
@@ -33,10 +24,14 @@ type ProviderPreview struct {
 
 type SourceSummary struct {
 	Cats             []CatSummary      `json:"cats,omitempty"`
+	Skills           []SkillItem       `json:"skills,omitempty"`
 	MCPs             []string          `json:"mcps,omitempty"`
+	MCPItems         []MCPItem         `json:"mcpItems,omitempty"`
 	Providers        []ProviderPreview `json:"providers,omitempty"`
 	SkippedProviders []SkippedProvider `json:"skippedProviders,omitempty"`
 	MemoryDBs        []string          `json:"memoryDbs,omitempty"`
+	HasCapsule       bool              `json:"hasCapsule,omitempty"`
+	ProfileFiles     []CatProfileFile  `json:"profileFiles,omitempty"`
 }
 
 type Source struct {
@@ -46,8 +41,31 @@ type Source struct {
 	Kind    string         `json:"kind"`
 	Epoch   int            `json:"epoch"`
 	Counts  map[string]int `json:"counts"`
-	Files   map[string]any `json:"files"`
+	Files   map[string]any `json:"files,omitempty"`
 	Summary SourceSummary  `json:"summary,omitempty"`
+}
+
+// SlimSource is the lightweight REST view returned to the web UI, omitting
+// large arrays, profile text, and local file inventories.
+type SlimSource struct {
+	Root   string         `json:"rootDir"`
+	Active string         `json:"activeDir"`
+	Cafe   string         `json:"catCafeDir"`
+	Kind   string         `json:"kind"`
+	Epoch  int            `json:"epoch"`
+	Counts map[string]int `json:"counts"`
+}
+
+// SlimForREST returns a lightweight view suitable for REST responses.
+func (s Source) SlimForREST() SlimSource {
+	return SlimSource{
+		Root:   s.Root,
+		Active: s.Active,
+		Cafe:   s.Cafe,
+		Kind:   s.Kind,
+		Epoch:  s.Epoch,
+		Counts: s.Counts,
+	}
 }
 
 func read(path string, v any) error {
@@ -95,6 +113,10 @@ func resolveUserStateRoot(root string) (string, bool) {
 }
 
 func Detect(path string) []Source {
+	return DetectWithOptions(path, DetectOptions{})
+}
+
+func DetectWithOptions(path string, opts DetectOptions) []Source {
 	j := filepath.Join
 	roots := []string{path}
 	if path == "" {
@@ -121,7 +143,7 @@ func Detect(path string) []Source {
 		if !ok {
 			continue
 		}
-		s, ok := scan(resolved)
+		s, ok := scan(resolved, opts)
 		if !ok {
 			continue
 		}
@@ -135,132 +157,7 @@ func Detect(path string) []Source {
 	return out
 }
 
-func parseCats(catalogPath string) (int, []CatSummary) {
-	if catalogPath == "" {
-		return 0, nil
-	}
-	var cats struct {
-		Breeds []struct {
-			ID              string `json:"id"`
-			Name            string `json:"name"`
-			DisplayName     string `json:"displayName"`
-			Nickname        string `json:"nickname"`
-			RoleDescription string `json:"roleDescription"`
-			Variants        []struct {
-				ID              string `json:"id"`
-				Name            string `json:"name"`
-				DisplayName     string `json:"displayName"`
-				Nickname        string `json:"nickname"`
-				ClientID        string `json:"clientId"`
-				Model           string `json:"model"`
-				RoleDescription string `json:"roleDescription"`
-			} `json:"variants"`
-		} `json:"breeds"`
-	}
-	if read(catalogPath, &cats) != nil {
-		return 0, nil
-	}
-	var summaries []CatSummary
-	count := 0
-	for _, b := range cats.Breeds {
-		bName := strings.TrimSpace(b.DisplayName)
-		if bName == "" {
-			bName = strings.TrimSpace(b.Name)
-		}
-		count += len(b.Variants)
-		for _, v := range b.Variants {
-			name := strings.TrimSpace(v.DisplayName)
-			if name == "" {
-				name = strings.TrimSpace(v.Name)
-			}
-			if name == "" {
-				name = bName
-			}
-			nick := strings.TrimSpace(v.Nickname)
-			if nick == "" {
-				nick = strings.TrimSpace(b.Nickname)
-			}
-			role := strings.TrimSpace(v.RoleDescription)
-			if role == "" {
-				role = strings.TrimSpace(b.RoleDescription)
-			}
-			summaries = append(summaries, CatSummary{
-				ID:       strings.TrimSpace(v.ID),
-				Name:     name,
-				Nickname: nick,
-				ClientID: strings.TrimSpace(v.ClientID),
-				Model:    strings.TrimSpace(v.Model),
-				Role:     role,
-			})
-		}
-	}
-	return count, summaries
-}
-
-func parseExternalMCPs(capFile, mcpResolvedFile string) []string {
-	seen := map[string]bool{}
-	if capFile != "" {
-		var doc struct {
-			Capabilities []struct {
-				ID      string `json:"id"`
-				Type    string `json:"type"`
-				Source  string `json:"source"`
-				Enabled *bool  `json:"enabled"`
-			} `json:"capabilities"`
-		}
-		if read(capFile, &doc) == nil {
-			for _, item := range doc.Capabilities {
-				if strings.ToLower(strings.TrimSpace(item.Type)) != "mcp" {
-					continue
-				}
-				if strings.ToLower(strings.TrimSpace(item.Source)) == "cat-cafe" {
-					continue
-				}
-				if item.Enabled != nil && !*item.Enabled {
-					continue
-				}
-				id := strings.TrimSpace(item.ID)
-				if id != "" {
-					seen[id] = true
-				}
-			}
-		}
-	}
-	if mcpResolvedFile != "" {
-		var raw map[string]json.RawMessage
-		if read(mcpResolvedFile, &raw) == nil {
-			for k, val := range raw {
-				k = strings.TrimSpace(k)
-				if k == "" || strings.HasPrefix(strings.ToLower(k), "cat-cafe") {
-					continue
-				}
-				var entry struct {
-					Resolver string `json:"resolver"`
-					Command  string `json:"command"`
-					URL      string `json:"url"`
-				}
-				if json.Unmarshal(val, &entry) != nil {
-					continue
-				}
-				if strings.TrimSpace(entry.Resolver) == "" && strings.TrimSpace(entry.Command) == "" && strings.TrimSpace(entry.URL) == "" {
-					continue
-				}
-				seen[k] = true
-			}
-		}
-	}
-	if len(seen) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(seen))
-	for id := range seen {
-		out = append(out, id)
-	}
-	slices.Sort(out)
-	return out
-}
-
-func scan(root string) (Source, bool) {
+func scan(root string, opts DetectOptions) (Source, bool) {
 	s, ok := resolveLegacySourcePaths(root)
 	if !ok {
 		return s, false
@@ -270,22 +167,34 @@ func scan(root string) (Source, bool) {
 	capFile := existingFile(s.Cafe, "capabilities.json")
 	mcpResolvedFile := existingFile(s.Cafe, "mcp-resolved.json")
 
-	catCount, catSummaries := parseCats(catalog)
-	mcps := parseExternalMCPs(capFile, mcpResolvedFile)
-	acc, db, skills, ns, transcripts, nt := discoverLegacySourceAssets(s.Active, s.Cafe)
-	if catalog == "" && prefs == "" && len(acc)+len(db)+len(skills)+len(mcps) == 0 && transcripts == "" {
+	catCount, catSummaries, profileFiles := parseCatsWithSource(s, catalog, opts)
+	mcps, mcpItems, mcpRec, mcpOpt, mcpSkip := parseClassifiedMCPs(capFile, mcpResolvedFile)
+	acc, db, skills, _, transcripts, nt := discoverLegacySourceAssets(s.Active, s.Cafe)
+	skillItems, skillRec, skillOpt, skillSkip := classifySkills(s.Active, skills)
+	if catalog == "" && prefs == "" && len(acc)+len(db)+len(skillItems)+len(mcpItems) == 0 && transcripts == "" {
 		return s, false
 	}
 
 	provs, skippedProvs, _ := InspectProviders(s.Cafe, false)
 	provPreviews := buildProviderPreviews(provs)
+	hasCapsule := false
+	for _, pf := range profileFiles {
+		if pf.Kind == "capsule" || pf.Kind == "operator-capsule" {
+			hasCapsule = true
+			break
+		}
+	}
 	s.Counts = map[string]int{
-		"cats":        catCount,
-		"providers":   len(provs),
-		"memories":    len(db),
-		"skills":      ns,
-		"mcps":        len(mcps),
-		"transcripts": nt,
+		"cats":           catCount,
+		"providers":      len(provs),
+		"memories":       len(db),
+		"skills":         skillRec,
+		"skillsOptional": skillOpt,
+		"skillsSkipped":  skillSkip,
+		"mcps":           mcpRec,
+		"mcpsOptional":   mcpOpt,
+		"mcpsSkipped":    mcpSkip,
+		"transcripts":    nt,
 	}
 	s.Files = map[string]any{
 		"catCatalog":      catalog,
@@ -299,10 +208,14 @@ func scan(root string) (Source, bool) {
 	}
 	s.Summary = SourceSummary{
 		Cats:             catSummaries,
+		Skills:           skillItems,
 		MCPs:             mcps,
+		MCPItems:         mcpItems,
 		Providers:        provPreviews,
 		SkippedProviders: skippedProvs,
 		MemoryDBs:        db,
+		HasCapsule:       hasCapsule,
+		ProfileFiles:     profileFiles,
 	}
 	return s, true
 }

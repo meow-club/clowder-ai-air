@@ -69,7 +69,7 @@ func TestMigrationJourney(t *testing.T) {
 		t.Fatal(err, msgs)
 	}
 	content := msgs[0].Content
-	for _, want := range []string{"<details>", "clowder migrate detect", "clowder companion memory set", "clowder memory save", "clowder db"} {
+	for _, want := range []string{"<details>", "clowder migrate detect", "clowder migrate import-avatar", "clowder companion memory set", "clowder memory save", "clowder db", "423 Locked"} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("first message missing %q:\n%s", want, content)
 		}
@@ -81,6 +81,14 @@ func TestMigrationJourney(t *testing.T) {
 	det := detect()
 	if det["dismissed"] != true || det["lastTopicId"] != id {
 		t.Fatalf("expected dismissed=true and lastTopicId=%s, got %+v", id, det)
+	}
+	if src, ok := det["activeSource"].(map[string]any); ok {
+		if _, hasSummary := src["summary"]; hasSummary {
+			t.Fatalf("REST legacy-detect must slim out summary, got %+v", src)
+		}
+		if _, hasFiles := src["files"]; hasFiles {
+			t.Fatalf("REST legacy-detect must slim out files, got %+v", src)
+		}
 	}
 
 	if err := st.DeleteTopic(t.Context(), id); err != nil {

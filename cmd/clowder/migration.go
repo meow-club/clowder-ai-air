@@ -15,17 +15,23 @@ import (
 )
 
 func runMigrateCLI(args []string, db string, out io.Writer) error {
-	const usage = "clowder migrate detect [dir] | start [dir] | import-providers <dir>"
+	const usage = "clowder migrate detect [dir] [--include-profiles] | start [dir] | import-providers <dir> | import-avatar <dir> <catId> <agentId>"
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(out, usage)
 		return nil
 	}
+	if args[0] == "import-avatar" {
+		return runImportAvatarCLI(args[1:], db, out, usage)
+	}
 	dir := ""
+	includeProfiles := false
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		switch rest[i] {
 		case "--json":
 			continue
+		case "--include-profiles":
+			includeProfiles = true
 		case "--path", "--source":
 			if i+1 >= len(rest) || dir != "" {
 				return fmt.Errorf("usage: %s", usage)
@@ -49,7 +55,7 @@ func runMigrateCLI(args []string, db string, out io.Writer) error {
 	body := map[string]string{"sourceDir": dir}
 	switch args[0] {
 	case "detect":
-		return encodeIndentedJSON(out, migration.Detect(dir))
+		return encodeIndentedJSON(out, migration.DetectWithOptions(dir, migration.DetectOptions{IncludeProfiles: includeProfiles}))
 	case "start":
 		return writeAPIResult(db, "", out, "POST", "migration/start", body)
 	case "import-providers":
@@ -60,6 +66,62 @@ func runMigrateCLI(args []string, db string, out io.Writer) error {
 		return runApproveProposeCLI([]string{"--action", "migration.import_providers", "--payload", string(payload)}, db, out)
 	}
 	return fmt.Errorf("usage: %s", usage)
+}
+
+func runImportAvatarCLI(args []string, db string, out io.Writer, usage string) error {
+	var pos []string
+	var apiFlag string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			continue
+		case "--api", "-api":
+			if i+1 >= len(args) {
+				return fmt.Errorf("missing value for %s", args[i])
+			}
+			i++
+			apiFlag = args[i]
+		default:
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) != 3 {
+		return fmt.Errorf("usage: %s", usage)
+	}
+	dir, err := filepath.Abs(pos[0])
+	if err != nil {
+		return err
+	}
+	catID := strings.TrimSpace(pos[1])
+	agentID := strings.TrimSpace(pos[2])
+	prep, err := migration.PrepareCatAvatar(dir, catID)
+	if err != nil {
+		return err
+	}
+	resp := map[string]any{
+		"agentId": agentID,
+		"status":  prep.Status,
+		"bytes":   prep.Bytes,
+	}
+	if prep.Width > 0 {
+		resp["width"] = prep.Width
+	}
+	if prep.Height > 0 {
+		resp["height"] = prep.Height
+	}
+	if prep.Hint != "" {
+		resp["hint"] = prep.Hint
+	}
+	if prep.DataURL != "" {
+		base := resolvePeerAPIURL(apiFlag, db)
+		if base == "" {
+			return fmt.Errorf("missing CLOWDER_API_URL")
+		}
+		if err := patchAgentFields(base, agentID, map[string]any{"avatar": prep.DataURL}, nil); err != nil {
+			return err
+		}
+	}
+	return encodeIndentedJSON(out, resp)
 }
 
 func writeAPIResult(db, apiFlag string, out io.Writer, method, path string, body any) error {
@@ -237,13 +299,29 @@ func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error 
 		if _, ok := patch["customName"]; !ok {
 			patch["customName"] = true
 		}
-		return writeAPIResult(db, apiFlag, out, "POST", "agents", patch)
+		base := resolvePeerAPIURL(apiFlag, db)
+		if base == "" {
+			return fmt.Errorf("missing CLOWDER_API_URL")
+		}
+		var result json.RawMessage
+		if err := pluginHTTPJSON("POST", base+"/api/v1/agents", patch, &result); err != nil {
+			return err
+		}
+		return writeRedactedJSON(out, result)
 	}
 
 	base := resolvePeerAPIURL(apiFlag, db)
 	if base == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL")
 	}
+	var result json.RawMessage
+	if err := patchAgentFields(base, id, patch, &result); err != nil {
+		return err
+	}
+	return writeRedactedJSON(out, result)
+}
+
+func patchAgentFields(base, id string, patch map[string]any, out *json.RawMessage) error {
 	var listResp struct {
 		Agents []map[string]any `json:"agents"`
 	}
@@ -275,5 +353,19 @@ func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error 
 		delete(existing, ro)
 	}
 	maps.Copy(existing, patch)
-	return writeAPIResult(db, apiFlag, out, http.MethodPatch, "agents/"+url.PathEscape(id), existing)
+	var sink json.RawMessage
+	if out == nil {
+		out = &sink
+	}
+	return pluginHTTPJSON(http.MethodPatch, base+"/api/v1/agents/"+url.PathEscape(id), existing, out)
+}
+
+func writeRedactedJSON(out io.Writer, raw json.RawMessage) error {
+	redacted := migration.RedactDataURLs(string(raw))
+	var val any
+	if err := json.Unmarshal([]byte(redacted), &val); err != nil {
+		_, wErr := io.WriteString(out, redacted+"\n")
+		return wErr
+	}
+	return encodeIndentedJSON(out, val)
 }
