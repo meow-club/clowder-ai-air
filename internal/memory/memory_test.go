@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -155,7 +156,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	mu.Lock()
 	gotExt, gotAgent, gotUser, gotSystem := extCalls, lastAgent, lastUser, lastSystem
 	mu.Unlock()
-	must(t, gotExt == 1 && gotAgent == "agent-a" && gotSystem == extractSystem && !strings.Contains(gotUser, leak) && strings.Contains(gotUser, "[redacted]"), "redaction %d %s", gotExt, gotAgent)
+	must(t, gotExt == 1 && gotAgent == "agent-a" && gotSystem == extractSystemZh && !strings.Contains(gotUser, leak) && strings.Contains(gotUser, "[redacted]"), "redaction %d %s", gotExt, gotAgent)
 	raw, _ := os.ReadFile(filepath.Join(dir, "memory.db"))
 	must(t, !bytes.Contains(raw, []byte(leak)), "secret in db")
 	events <- Event{Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project, Channel: "dm", AssistantText: "私聊"}
@@ -643,7 +644,7 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 				dl, ok := ctx.Deadline()
 				must(t, ok, "expected deadline on %s call", system)
 				rem := time.Until(dl)
-				if system == extractSystem {
+				if system == extractSystemZh || system == extractSystemEn {
 					extractRem = rem
 					return `{"summary":"","facts":[]}`, nil
 				}
@@ -782,4 +783,87 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 			must(t, elapsed >= 4*time.Second && elapsed <= 6*time.Second, "cancel elapsed=%v", elapsed)
 		})
 	})
+}
+
+func TestExtractPromptContractsByLocale(t *testing.T) {
+	must(t, extractSystemZh != extractSystemEn, "zh and en extract prompts must differ")
+	must(t, strings.Contains(extractSystemZh, "简体中文") && !strings.Contains(extractSystemZh, `"summary"`),
+		"zh prompt must require Simplified Chinese and drop summary: %s", extractSystemZh)
+	must(t, strings.Contains(extractSystemEn, "English") && !strings.Contains(extractSystemEn, `"summary"`),
+		"en prompt must require English and drop summary: %s", extractSystemEn)
+	must(t, strings.Contains(extractSystemZh, `{"facts":[]}`) && strings.Contains(extractSystemEn, `{"facts":[]}`),
+		"both prompts must allow returning no facts")
+	must(t, extractSystemFor(i18n.LocaleZhCN) == extractSystemZh && extractSystemFor(i18n.LocaleEn) == extractSystemEn,
+		"extractSystemFor locale mapping broken")
+}
+
+func TestAutoExtractFollowsConfiguredLocale(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		locale     func(context.Context) i18n.Locale
+		wantSystem string
+	}{
+		{"default_zh", nil, extractSystemZh},
+		{"explicit_en", func(context.Context) i18n.Locale { return i18n.LocaleEn }, extractSystemEn},
+		{"empty_fallback_zh", func(context.Context) i18n.Locale { return "" }, extractSystemZh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotSystem string
+			var gotUser string
+			comp := func(_ context.Context, agentID, system, user string) (string, error) {
+				gotSystem, gotUser = system, user
+				return `{"facts":[{"text":"提炼语言跟随界面语言","kind":"fact"}]}`, nil
+			}
+			opts := []Option{WithCompleter(comp)}
+			if tc.locale != nil {
+				opts = append(opts, WithLocale(tc.locale))
+			}
+			svc := openSvc(t, t.TempDir(), opts...)
+			_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+			must(t, err == nil, "set config: %v", err)
+			actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-locale")}
+			err = svc.handleTurn(ctx, svc.Store, comp, Event{
+				Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project,
+				Channel: "public", UserText: "记住：提炼语言要跟界面一致", AssistantText: "收到",
+			})
+			must(t, err == nil, "handleTurn: %v", err)
+			must(t, gotSystem == tc.wantSystem && strings.Contains(gotUser, "提炼语言"),
+				"extract prompt locale mismatch: system=%q user=%q", gotSystem, gotUser)
+			items, err := svc.ListItems(ctx, "提炼语言", ScopeProject)
+			must(t, err == nil && len(items) == 1 && items[0].Kind == KindFact && items[0].Text == "提炼语言跟随界面语言",
+				"fact not saved: %+v %v", items, err)
+		})
+	}
+}
+
+func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
+	ctx := context.Background()
+	var reply string
+	comp := func(context.Context, string, string, string) (string, error) { return reply, nil }
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config: %v", err)
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-summary")}
+	run := func(assistant string) {
+		t.Helper()
+		err := svc.handleTurn(ctx, svc.Store, comp, Event{
+			Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project,
+			Channel: "public", UserText: "这条消息只是任务流转汇报", AssistantText: assistant,
+		})
+		must(t, err == nil, "handleTurn: %v", err)
+	}
+
+	// Legacy models may still emit a summary; it must be silently ignored and never stored as an episode.
+	reply = `{"summary":"该消息仅说明任务流转，没有值得长期记住的规则","facts":[]}`
+	run("已流转")
+	items, err := svc.ListItems(ctx, "", ScopeProject)
+	must(t, err == nil && len(items) == 0, "legacy summary stored as memory: %+v %v", items, err)
+
+	// An explicitly structured episode fact remains accepted.
+	reply = `{"summary":"元评价","facts":[{"text":"发布前必须实跑全量相关门禁","kind":"episode"}]}`
+	run("记住了")
+	items, err = svc.ListItems(ctx, "全量相关门禁", ScopeProject)
+	must(t, err == nil && len(items) == 1 && items[0].Kind == KindEpisode && items[0].Text == "发布前必须实跑全量相关门禁",
+		"explicit episode not saved: %+v %v", items, err)
 }

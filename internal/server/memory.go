@@ -88,6 +88,9 @@ func (s *Server) openMemoryLocked(dir string) {
 		_ = s.memory.Close()
 	}
 	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
+	if s.store != nil {
+		opts = append(opts, memory.WithLocale(s.store.GetResolvedLocale))
+	}
 	if s.memoryExtractTimeout > 0 {
 		opts = append(opts, memory.WithExtractTimeout(s.memoryExtractTimeout))
 	}

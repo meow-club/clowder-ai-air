@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -52,10 +53,11 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 	var mu sync.Mutex
 	var reqs []runtime.RunRequest
 	var memCwd string
+	isExtractPrompt := func(systemPrompt string) bool { return strings.Contains(systemPrompt, `"facts"`) }
 	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		mu.Lock()
 		reqs = append(reqs, req)
-		mem := strings.Contains(req.SystemPrompt, "Extract durable memories") || strings.Contains(req.SystemPrompt, "consolidation")
+		mem := isExtractPrompt(req.SystemPrompt) || strings.Contains(req.SystemPrompt, "consolidation")
 		if mem {
 			memCwd = req.Cwd
 		}
@@ -66,9 +68,9 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 				t.Errorf("memory cwd not empty: %v %v", entries, err)
 			}
 		}
-		if strings.Contains(req.SystemPrompt, "Extract durable memories") {
+		if isExtractPrompt(req.SystemPrompt) {
 			emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "THINK-LEAK"})
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"summary":"自动摘要","facts":[{"text":"`})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"facts":[{"text":"`})
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `公开结论已记住","kind":"fact"}]}`})
 		} else if strings.Contains(req.SystemPrompt, "consolidation") {
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"proposals":[]}`})
@@ -186,12 +188,12 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 	memCwdCopy := memCwd
 	foundExtract := false
 	for _, req := range reqs {
-		if !strings.Contains(req.SystemPrompt, "Extract durable memories") && !strings.Contains(req.SystemPrompt, "consolidation") {
+		if !isExtractPrompt(req.SystemPrompt) && !strings.Contains(req.SystemPrompt, "consolidation") {
 			continue
 		}
 		stripHasTopic := strings.Contains(strings.Join(req.StripEnv, " "), "CLOWDER_TOPIC_ID")
 		memTestMust(t, req.AgentID == "cat-memory" && req.Model == "mock-model-x" && len(req.AdditionalDirs) == 0 && req.SessionID == "" && req.Env["CLOWDER_TOPIC_ID"] == "" && stripHasTopic, "memory request wrong: %+v", req)
-		if strings.Contains(req.SystemPrompt, "Extract durable memories") {
+		if isExtractPrompt(req.SystemPrompt) {
 			foundExtract = true
 			memTestMust(t, !strings.Contains(req.Prompt, "sk-live-public-leak1234") && strings.Contains(req.Prompt, "[redacted]") && !strings.Contains(req.Prompt, "PRIVATE_DM_LEAK"), "extract prompt leaked: %+v", req)
 		}
@@ -840,4 +842,75 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runner did not observe caller cancellation")
 	}
+}
+
+func TestMemoryAutoExtractUsesResolvedLocale(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open: %v", err)
+	defer st.Close()
+	projDir := filepath.Join(root, "proj")
+	memTestMust(t, os.MkdirAll(projDir, 0o755) == nil, "mkdir proj")
+	proj, err := st.EnsureProject(ctx, "proj-locale", projDir)
+	memTestMust(t, err == nil, "project: %v", err)
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "记忆语言"}, []string{proj.ID})
+	memTestMust(t, err == nil, "topic: %v", err)
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "cat-locale", Name: "cat-locale", DisplayName: "cat-locale", Adapter: "mock", Model: "mock-model-x", ReasoningEffort: "high", Available: true})
+	memTestMust(t, err == nil, "agent: %v", err)
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	reg.Register("mock", mock)
+	var mu sync.Mutex
+	var extractPrompts []string
+	reply := `{"facts":[]}`
+	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if strings.Contains(req.SystemPrompt, `"facts"`) {
+			mu.Lock()
+			extractPrompts = append(extractPrompts, req.SystemPrompt)
+			out := reply
+			mu.Unlock()
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: out})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收到"})
+	}
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetMemoryDir(filepath.Join(root, "memory"))
+	defer srv.Close()
+	svc := srv.memoryService()
+	_, err = svc.SetConfig(ctx, memory.Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "cat-locale"})
+	memTestMust(t, err == nil, "enable memory: %v", err)
+
+	check := func(pref i18n.LocalePref, fact, marker string) {
+		t.Helper()
+		memTestMust(t, st.SetLocalePref(ctx, pref) == nil, "set locale %s", pref)
+		mu.Lock()
+		reply = `{"facts":[{"text":"` + fact + `","kind":"fact"}]}`
+		mu.Unlock()
+		_, err := eng.PostUserMessage(ctx, engine.PostInput{TopicID: topic.ID, Content: "@cat-locale " + marker})
+		memTestMust(t, err == nil, "post %s: %v", pref, err)
+		eng.Wait()
+		var items []memory.ItemView
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+			items, err = svc.ListItems(ctx, fact, memory.ScopeProject)
+			if err == nil && len(items) == 1 {
+				break
+			}
+		}
+		memTestMust(t, err == nil && len(items) == 1, "fact %q not extracted: %+v %v", fact, items, err)
+		mu.Lock()
+		last := ""
+		if n := len(extractPrompts); n > 0 {
+			last = extractPrompts[n-1]
+		}
+		mu.Unlock()
+		if pref == i18n.PrefEn {
+			memTestMust(t, strings.Contains(last, "English") && !strings.Contains(last, "简体中文"), "expected English extract prompt, got %q", last)
+		} else {
+			memTestMust(t, strings.Contains(last, "简体中文") && !strings.Contains(last, "English"), "expected zh-CN extract prompt, got %q", last)
+		}
+	}
+	check(i18n.PrefEn, "english extraction prompt fact", "请记住第一条")
+	check(i18n.PrefZhCN, "中文提炼界面语言事实", "请记住第二条")
 }

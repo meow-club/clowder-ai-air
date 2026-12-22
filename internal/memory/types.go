@@ -122,8 +122,7 @@ type Fact struct {
 	Key  string `json:"key"`
 }
 type Analysis struct {
-	Summary string `json:"summary"`
-	Facts   []Fact `json:"facts"`
+	Facts []Fact `json:"facts"`
 }
 
 func nowRFC3339(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
