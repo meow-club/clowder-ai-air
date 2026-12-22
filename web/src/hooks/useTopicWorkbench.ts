@@ -5,10 +5,12 @@ import type { OpenWork } from "../ui/MessageWorkCard";
 import { api, type Approval, type CompanionSnapshot, type Topic, type Work } from "../lib/api";
 import {
   browserCommand,
+  emitBrowserSynced,
   subscribeBrowser,
   subscribeDesktopQuickBrowserQuote,
   supportsEmbeddedBrowser,
 } from "../lib/desktopBridge";
+import { partitionReconcileSnapshot } from "../lib/desktopBrowserBridge";
 import { insertDraftInlineTokens, updateTopicDraft } from "../lib/draftStore";
 import { formatQuickBrowserQuote } from "../lib/externalLink";
 import { tr } from "../lib/i18n";
@@ -184,7 +186,9 @@ function useWorkbenchBrowserBridge(params: {
   useEffect(() => {
     if (!supportsEmbeddedBrowser()) return;
     let alive = true;
-    let syncGen = 0;
+    let syncReqSeq = 0;
+    let eventSeq = 0;
+    const tabEventSeq = new Map<string, number>();
     const upsertManagedTab = (ev: {
       tabId: string;
       topicId?: string;
@@ -247,16 +251,23 @@ function useWorkbenchBrowserBridge(params: {
       }
     };
     const syncHostTabs = () => {
-      const gen = ++syncGen;
+      const reqSeq = ++syncReqSeq;
+      const startEventSeq = eventSeq;
       void browserCommand("list", "")
         .then((res) => {
-          if (!alive || gen !== syncGen) return;
+          if (!alive || reqSeq !== syncReqSeq) return;
           const hostTabs = res.tabs;
           if (!Array.isArray(hostTabs)) return;
-          const aliveManaged = new Set(hostTabs.filter((t) => t.owner).map((t) => t.tabId));
-          for (const ht of hostTabs) upsertManagedTab({ ...ht, front: false });
+          const { upsertTabs, aliveManaged, isFresh } = partitionReconcileSnapshot(
+            hostTabs,
+            tabEventSeq,
+            startEventSeq,
+          );
+          for (const ht of upsertTabs) upsertManagedTab({ ...ht, front: false });
           for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
-            const stale = state.tabs.filter((t) => t.kind === "browser" && Boolean(t.owner) && !aliveManaged.has(t.id));
+            const stale = state.tabs.filter(
+              (t) => t.kind === "browser" && Boolean(t.owner) && isFresh(t.id) && !aliveManaged.has(t.id),
+            );
             if (stale.length === 0) continue;
             applyTopicWorkbench(
               id,
@@ -268,6 +279,7 @@ function useWorkbenchBrowserBridge(params: {
               false,
             );
           }
+          emitBrowserSynced();
         })
         .catch(() => {
           // ignore transient sync error when bridge is disconnected
@@ -276,12 +288,12 @@ function useWorkbenchBrowserBridge(params: {
     syncHostTabs();
     const off = subscribeBrowser({
       browser_state: (ev) => {
-        syncGen++;
+        tabEventSeq.set(ev.tabId, ++eventSeq);
         upsertManagedTab(ev);
       },
       reconnect: syncHostTabs,
       browser_closed: ({ tabId }) => {
-        syncGen++;
+        tabEventSeq.set(tabId, ++eventSeq);
         for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
           const tab = state.tabs.find((t) => t.id === tabId);
           if (tab?.kind !== "browser") continue;

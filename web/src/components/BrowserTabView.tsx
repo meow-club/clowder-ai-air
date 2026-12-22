@@ -524,9 +524,17 @@ function useBrowserTabSync(
   const isManagedRef = useRef(Boolean(tab.owner));
   isManagedRef.current = Boolean(tab.owner || state?.owner);
   const seenDisconnect = useRef(false);
+  const stateReady = useRef(false);
+  const listSynced = useRef(false);
   pinned.current = tab.pinned;
   const loading = state?.loading ?? Boolean(current);
   const { slow, notice, setNotice } = useBrowserTransientFlags(loading, state?.navigationId);
+  const finishSynced = useCallback(() => {
+    if (!seenDisconnect.current || !stateReady.current || !listSynced.current) return;
+    seenDisconnect.current = false;
+    listSynced.current = false;
+    setEventBanner({ kind: "ok", text: tr("已恢复连接 · 归属已同步", "Reconnected · ownership synced") });
+  }, []);
 
   useEffect(() => {
     if (!eventBanner || eventBanner.kind === "error") return;
@@ -544,65 +552,49 @@ function useBrowserTabSync(
     void req
       .then((s) => {
         if (s.tabId) setState(s);
+        stateReady.current = true;
         setDisconnected(false);
         setReconnecting(false);
-        if (seenDisconnect.current) {
-          seenDisconnect.current = false;
-          setEventBanner({
-            kind: "ok",
-            text: tr("已恢复连接 · 归属已同步", "Reconnected · ownership synced"),
-          });
-        }
+        if (seenDisconnect.current && !listSynced.current) setEventBanner({ kind: "ok", text: tr("已恢复连接", "Reconnected") });
+        finishSynced();
       })
       .catch((e: Error) => {
         seenDisconnect.current = true;
+        stateReady.current = false;
         setDisconnected(true);
         setReconnecting(false);
         fail(e);
       });
-  }, [supported, tab.id, fail]);
+  }, [supported, tab.id, fail, finishSynced]);
 
   useEffect(() => {
     if (!supported) return;
     const off = subscribeBrowser({
       browser_state: (s) => {
-        if (s.tabId === tab.id) {
-          setState(s);
-          if (!s.error) setError("");
-        }
+        if (s.tabId === tab.id) { setState(s); if (!s.error) setError(""); }
       },
       browser_closed: (s) => {
-        if (s.tabId === tab.id) {
-          setEventBanner({
-            kind: "neutral",
-            text: tr("该标签页已由宿主或会话关闭", "This tab was closed by the host or session"),
-          });
-        }
+        if (s.tabId === tab.id) setEventBanner({ kind: "neutral", text: tr("该标签页已由宿主或会话关闭", "This tab was closed by the host or session") });
       },
       browser_download: (ev) => {
-        if (ev.tabId === tab.id) {
-          setEventBanner({
-            kind: "ok",
-            text: tr("已触发文件下载", "File download started"),
-          });
-        }
+        if (ev.tabId === tab.id) setEventBanner({ kind: "ok", text: tr("已触发文件下载", "File download started") });
       },
       browser_key: (e) => {
-        if (e.tabId === tab.id && e.key === "L") {
-          address.current?.focus();
-          address.current?.select();
-        }
+        if (e.tabId === tab.id && e.key === "L") { address.current?.focus(); address.current?.select(); }
       },
       disconnect: () => {
         seenDisconnect.current = true;
+        stateReady.current = false;
+        listSynced.current = false;
         setDisconnected(true);
         setReconnecting(false);
       },
       reconnect: refresh,
+      synced: () => { if (seenDisconnect.current) { listSynced.current = true; finishSynced(); } },
     });
     refresh();
     return off;
-  }, [tab.id, supported, refresh, address]);
+  }, [tab.id, supported, refresh, address, finishSynced]);
 
   useEffect(() => {
     initial.current = current;

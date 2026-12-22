@@ -32,4 +32,17 @@ export interface BrowserEvents {
   browser_open?: (data: { tabId: string; url: string }) => void;
   reconnect?: () => void;
   disconnect?: () => void;
+  synced?: () => void;
+}
+
+/** Filters a host `list` snapshot by per-tab event sequence so unrelated updates never drop the whole snapshot. */
+export function partitionReconcileSnapshot(
+  hostTabs: readonly BrowserState[],
+  tabEventSeq: ReadonlyMap<string, number>,
+  startEventSeq: number,
+) {
+  const isFresh = (tabId: string) => (tabEventSeq.get(tabId) ?? 0) <= startEventSeq;
+  const aliveManaged = new Set(hostTabs.filter((t) => Boolean(t.owner)).map((t) => t.tabId));
+  const upsertTabs = hostTabs.filter((t) => isFresh(t.tabId));
+  return { upsertTabs, aliveManaged, isFresh };
 }
