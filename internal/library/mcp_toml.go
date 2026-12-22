@@ -51,29 +51,30 @@ func parseTOMLSections(lines []string) []tomlSection {
 	return sections
 }
 
+func stepTOMLQuote(c byte, inSingle, inDouble, escaped bool) (bool, bool, bool) {
+	if escaped {
+		return inSingle, inDouble, false
+	}
+	if c == '\\' && inDouble {
+		return inSingle, inDouble, true
+	}
+	if c == '\'' && !inDouble {
+		return !inSingle, inDouble, false
+	}
+	if c == '"' && !inSingle {
+		return inSingle, !inDouble, false
+	}
+	return inSingle, inDouble, false
+}
+
 func stripTOMLComment(line string) string {
 	inSingle, inDouble, escaped := false, false, false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' && inDouble {
-			escaped = true
-			continue
-		}
-		if c == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if c == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if c == '#' && !inSingle && !inDouble {
+		if c == '#' && !inSingle && !inDouble && !escaped {
 			return strings.TrimSpace(line[:i])
 		}
+		inSingle, inDouble, escaped = stepTOMLQuote(c, inSingle, inDouble, escaped)
 	}
 	return strings.TrimSpace(line)
 }

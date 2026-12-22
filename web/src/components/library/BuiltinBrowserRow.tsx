@@ -1,10 +1,11 @@
 import { ChevronRight, ExternalLink, FolderOpen, Globe, Plus } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import { api, type BrowserStatus, type LibraryBuiltinMCPResidual, type LibraryTargetInfo } from "../../lib/api";
+import { api, type BrowserStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { NumberField } from "../../ui/NumberField";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import { DetectedAgentBadges } from "./DiscoveredMcpSection";
+import type { BuiltinResidualProps } from "./mcpDedupHelpers";
 import {
   defaultBrowserUninstallState,
   getBrowserIdleMinPresets,
@@ -231,7 +232,7 @@ function BuiltinBrowserSummary({
   connected: boolean;
   managedCount: number;
   browserStatus: BrowserStatus | null;
-  residual?: LibraryBuiltinMCPResidual;
+  residual?: BuiltinResidualProps["residual"];
 }) {
   const { L } = useI18n();
   const idleMins = Math.round((browserStatus?.config?.idleTimeoutSec ?? 180) / 60);
@@ -247,6 +248,7 @@ function BuiltinBrowserSummary({
     <div className="lib-who">
       <div className="lib-name-line">
         <span className="lib-name">Clowder Browser</span>
+        <ChevronRight size={13} className="lib-browser-chev" aria-hidden="true" />
         {hasBrowserMCP ? (
           <span className={`lib-tag${connected ? " is-green" : " is-warn"}`}>{connectedLabel}</span>
         ) : connected ? (
@@ -275,7 +277,7 @@ function BuiltinBrowserSummary({
   );
 }
 
-export interface BuiltinBrowserRowProps {
+export interface BuiltinBrowserRowProps extends BuiltinResidualProps {
   hasBrowserMCP: boolean;
   busy: boolean;
   setBusy: (busy: boolean) => void;
@@ -291,10 +293,6 @@ export interface BuiltinBrowserRowProps {
   setBrowserUninstallModal: Dispatch<SetStateAction<BrowserUninstallState | null>>;
   handleAddBuiltInBrowser: () => Promise<void>;
   handleOpenBrowserGuide: () => Promise<void>;
-  residual?: LibraryBuiltinMCPResidual;
-  targetById?: Map<string, LibraryTargetInfo>;
-  failedAgents?: Set<string>;
-  onCleanupResidual?: () => void;
 }
 
 export function BuiltinBrowserRow({
@@ -368,7 +366,6 @@ export function BuiltinBrowserRow({
           hasResidual={Boolean(residual)}
           onCleanupResidual={onCleanupResidual}
         />
-        <span className="lib-chev"><ChevronRight size={13} /></span>
       </div>
       {!hasBrowserMCP && residual && targetById && (
         <div className="lib-residual-foot">

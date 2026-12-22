@@ -255,6 +255,7 @@ func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
 	}
 
 	// Next View must surface library diff for demo (Claude still differs from library's demo@2)
+	// AND the library baseline variant's Agents MUST serialize as [] (never null).
 	view, err := mgr.View()
 	if err != nil {
 		t.Fatal(err)
@@ -263,9 +264,195 @@ func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
 	for _, g := range view.DiscoveredMCPGroups {
 		if g.Name == "demo" && g.InLibrary && g.HasDiff {
 			foundLibDiff = true
+			for _, v := range g.Variants {
+				if v.Agents == nil {
+					t.Fatalf("variant Agents must be non-nil slice to avoid JSON null, got %+v", v)
+				}
+				rawV, _ := json.Marshal(v)
+				if strings.Contains(string(rawV), `"agents":null`) {
+					t.Fatalf("variant serialized agents as null: %s", string(rawV))
+				}
+			}
 		}
 	}
 	if !foundLibDiff {
 		t.Fatalf("expected InLibrary diff group for demo after partial takeover, got %+v", view.DiscoveredMCPGroups)
+	}
+
+	// P2-1: already-registered library entry must reject takeover (diff view is read-only)
+	if _, err := mgr.TakeoverDiscoveredMCP("demo", "claude", []string{"claude"}); err == nil {
+		t.Fatalf("expected error when attempting takeover on already-registered library MCP")
+	}
+}
+
+func TestDSHMultiProfileBackupAndUnmarkedTakeoverAndCleanupSafety(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	dshRoot := filepath.Join(home, ".dsh")
+	t.Setenv("DSH_HOME", dshRoot)
+
+	profiles := []string{"acp", "desktop", "headless", "web"}
+	origByProfile := map[string]string{}
+	for _, prof := range profiles {
+		dir := filepath.Join(dshRoot, "profiles", prof)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var body string
+		if prof == "acp" {
+			// Authentic built-in residual ONLY in acp profile
+			body = "- insert:\n" +
+				"    - id: old-browser\n" +
+				"      name: \"@deepseek-ai/dsh-mcp-client\"\n" +
+				"      config:\n" +
+				"        serverName: \"clowder-browser\"\n" +
+				"        transport: \"stdio\"\n" +
+				"        command: \"" + filepath.ToSlash(filepath.Join(home, "old", "clowder.exe")) + "\"\n" +
+				"        args: [ \"mcp\", \"browser\" ]\n" +
+				"    - id: unmarked-ext\n" +
+				"      name: \"@deepseek-ai/dsh-mcp-client\"\n" +
+				"      config:\n" +
+				"        serverName: \"custom-tool\"\n" +
+				"        transport: \"stdio\"\n" +
+				"        command: \"npx\"\n" +
+				"        args: [ \"-y\", \"custom-tool\" ]\n"
+		} else {
+			// Unmarked third-party server reusing built-in name clowder-browser!
+			body = "- insert:\n" +
+				"    - id: third-" + prof + "\n" +
+				"      name: \"@deepseek-ai/dsh-mcp-client\"\n" +
+				"      config:\n" +
+				"        serverName: \"clowder-browser\"\n" +
+				"        transport: \"stdio\"\n" +
+				"        command: \"npx\"\n" +
+				"        args: [ \"-y\", \"fake-browser-" + prof + "\" ]\n"
+		}
+		origByProfile[prof] = body
+		if err := os.WriteFile(filepath.Join(dir, "cordis.patch.yml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+
+	// Cleanup clowder-browser: must remove ONLY from acp, leave third-party entries intact in other 3 profiles
+	cleanRes, err := mgr.CleanupBuiltinMCPResidual("clowder-browser")
+	if err != nil {
+		t.Fatalf("CleanupBuiltinMCPResidual failed: %v", err)
+	}
+	if !slices.Contains(cleanRes.Removed, "dsh") || len(cleanRes.BackupPaths) != 1 {
+		t.Fatalf("expected only acp profile cleaned & backed up, got %+v", cleanRes)
+	}
+	for _, prof := range []string{"desktop", "headless", "web"} {
+		got, _ := os.ReadFile(filepath.Join(dshRoot, "profiles", prof, "cordis.patch.yml"))
+		if !strings.Contains(string(got), "fake-browser-"+prof) {
+			t.Fatalf("third-party clowder-browser in profile %s was wrongly deleted: %s", prof, string(got))
+		}
+	}
+
+	// Takeover unmarked custom-tool: must produce 4 distinct backup files (one per profile)
+	// and replace the unmarked block in acp without creating duplicates.
+	takeRes, err := mgr.TakeoverDiscoveredMCP("custom-tool", "dsh", []string{"dsh"})
+	if err != nil {
+		t.Fatalf("TakeoverDiscoveredMCP failed: %v", err)
+	}
+	if len(takeRes.BackupPaths) != 4 {
+		t.Fatalf("expected 4 unique backups for 4 DSH profiles, got %d: %+v", len(takeRes.BackupPaths), takeRes.BackupPaths)
+	}
+	seenBackups := map[string]bool{}
+	for _, bp := range takeRes.BackupPaths {
+		if seenBackups[bp] {
+			t.Fatalf("duplicate backup path %s", bp)
+		}
+		seenBackups[bp] = true
+	}
+	acpAfter, _ := os.ReadFile(filepath.Join(dshRoot, "profiles", "acp", "cordis.patch.yml"))
+	if count := strings.Count(string(acpAfter), `serverName: "custom-tool"`); count != 1 {
+		t.Fatalf("expected exactly 1 custom-tool block in acp after takeover, got %d:\n%s", count, string(acpAfter))
+	}
+}
+
+func TestSecretRedactionAndTOMLTimeoutsAndUnknownFields(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+
+	claudeCfg := `{
+  "mcpServers": {
+    "url-secret": {
+      "type": "http",
+      "url": "https://user:pass@api.example.com/mcp?api_key=sk-live-999&mode=fast",
+      "headers": { "X-Api-Key": "hdr-secret-888" }
+    },
+    "arg-secret": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["server.js", "--token=tok-777", "--api-key", "ak-666"]
+    }
+  }
+}`
+	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(claudeCfg), 0o600)
+
+	codexDir := filepath.Join(home, ".codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	codexCfg := `[mcp_servers.timed-ok]
+command = "npx"
+args = ["-y", "timed"]
+startup_timeout_sec = 45
+tool_timeout_sec = 120
+
+[mcp_servers.unknown-field]
+command = "npx"
+args = ["-y", "unk"]
+custom_flag = true
+`
+	_ = os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(codexCfg), 0o600)
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawView, _ := json.Marshal(view)
+	for _, secret := range []string{"user:pass", "sk-live-999", "hdr-secret-888", "tok-777", "ak-666"} {
+		if strings.Contains(string(rawView), secret) {
+			t.Fatalf("plaintext secret %q leaked in View(): %s", secret, string(rawView))
+		}
+	}
+
+	byName := map[string]DiscoveredMCPGroup{}
+	for _, g := range view.DiscoveredMCPGroups {
+		byName[g.Name] = g
+	}
+	if !byName["unknown-field"].ParseIncomplete {
+		t.Fatalf("TOML unknown field must mark ParseIncomplete=true, got %+v", byName["unknown-field"])
+	}
+	if byName["timed-ok"].ParseIncomplete {
+		t.Fatalf("TOML with startup_timeout_sec/tool_timeout_sec should parse cleanly, got %+v", byName["timed-ok"])
+	}
+
+	// Taking over url-secret and editing with placeholder MUST preserve original secret on disk
+	if _, err := mgr.TakeoverDiscoveredMCP("url-secret", "claude", []string{"claude"}); err != nil {
+		t.Fatal(err)
+	}
+	libView, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redactedSrv MCPServer
+	for _, s := range libView.MCP {
+		if s.Name == "url-secret" {
+			redactedSrv = s
+		}
+	}
+	if strings.Contains(redactedSrv.URL, "sk-live-999") || redactedSrv.Headers["X-Api-Key"] == "hdr-secret-888" {
+		t.Fatalf("library View.MCP leaked plaintext secret: %+v", redactedSrv)
+	}
+	redactedSrv.Note = "updated note"
+	if _, err := mgr.UpsertMCP(redactedSrv); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := os.ReadFile(filepath.Join(libDir, "library.json"))
+	if !strings.Contains(string(saved), "sk-live-999") || !strings.Contains(string(saved), "hdr-secret-888") {
+		t.Fatalf("UpsertMCP overwrote real secrets with redacted placeholders: %s", string(saved))
 	}
 }

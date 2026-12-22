@@ -1,6 +1,8 @@
 package library
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +14,13 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"gopkg.in/yaml.v3"
 )
 
 // CleanupBuiltinMCPResidual backs up each affected agent config file and removes
 // only authentic Clowder built-in MCP residual entries matching name.
+// Each file and entry is verified independently so third-party servers reusing
+// the same name (or entries in secondary DSH profiles) are never deleted.
 func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, error) {
 	name = strings.TrimSpace(name)
 	if !isBuiltinMCPName(name) {
@@ -29,6 +34,10 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 	if err != nil {
 		return MCPCleanupResult{}, err
 	}
+	if slices.ContainsFunc(lib.MCP, func(s MCPServer) bool { return s.Name == name }) {
+		return MCPCleanupResult{}, fmt.Errorf("built-in Clowder MCP %q is already registered in library; uninstall it instead", name)
+	}
+
 	targets := m.targets()
 	res := MCPCleanupResult{
 		Name: name,
@@ -37,20 +46,8 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 	backupRoot := m.backupRootDir()
 	appliedChanged := false
 
-	for _, g := range groupMCPTargetsByPathKey(targets) {
+	for _, g := range groupMCPTargets(targets) {
 		t := g.primary
-		found := readAgentMCPServersParsed(t.MCPPath, t.MCPFormat)
-		hasResidual := false
-		for _, item := range found {
-			if item.Server.Name == name && m.isBuiltinMCPResidual(item.Server) {
-				hasResidual = true
-				break
-			}
-		}
-		if !hasResidual {
-			continue
-		}
-
 		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
 		var grpErr error
 		removedAny := false
@@ -58,6 +55,18 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 			if _, serr := os.Stat(p); os.IsNotExist(serr) {
 				continue
 			}
+			// Verify EACH file independently for an authentic built-in residual.
+			var verifiedResidual bool
+			for _, item := range readAgentMCPServersParsed(p, t.MCPFormat) {
+				if item.Server.Name == name && m.isBuiltinMCPResidual(item.Server) {
+					verifiedResidual = true
+					break
+				}
+			}
+			if !verifiedResidual {
+				continue
+			}
+
 			bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
 			if berr != nil {
 				grpErr = fmt.Errorf("backup %s: %w", p, berr)
@@ -66,7 +75,7 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 			if bpath != "" && !slices.Contains(res.BackupPaths, bpath) {
 				res.BackupPaths = append(res.BackupPaths, bpath)
 			}
-			changed, rerr := removeMCPServerEntry(p, t.MCPFormat, name, t.ID == "claude")
+			changed, rerr := m.removeVerifiedBuiltinEntry(p, t.MCPFormat, name, t.ID == "claude")
 			if rerr != nil {
 				grpErr = rerr
 				break
@@ -94,14 +103,11 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 		if removedAny {
 			res.Removed = append(res.Removed, t.ID)
 			res.Sync.Changed++
-			// Drop stale Applied marker if the server isn't registered in library.
-			if !slices.ContainsFunc(lib.MCP, func(s MCPServer) bool { return s.Name == name }) {
-				for _, member := range g.members {
-					if ap, ok := lib.Applied[member.ID]; ok && slices.Contains(ap.MCP, name) {
-						ap.MCP = slices.DeleteFunc(ap.MCP, func(n string) bool { return n == name })
-						lib.Applied[member.ID] = ap
-						appliedChanged = true
-					}
+			for _, member := range g.members {
+				if ap, ok := lib.Applied[member.ID]; ok && slices.Contains(ap.MCP, name) {
+					ap.MCP = slices.DeleteFunc(ap.MCP, func(n string) bool { return n == name })
+					lib.Applied[member.ID] = ap
+					appliedChanged = true
 				}
 			}
 		}
@@ -118,9 +124,10 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 	return res, nil
 }
 
-// TakeoverDiscoveredMCP imports a discovered external MCP server directly from
-// sourceAgentID's config file on disk (so literal env/header secrets never pass
-// through the browser) and writes it only to targetAgents after backing up each file.
+// TakeoverDiscoveredMCP imports an unregistered discovered external MCP server
+// directly from sourceAgentID's config file on disk (so literal env/header secrets
+// never pass through the browser) and writes it only to targetAgents after backing
+// up each file. Already-registered library entries are rejected (diff view is read-only).
 func (m *Manager) TakeoverDiscoveredMCP(name, sourceAgentID string, targetAgents []string) (MCPTakeoverResult, error) {
 	name = strings.TrimSpace(name)
 	sourceAgentID = strings.TrimSpace(sourceAgentID)
@@ -150,8 +157,12 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 	if err != nil {
 		return MCPTakeoverResult{}, err
 	}
+	if slices.ContainsFunc(lib.MCP, func(s MCPServer) bool { return s.Name == name }) {
+		return MCPTakeoverResult{}, fmt.Errorf("MCP server %q already exists in library; local diff view is read-only", name)
+	}
+
 	targets := m.targets()
-	groups := groupMCPTargetsByPathKey(targets)
+	groups := groupMCPTargets(targets)
 
 	var sourceItem *parsedMCPServer
 	for _, g := range groups {
@@ -159,10 +170,15 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 		if !matches {
 			continue
 		}
-		for _, item := range readAgentMCPServersParsed(g.primary.MCPPath, g.primary.MCPFormat) {
-			if item.Server.Name == name {
-				cp := item
-				sourceItem = &cp
+		for _, p := range append([]string{g.primary.MCPPath}, g.primary.MCPAlso...) {
+			for _, item := range readAgentMCPServersParsed(p, g.primary.MCPFormat) {
+				if item.Server.Name == name {
+					cp := item
+					sourceItem = &cp
+					break
+				}
+			}
+			if sourceItem != nil {
 				break
 			}
 		}
@@ -202,21 +218,7 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 	srv.Agents = selected
 	srv.Disabled = false
 
-	// Upsert into library metadata first so future views recognize it as managed.
-	updatedExisting := false
-	for i := range lib.MCP {
-		if lib.MCP[i].Name == name {
-			if srv.RouteMode == "" {
-				srv.RouteMode = lib.MCP[i].RouteMode
-			}
-			lib.MCP[i] = srv
-			updatedExisting = true
-			break
-		}
-	}
-	if !updatedExisting {
-		lib.MCP = append(lib.MCP, srv)
-	}
+	lib.MCP = append(lib.MCP, srv)
 	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
 		return MCPTakeoverResult{}, err
 	}
@@ -232,7 +234,6 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 	}
 
 	// Write ONLY to target groups explicitly selected by the user.
-	// Unselected agents are left completely untouched.
 	for _, g := range groups {
 		targeted := false
 		for _, member := range g.members {
@@ -310,6 +311,9 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 	return res, nil
 }
 
+// backupConfigFileInto writes a unique backup copy per physical config file so
+// multiple profiles sharing a basename (e.g. DSH profiles/*/cordis.patch.yml)
+// never overwrite each other.
 func backupConfigFileInto(backupRoot, agentID, path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -318,7 +322,13 @@ func backupConfigFileInto(backupRoot, agentID, path string) (string, error) {
 		}
 		return "", err
 	}
-	dst := filepath.Join(backupRoot, agentID+"-"+filepath.Base(path))
+	clean := filepath.Clean(path)
+	parent := filepath.Base(filepath.Dir(clean))
+	base := filepath.Base(clean)
+	h := sha256.Sum256([]byte(procutil.PathKey(clean)))
+	short := hex.EncodeToString(h[:4])
+	name := agentID + "-" + parent + "-" + short + "-" + base
+	dst := filepath.Join(backupRoot, name)
 	if err := os.MkdirAll(backupRoot, 0o755); err != nil {
 		return "", err
 	}
@@ -328,7 +338,7 @@ func backupConfigFileInto(backupRoot, agentID, path string) (string, error) {
 	return dst, nil
 }
 
-func removeMCPServerEntry(path string, format mcpFormat, name string, useClaudeLock bool) (bool, error) {
+func (m *Manager) removeVerifiedBuiltinEntry(path string, format mcpFormat, name string, useClaudeLock bool) (bool, error) {
 	if useClaudeLock {
 		unlock, lerr := acquireMkdirLock(path, 5*time.Second)
 		if lerr != nil {
@@ -340,7 +350,7 @@ func removeMCPServerEntry(path string, format mcpFormat, name string, useClaudeL
 	case fmtCodex, fmtGrok:
 		return removeTOMLMCPServerEntry(path, name)
 	case fmtDsh:
-		return removeDshMCPServerEntry(path, name)
+		return m.removeDshBuiltinEntry(path, name)
 	default:
 		return removeJSONMCPServerEntry(path, format, name)
 	}
@@ -411,7 +421,7 @@ func removeTOMLMCPServerEntry(path, name string) (bool, error) {
 	return true, nil
 }
 
-func removeDshMCPServerEntry(path, name string) (bool, error) {
+func (m *Manager) removeDshBuiltinEntry(path, name string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -419,49 +429,55 @@ func removeDshMCPServerEntry(path, name string) (bool, error) {
 		}
 		return false, err
 	}
-	orig := string(raw)
-	doc, err := parseDshPatchFile(orig)
-	if err != nil {
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil || len(root.Content) == 0 {
 		return false, err
 	}
-	var nextItems [][]string
+	seq := root.Content[0]
+	if seq.Kind != yaml.SequenceNode {
+		return false, nil
+	}
 	removed := false
-	for _, item := range doc.items {
-		srvName, managed := dshManagedItemName(item)
-		if !managed {
-			// Also match an unmarked built-in client block by exact serverName.
-			if parsed, ok := parseDshMCPItem(item); ok && parsed.Server.Name == name {
+	keptEntries := make([]*yaml.Node, 0, len(seq.Content))
+	for _, entry := range seq.Content {
+		if entry.Kind != yaml.MappingNode {
+			keptEntries = append(keptEntries, entry)
+			continue
+		}
+		insertNode := yamlMapValue(entry, "insert")
+		if insertNode == nil || insertNode.Kind != yaml.SequenceNode {
+			keptEntries = append(keptEntries, entry)
+			continue
+		}
+		keptPlugins := make([]*yaml.Node, 0, len(insertNode.Content))
+		for _, plugin := range insertNode.Content {
+			if parsed, ok := parseDshPluginNode(plugin); ok && parsed.Server.Name == name && m.isBuiltinMCPResidual(parsed.Server) {
 				removed = true
 				continue
 			}
-			nextItems = append(nextItems, item)
+			keptPlugins = append(keptPlugins, plugin)
+		}
+		if len(keptPlugins) == 0 {
 			continue
 		}
-		if srvName == name {
-			removed = true
-			continue
-		}
-		nextItems = append(nextItems, item)
+		insertNode.Content = keptPlugins
+		keptEntries = append(keptEntries, entry)
 	}
 	if !removed {
 		return false, nil
 	}
-	var outLines []string
-	outLines = append(outLines, doc.head...)
-	for _, item := range nextItems {
-		outLines = append(outLines, item...)
-	}
-	var next string
-	if len(nextItems) == 0 {
-		if len(doc.head) > 0 {
-			next = strings.Join(doc.head, "\n") + "\n[]\n"
-		} else {
-			next = "[]\n"
-		}
+	seq.Content = keptEntries
+	var out []byte
+	if len(keptEntries) == 0 {
+		out = []byte("[]\n")
 	} else {
-		next = strings.Join(outLines, "\n") + "\n"
+		var merr error
+		out, merr = yaml.Marshal(&root)
+		if merr != nil {
+			return false, merr
+		}
 	}
-	if err := procutil.WriteFileAtomic(path, []byte(next), 0o600); err != nil {
+	if err := procutil.WriteFileAtomic(path, out, 0o600); err != nil {
 		return false, err
 	}
 	return true, nil

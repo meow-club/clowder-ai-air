@@ -1,7 +1,6 @@
-import { ChevronRight, Plus, Router } from "lucide-react";
+import { ChevronRight, Router } from "lucide-react";
 import {
   api,
-  type LibraryDiscoveredMCP,
   type LibraryMCPServer,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -141,45 +140,5 @@ export function McpRouterCard({
         </div>
       </div>
     </div>
-  );
-}
-
-interface DiscoveredMcpSectionProps {
-  discovered: LibraryDiscoveredMCP[];
-  onImport: (d: LibraryDiscoveredMCP) => void;
-}
-
-export function DiscoveredMcpSection({ discovered, onImport }: DiscoveredMcpSectionProps) {
-  const { L } = useI18n();
-  if (discovered.length === 0) return null;
-
-  return (
-    <>
-      <div className="lib-group-head">
-        <span className="lib-group-label">{L("在本机 Agent 中发现", "Discovered in Local Agents")}</span>
-        <span className="lib-group-right">{L("未入库 · 猫咖绝不主动修改", "Not in library · untouched by Clowder")}</span>
-      </div>
-      <div className="lib-card">
-        {discovered.map((d) => (
-          <div key={`${d.agentId}-${d.name}`} className="lib-row">
-            <AgentBrandIcon id={d.agentId} name={d.agentName} size={18} className="lib-row-brand" />
-            <div className="lib-who">
-              <div className="lib-name-line">
-                <span className="lib-name is-mono-name">{d.name}</span>
-                <span className="lib-tag">{d.agentName}</span>
-                <span className="lib-tag">{d.transport}</span>
-              </div>
-              <div className="lib-sub is-mono">
-                {d.url || [d.command, ...(d.args ?? [])].filter(Boolean).join(" ")}
-              </div>
-            </div>
-            <button type="button" className="btn btn-sm" onClick={() => onImport(d)}>
-              <Plus size={12} />
-              <span>{L("收入库中", "Add to library")}</span>
-            </button>
-          </div>
-        ))}
-      </div>
-    </>
   );
 }

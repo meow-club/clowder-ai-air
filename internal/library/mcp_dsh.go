@@ -178,6 +178,17 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	for _, item := range doc.items {
 		srvName, managed := dshManagedItemName(item)
 		if !managed {
+			// If an unmarked client block shares serverName with a desired managed server,
+			// replace it in place so taking over never creates duplicate DSH entries.
+			if parsed, ok := parseDshMCPItem(item); ok {
+				if blk, want := desiredItems[parsed.Server.Name]; want {
+					if !placed[parsed.Server.Name] {
+						nextItems = append(nextItems, blk)
+						placed[parsed.Server.Name] = true
+					}
+					continue
+				}
+			}
 			nextItems = append(nextItems, item)
 			continue
 		}

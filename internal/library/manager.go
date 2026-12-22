@@ -487,7 +487,7 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 func buildMCPViews(lib *Library) []MCPServer {
 	mcpList := make([]MCPServer, len(lib.MCP))
 	for i, srv := range lib.MCP {
-		mcpList[i] = cloneMCPServer(srv)
+		mcpList[i] = redactMCPServerForView(srv)
 		if v, ok := store.ClipRunes(mcpList[i].Note, store.MaxSummaryRunes); ok {
 			mcpList[i].Note = v
 		}

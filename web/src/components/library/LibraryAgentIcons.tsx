@@ -175,6 +175,7 @@ export function AgentHandChips({
   showAll = true,
   allAgents,
   instructions = false,
+  failedAgents,
 }: {
   targets: LibraryTargetInfo[];
   selected?: string[] | null;
@@ -184,6 +185,7 @@ export function AgentHandChips({
   showAll?: boolean;
   allAgents?: boolean;
   instructions?: boolean;
+  failedAgents?: Set<string>;
 }) {
   const { L } = useI18n();
   const safeTargets = targets ?? [];
@@ -227,14 +229,17 @@ export function AgentHandChips({
       )}
       {groups.map((g) => {
         const on = scope.active(g);
-        const tip = g.overrideExists
-          ? L(
-              `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`,
-              `${g.label} · Override file detected ${g.overridePath ?? ""}`,
-            )
-          : on
-            ? L(`${g.label}（已启用 · 点击取消）`, `${g.label} (Enabled · Click to disable)`)
-            : L(`${g.label}（点击启用）`, `${g.label} (Click to enable)`);
+        const isErr = g.ids.some((id) => failedAgents?.has(id));
+        const tip = isErr
+          ? L(`${g.label} · 写回失败`, `${g.label} · Write-back failed`)
+          : g.overrideExists
+            ? L(
+                `${g.label} · 检测到覆盖文件 ${g.overridePath ?? ""}`,
+                `${g.label} · Override file detected ${g.overridePath ?? ""}`,
+              )
+            : on
+              ? L(`${g.label}（已启用 · 点击取消）`, `${g.label} (Enabled · Click to disable)`)
+              : L(`${g.label}（点击启用）`, `${g.label} (Click to enable)`);
         return (
           <button
             key={g.key}
@@ -244,7 +249,7 @@ export function AgentHandChips({
             aria-label={g.label}
             title={tip}
             data-agent={g.primary.id}
-            className={`lib-ag${on ? " is-on" : ""}${g.overrideExists ? " is-warn" : ""}`}
+            className={`lib-ag${on ? " is-on" : ""}${isErr ? " is-err" : g.overrideExists ? " is-warn" : ""}`}
             onClick={() => change(scope.toggleGroup(g))}
           >
             <AgentBrandIcon

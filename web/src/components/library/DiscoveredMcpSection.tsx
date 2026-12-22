@@ -9,6 +9,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AgentBrandIcon } from "./LibraryAgentIcons";
+import { canTakeoverVariant, safeVariantAgents } from "./mcpDedupHelpers";
 import type { LibraryNotice } from "./helpers";
 import "./DiscoveredMcpSection.css";
 
@@ -39,9 +40,11 @@ export function DetectedAgentBadges({
   labelSuffix?: string;
 }) {
   const { L } = useI18n();
+  const safeIds = Array.isArray(agentIds) ? agentIds : [];
+  if (safeIds.length === 0) return null;
   return (
     <div className="lib-agents is-hand">
-      {agentIds.map((id) => {
+      {safeIds.map((id) => {
         const t = targetById.get(id);
         const name = t?.name ?? id;
         const failed = failedAgents?.has(id);
@@ -88,17 +91,20 @@ export function McpVariantDiffPanel({
   onDone,
 }: McpVariantDiffPanelProps) {
   const { L } = useI18n();
-  const selectableVariants = group.variants.filter((v) => !v.parseIncomplete && !v.sameAsLibrary);
+  const isReadOnly = Boolean(group.inLibrary);
+  const selectableVariants = isReadOnly
+    ? []
+    : group.variants.filter((v) => !v.parseIncomplete && !v.sameAsLibrary);
   const [selectedVariantId, setSelectedVariantId] = useState<string>(
     () => selectableVariants[0]?.id ?? "",
   );
-  const [selectedAgents, setSelectedAgents] = useState<string[]>(() => [...group.agents]);
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(() => [...(group.agents ?? [])]);
 
   const activeVariant =
     selectableVariants.find((v) => v.id === selectedVariantId) ?? selectableVariants[0];
-  const sourceAgentId = activeVariant?.agents[0] ?? "";
-  const validTargets = selectedAgents.filter((id) => group.agents.includes(id));
-  const canSubmit = Boolean(activeVariant && sourceAgentId && validTargets.length > 0 && !busy);
+  const sourceAgentId = safeVariantAgents(activeVariant)[0] ?? "";
+  const validTargets = selectedAgents.filter((id) => (group.agents ?? []).includes(id));
+  const canSubmit = canTakeoverVariant(group, activeVariant, selectedAgents, busy) && Boolean(sourceAgentId);
 
   const toggleAgent = (id: string) => {
     setSelectedAgents((prev) =>
@@ -107,7 +113,7 @@ export function McpVariantDiffPanel({
   };
 
   const handleTakeover = async () => {
-    if (!activeVariant || !sourceAgentId || validTargets.length === 0 || busy) return;
+    if (!canSubmit || !activeVariant || !sourceAgentId) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -146,28 +152,31 @@ export function McpVariantDiffPanel({
     <div className="lib-detail">
       <div className="lib-diff-head">
         <span className="lib-diff-title">
-          {group.inLibrary
-            ? L("已入库配置与本地其他端差异", "Differences between library and local agents")
+          {isReadOnly
+            ? L("已入库配置与本地其他端差异（只读）", "Differences between library and local agents (read-only)")
             : L("选择基准配置并接管范围", "Select baseline config and target agents")}
         </span>
         <span className="lib-diff-hint">
-          {L("凭据已脱敏；服务端直读原文件入库", "Credentials redacted; server reads original file directly")}
+          {isReadOnly
+            ? L("凭据已脱敏；如需统一覆盖请在上方库内行编辑或调整分配端", "Credentials redacted; edit or reassign the library entry above to unify")
+            : L("凭据已脱敏；服务端直读原文件入库", "Credentials redacted; server reads original file directly")}
         </span>
       </div>
 
       <div className="lib-diff-variants">
         {group.variants.map((v, idx) => {
           const isRef = Boolean(v.sameAsLibrary);
-          const isDisabled = isRef || Boolean(v.parseIncomplete);
+          const isDisabled = isReadOnly || isRef || Boolean(v.parseIncomplete);
           const isSelected = !isDisabled && activeVariant?.id === v.id;
           const envText = formatRedactedEntries(v.envSummary);
           const hdrText = formatRedactedEntries(v.headerSummary);
           const summary = variantSummaryLine(v);
+          const vAgents = safeVariantAgents(v);
           return (
             <div key={v.id} className={`lib-diff-card${isSelected ? " is-selected" : ""}`}>
               <div className="lib-diff-card-top">
                 <label className="lib-diff-radio">
-                  {!isRef && (
+                  {!isReadOnly && !isRef && (
                     <input
                       type="radio"
                       name={`mcp-baseline-${group.name}`}
@@ -179,14 +188,14 @@ export function McpVariantDiffPanel({
                   <span>
                     {isRef
                       ? L("库内当前配置", "Current library config")
-                      : L(`版本 ${idx + (group.inLibrary ? 0 : 1)}`, `Variant ${idx + (group.inLibrary ? 0 : 1)}`)}
+                      : L(`版本 ${idx + (isReadOnly ? 0 : 1)}`, `Variant ${idx + (isReadOnly ? 0 : 1)}`)}
                   </span>
                 </label>
                 {v.parseIncomplete && (
                   <span className="lib-tag is-warn">{L("解析不完整 · 不可自动覆盖", "Incomplete parse · manual review")}</span>
                 )}
-                {v.agents.length > 0 && (
-                  <DetectedAgentBadges agentIds={v.agents} targetById={targetById} />
+                {vAgents.length > 0 && (
+                  <DetectedAgentBadges agentIds={vAgents} targetById={targetById} />
                 )}
               </div>
               <div className="lib-diff-kv">
@@ -199,51 +208,51 @@ export function McpVariantDiffPanel({
         })}
       </div>
 
-      {selectableVariants.length > 0 && (
-        <div className="lib-diff-targets">
-          <div className="lib-diff-title">
-            {L("要接管并同步的 Agent（未勾选端保持原样）", "Agents to adopt & sync (unchecked stay untouched)")}
+      {!isReadOnly && selectableVariants.length > 0 && (
+        <>
+          <div className="lib-diff-targets">
+            <div className="lib-diff-title">
+              {L("要接管并同步的 Agent（未勾选端保持原样）", "Agents to adopt & sync (unchecked stay untouched)")}
+            </div>
+            <div className="lib-diff-checks">
+              {(group.agents ?? []).map((id) => {
+                const t = targetById.get(id);
+                const name = t?.name ?? id;
+                const checked = validTargets.includes(id);
+                return (
+                  <label key={id} className={`lib-diff-pill${checked ? " is-checked" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleAgent(id)}
+                    />
+                    <AgentBrandIcon id={id} name={name} iconUrl={t?.iconUrl} size={14} />
+                    <span>{name}</span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
-          <div className="lib-diff-checks">
-            {group.agents.map((id) => {
-              const t = targetById.get(id);
-              const name = t?.name ?? id;
-              const checked = validTargets.includes(id);
-              return (
-                <label key={id} className={`lib-diff-pill${checked ? " is-checked" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleAgent(id)}
-                  />
-                  <AgentBrandIcon id={id} name={name} iconUrl={t?.iconUrl} size={14} />
-                  <span>{name}</span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
-      <div className="lib-diff-footer">
-        <span className="lib-diff-backup">
-          {L("写回前自动备份至 ", "Backed up before write to ")}
-          <code>{backupRoot}</code>
-        </span>
-        {selectableVariants.length > 0 && (
-          <button
-            type="button"
-            className="btn primary btn-sm"
-            disabled={!canSubmit}
-            onClick={() => void handleTakeover()}
-          >
-            <Plus size={12} />
-            <span>
-              {L(`以所选版本接管（${validTargets.length} 端）`, `Adopt selected (${validTargets.length})`)}
+          <div className="lib-diff-footer">
+            <span className="lib-diff-backup">
+              {L("写回前自动备份至 ", "Backed up before write to ")}
+              <code>{backupRoot}</code>
             </span>
-          </button>
-        )}
-      </div>
+            <button
+              type="button"
+              className="btn primary btn-sm"
+              disabled={!canSubmit}
+              onClick={() => void handleTakeover()}
+            >
+              <Plus size={12} />
+              <span>
+                {L(`以所选版本接管（${validTargets.length} 端）`, `Adopt selected (${validTargets.length})`)}
+              </span>
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -280,7 +289,7 @@ export function DiscoveredMcpSection({
 
   const handleQuickImport = async (g: LibraryDiscoveredMCPGroup) => {
     const first = g.variants[0];
-    const sourceAgentId = first?.agents[0];
+    const sourceAgentId = safeVariantAgents(first)[0];
     if (!first || !sourceAgentId || g.parseIncomplete || busy) return;
     setBusy(true);
     setNotice(null);

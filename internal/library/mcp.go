@@ -54,14 +54,14 @@ func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 }
 
 func groupMCPTargets(targets []*Target) []*mcpFileGroup {
-	// Group installed targets by primary MCP file path so twins (agy + antigravity) write once.
+	// Group installed targets by normalized physical MCP file path so twins (agy + antigravity) write once.
 	var groups []*mcpFileGroup
 	byPath := map[string]*mcpFileGroup{}
 	for _, t := range targets {
 		if !t.Installed || t.MCPPath == "" {
 			continue
 		}
-		key := filepath.Clean(t.MCPPath)
+		key := procutil.PathKey(t.MCPPath)
 		g, ok := byPath[key]
 		if !ok {
 			g = &mcpFileGroup{primary: t}

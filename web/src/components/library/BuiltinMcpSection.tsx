@@ -20,6 +20,7 @@ import { resolveWebSearchSources } from "./WebSearchConfigModal";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import { BuiltinBrowserRow } from "./BuiltinBrowserRow";
 import { DetectedAgentBadges } from "./DiscoveredMcpSection";
+import { collectFailedMcpAgents, summarizeBatchAddResults, type BatchAddOutcome, type BuiltinResidualProps } from "./mcpDedupHelpers";
 import type { LibraryNotice, RunLibraryMutation } from "./helpers";
 
 interface BuiltinMcpSectionProps {
@@ -63,7 +64,7 @@ interface BuiltinMcpSectionProps {
   onOpenCLITools: () => void;
 }
 
-interface BuiltinWebSearchRowProps {
+interface BuiltinWebSearchRowProps extends BuiltinResidualProps {
   hasWebSearchMCP: boolean;
   busy: boolean;
   webSearchStatus: WebSearchStatus | null;
@@ -71,10 +72,7 @@ interface BuiltinWebSearchRowProps {
   setWebSearchOpen: Dispatch<SetStateAction<boolean>>;
   handleEnableBuiltInWebSearch: () => Promise<void>;
   handleUninstallBuiltInWebSearch: () => Promise<void>;
-  residual?: LibraryBuiltinMCPResidual;
   targetById: Map<string, LibraryTargetInfo>;
-  failedAgents?: Set<string>;
-  onCleanupResidual?: () => void;
 }
 
 function BuiltinWebSearchRow({
@@ -186,7 +184,7 @@ function BuiltinWebSearchRow({
   );
 }
 
-interface BuiltinMemoryRowProps {
+interface BuiltinMemoryRowProps extends BuiltinResidualProps {
   synced: boolean;
   busy: boolean;
   memoryDot: ReactNode;
@@ -194,10 +192,7 @@ interface BuiltinMemoryRowProps {
   memoryHint: (where: "library" | "builtin") => ReactNode;
   toggleBuiltInMemory: (enable: boolean) => Promise<void>;
   onOpenMemory?: () => void;
-  residual?: LibraryBuiltinMCPResidual;
   targetById: Map<string, LibraryTargetInfo>;
-  failedAgents?: Set<string>;
-  onCleanupResidual?: () => void;
 }
 
 function BuiltinMemoryRow({
@@ -292,7 +287,7 @@ function BuiltinMemoryRow({
   );
 }
 
-interface BuiltinArtifactsRowProps {
+interface BuiltinArtifactsRowProps extends BuiltinResidualProps {
   artifacts: LibraryMCPServer | undefined;
   artifactDot: ReactNode;
   artifactStatus: string;
@@ -306,10 +301,7 @@ interface BuiltinArtifactsRowProps {
   locateMagpie: () => void;
   onOpenWorks: () => void;
   onOpenCLITools: () => void;
-  residual?: LibraryBuiltinMCPResidual;
   targetById: Map<string, LibraryTargetInfo>;
-  failedAgents?: Set<string>;
-  onCleanupResidual?: () => void;
 }
 
 function BuiltinArtifactsStatusLines({
@@ -490,6 +482,64 @@ function BuiltinArtifactsRow({
   );
 }
 
+async function runAddAllBuiltinResiduals(
+  pendingResiduals: LibraryBuiltinMCPResidual[],
+  props: BuiltinMcpSectionProps & { applyView: (v: LibraryViewData) => void },
+  L: (zh: string, en: string) => string,
+) {
+  props.setBusy(true);
+  props.setNotice(null);
+  const outcomes: BatchAddOutcome[] = [];
+  let latestView: LibraryViewData | null = null;
+  try {
+    for (const r of pendingResiduals) {
+      try {
+        if (r.name === "clowder-browser") {
+          const res = await api.enableBrowserMCP(false);
+          latestView = res.view;
+          props.setBrowserStatus(res.status);
+          const bad = (res.view.problems ?? []).filter((p) => p.kind === "mcp");
+          outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
+        } else if (r.name === "clowder-web-search") {
+          const res = await api.enableWebSearchMCP();
+          latestView = res.view;
+          const bad = (res.view.problems ?? []).filter((p) => p.kind === "mcp");
+          outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
+        } else if (r.name === "clowder-memory") {
+          const res = await api.setMemoryMCP(true);
+          if (res.view) latestView = res.view;
+          const bad = (res.view?.problems ?? []).filter((p) => p.kind === "mcp");
+          outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
+        } else if (r.name === "clowder-artifacts") {
+          const res = await api.upsertLibraryMCP({
+            name: "clowder-artifacts",
+            transport: "stdio",
+            command: "clowder",
+            args: ["mcp", "artifacts"],
+            agents: [],
+            allAgents: true,
+            local: true,
+          });
+          latestView = res.view;
+          const bad = (res.sync.problems ?? []).filter((p) => p.kind === "mcp");
+          outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
+        }
+      } catch (e) {
+        outcomes.push({ name: r.name, ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (latestView) props.applyView(latestView);
+    const summary = summarizeBatchAddResults(outcomes);
+    props.setNotice(
+      summary.kind === "ok"
+        ? { kind: "ok", text: L(`已全部添加 ${summary.okCount} 个内置 MCP 并完成同步`, `Added all ${summary.okCount} built-in MCP server(s) and synced`) }
+        : { kind: "err", text: L(`已添加 ${summary.okCount}/${outcomes.length} 个内置 MCP，${summary.failed.length} 项存在失败：${summary.detail}`, `Added ${summary.okCount}/${outcomes.length} built-in MCP server(s); ${summary.failed.length} failed: ${summary.detail}`) },
+    );
+  } finally {
+    props.setBusy(false);
+  }
+}
+
 export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (v: LibraryViewData) => void }) {
   const { L } = useI18n();
   const hasBrowserMCP = props.data.mcp.some((m) => m.name === "clowder-browser");
@@ -498,13 +548,8 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
   const residualsByName = new Map(
     (props.data.builtinMcpResiduals ?? []).map((r) => [r.name, r]),
   );
-  const failedByItem = new Map<string, Set<string>>();
-  for (const p of props.data.problems ?? []) {
-    if (p.kind !== "mcp" || !p.item) continue;
-    const set = failedByItem.get(p.item) ?? new Set<string>();
-    if (p.scope) set.add(p.scope);
-    failedByItem.set(p.item, set);
-  }
+  const failedFor = (name: string, candidateAgents?: string[]) =>
+    collectFailedMcpAgents(props.data.problems, props.data.targets, name, candidateAgents);
 
   const pendingResiduals = [
     !hasBrowserMCP && residualsByName.get("clowder-browser"),
@@ -549,12 +594,7 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
 
   const handleAddAllResiduals = async () => {
     if (props.busy || pendingResiduals.length === 0) return;
-    for (const r of pendingResiduals) {
-      if (r.name === "clowder-browser") await props.handleAddBuiltInBrowser();
-      else if (r.name === "clowder-web-search") await props.handleEnableBuiltInWebSearch();
-      else if (r.name === "clowder-memory") await props.toggleBuiltInMemory(true);
-      else if (r.name === "clowder-artifacts") await props.toggleArtifacts(true);
-    }
+    await runAddAllBuiltinResiduals(pendingResiduals, props, L);
   };
 
   return (
@@ -595,7 +635,7 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
           handleOpenBrowserGuide={props.handleOpenBrowserGuide}
           residual={residualsByName.get("clowder-browser")}
           targetById={targetById}
-          failedAgents={failedByItem.get("clowder-browser")}
+          failedAgents={failedFor("clowder-browser", residualsByName.get("clowder-browser")?.agents)}
           onCleanupResidual={() => void handleCleanup("clowder-browser")}
         />
         <BuiltinWebSearchRow
@@ -608,7 +648,7 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
           handleUninstallBuiltInWebSearch={props.handleUninstallBuiltInWebSearch}
           residual={residualsByName.get("clowder-web-search")}
           targetById={targetById}
-          failedAgents={failedByItem.get("clowder-web-search")}
+          failedAgents={failedFor("clowder-web-search", residualsByName.get("clowder-web-search")?.agents)}
           onCleanupResidual={() => void handleCleanup("clowder-web-search")}
         />
         <BuiltinMemoryRow
@@ -621,7 +661,7 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
           onOpenMemory={props.onOpenMemory}
           residual={residualsByName.get("clowder-memory")}
           targetById={targetById}
-          failedAgents={failedByItem.get("clowder-memory")}
+          failedAgents={failedFor("clowder-memory", residualsByName.get("clowder-memory")?.agents)}
           onCleanupResidual={() => void handleCleanup("clowder-memory")}
         />
         <BuiltinArtifactsRow
@@ -640,7 +680,7 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (
           onOpenCLITools={props.onOpenCLITools}
           residual={residualsByName.get("clowder-artifacts")}
           targetById={targetById}
-          failedAgents={failedByItem.get("clowder-artifacts")}
+          failedAgents={failedFor("clowder-artifacts", residualsByName.get("clowder-artifacts")?.agents)}
           onCleanupResidual={() => void handleCleanup("clowder-artifacts")}
         />
       </div>

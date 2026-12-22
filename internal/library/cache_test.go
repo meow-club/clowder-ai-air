@@ -206,7 +206,7 @@ func TestLibraryMetaCacheExternalEditAndImmediateWriteVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v2.MCP[0].Env["KEY"] != "v1" || v2.MCP[0].Agents[0] != "claude" {
+	if v2.MCP[0].Env["KEY"] != redactedPlaceholder || v2.MCP[0].Agents[0] != "claude" {
 		t.Fatalf("cache was polluted by caller mutating View: %+v", v2.MCP[0])
 	}
 

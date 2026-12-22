@@ -175,6 +175,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.lib-browser-chev {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 160ms ease;
+}
+
+.lib-row.is-open .lib-browser-chev {
+  transform: rotate(90deg);
+}
+
 @media (max-width: 768px) {
   .lib-residual-foot {
     padding-left: 14px;
@@ -182,5 +192,14 @@
 
   .lib-diff-kv {
     padding-left: 0;
+  }
+
+  .lib-group-item > .lib-row {
+    flex-wrap: wrap;
+  }
+
+  .lib-group-item > .lib-row > .lib-browser-acts {
+    margin-left: auto;
+    flex-wrap: wrap;
   }
 }

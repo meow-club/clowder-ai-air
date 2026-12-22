@@ -31,6 +31,7 @@ import { BuiltinMcpSection } from "./BuiltinMcpSection";
 import { McpFormModal, type McpFormTarget } from "./McpFormModal";
 import { McpRouterCard } from "./McpRouterCard";
 import { DiscoveredMcpSection, McpVariantDiffPanel } from "./DiscoveredMcpSection";
+import { collectFailedMcpAgents } from "./mcpDedupHelpers";
 import { McpRouterSubpage } from "./McpRouterSubpage";
 import {
   defaultBrowserUninstallState,
@@ -249,6 +250,7 @@ interface McpServerRowProps {
   onSetMemoryGuide: (where: "library" | undefined) => void;
   runMutation: RunLibraryMutation;
   localDiff?: LibraryDiscoveredMCPGroup;
+  problems?: LibraryViewData["problems"];
   libraryDir: string;
   setBusy: (b: boolean) => void;
   setNotice: (n: LibraryNotice | null) => void;
@@ -261,11 +263,21 @@ function McpServerRow({
   artifactDot, artifactStatus, onManageBrowser, onManageSearch, onOpenMemory,
   onOpenWorks, onEdit, onUninstallBrowser, onToggleArtifacts,
   onToggleBuiltInMemory, onUninstallWebSearch, onSetMemoryGuide, runMutation,
-  localDiff, libraryDir, setBusy, setNotice, applyView,
+  localDiff, problems, libraryDir, setBusy, setNotice, applyView,
 }: McpServerRowProps) {
   const { L } = useI18n();
   const [diffOpen, setDiffOpen] = useState(false);
   const targetById = useMemo(() => new Map(mcpTargets.map((t) => [t.id, t])), [mcpTargets]);
+  const failedAgents = useMemo(
+    () =>
+      collectFailedMcpAgents(
+        problems,
+        mcpTargets,
+        srv.name,
+        srv.allAgents ? undefined : srv.agents,
+      ),
+    [problems, mcpTargets, srv.name, srv.allAgents, srv.agents],
+  );
   const backupRoot = `${libraryDir.replace(/[\\/]+$/, "")}/backups/`;
   const isRemote = srv.transport === "http" || srv.transport === "sse";
   const isBuiltInBrowser = srv.name === "clowder-browser";
@@ -347,10 +359,21 @@ function McpServerRow({
             selected={srv.agents}
             allAgents={Boolean(srv.allAgents)}
             disabled={busy}
+            failedAgents={failedAgents}
             onChange={(next, all) =>
               void runMutation(() => api.setLibraryMCPAgents(srv.name, next, all))
             }
           />
+          {failedAgents.size > 0 && (
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              disabled={busy}
+              onClick={() => void runMutation(() => api.syncLibrary())}
+            >
+              {L("重试同步", "Retry sync")}
+            </button>
+          )}
           {localDiff && (
             <button
               type="button"
@@ -483,6 +506,7 @@ function McpLibraryServersSection({
               onSetMemoryGuide={memory.setMemoryGuide}
               runMutation={runMutation}
               localDiff={libDiffByName.get(srv.name)}
+              problems={data.problems}
               libraryDir={data.dir}
               setBusy={setBusy}
               setNotice={setNotice}
