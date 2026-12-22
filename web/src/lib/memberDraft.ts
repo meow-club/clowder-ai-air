@@ -223,3 +223,80 @@ export function applyAgentOrder<T extends { id: string }>(
 export function supportsFast(model: ModelOption | null): boolean | undefined {
   return model?.serviceTiers?.some((tier) => tier === "priority" || tier === "fast");
 }
+
+export interface MemberDeleteErrorState {
+  agentId: string;
+  message: string;
+}
+
+export function resolvePostDeleteSelectedId(
+  currentSelectedId: string,
+  deletedId: string,
+  remainingAgents: readonly Pick<Agent, "id">[],
+): string | null {
+  if (currentSelectedId !== deletedId) return null;
+  return remainingAgents[0]?.id ?? "";
+}
+
+export function resolveMemberDeleteError(
+  err: MemberDeleteErrorState | null,
+  activeAgentId: string,
+): string {
+  if (!err || !activeAgentId || err.agentId !== activeAgentId) return "";
+  return err.message;
+}
+
+export interface RunMemberDeleteParams {
+  targetId: string;
+  agents: readonly Pick<Agent, "id">[];
+  deletingIds: Set<string>;
+  deletedIds: Set<string>;
+  queuedSaves: Map<string, unknown>;
+  clearSaveTimer: () => void;
+  deleteAgent: (id: string) => Promise<void>;
+  onAgentsChanged: () => Promise<void> | void;
+  getActiveAgentId: () => string;
+  isMounted: () => boolean;
+  onStart: (targetId: string) => void;
+  onSelectId: (nextId: string) => void;
+  onError: (err: MemberDeleteErrorState) => void;
+  onFinish: (targetId: string) => void;
+}
+
+export async function runMemberDelete(params: RunMemberDeleteParams): Promise<boolean> {
+  const { targetId, deletingIds, deletedIds, queuedSaves } = params;
+  if (!targetId || deletingIds.has(targetId)) return false;
+  deletingIds.add(targetId);
+  params.onStart(targetId);
+  params.clearSaveTimer();
+  deletedIds.add(targetId);
+  queuedSaves.delete(targetId);
+  try {
+    const remaining = params.agents.filter((a) => a.id !== targetId);
+    await params.deleteAgent(targetId);
+    await params.onAgentsChanged();
+    const nextSelected = resolvePostDeleteSelectedId(
+      params.getActiveAgentId(),
+      targetId,
+      remaining,
+    );
+    if (params.isMounted() && nextSelected !== null) {
+      params.onSelectId(nextSelected);
+    }
+    return true;
+  } catch (e) {
+    deletedIds.delete(targetId);
+    if (params.isMounted()) {
+      params.onError({
+        agentId: targetId,
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+    return false;
+  } finally {
+    deletingIds.delete(targetId);
+    if (params.isMounted()) {
+      params.onFinish(targetId);
+    }
+  }
+}

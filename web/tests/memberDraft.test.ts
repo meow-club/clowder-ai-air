@@ -10,7 +10,11 @@ import {
   parseMemberAliases,
   pickUniqueMemberName,
   reorderAgentIds,
+  resolveMemberDeleteError,
+  resolvePostDeleteSelectedId,
+  runMemberDelete,
   supportsFast,
+  type MemberDeleteErrorState,
 } from "../src/lib/memberDraft.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -205,4 +209,162 @@ test("pickUniqueMemberName skips taken names and fills numbering gaps cleanly", 
     name: "斑斑-4",
     usedBase: false,
   });
+});
+
+test("member delete selection and error scoping ignore switched members", () => {
+  const remaining = [{ id: "b" }, { id: "c" }];
+  assert.equal(resolvePostDeleteSelectedId("a", "a", remaining), "b");
+  assert.equal(resolvePostDeleteSelectedId("a", "a", []), "");
+  assert.equal(resolvePostDeleteSelectedId("b", "a", remaining), null);
+
+  const err: MemberDeleteErrorState = { agentId: "a", message: "boom" };
+  assert.equal(resolveMemberDeleteError(err, "a"), "boom");
+  assert.equal(resolveMemberDeleteError(err, "b"), "");
+  assert.equal(resolveMemberDeleteError(null, "a"), "");
+});
+
+test("runMemberDelete guards double submit, retries after error, and handles last member", async () => {
+  let resolveFirst!: () => void;
+  const firstPromise = new Promise<void>((r) => { resolveFirst = r; });
+  const calls: string[] = [];
+  const deletingIds = new Set<string>();
+  const deletedIds = new Set<string>();
+  const queuedSaves = new Map<string, unknown>([["a", { draft: "dirty" }]]);
+  const selected: string[] = [];
+  const errors: MemberDeleteErrorState[] = [];
+  let finished = 0;
+
+  const p1 = runMemberDelete({
+    targetId: "a",
+    agents: [{ id: "a" }, { id: "b" }],
+    deletingIds,
+    deletedIds,
+    queuedSaves,
+    clearSaveTimer: () => {},
+    deleteAgent: async (id) => { calls.push(id); await firstPromise; },
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => "a",
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => { finished += 1; },
+  });
+  const duplicate = await runMemberDelete({
+    targetId: "a",
+    agents: [{ id: "a" }, { id: "b" }],
+    deletingIds,
+    deletedIds,
+    queuedSaves,
+    clearSaveTimer: () => {},
+    deleteAgent: async (id) => { calls.push(id); },
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => "a",
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => { finished += 1; },
+  });
+  assert.equal(duplicate, false);
+  assert.deepEqual(calls, ["a"]);
+  assert.equal(queuedSaves.has("a"), false);
+
+  resolveFirst();
+  assert.equal(await p1, true);
+  assert.deepEqual(selected, ["b"]);
+  assert.equal(errors.length, 0);
+  assert.equal(finished, 1);
+
+  // Deleting last member selects empty string to reveal empty state.
+  const lastOk = await runMemberDelete({
+    targetId: "only",
+    agents: [{ id: "only" }],
+    deletingIds,
+    deletedIds,
+    queuedSaves,
+    clearSaveTimer: () => {},
+    deleteAgent: async () => {},
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => "only",
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => {},
+  });
+  assert.equal(lastOk, true);
+  assert.equal(selected.at(-1), "");
+
+  // Failure clears deleted marker so member can be retried cleanly.
+  const failOk = await runMemberDelete({
+    targetId: "c",
+    agents: [{ id: "c" }],
+    deletingIds,
+    deletedIds,
+    queuedSaves,
+    clearSaveTimer: () => {},
+    deleteAgent: async () => { throw new Error("network down"); },
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => "c",
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => {},
+  });
+  assert.equal(failOk, false);
+  assert.equal(deletedIds.has("c"), false);
+  assert.deepEqual(errors, [{ agentId: "c", message: "network down" }]);
+});
+
+test("runMemberDelete slow request after switching member neither steals selection nor leaks error", async () => {
+  let rejectSlow!: (err: Error) => void;
+  const slowFail = new Promise<void>((_, rej) => { rejectSlow = rej; });
+  let resolveSlowOk!: () => void;
+  const slowOk = new Promise<void>((r) => { resolveSlowOk = r; });
+  let activeId = "a";
+  const selected: string[] = [];
+  const errors: MemberDeleteErrorState[] = [];
+
+  const deletingA = runMemberDelete({
+    targetId: "a",
+    agents: [{ id: "a" }, { id: "b" }],
+    deletingIds: new Set(),
+    deletedIds: new Set(),
+    queuedSaves: new Map(),
+    clearSaveTimer: () => {},
+    deleteAgent: async () => slowOk,
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => activeId,
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => {},
+  });
+  activeId = "b";
+  resolveSlowOk();
+  assert.equal(await deletingA, true);
+  assert.deepEqual(selected, []);
+
+  const failingA = runMemberDelete({
+    targetId: "a",
+    agents: [{ id: "a" }, { id: "b" }],
+    deletingIds: new Set(),
+    deletedIds: new Set(),
+    queuedSaves: new Map(),
+    clearSaveTimer: () => {},
+    deleteAgent: async () => slowFail,
+    onAgentsChanged: async () => {},
+    getActiveAgentId: () => activeId,
+    isMounted: () => true,
+    onStart: () => {},
+    onSelectId: (id) => selected.push(id),
+    onError: (e) => errors.push(e),
+    onFinish: () => {},
+  });
+  rejectSlow(new Error("delete failed"));
+  assert.equal(await failingA, false);
+  assert.equal(resolveMemberDeleteError(errors[0] ?? null, activeId), "");
 });
