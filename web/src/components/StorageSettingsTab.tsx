@@ -116,9 +116,15 @@ function useStorageSnapshot(setError: (err: string) => void) {
       onStorageScanUpdated: next => {
         store.set(next.cleanup);
         if (next.cleanup && !next.entries) return;
-        if (next.status === "scanning" && (!next.entries || next.scan) && progress.current) {
+        // Lightweight scanning progress events never carry full entries and must NOT
+        // bump revision; otherwise an in-flight auto-scan HTTP response with the cached
+        // snapshot would be discarded and leave the initial screen empty.
+        if (next.status === "scanning" && !next.entries) {
+          progress.current?.(next);
+          return;
+        }
+        if (next.status === "scanning" && next.scan && progress.current) {
           progress.current(next);
-          if (!next.entries) return;
         }
         revision.current++;
         setSnapshot(prev => storageUpdate(prev, next));
@@ -322,8 +328,6 @@ function StorageSummaryCard({
   onSelectGroup: (next: string) => void;
 }) {
   const ago = formatScannedAgo(snapshot.scannedAt, L);
-  const scanFiles = snapshot.scan ? snapshot.scan.files : snapshot.files;
-  const fillPct = scanning ? Math.min(92, Math.max(12, Math.round((scanFiles / 50000) * 100))) : 0;
   return <>
     <div className="storage-meta-bar">
       <div className="storage-meta-left" role={scanning ? "status" : undefined}>
@@ -364,7 +368,7 @@ function StorageSummaryCard({
     {snapshot.truncated && <div role="alert">{L("大小统计已达上限（最多 500,000 个文件或 30 秒），可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
     {!!snapshot.unreadableCount && <div role="alert">{L("无法读取的项目", "Unreadable items")} · {snapshot.unreadableCount}</div>}
     <div className="storage-card">
-      {scanning && <div className="storage-card-progress" aria-hidden="true"><div className="storage-card-progress-fill" style={{ width: `${fillPct}%` }} /></div>}
+      {scanning && <div className="storage-card-progress" aria-hidden="true"><div className="storage-card-progress-fill" /></div>}
       <div className="storage-line">
         <div><small>{L("已统计文件大小", "Total file size")}</small><strong className="storage-total">{size(snapshot.bytes)}</strong></div>
         {snapshot.cleanBytes ? <small className="storage-cleanable-sum">{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small> : <small className="storage-cleanable-sum">{L("暂无可清理项", "Nothing to clean")}</small>}
@@ -566,7 +570,11 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const errKey = snapshot?.error ? `${snapshot.status}:${snapshot.error}` : "";
   const showErrorBanner = Boolean(hasSummary && snapshot?.status === "error" && errKey !== dismissedError);
   const showRescan = !(cached && snapshot?.status === "canceled");
-  const scanButton = <button className={hasSummary ? "btn btn-sm" : "btn primary"} disabled={busy} onClick={() => scan()}>
+  const triggerScan = (priorityPath?: string) => {
+    setDismissedError("");
+    scan(priorityPath);
+  };
+  const scanButton = <button className={hasSummary ? "btn btn-sm" : "btn primary"} disabled={busy} onClick={() => triggerScan()}>
     <RefreshCw size={14} />{hasSummary ? L("重新扫描", "Rescan") : L("扫描占用", "Scan storage")}
   </button>;
   const reveal = L("在文件夹中显示", "Show in folder");
@@ -581,11 +589,11 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     </div>}
     {picking && <div className="storage-picker">
       <FolderPickerPopover projects={[]} selectedPaths={[]} onSelectProject={() => setPicking(false)}
-        onSelectPath={async path => { await onRegisterProject(path); scan(); }} onClose={() => setPicking(false)} />
+        onSelectPath={async path => { await onRegisterProject(path); triggerScan(); }} onClose={() => setPicking(false)} />
     </div>}
     <StorageCleanupDialog dialog={dialog} targets={targets} warnings={warnings} busy={busy} L={L}
       onClose={() => setTargets([])} onConfirm={clean} />
-    <CleanupContext.Provider value={{ store, failures, successes, dismiss, scan: () => scan(), error: setError }}>
+    <CleanupContext.Provider value={{ store, failures, successes, dismiss, scan: () => triggerScan(), error: setError }}>
     <div className="settings-body storage-body">
       <CleanupBar receipt={receipt} busy={busy || scanning} onLocate={locate} />
       <StorageStatusFeedback
@@ -601,7 +609,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {hasSummary && snapshot && <StorageSummaryCard
           snapshot={snapshot} groups={groups} group={group} scanning={scanning} busy={busy} progress={progress}
           showRescan={showRescan} showErrorBanner={showErrorBanner} scanButton={scanButton} L={L}
-          onScan={() => { setDismissedError(""); scan(); }} onCancelScan={cancelScan}
+          onScan={() => triggerScan()} onCancelScan={cancelScan}
           onDismissError={() => setDismissedError(errKey)} onSelectGroup={setGroup}
         />}
         <div className="storage-filter-bar">
@@ -620,7 +628,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
             key={g.value} groupInfo={g} items={rows.filter(e => e.group === g.value)} snapshot={snapshot!}
             hasProjects={hasProjects} query={query} only={only} scanning={scanning} cached={cached} busy={busy} expanded={expanded}
             agents={agents} reveal={reveal} reasons={reasons} L={L}
-            onPickProject={() => setPicking(true)} onSetTargets={setTargets} onScan={scan}
+            onPickProject={() => setPicking(true)} onSetTargets={setTargets} onScan={triggerScan}
             onToggleExpand={toggleExpand} onReveal={path => void run(() => api.revealStorage(path))}
             onTopic={onTopic} onWorks={onWorks} onPlugins={onPlugins}
           />

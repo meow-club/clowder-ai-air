@@ -26,11 +26,11 @@ type Snapshot struct {
 	CleanupResults []WorktreeResult `json:"cleanupResults,omitempty"`
 	Cleanup        *CleanupProgress `json:"cleanup,omitempty"`
 	PRHint
-	WorktreeCheckFailed bool     `json:"worktreeCheckFailed,omitempty"`
-	Status              string   `json:"status"`
-	Current             string   `json:"current"`
-	Error               string   `json:"error"`
-	Truncated           bool     `json:"truncated"`
+	WorktreeCheckFailed bool          `json:"worktreeCheckFailed,omitempty"`
+	Status              string        `json:"status"`
+	Current             string        `json:"current"`
+	Error               string        `json:"error"`
+	Truncated           bool          `json:"truncated"`
 	Volumes             []Volume      `json:"volumes"`
 	Entries             []Entry       `json:"entries"`
 	CleanBytes          int64         `json:"cleanBytes"`

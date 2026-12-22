@@ -106,11 +106,18 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 	// 4. Auto-scan bypasses cooldown for disk-restored cache and unlocks Reveal.
 	base := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	m2.now = func() time.Time { return base }
-	m2.StartScanAuto("", false, true)
-	deadline = time.Now().Add(15 * time.Second)
-	for m2.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	waitIdle := func() {
+		t.Helper()
+		end := time.Now().Add(30 * time.Second)
+		for m2.Snapshot().Status == "scanning" && time.Now().Before(end) {
+			time.Sleep(time.Millisecond)
+		}
+		if s := m2.Snapshot().Status; s == "scanning" {
+			t.Fatalf("timed out waiting for scan completion")
+		}
 	}
+	m2.StartScanAuto("", false, true)
+	waitIdle()
 	fresh := m2.Snapshot()
 	if fresh.Status != "done" || fresh.Cached || scanCalls.Load() != 1 {
 		t.Fatalf("expected fresh scan, got status=%s cached=%v calls=%d", fresh.Status, fresh.Cached, scanCalls.Load())
@@ -126,19 +133,24 @@ func TestStorageCacheRestoreSecurityAndRefresh(t *testing.T) {
 		t.Fatalf("expected 60s cooldown hit, got status=%s calls=%d", s.Status, scanCalls.Load())
 	}
 	m2.StartScanAuto(db, false, true)
-	for m2.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitIdle()
 	if scanCalls.Load() != 2 {
 		t.Fatalf("priority scan should bypass cooldown, calls=%d", scanCalls.Load())
 	}
 	m2.now = func() time.Time { return base.Add(91 * time.Second) }
 	m2.StartScanAuto("", false, true)
-	for m2.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitIdle()
 	if scanCalls.Load() != 3 {
 		t.Fatalf("auto scan after 60s should run, calls=%d", scanCalls.Load())
+	}
+	// If current status is "error", auto-scan must NOT hit cooldown.
+	m2.mu.Lock()
+	m2.current.Status = "error"
+	m2.mu.Unlock()
+	m2.StartScanAuto("", false, true)
+	waitIdle()
+	if scanCalls.Load() != 4 {
+		t.Fatalf("auto scan should bypass cooldown when current status is error, calls=%d", scanCalls.Load())
 	}
 	m2.Close()
 }
@@ -211,7 +223,7 @@ func TestStorageCacheRefreshKeepsPreviousAndLightweightProgress(t *testing.T) {
 	file(t, db)
 	ready := make(chan struct{})
 	release := make(chan struct{})
-	var events []Snapshot
+	events := make(chan Snapshot, 8)
 	var first atomic.Bool
 	first.Store(true)
 	m := New(func(ctx context.Context, _ string, _ bool, emit func(Snapshot)) (Snapshot, error) {
@@ -222,24 +234,37 @@ func TestStorageCacheRefreshKeepsPreviousAndLightweightProgress(t *testing.T) {
 		close(ready)
 		<-release
 		return Snapshot{}, ctx.Err()
-	}, func(s Snapshot) { events = append(events, s) })
+	}, func(s Snapshot) { events <- s })
 	m.SetCachePath(func() string { return db })
 	defer m.Close()
 
 	m.StartScan("", false)
 	deadline := time.Now().Add(5 * time.Second)
-	for m.Snapshot().Status == "scanning" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Status == "done" {
+				goto firstDone
+			}
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("timed out waiting for initial done event")
+		}
 	}
-	events = nil
+firstDone:
 	m.StartScan("", false)
 	<-ready
 	cur := m.Snapshot()
 	if cur.Status != "scanning" || len(cur.Entries) != 1 || cur.Bytes != 100 || cur.Scan == nil || cur.Scan.Files != 5 {
 		t.Fatalf("background refresh should preserve snapshot and expose Scan progress: %+v", cur)
 	}
-	if len(events) == 0 || events[0].Entries != nil || events[0].Scan == nil || events[0].Scan.Files != 5 {
-		t.Fatalf("background progress SSE must stay lightweight without Entries: %+v", events)
+	var progressEv Snapshot
+	select {
+	case progressEv = <-events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for progress event")
+	}
+	if progressEv.Entries != nil || progressEv.Scan == nil || progressEv.Scan.Files != 5 {
+		t.Fatalf("background progress SSE must stay lightweight without Entries: %+v", progressEv)
 	}
 	m.CancelScan()
 	close(release)

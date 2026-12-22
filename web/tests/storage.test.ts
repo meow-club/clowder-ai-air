@@ -159,3 +159,13 @@ test("storage css prevents flex shrinking of summary card and avoids infinite an
   assert.match(css, /\.storage-body\s*>\s*\*\s*\{[^}]*flex-shrink\s*:\s*0/);
   assert.doesNotMatch(css, /@keyframes|animation\s*:/);
 });
+
+test("storage tab ignores lightweight scan progress for revision arbitration, drops fake progress, and resets dismissed error on rescan", () => {
+  const tsx = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.tsx"), "utf8");
+  // Lightweight scanning events (!next.entries) must return before revision.current++
+  assert.match(tsx, /if\s*\(\s*next\.status\s*===\s*"scanning"\s*&&\s*!next\.entries\s*\)\s*\{\s*progress\.current\?\.\(next\);\s*return;\s*\}/);
+  // No fabricated 50,000 denominator percentage bar
+  assert.doesNotMatch(tsx, /scanFiles\s*\/\s*50000/);
+  // All manual rescan triggers reset dismissedError
+  assert.match(tsx, /const\s+triggerScan\s*=\s*\([^)]*\)\s*=>\s*\{\s*setDismissedError\(""\);\s*scan\(priorityPath\);\s*\};/);
+});

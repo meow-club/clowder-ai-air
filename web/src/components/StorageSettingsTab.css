@@ -51,9 +51,9 @@
 }
 .storage-card-progress-fill {
   height: 100%;
+  width: 100%;
   background: var(--blue);
-  border-radius: 2px;
-  transition: width 240ms ease;
+  opacity: 0.72;
 }
 .storage-meta-bar {
   min-height: 30px;

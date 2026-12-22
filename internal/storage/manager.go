@@ -101,7 +101,7 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 	if m.cancel != nil || m.closed || m.stopCancel != nil {
 		return m.current
 	}
-	if auto && priority == "" && !m.lastScanAt.IsZero() && !m.last.Cached && m.last.ScannedAt != nil && m.currentNow().Sub(m.lastScanAt) < AutoScanCooldown {
+	if auto && priority == "" && !m.lastScanAt.IsZero() && !m.last.Cached && m.last.ScannedAt != nil && m.current.Status == "done" && m.currentNow().Sub(m.lastScanAt) < AutoScanCooldown {
 		return m.current
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -140,7 +140,10 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 			m.mu.Unlock()
 			m.notify(p)
 		})
-		if ctx.Err() == nil && err == nil {
+		// Decide commit boundary once before persisting so a cancel during disk write
+		// cannot leave the cache with new results while memory rolls back to the old snapshot.
+		committed := ctx.Err() == nil && err == nil
+		if committed {
 			now := m.currentNow().UTC()
 			result.ScannedAt = &now
 			result.Cached = false
@@ -155,6 +158,9 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 		}
 		m.mu.Lock()
 		switch {
+		case committed:
+			m.last = result
+			m.lastScanAt = *result.ScannedAt
 		case ctx.Err() != nil:
 			if m.last.ScannedAt != nil || len(m.last.Entries) > 0 {
 				result = m.last
@@ -163,14 +169,11 @@ func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot
 			} else {
 				result = Snapshot{Status: "canceled"}
 			}
-		case err != nil:
+		default:
 			result = m.last
 			result.Status = "error"
 			result.Error = err.Error()
 			result.Scan = nil
-		default:
-			m.last = result
-			m.lastScanAt = *result.ScannedAt
 		}
 		m.current = result
 		m.cancel = nil
