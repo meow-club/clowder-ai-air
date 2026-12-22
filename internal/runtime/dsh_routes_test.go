@@ -13,6 +13,7 @@ func TestDSHLocalRoutes(t *testing.T) {
 	t.Setenv("DSH_HOME", home)
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("TEST_ROUTE_KEY", "")
+	t.Setenv("CLOWDER_DSH_KEYLESS", "real-value")
 	dir := filepath.Join(home, "profiles", "desktop")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -22,6 +23,8 @@ func TestDSHLocalRoutes(t *testing.T) {
   config:
     providers:
       zebra:
+        timeoutMs: 3210
+        headers: {X-Route: local, Authorization: secret-header}
         baseURL: http://127.0.0.1:1/v1
         api: openai-completions
         models: [{id: local}]
@@ -51,8 +54,36 @@ func TestDSHLocalRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, overwritten := plan.Env["CLOWDER_DSH_KEYLESS"]; overwritten {
+		t.Fatal("overwrote user env")
+	}
 	data, err := os.ReadFile(plan.Args[1])
-	if err != nil || strings.Contains(string(data), "fake-secret") || !strings.Contains(string(data), "TEST_ROUTE_KEY") {
+	if err != nil || !strings.Contains(string(data), "X-Route") || !strings.Contains(string(data), "timeoutMs") || strings.Contains(string(data), "secret-header") || strings.Contains(string(data), "fake-secret") || !strings.Contains(string(data), "TEST_ROUTE_KEY") {
 		t.Fatal("invalid overlay", err)
+	}
+}
+
+func TestDSHProfilePriority(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DSH_HOME", home)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("UNSET_FIXTURE_KEY", "")
+	for file, body := range map[string]string{
+		"profiles/acp/cordis.patch.yml":     "- id: agent-default-model\n  config: {}\n- id: llm-pi-ai\n  config:\n    providers:\n      z: {displayName: ACP, baseURL: 'http://localhost/v1'}\n",
+		"cordis.patch.yml":                  "- id: llm-pi-ai\n  config:\n    providers:\n      z: {displayName: Global, baseURL: 'http://localhost/v1'}\n      a: {apiKeyEnv: UNSET_FIXTURE_KEY}\n",
+		"profiles/desktop/cordis.patch.yml": "- id: agent-default-model\n  config: {provider: z, model: sample}\n- id: llm-pi-ai\n  config:\n    providers:\n      a: {displayName: Desktop, baseURL: 'http://localhost/v1'}\n",
+	} {
+		path := filepath.Join(home, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routes := loadDSHRoutes(nil, nil)
+	ids := []string{"[\"a\",\"sample\"]", "[\"z\",\"sample\"]"}
+	if routes.label() != "Desktop, ACP" || routes.choose("", ids) != ids[1] {
+		t.Fatalf("unexpected routes %s %s", routes.label(), routes.choose("", ids))
 	}
 }

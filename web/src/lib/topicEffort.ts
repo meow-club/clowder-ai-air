@@ -184,7 +184,7 @@ export function resolveAgentRuntimeDisplay(
   const isDefaultModel = explicit === "";
   if (!isDefaultModel) {
     modelId = explicit;
-    modelLabel = matchedOpt ? pickCleanModelLabel(agent.adapter, matchedOpt) : explicit;
+    modelLabel = matchedOpt ? pickCleanModelLabel(agent.adapter, matchedOpt) : agent.adapter === "deepseek" ? dshRoute(explicit) : explicit;
   } else {
     const defId = (harness?.defaultModel ?? "").trim();
     const defLabel = (harness?.defaultModelLabel ?? "").trim();
@@ -197,7 +197,7 @@ export function resolveAgentRuntimeDisplay(
     } else if (matchedOpt) {
       modelLabel = pickCleanModelLabel(agent.adapter, matchedOpt);
     } else {
-      modelLabel = modelId;
+      modelLabel = agent.adapter === "deepseek" ? dshRoute(modelId) : modelId;
     }
   }
 
@@ -547,4 +547,12 @@ export function resolveMessageRuntimeMeta(params: {
     actualModelId, isRerouted, requestedModelLabel, actualModelLabel: modelBadge,
     effortBadge, effortTier, effortOverridden,
   };
+}
+
+export function dshRoute(model: string) {
+  try {
+    const pair = JSON.parse(model);
+    if (Array.isArray(pair) && pair.length === 2) return pair.join("/");
+  } catch { /* Plain model ID */ }
+  return model;
 }

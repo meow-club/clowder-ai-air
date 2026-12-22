@@ -426,7 +426,7 @@ function buildTopicMetaEventHandlers(params: TopicEventHandlersParams) {
     },
     onAuthRequired: (ev: Parameters<NonNullable<Parameters<typeof subscribeTopicEvents>[1]["onAuthRequired"]>>[0]) => {
       if (isCancelled() || creatingNewTopicRef.current || !ev.adapter || ev.topicId !== topicId) return;
-      if (ev.adapter === "deepseek" && ev.error?.includes("DSH model switch failed")) return;
+      if (ev.adapter === "deepseek" && ev.error?.includes("model switch failed")) return;
       if (ev.messageId && promptedAuthMsgIdsRef.current.has(ev.messageId)) return;
       if (ev.messageId) promptedAuthMsgIdsRef.current.add(ev.messageId);
       setLoginRequest((prev) =>

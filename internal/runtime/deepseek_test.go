@@ -208,7 +208,8 @@ func TestParseACPGroupedModelOptionsDSH(t *testing.T) {
 	for _, o := range res.Options {
 		ids = append(ids, o.ID)
 	}
-	if got := (dshRoutes{account: true}).choose(res.DefaultModel, ids); got != ids[1] {
+	res.setDSHDefault((dshRoutes{account: true}).choose(res.DefaultModel, ids))
+	if got := res.DefaultModel; got != ids[1] || res.DefaultModelLabel != res.Options[1].Label || !res.Options[1].IsDefault || res.Options[0].IsDefault {
 		t.Fatalf("desktop account default = %q", got)
 	}
 }
@@ -239,7 +240,11 @@ func TestDeepSeekSnapshotACPHelper(t *testing.T) {
 		case "initialize":
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
 		case "session/new", "session/load":
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+			if scenario == "no-models" {
+				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
+				continue
+			}
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid, "configOptions": []any{map[string]any{"id": "model", "category": "model", "type": "select", "currentValue": `["deepseek-official","deepseek-v4-flash"]`, "options": []any{map[string]any{"value": `["deepseek-official","deepseek-v4-flash"]`, "name": "deepseek-v4-flash"}}}}}})
 		case "session/prompt":
 			path := os.Getenv("DSH_TEST_SNAPSHOT_PATH")
 			if scenario == "missing" {
@@ -281,7 +286,7 @@ func runDeepSeekSnapshot(t *testing.T, scenario, baseline string) []Event {
 	}
 	req := RunRequest{Cwd: t.TempDir(), Prompt: "hello", Env: map[string]string{
 		"GO_WANT_DSH_SNAPSHOT_HELPER": "1", "DSH_TEST_SCENARIO": scenario,
-		"DSH_TEST_SNAPSHOT_PATH": snapshot, "DSH_HOME": home, "DEEPSEEK_API_KEY": "",
+		"DSH_TEST_SNAPSHOT_PATH": snapshot, "DSH_HOME": home, "DEEPSEEK_API_KEY": "fixture-key",
 	}}
 	if baseline != "" {
 		req.SessionID = "dsh-sess-1"
@@ -356,5 +361,20 @@ func TestDeepSeekSnapshotUsage(t *testing.T) {
 				t.Fatalf("usage model = %q, want %q", usage.Model, tuple)
 			}
 		})
+	}
+}
+
+func TestDSHMissingModelMetadataStopsPrompt(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "unexpected.json")
+	runner := DeepSeekRunner{Binary: os.Args[0], Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper"}}
+	for _, model := range []string{"", `["local","model"]`} {
+		_, err := runner.Run(t.Context(), RunRequest{Cwd: home, Prompt: "test", Model: model, Env: map[string]string{"GO_WANT_DSH_SNAPSHOT_HELPER": "1", "DSH_TEST_SCENARIO": "no-models", "DSH_TEST_SNAPSHOT_PATH": path, "DSH_HOME": home, "DEEPSEEK_API_KEY": ""}})
+		if err == nil || !strings.Contains(err.Error(), "model switch failed") {
+			t.Fatalf("unexpected result %v", err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("prompt sent")
+		}
 	}
 }

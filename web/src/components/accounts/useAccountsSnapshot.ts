@@ -31,7 +31,7 @@ function applyInitialAccountFocus(
   setSelection: React.Dispatch<React.SetStateAction<RailSelection>>,
   onRequestAddModal: (req: AddModalRequest) => void,
 ) {
-  if (!focus && preferAdapter === "deepseek" && !data.providers?.length) {
+  if (!focus && preferAdapter === "deepseek" && !data.providers?.some((p) => p.targets?.deepseek)) {
     onRequestAddModal({ adapterId: preferAdapter, presetAlias: "", entityKind: "provider",
       keyTargetProvider: null, lockAdapter: false, initialPreset: "deepseek" });
     return;

@@ -921,3 +921,9 @@ func TestClassifyRuntimeErrorSilentStopKinds(t *testing.T) {
 		})
 	}
 }
+
+func TestModelSwitchFailureIsNotAuthFailure(t *testing.T) {
+	if got := ClassifyRuntimeError(nil, "model switch failed: invalid API key"); got.Kind != ErrorKindInvalidModel {
+		t.Fatal(got)
+	}
+}

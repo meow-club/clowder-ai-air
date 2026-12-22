@@ -62,6 +62,7 @@ var (
 	}
 
 	modelLookupErrorPatterns = []string{
+		"model switch failed",
 		"invalid model",
 		"model not found",
 		"model_not_found",

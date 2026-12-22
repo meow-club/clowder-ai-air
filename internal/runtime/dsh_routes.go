@@ -17,7 +17,7 @@ type dshRoutes struct {
 	rows              []any
 	preferred         string
 	official, account bool
-	keyless           bool
+	keyless           string
 }
 
 func dshRead(path string) []byte {
@@ -87,7 +87,12 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 	r.official = has("DEEPSEEK_API_KEY")
 	records := dshMap(creds["records"])
 	seen := map[string]bool{}
-	for i, file := range []string{"cordis.patch.yml", "profiles/acp/cordis.patch.yml", "profiles/desktop/cordis.patch.yml", "profiles/web/cordis.patch.yml", "profiles/headless/cordis.patch.yml", "settings.yaml"} {
+	reserved := map[string]bool{}
+	for k := range env {
+		reserved[strings.ToUpper(k)] = true
+	}
+	var local []map[string]any
+	for i, file := range []string{"profiles/acp/cordis.patch.yml", "cordis.patch.yml", "profiles/desktop/cordis.patch.yml", "profiles/web/cordis.patch.yml", "profiles/headless/cordis.patch.yml", "settings.yaml"} {
 		var node yaml.Node
 		if yaml.Unmarshal(dshRead(filepath.Join(home, file)), &node) != nil || len(node.Content) == 0 {
 			continue
@@ -112,10 +117,11 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 			}
 			entries = append(entries, e.Insert...)
 			c := e.Config
+			reserved[strings.ToUpper(dshText(c["apiKeyEnv"]))] = true
 			if e.ID == "llm-deepseek-api-key" && i < 2 {
 				r.official = r.official || has(dshText(c["apiKeyEnv"]))
 			}
-			if e.ID == "agent-default-model" && (r.preferred == "" || i == 1) {
+			if e.ID == "agent-default-model" && r.preferred == "" && dshText(c["provider"]) != "" && dshText(c["model"]) != "" {
 				b, _ := json.Marshal([]string{dshText(c["provider"]), dshText(c["model"])})
 				r.preferred = string(b)
 			}
@@ -126,10 +132,11 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 				providers = map[string]any{dshText(c["provider"]): c}
 			}
 			for id, v := range providers {
+				reserved[strings.ToUpper(dshText(dshMap(v)["apiKeyEnv"]))] = true
 				if id == "" || seen[id] {
 					continue
 				}
-				seen[id] = true
+
 				p := dshMap(v)
 				ref, declared := p["apiKeyEnv"]
 				catalog := map[string]string{"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
@@ -142,22 +149,43 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 				if name == "" {
 					name = id
 				}
+				seen[id] = true
 				r.names[id] = name
 				if i >= 2 || keyless {
-					cfg := map[string]any{"provider": id}
-					for _, k := range []string{"displayName", "apiKeyEnv", "api", "baseURL", "models", "compat", "reasoningEfforts"} {
-						if val, ok := p[k]; ok {
+					cfg := map[string]any{}
+					for k, val := range p {
+						if k != "apiKey" && k != "headers" {
 							cfg[k] = val
 						}
 					}
+					headers := map[string]any{}
+					for k, val := range dshMap(p["headers"]) {
+						lower := strings.ToLower(k)
+						if !strings.Contains(lower, "auth") && !strings.Contains(lower, "key") && !strings.Contains(lower, "token") && !strings.Contains(lower, "cookie") {
+							headers[k] = val
+						}
+					}
+					if len(headers) > 0 {
+						cfg["headers"] = headers
+					}
+					cfg["provider"] = id
 					// pi-ai requires a nonempty key even for unauthenticated OpenAI-compatible endpoints.
 					if keyless {
-						cfg["apiKeyEnv"] = "CLOWDER_DSH_KEYLESS"
-						r.keyless = true
+						local = append(local, cfg)
 					}
 					r.rows = append(r.rows, map[string]any{"id": "clowder-route-" + id, "name": "@deepseek-ai/dsh-llm-pi-ai/provider", "config": cfg})
 				}
 			}
+		}
+	}
+	if len(local) > 0 {
+		key := "CLOWDER_DSH_KEYLESS"
+		for reserved[key] || has(key) || os.Getenv(key) != "" {
+			key += "_"
+		}
+		r.keyless = key
+		for _, cfg := range local {
+			cfg["apiKeyEnv"] = key
 		}
 	}
 	return r
@@ -222,11 +250,11 @@ func (r dshRoutes) withOverlay(plan dshLaunchPlan) (dshLaunchPlan, error) {
 	if err != nil {
 		return plan, err
 	}
-	if r.keyless {
+	if r.keyless != "" {
 		if plan.Env == nil {
 			plan.Env = map[string]string{}
 		}
-		plan.Env["CLOWDER_DSH_KEYLESS"] = "local-no-auth"
+		plan.Env[r.keyless] = "local-no-auth"
 	}
 	plan.overlay = r.rows
 	plan.Args = append(append([]string(nil), plan.Args...), "--patch", path)

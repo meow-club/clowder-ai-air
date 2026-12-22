@@ -274,8 +274,8 @@ function AgentErrorBanner({
   const { L } = useI18n();
   return (
     <div className="msg-error">
-      <span className="msg-error-text">{errorText.includes("DSH model switch failed") ? L("切换模型失败，本轮未发送", "Model switch failed. Message not sent.") + " · " : ""}{errorText}</span>
-      {canRequestLogin && onRequestHarnessLogin && ag && !errorText.includes("DSH model switch failed") && isAuthError && (
+      <span className="msg-error-text">{errorText.includes("model switch failed") ? L("切换模型失败，本轮未发送", "Model switch failed. Message not sent.") + " · " : ""}{errorText}</span>
+      {canRequestLogin && onRequestHarnessLogin && ag && !errorText.includes("model switch failed") && isAuthError && (
         <button
           type="button"
           className="msg-error-login-btn"

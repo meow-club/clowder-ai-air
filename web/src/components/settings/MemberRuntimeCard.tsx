@@ -4,7 +4,7 @@ import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
 import { refreshHarnessesThenNotify } from "../../lib/harnessRefresh";
 import { useI18n } from "../../lib/i18n";
 import { supportsFast } from "../../lib/memberDraft";
-import { resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
+import { dshRoute, resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import {
@@ -291,9 +291,9 @@ export function MemberRuntimeCard({
           />
         )}
         {currentHarness?.id === "deepseek" && currentHarness.authStatus === "logged_out" && (
-          <div className="acct-quota-hint" style={{ paddingInline: 14 }}>
-            <button type="button" className="inset-ghost-btn" onClick={() => onOpenAccountsTab("deepseek")}>{L("去配置 DeepSeek", "Configure DeepSeek")}</button>
-            <button type="button" className="inset-ghost-btn" disabled={scanning} onClick={() => void refreshHarnessesThenNotify(() => loadHarnesses(true), () => onAgentsChanged())}>{L("重新检测", "Check again")}</button>
+          <div className="acct-quota-hint" style={{ display: "flex", alignItems: "center", gap: 10, paddingInline: 14 }}>
+            <span>{L("未检测到本机模型或服务商", "No local model or provider detected")}</span>
+            <button type="button" className="inset-ghost-btn" style={{ color: "var(--blue)" }} disabled={scanning} onClick={() => void refreshHarnessesThenNotify(() => loadHarnesses(true), () => onAgentsChanged())}>{L("重新检测", "Check again")}</button>
           </div>
         )}
         <MemberModelRow
@@ -312,12 +312,4 @@ export function MemberRuntimeCard({
       />
     </>
   );
-}
-
-function dshRoute(model: string) {
-  try {
-    const pair = JSON.parse(model);
-    if (Array.isArray(pair) && pair.length === 2) return pair.join("/");
-  } catch { /* Plain model ID */ }
-  return model;
 }

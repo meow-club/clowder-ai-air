@@ -506,11 +506,19 @@ func probeDSHModels(ctx context.Context, binPath string) (probedModelsResult, bo
 				continue
 			}
 		}
-		res.DefaultModel = routes.choose(res.DefaultModel, ids)
-		for i, o := range res.Options {
-			res.Options[i].IsDefault = o.ID == res.DefaultModel
-		}
+		res.setDSHDefault(routes.choose(res.DefaultModel, ids))
 		break
 	}
 	return res, ok
+}
+
+func (res *probedModelsResult) setDSHDefault(id string) {
+	res.DefaultModel = id
+	res.DefaultModelLabel = ""
+	for i, o := range res.Options {
+		res.Options[i].IsDefault = o.ID == id
+		if o.ID == id {
+			res.DefaultModelLabel = o.Label
+		}
+	}
 }

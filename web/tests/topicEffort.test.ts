@@ -481,3 +481,7 @@ test("provider paths, JSON tuples, long fallback names and missing snapshots", (
   assert.ok(config.modelTitle.includes(model));
   assert.ok(areSameModelId("a[200k]", "a"));
 });
+
+test("DSH displays offline tuples without a catalog", () => {
+  assert.equal(resolveAgentRuntimeDisplay({ adapter: "deepseek", reasoningEffort: "", model: '["ollama","qwen3:8b"]' }, []).modelLabel, "ollama/qwen3:8b");
+});
