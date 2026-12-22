@@ -24,7 +24,11 @@ func TestDSHLocalRoutes(t *testing.T) {
     providers:
       zebra:
         timeoutMs: 3210
-        headers: {X-Route: local, Authorization: secret-header}
+        headers:
+          X-Route: local
+          X-Region: west
+          Authorization: secret-header
+          CF-Access-Client-Secret: fake-cf-credential
         baseURL: http://127.0.0.1:1/v1
         api: openai-completions
         models: [{id: local}]
@@ -58,7 +62,16 @@ func TestDSHLocalRoutes(t *testing.T) {
 		t.Fatal("overwrote user env")
 	}
 	data, err := os.ReadFile(plan.Args[1])
-	if err != nil || !strings.Contains(string(data), "X-Route") || !strings.Contains(string(data), "timeoutMs") || strings.Contains(string(data), "secret-header") || strings.Contains(string(data), "fake-secret") || !strings.Contains(string(data), "TEST_ROUTE_KEY") {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "fake-cf-credential") {
+		t.Fatal("cached CF client secret")
+	}
+	if !strings.Contains(string(data), `"X-Region":"west"`) {
+		t.Fatal("dropped region")
+	}
+	if !strings.Contains(string(data), "X-Route") || !strings.Contains(string(data), "timeoutMs") || strings.Contains(string(data), "secret-header") || strings.Contains(string(data), "fake-secret") || !strings.Contains(string(data), "TEST_ROUTE_KEY") {
 		t.Fatal("invalid overlay", err)
 	}
 }

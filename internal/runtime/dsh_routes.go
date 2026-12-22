@@ -160,8 +160,7 @@ func loadDSHRoutes(env map[string]string, strip []string) dshRoutes {
 					}
 					headers := map[string]any{}
 					for k, val := range dshMap(p["headers"]) {
-						lower := strings.ToLower(k)
-						if !strings.Contains(lower, "auth") && !strings.Contains(lower, "key") && !strings.Contains(lower, "token") && !strings.Contains(lower, "cookie") {
+						if !sensitiveDSHHeader(k) {
 							headers[k] = val
 						}
 					}
@@ -259,4 +258,14 @@ func (r dshRoutes) withOverlay(plan dshLaunchPlan) (dshLaunchPlan, error) {
 	plan.overlay = r.rows
 	plan.Args = append(append([]string(nil), plan.Args...), "--patch", path)
 	return plan, nil
+}
+
+func sensitiveDSHHeader(name string) bool {
+	name = strings.ToLower(name)
+	for _, part := range []string{"auth", "key", "token", "cookie", "secret", "password", "credential", "passwd", "private"} {
+		if strings.Contains(name, part) {
+			return true
+		}
+	}
+	return false
 }
