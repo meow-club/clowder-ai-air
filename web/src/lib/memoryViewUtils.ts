@@ -122,16 +122,24 @@ export function formatMemoryDateTime(iso: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-const CODE_OR_PATH_NOISE = /`[^`]*`|https?:\/\/\S+|[A-Za-z]:\\[^\s]+|\/(?:[\w.-]+\/)+[\w.-]*|--?[A-Za-z0-9_-]+/g;
+const PURE_PATH_RE = /^(?:[A-Za-z]:\\|\\\\|\/)[^\r\n]*$/;
+const PURE_CLI_CMD_RE = /^(?:git|go|npm|npx|pnpm|yarn|node|python|python3|pip|cargo|docker|kubectl|gh|curl|wget|cd|ls|dir|cat|echo|export|set|cp|mv|rm|mkdir|chmod|chown|ssh|scp|powershell|pwsh|cmd|bash|sh|clowder)\s+[^\r\n]+$/i;
+const CODE_OR_PATH_NOISE = /`[^`]*`|https?:\/\/\S+|"[^"]*"|'[^']*'|[A-Za-z]:\\[^\s]+|\/(?:[\w.-]+\/)+[\w.-]*|--?[A-Za-z0-9_-]+/g;
 const HAN_CHAR = /\p{Script=Han}/u;
 const ENGLISH_WORD = /[A-Za-z]{2,}/g;
 /**
  * Conservative detector for English-only durable memory prose.
- * Excludes mixed Chinese/English technical rules, URLs, paths, commands, and short tokens.
+ * Excludes mixed Chinese/English technical rules, URLs, paths (including spaces), commands, and short tokens.
  */
 export function isEnglishMemoryText(raw: string): boolean {
-  const cleaned = String(raw ?? "").replace(CODE_OR_PATH_NOISE, " ").trim();
-  if (!cleaned || HAN_CHAR.test(cleaned)) return false;
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || HAN_CHAR.test(trimmed)) return false;
+  if (PURE_PATH_RE.test(trimmed)) return false;
+  if (!trimmed.includes("\n") && PURE_CLI_CMD_RE.test(trimmed) && !/[.!?]\s+[A-Z]/.test(trimmed)) {
+    return false;
+  }
+  const cleaned = trimmed.replace(CODE_OR_PATH_NOISE, " ").trim();
+  if (!cleaned) return false;
   const words = cleaned.match(ENGLISH_WORD) ?? [];
   const letters = words.reduce((sum, word) => sum + word.length, 0);
   return words.length >= 4 && letters >= 18;

@@ -83,9 +83,22 @@ function useMemoryTranslationState(readyAgent: Agent | undefined) {
     });
   }, []);
 
-  const resetItem = useCallback((id: string) => {
+  const resetItem = useCallback((id: string, dropCache = false) => {
     cancelItem(id);
     clearIssue(id);
+    if (!dropCache) return;
+    setCache((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setShown((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   }, [cancelItem, clearIssue]);
 
   useEffect(() => {
@@ -279,7 +292,7 @@ export function MemoryItemsPanel({
 
   const handleUpdate = async (item: MemoryItem, body: MemoryCreateRequest) => {
     await onUpdate(item, body);
-    trState.resetItem(item.id);
+    trState.resetItem(item.id, true);
     setEditingItem(null);
     onNotice({ kind: "ok", text: L("已保存记忆修改", "Memory updated") });
   };
@@ -288,7 +301,7 @@ export function MemoryItemsPanel({
     setBusyId(item.id);
     try {
       await onDelete(item);
-      trState.resetItem(item.id);
+      trState.resetItem(item.id, true);
       setConfirmDeleteId(null);
       onNotice({ kind: "ok", text: L("已遗忘该条记忆", "Memory forgotten") });
     } catch (e) {

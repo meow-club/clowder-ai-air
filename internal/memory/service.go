@@ -213,6 +213,15 @@ func classifyDreamError(parentCtx, dreamCtx context.Context, err error) error {
 // TranslateItem returns an ephemeral Simplified Chinese translation for an active memory item.
 // It never writes to SQLite and blocks forgotten or archived items before calling the model.
 func (s *Service) TranslateItem(ctx context.Context, id string) (TranslationView, error) {
+	return s.translateItem(ctx, id, nil)
+}
+
+// TranslateVisibleItem applies the same visibility boundary as ListVisibleItems before calling the model.
+func (s *Service) TranslateVisibleItem(ctx context.Context, id string, actor Actor) (TranslationView, error) {
+	return s.translateItem(ctx, id, &actor)
+}
+
+func (s *Service) translateItem(ctx context.Context, id string, actor *Actor) (TranslationView, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return TranslationView{}, ErrInvalid
@@ -224,8 +233,19 @@ func (s *Service) TranslateItem(ctx context.Context, id string) (TranslationView
 	cfg, comp, timeout := s.cfg, s.comp, s.extractTimeout
 	s.mu.Unlock()
 
+	query := "SELECT payload FROM memories WHERE id=?"
+	args := []any{id}
+	if actor != nil {
+		a, err := normalizeActor(*actor)
+		if err != nil {
+			return TranslationView{}, err
+		}
+		cond, visArgs := visibleCond(a, Query{})
+		query = "SELECT m.payload FROM memories m WHERE m.id=? AND " + cond
+		args = append(args, visArgs...)
+	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, "SELECT payload FROM memories WHERE id=?", id).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TranslationView{}, ErrNotFound
 	}

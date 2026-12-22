@@ -1075,3 +1075,38 @@ func TestTranslateItemReadOnlyFenceAndErrors(t *testing.T) {
 	_, err = svc.TranslateItem(ctx, saved.ID)
 	must(t, errors.Is(err, ErrNotFound) && calls == prevCalls, "forgotten item must not call model: %v calls=%d/%d", err, calls, prevCalls)
 }
+
+func TestTranslateVisibleItemScope(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	comp := func(context.Context, string, string, string) (string, error) {
+		calls++
+		return `{"text":"同范围译文"}`, nil
+	}
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err := svc.SetConfig(ctx, Config{Enabled: false, DreamEnabled: false, DreamIntervalMinutes: 60, AgentID: "owner"})
+	must(t, err == nil, "set config: %v", err)
+
+	owner := Actor{Agent: "owner"}
+	other := Actor{Agent: "other"}
+	projA := Actor{Project: filepath.Join(t.TempDir(), "proj-a")}
+	projB := Actor{Project: filepath.Join(t.TempDir(), "proj-b")}
+
+	agentMem := save(t, svc, owner, Input{Text: "Owner private preference about local review habits", Kind: KindFact, Scope: ScopeAgent})
+	projMem := save(t, svc, projA, Input{Text: "Project A private build rule for release verification", Kind: KindRule, Scope: ScopeProject})
+	globalMem := save(t, svc, owner, Input{Text: "Global shared rule for running tests before merge", Kind: KindRule, Scope: ScopeGlobal})
+
+	// Cross-agent and cross-project requests must return ErrNotFound without calling the model.
+	_, err = svc.TranslateVisibleItem(ctx, agentMem.ID, other)
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "cross-agent: %v calls=%d", err, calls)
+	_, err = svc.TranslateVisibleItem(ctx, projMem.ID, projB)
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "cross-project: %v calls=%d", err, calls)
+
+	// Same-scope and global requests succeed.
+	res, err := svc.TranslateVisibleItem(ctx, agentMem.ID, owner)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 1, "same-agent: %+v %v calls=%d", res, err, calls)
+	res, err = svc.TranslateVisibleItem(ctx, projMem.ID, projA)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 2, "same-project: %+v %v calls=%d", res, err, calls)
+	res, err = svc.TranslateVisibleItem(ctx, globalMem.ID, other)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 3, "global: %+v %v calls=%d", res, err, calls)
+}

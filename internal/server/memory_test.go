@@ -983,8 +983,10 @@ func TestMemoryTranslateItemHTTP(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	mock := runtime.NewMockRunner()
 	reg.Register("mock", mock)
+	var modelCalls int
 	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if strings.Contains(req.SystemPrompt, "只读翻译器") {
+			modelCalls++
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"text":"始终在提交前运行测试"}`})
 			return
 		}
@@ -996,13 +998,19 @@ func TestMemoryTranslateItemHTTP(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 	h := srv.Handler()
 
-	do := func(method, path string) *httptest.ResponseRecorder {
+	doWithHeaders := func(method, path string, headers map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
 		req.Host = "127.0.0.1:3030"
 		req.RemoteAddr = "127.0.0.1:54321"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
+	}
+	do := func(method, path string) *httptest.ResponseRecorder {
+		return doWithHeaders(method, path, nil)
 	}
 
 	svc := srv.memoryService()
@@ -1024,6 +1032,15 @@ func TestMemoryTranslateItemHTTP(t *testing.T) {
 	// Original memory remains unchanged.
 	items, err := svc.ListItems(ctx, "Always run tests", memory.ScopeGlobal)
 	memTestMust(t, err == nil && len(items) == 1 && items[0].Text == saved.Text, "original mutated: %+v %v", items, err)
+
+	// Cross-agent translation must return 404 without calling the model; owner succeeds.
+	ownerMem, err := svc.Save(ctx, memory.Actor{Agent: "cat-owner"}, memory.Input{Text: "Private owner note about code review order", Kind: memory.KindFact, Scope: memory.ScopeAgent})
+	memTestMust(t, err == nil, "save owner: %v", err)
+	prevCalls := modelCalls
+	rec = doWithHeaders("POST", "/api/v1/memory/items/"+ownerMem.ID+"/translate", map[string]string{memory.HeaderAgentID: "cat-other"})
+	memTestMust(t, rec.Code == 404 && modelCalls == prevCalls, "cross-agent translate: %d calls=%d/%d %s", rec.Code, modelCalls, prevCalls, rec.Body.String())
+	rec = doWithHeaders("POST", "/api/v1/memory/items/"+ownerMem.ID+"/translate", map[string]string{memory.HeaderAgentID: "cat-owner"})
+	memTestMust(t, rec.Code == 200 && modelCalls == prevCalls+1, "same-agent translate: %d calls=%d %s", rec.Code, modelCalls, rec.Body.String())
 
 	// Missing and forgotten items return 404.
 	rec = do("POST", "/api/v1/memory/items/does-not-exist/translate")

@@ -134,6 +134,9 @@ test("isEnglishMemoryText stays conservative across English, mixed, and path-onl
   assert.equal(isEnglishMemoryText("/api/v1/memory/items/translate --flag"), false);
   assert.equal(isEnglishMemoryText("`git fetch origin main` https://github.com/meow-club/clowder-ai-air"), false);
   assert.equal(isEnglishMemoryText("go test ./internal/memory"), false);
+  assert.equal(isEnglishMemoryText('git config --global user.name "Felix Chen"'), false);
+  assert.equal(isEnglishMemoryText("C:\\Program Files (x86)\\Microsoft Edge\\Application\\msedge.exe"), false);
+  assert.equal(isEnglishMemoryText("Always run `go test ./internal/memory` before merging pull requests."), true);
 });
 
 test("memoryTranslateErrorText maps timeout, cancel, and 404 clearly", (t) => {

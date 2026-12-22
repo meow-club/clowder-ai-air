@@ -472,6 +472,10 @@ func (s *Server) memTranslate(r *http.Request, svc *memory.Service) (any, error)
 	if id == "" {
 		return nil, memory.ErrInvalid
 	}
+	actor := s.memoryActor(r)
+	if strings.TrimSpace(r.Header.Get("X-Clowder-CLI")) == "1" || actor.Agent != "" || actor.Project != "" {
+		return svc.TranslateVisibleItem(r.Context(), id, actor)
+	}
 	return svc.TranslateItem(r.Context(), id)
 }
 func (s *Server) memDreams(r *http.Request, svc *memory.Service) (any, error) {
