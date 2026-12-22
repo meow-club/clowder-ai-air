@@ -17,6 +17,7 @@ import {
   type Agent,
   type BrowserStatus,
   type LibraryDiscoveredMCP,
+  type LibraryDiscoveredMCPGroup,
   type LibraryMCPServer,
   type LibraryTargetInfo,
   type LibraryViewData,
@@ -28,7 +29,8 @@ import { WebSearchConfigModal } from "./WebSearchConfigModal";
 import { BrowserMcpModals, type BrowserUninstallState } from "./BrowserMcpModals";
 import { BuiltinMcpSection } from "./BuiltinMcpSection";
 import { McpFormModal, type McpFormTarget } from "./McpFormModal";
-import { DiscoveredMcpSection, McpRouterCard } from "./McpRouterCard";
+import { McpRouterCard } from "./McpRouterCard";
+import { DiscoveredMcpSection, McpVariantDiffPanel } from "./DiscoveredMcpSection";
 import { McpRouterSubpage } from "./McpRouterSubpage";
 import {
   defaultBrowserUninstallState,
@@ -65,6 +67,7 @@ interface McpServerTagsProps {
   isBuiltInBrowser: boolean;
   isBuiltInSearch: boolean;
   isArtifacts: boolean;
+  hasLocalDiff?: boolean;
   memoryTags: ReactNode;
   browserStatus: BrowserStatus | null;
   webSearchStatus: WebSearchStatus | null;
@@ -73,7 +76,7 @@ interface McpServerTagsProps {
 
 function McpServerTags({
   srv, routerEnabled, routeMode, toolInfo, isBuiltInMemory, isBuiltInBrowser,
-  isBuiltInSearch, isArtifacts, memoryTags, browserStatus, webSearchStatus, artifactStatus,
+  isBuiltInSearch, isArtifacts, hasLocalDiff, memoryTags, browserStatus, webSearchStatus, artifactStatus,
 }: McpServerTagsProps) {
   const { L } = useI18n();
   return (
@@ -107,6 +110,9 @@ function McpServerTags({
         </span>
       )}
       {isArtifacts && artifactStatus && <span className="lib-tag">{artifactStatus}</span>}
+      {hasLocalDiff && (
+        <span className="lib-tag is-warn">{L("其他端配置有差异", "Local config differs")}</span>
+      )}
       {srv.local && !isArtifacts && !isBuiltInBrowser && !isBuiltInSearch && !isBuiltInMemory && (
         <span className="lib-tag">{L("仅本机", "Local only")}</span>
       )}
@@ -242,6 +248,11 @@ interface McpServerRowProps {
   onUninstallWebSearch: () => Promise<void>;
   onSetMemoryGuide: (where: "library" | undefined) => void;
   runMutation: RunLibraryMutation;
+  localDiff?: LibraryDiscoveredMCPGroup;
+  libraryDir: string;
+  setBusy: (b: boolean) => void;
+  setNotice: (n: LibraryNotice | null) => void;
+  applyView: (v: LibraryViewData) => void;
 }
 
 function McpServerRow({
@@ -250,8 +261,12 @@ function McpServerRow({
   artifactDot, artifactStatus, onManageBrowser, onManageSearch, onOpenMemory,
   onOpenWorks, onEdit, onUninstallBrowser, onToggleArtifacts,
   onToggleBuiltInMemory, onUninstallWebSearch, onSetMemoryGuide, runMutation,
+  localDiff, libraryDir, setBusy, setNotice, applyView,
 }: McpServerRowProps) {
   const { L } = useI18n();
+  const [diffOpen, setDiffOpen] = useState(false);
+  const targetById = useMemo(() => new Map(mcpTargets.map((t) => [t.id, t])), [mcpTargets]);
+  const backupRoot = `${libraryDir.replace(/[\\/]+$/, "")}/backups/`;
   const isRemote = srv.transport === "http" || srv.transport === "sse";
   const isBuiltInBrowser = srv.name === "clowder-browser";
   const isArtifacts = srv === artifacts;
@@ -306,6 +321,7 @@ function McpServerRow({
             srv={srv} routerEnabled={routerEnabled} routeMode={routeMode} toolInfo={toolInfo}
             isBuiltInMemory={isBuiltInMemory} isBuiltInBrowser={isBuiltInBrowser}
             isBuiltInSearch={isBuiltInSearch} isArtifacts={isArtifacts}
+            hasLocalDiff={Boolean(localDiff)}
             memoryTags={memoryTags} browserStatus={browserStatus}
             webSearchStatus={webSearchStatus} artifactStatus={artifactStatus}
           />
@@ -335,7 +351,28 @@ function McpServerRow({
               void runMutation(() => api.setLibraryMCPAgents(srv.name, next, all))
             }
           />
+          {localDiff && (
+            <button
+              type="button"
+              className="btn ghost btn-sm"
+              onClick={() => setDiffOpen((v) => !v)}
+            >
+              <span>{diffOpen ? L("收起差异", "Hide diff") : L("查看差异", "View diff")}</span>
+            </button>
+          )}
         </div>
+      )}
+      {localDiff && diffOpen && (
+        <McpVariantDiffPanel
+          group={localDiff}
+          targetById={targetById}
+          backupRoot={backupRoot}
+          busy={busy}
+          setBusy={setBusy}
+          setNotice={setNotice}
+          applyView={applyView}
+          onDone={() => setDiffOpen(false)}
+        />
       )}
     </div>
   );
@@ -359,14 +396,25 @@ interface McpLibraryServersSectionProps {
   onOpenMemory?: () => void;
   onOpenWorks: () => void;
   runMutation: RunLibraryMutation;
+  setBusy: (b: boolean) => void;
+  setNotice: (n: LibraryNotice | null) => void;
+  applyView: (v: LibraryViewData) => void;
 }
 
 function McpLibraryServersSection({
   data, routerEnabled, routerRefreshing, serverTools, mcpTargets, busy,
   effectiveRouteMode, browser, webSearch, memory, art,
   onRefreshCatalog, onAddNew, onEdit, onOpenMemory, onOpenWorks, runMutation,
+  setBusy, setNotice, applyView,
 }: McpLibraryServersSectionProps) {
   const { L } = useI18n();
+  const libDiffByName = useMemo(() => {
+    const map = new Map<string, LibraryDiscoveredMCPGroup>();
+    for (const g of data.discoveredMcpGroups ?? []) {
+      if (g.inLibrary) map.set(g.name, g);
+    }
+    return map;
+  }, [data.discoveredMcpGroups]);
   return (
     <>
       <div className="lib-group-head">
@@ -434,6 +482,11 @@ function McpLibraryServersSection({
               onUninstallWebSearch={webSearch.handleUninstallBuiltInWebSearch}
               onSetMemoryGuide={memory.setMemoryGuide}
               runMutation={runMutation}
+              localDiff={libDiffByName.get(srv.name)}
+              libraryDir={data.dir}
+              setBusy={setBusy}
+              setNotice={setNotice}
+              applyView={applyView}
             />
           ))}
         </div>
@@ -548,6 +601,7 @@ interface McpTabMainContentProps {
   onOpenMemory?: () => void;
   onOpenWorks: () => void;
   onOpenCLITools: () => void;
+  applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   runMutation: RunLibraryMutation;
 }
 
@@ -557,7 +611,7 @@ function McpTabMainContent({
   browser, webSearch, memory, art,
   onOpenRouterSubpage, onCloseRouterSubpage, onRefreshCatalog,
   onOpenNewMCPForm, onOpenEditMCPForm,
-  onOpenMemory, onOpenWorks, onOpenCLITools, runMutation,
+  onOpenMemory, onOpenWorks, onOpenCLITools, applyView, runMutation,
 }: McpTabMainContentProps) {
   const { L } = useI18n();
   return (
@@ -585,12 +639,22 @@ function McpTabMainContent({
         memory={memory} art={art} onRefreshCatalog={onRefreshCatalog}
         onAddNew={() => onOpenNewMCPForm()} onEdit={onOpenEditMCPForm}
         onOpenMemory={onOpenMemory} onOpenWorks={onOpenWorks} runMutation={runMutation}
+        setBusy={setBusy} setNotice={setNotice} applyView={applyView}
       />
 
-      <DiscoveredMcpSection discovered={data.discoveredMcp ?? []} onImport={onOpenNewMCPForm} />
+      <DiscoveredMcpSection
+        groups={data.discoveredMcpGroups ?? []}
+        targets={data.targets}
+        libraryDir={data.dir}
+        busy={busy}
+        setBusy={setBusy}
+        setNotice={setNotice}
+        applyView={applyView}
+      />
 
       <BuiltinMcpSection
         data={data} busy={busy} setBusy={setBusy} setNotice={setNotice}
+        applyView={applyView}
         browserStatus={browser.browserStatus} setBrowserStatus={browser.setBrowserStatus}
         browserOpen={browser.browserOpen} setBrowserOpen={browser.setBrowserOpen}
         idleMinDraft={browser.idleMinDraft} setIdleMinDraft={browser.setIdleMinDraft}
@@ -677,7 +741,7 @@ export function McpTab({
           onRefreshCatalog={() => void handleRefreshRouterCatalog()}
           onOpenNewMCPForm={openNewMCPForm} onOpenEditMCPForm={openEditMCPForm}
           onOpenMemory={onOpenMemory} onOpenWorks={onOpenWorks}
-          onOpenCLITools={onOpenCLITools} runMutation={runMutation}
+          onOpenCLITools={onOpenCLITools} applyView={applyView} runMutation={runMutation}
         />
       )}
 

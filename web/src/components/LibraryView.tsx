@@ -49,6 +49,8 @@ function normalizeLibraryView(v: LibraryViewData): LibraryViewData {
     instrAgents: v.instrAgents ?? [],
     instrSets: (v.instrSets ?? []).map((s) => ({ ...s, agents: s.agents ?? [] })),
     mcp: (v.mcp ?? []).map((m) => ({ ...m, agents: m.agents ?? [] })),
+    discoveredMcpGroups: v.discoveredMcpGroups ?? [],
+    builtinMcpResiduals: v.builtinMcpResiduals ?? [],
     skills: (v.skills ?? []).map((sk) => ({ ...sk, agents: sk.agents ?? [] })),
     projects: (v.projects ?? []).map((p) => ({
       ...p,

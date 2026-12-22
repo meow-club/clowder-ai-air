@@ -302,6 +302,54 @@ func (s *Server) handleDeleteLibraryMCP(w http.ResponseWriter, r *http.Request) 
 	s.writeLibraryMutationResponse(w, res)
 }
 
+func (s *Server) handleCleanupBuiltinMCPResidual(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	res, err := s.libMgr().CleanupBuiltinMCPResidual(name)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Sync.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result": res,
+		"sync":   res.Sync,
+		"view":   view,
+	})
+}
+
+func (s *Server) handleTakeoverDiscoveredMCP(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		SourceAgentID string   `json:"sourceAgentId"`
+		Agents        []string `json:"agents"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
+		return
+	}
+	res, err := s.libMgr().TakeoverDiscoveredMCP(name, body.SourceAgentID, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Sync.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result": res,
+		"sync":   res.Sync,
+		"view":   view,
+	})
+}
+
 func (s *Server) handleSetLibraryMCPRouter(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled bool `json:"enabled"`

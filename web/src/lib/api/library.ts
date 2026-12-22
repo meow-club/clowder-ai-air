@@ -190,6 +190,55 @@ export interface LibraryDiscoveredMCP {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  parseIncomplete?: boolean;
+}
+
+export interface LibraryBuiltinMCPResidual {
+  name: string;
+  agents: string[];
+  stalePath?: boolean;
+  sampleCommand?: string;
+}
+
+export interface LibraryDiscoveredMCPVariant {
+  id: string;
+  agents: string[];
+  transport: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys?: string[];
+  envSummary?: Record<string, string>;
+  headerKeys?: string[];
+  headerSummary?: Record<string, string>;
+  parseIncomplete?: boolean;
+  sameAsLibrary?: boolean;
+}
+
+export interface LibraryDiscoveredMCPGroup {
+  name: string;
+  transport: string;
+  agents: string[];
+  hasDiff?: boolean;
+  parseIncomplete?: boolean;
+  inLibrary?: boolean;
+  variants: LibraryDiscoveredMCPVariant[];
+}
+
+export interface LibraryMCPCleanupResult {
+  name: string;
+  removed?: string[];
+  failed?: Record<string, string>;
+  backupPaths?: string[];
+  sync: LibrarySyncResult;
+}
+
+export interface LibraryMCPTakeoverResult {
+  name: string;
+  agents?: string[];
+  failed?: Record<string, string>;
+  backupPaths?: string[];
+  sync: LibrarySyncResult;
 }
 
 export interface LibrarySkill {
@@ -268,6 +317,8 @@ export interface LibraryViewData {
   mcp: LibraryMCPServer[];
   mcpRouter?: LibraryMCPRouterView;
   discoveredMcp?: LibraryDiscoveredMCP[];
+  discoveredMcpGroups?: LibraryDiscoveredMCPGroup[];
+  builtinMcpResiduals?: LibraryBuiltinMCPResidual[];
   skills: LibrarySkill[];
   projects: LibraryProject[];
   magpieDir?: string;
@@ -347,6 +398,19 @@ export const libraryApi = {
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
+  cleanupBuiltinMCPResidual: (name: string) =>
+    req<LibraryMutationResponse & { result: LibraryMCPCleanupResult }>(
+      `/api/v1/library/mcp/residuals/${encodeURIComponent(name)}/cleanup`,
+      { method: "POST" },
+    ),
+  takeoverDiscoveredMCP: (name: string, sourceAgentId: string, agents: string[]) =>
+    req<LibraryMutationResponse & { result: LibraryMCPTakeoverResult }>(
+      `/api/v1/library/mcp/discovered/${encodeURIComponent(name)}/takeover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ sourceAgentId, agents }),
+      },
+    ),
   setLibraryMCPRouter: (enabled: boolean) =>
     req<LibraryMutationResponse>("/api/v1/library/mcp/router", {
       method: "PUT",

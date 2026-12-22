@@ -8,6 +8,7 @@ import type { Dispatch, ReactNode, SetStateAction } from "react";
 import {
   api,
   type BrowserStatus,
+  type LibraryBuiltinMCPResidual,
   type LibraryMCPServer,
   type LibraryTargetInfo,
   type LibraryViewData,
@@ -18,6 +19,7 @@ import { useI18n } from "../../lib/i18n";
 import { resolveWebSearchSources } from "./WebSearchConfigModal";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import { BuiltinBrowserRow } from "./BuiltinBrowserRow";
+import { DetectedAgentBadges } from "./DiscoveredMcpSection";
 import type { LibraryNotice, RunLibraryMutation } from "./helpers";
 
 interface BuiltinMcpSectionProps {
@@ -69,6 +71,10 @@ interface BuiltinWebSearchRowProps {
   setWebSearchOpen: Dispatch<SetStateAction<boolean>>;
   handleEnableBuiltInWebSearch: () => Promise<void>;
   handleUninstallBuiltInWebSearch: () => Promise<void>;
+  residual?: LibraryBuiltinMCPResidual;
+  targetById: Map<string, LibraryTargetInfo>;
+  failedAgents?: Set<string>;
+  onCleanupResidual?: () => void;
 }
 
 function BuiltinWebSearchRow({
@@ -79,6 +85,10 @@ function BuiltinWebSearchRow({
   setWebSearchOpen,
   handleEnableBuiltInWebSearch,
   handleUninstallBuiltInWebSearch,
+  residual,
+  targetById,
+  failedAgents,
+  onCleanupResidual,
 }: BuiltinWebSearchRowProps) {
   const { L } = useI18n();
   const wsReady = Boolean(webSearchStatus?.ready);
@@ -113,6 +123,12 @@ function BuiltinWebSearchRow({
             <span className="lib-tag">
               {L(`${wsEnabled.length} / ${wsSources.length} 启用`, `${wsEnabled.length} / ${wsSources.length} enabled`)}
             </span>
+            {!hasWebSearchMCP && residual && (
+              <span className="lib-tag is-blue">{L("检测到已有配置", "Existing config detected")}</span>
+            )}
+            {!hasWebSearchMCP && residual?.stalePath && (
+              <span className="lib-tag is-warn">{L("原安装路径已失效", "Previous path missing")}</span>
+            )}
           </div>
           <div className="lib-sub">{wsChainText}</div>
         </div>
@@ -134,9 +150,20 @@ function BuiltinWebSearchRow({
             </>
           ) : (
             <>
-              <button type="button" className="btn ghost btn-sm" onClick={() => setWebSearchOpen(true)}>
-                {L("配置", "Configure")}
-              </button>
+              {residual && onCleanupResidual ? (
+                <button
+                  type="button"
+                  className="btn danger-ghost btn-sm"
+                  disabled={busy}
+                  onClick={onCleanupResidual}
+                >
+                  {L("清理", "Clean up")}
+                </button>
+              ) : (
+                <button type="button" className="btn ghost btn-sm" onClick={() => setWebSearchOpen(true)}>
+                  {L("配置", "Configure")}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn primary btn-sm"
@@ -150,6 +177,11 @@ function BuiltinWebSearchRow({
           )}
         </div>
       </div>
+      {!hasWebSearchMCP && residual && (
+        <div className="lib-residual-foot">
+          <DetectedAgentBadges agentIds={residual.agents} targetById={targetById} failedAgents={failedAgents} />
+        </div>
+      )}
     </div>
   );
 }
@@ -162,6 +194,10 @@ interface BuiltinMemoryRowProps {
   memoryHint: (where: "library" | "builtin") => ReactNode;
   toggleBuiltInMemory: (enable: boolean) => Promise<void>;
   onOpenMemory?: () => void;
+  residual?: LibraryBuiltinMCPResidual;
+  targetById: Map<string, LibraryTargetInfo>;
+  failedAgents?: Set<string>;
+  onCleanupResidual?: () => void;
 }
 
 function BuiltinMemoryRow({
@@ -172,6 +208,10 @@ function BuiltinMemoryRow({
   memoryHint,
   toggleBuiltInMemory,
   onOpenMemory,
+  residual,
+  targetById,
+  failedAgents,
+  onCleanupResidual,
 }: BuiltinMemoryRowProps) {
   const { L } = useI18n();
   const openMemory = () => onOpenMemory?.();
@@ -186,6 +226,12 @@ function BuiltinMemoryRow({
           <div className="lib-name-line">
             <span className="lib-name">Clowder Memory</span>
             <span className="lib-tag">{L("内置", "Built-in")}</span>
+            {!synced && residual && (
+              <span className="lib-tag is-blue">{L("检测到已有配置", "Existing config detected")}</span>
+            )}
+            {!synced && residual?.stalePath && (
+              <span className="lib-tag is-warn">{L("原安装路径已失效", "Previous path missing")}</span>
+            )}
             {memoryTags}
           </div>
           <div className="lib-sub">
@@ -200,9 +246,20 @@ function BuiltinMemoryRow({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <button type="button" className="btn btn-sm" onClick={openMemory}>
-            {L("管理", "Manage")}
-          </button>
+          {!synced && residual && onCleanupResidual ? (
+            <button
+              type="button"
+              className="btn danger-ghost btn-sm"
+              disabled={busy}
+              onClick={onCleanupResidual}
+            >
+              {L("清理", "Clean up")}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm" onClick={openMemory}>
+              {L("管理", "Manage")}
+            </button>
+          )}
           {synced ? (
             <button
               type="button"
@@ -225,6 +282,11 @@ function BuiltinMemoryRow({
           )}
         </div>
       </div>
+      {!synced && residual && (
+        <div className="lib-residual-foot">
+          <DetectedAgentBadges agentIds={residual.agents} targetById={targetById} failedAgents={failedAgents} />
+        </div>
+      )}
       {memoryHint("builtin")}
     </div>
   );
@@ -244,6 +306,10 @@ interface BuiltinArtifactsRowProps {
   locateMagpie: () => void;
   onOpenWorks: () => void;
   onOpenCLITools: () => void;
+  residual?: LibraryBuiltinMCPResidual;
+  targetById: Map<string, LibraryTargetInfo>;
+  failedAgents?: Set<string>;
+  onCleanupResidual?: () => void;
 }
 
 function BuiltinArtifactsStatusLines({
@@ -312,6 +378,10 @@ function BuiltinArtifactsRow({
   locateMagpie,
   onOpenWorks,
   onOpenCLITools,
+  residual,
+  targetById,
+  failedAgents,
+  onCleanupResidual,
 }: BuiltinArtifactsRowProps) {
   const { L } = useI18n();
   return (
@@ -340,6 +410,12 @@ function BuiltinArtifactsRow({
             <span className="lib-name">Clowder Artifacts</span>
             <span className="lib-tag">{L("内置", "Built-in")}</span>
             <span className="lib-tag is-green">{L("本机可用", "Available locally")}</span>
+            {!artifacts && residual && (
+              <span className="lib-tag is-blue">{L("检测到已有配置", "Existing config detected")}</span>
+            )}
+            {!artifacts && residual?.stalePath && (
+              <span className="lib-tag is-warn">{L("原安装路径已失效", "Previous path missing")}</span>
+            )}
             {artifactStatus && (
               <span className={syncIssue && !artifacts?.disabled ? "lib-tag is-warn" : "lib-tag"}>
                 {artifactStatus}
@@ -362,9 +438,20 @@ function BuiltinArtifactsRow({
           />
         </div>
         <div className="lib-browser-acts">
-          <button type="button" className="btn btn-sm" onClick={onOpenWorks}>
-            {L("管理", "Manage")}
-          </button>
+          {!artifacts && residual && onCleanupResidual ? (
+            <button
+              type="button"
+              className="btn danger-ghost btn-sm"
+              disabled={busy}
+              onClick={onCleanupResidual}
+            >
+              {L("清理", "Clean up")}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm" onClick={onOpenWorks}>
+              {L("管理", "Manage")}
+            </button>
+          )}
           {(!hasCLI || (artifacts && artifacts.agents?.length > 0 && !assigned.length)) && (
             <button type="button" className="btn btn-sm" onClick={onOpenCLITools}>
               {L("前往 CLI 工具", "Go to CLI tools")}
@@ -394,20 +481,100 @@ function BuiltinArtifactsRow({
           )}
         </div>
       </div>
+      {!artifacts && residual && (
+        <div className="lib-residual-foot">
+          <DetectedAgentBadges agentIds={residual.agents} targetById={targetById} failedAgents={failedAgents} />
+        </div>
+      )}
     </div>
   );
 }
 
-export function BuiltinMcpSection(props: BuiltinMcpSectionProps) {
+export function BuiltinMcpSection(props: BuiltinMcpSectionProps & { applyView: (v: LibraryViewData) => void }) {
   const { L } = useI18n();
   const hasBrowserMCP = props.data.mcp.some((m) => m.name === "clowder-browser");
   const hasWebSearchMCP = props.data.mcp.some((m) => m.name === "clowder-web-search");
+  const targetById = new Map(props.data.targets.map((t) => [t.id, t]));
+  const residualsByName = new Map(
+    (props.data.builtinMcpResiduals ?? []).map((r) => [r.name, r]),
+  );
+  const failedByItem = new Map<string, Set<string>>();
+  for (const p of props.data.problems ?? []) {
+    if (p.kind !== "mcp" || !p.item) continue;
+    const set = failedByItem.get(p.item) ?? new Set<string>();
+    if (p.scope) set.add(p.scope);
+    failedByItem.set(p.item, set);
+  }
+
+  const pendingResiduals = [
+    !hasBrowserMCP && residualsByName.get("clowder-browser"),
+    !hasWebSearchMCP && residualsByName.get("clowder-web-search"),
+    !props.memoryServer && residualsByName.get("clowder-memory"),
+    !props.artifacts && residualsByName.get("clowder-artifacts"),
+  ].filter(Boolean) as LibraryBuiltinMCPResidual[];
+
+  const handleCleanup = async (name: string) => {
+    props.setBusy(true);
+    props.setNotice(null);
+    try {
+      const res = await api.cleanupBuiltinMCPResidual(name);
+      props.applyView(res.view);
+      const failedCount = Object.keys(res.result.failed ?? {}).length;
+      const backupNote = res.result.backupPaths?.length
+        ? L(` · 已备份至 ${res.result.backupPaths[0]}`, ` · Backed up to ${res.result.backupPaths[0]}`)
+        : "";
+      if (failedCount > 0) {
+        props.setNotice({
+          kind: "err",
+          text: L(
+            `清理「${name}」残留时有 ${failedCount} 端失败${backupNote}`,
+            `Cleanup for "${name}" failed on ${failedCount} agent(s)${backupNote}`,
+          ),
+        });
+      } else {
+        props.setNotice({
+          kind: "ok",
+          text: L(
+            `已清理「${name}」残留配置（${(res.result.removed ?? []).length} 端）${backupNote}`,
+            `Cleaned up "${name}" residual (${(res.result.removed ?? []).length} agent(s))${backupNote}`,
+          ),
+        });
+      }
+    } catch (e) {
+      props.setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      props.setBusy(false);
+    }
+  };
+
+  const handleAddAllResiduals = async () => {
+    if (props.busy || pendingResiduals.length === 0) return;
+    for (const r of pendingResiduals) {
+      if (r.name === "clowder-browser") await props.handleAddBuiltInBrowser();
+      else if (r.name === "clowder-web-search") await props.handleEnableBuiltInWebSearch();
+      else if (r.name === "clowder-memory") await props.toggleBuiltInMemory(true);
+      else if (r.name === "clowder-artifacts") await props.toggleArtifacts(true);
+    }
+  };
 
   return (
     <>
       <div className="lib-group-head">
         <span className="lib-group-label">{L("猫咖内置 MCP", "Built-in Clowder MCP")}</span>
-        <span className="lib-group-right">{L("随猫咖自带 · 一键添加、引导安装与完整卸载", "Bundled with Clowder · one-click install, setup & removal")}</span>
+        <span className="lib-group-right">
+          {pendingResiduals.length >= 2 && (
+            <button
+              type="button"
+              className="btn primary btn-sm"
+              disabled={props.busy}
+              onClick={() => void handleAddAllResiduals()}
+            >
+              <Plus size={12} />
+              <span>{L(`全部添加（${pendingResiduals.length}）`, `Add all (${pendingResiduals.length})`)}</span>
+            </button>
+          )}
+          <span>{L("随猫咖自带 · 一键添加、引导安装与完整卸载", "Bundled with Clowder · one-click install, setup & removal")}</span>
+        </span>
       </div>
       <div className="lib-card">
         <BuiltinBrowserRow
@@ -426,6 +593,10 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps) {
           setBrowserUninstallModal={props.setBrowserUninstallModal}
           handleAddBuiltInBrowser={props.handleAddBuiltInBrowser}
           handleOpenBrowserGuide={props.handleOpenBrowserGuide}
+          residual={residualsByName.get("clowder-browser")}
+          targetById={targetById}
+          failedAgents={failedByItem.get("clowder-browser")}
+          onCleanupResidual={() => void handleCleanup("clowder-browser")}
         />
         <BuiltinWebSearchRow
           hasWebSearchMCP={hasWebSearchMCP}
@@ -435,6 +606,10 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps) {
           setWebSearchOpen={props.setWebSearchOpen}
           handleEnableBuiltInWebSearch={props.handleEnableBuiltInWebSearch}
           handleUninstallBuiltInWebSearch={props.handleUninstallBuiltInWebSearch}
+          residual={residualsByName.get("clowder-web-search")}
+          targetById={targetById}
+          failedAgents={failedByItem.get("clowder-web-search")}
+          onCleanupResidual={() => void handleCleanup("clowder-web-search")}
         />
         <BuiltinMemoryRow
           synced={Boolean(props.memoryServer)}
@@ -444,6 +619,10 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps) {
           memoryHint={props.memoryHint}
           toggleBuiltInMemory={props.toggleBuiltInMemory}
           onOpenMemory={props.onOpenMemory}
+          residual={residualsByName.get("clowder-memory")}
+          targetById={targetById}
+          failedAgents={failedByItem.get("clowder-memory")}
+          onCleanupResidual={() => void handleCleanup("clowder-memory")}
         />
         <BuiltinArtifactsRow
           artifacts={props.artifacts}
@@ -459,6 +638,10 @@ export function BuiltinMcpSection(props: BuiltinMcpSectionProps) {
           locateMagpie={props.locateMagpie}
           onOpenWorks={props.onOpenWorks}
           onOpenCLITools={props.onOpenCLITools}
+          residual={residualsByName.get("clowder-artifacts")}
+          targetById={targetById}
+          failedAgents={failedByItem.get("clowder-artifacts")}
+          onCleanupResidual={() => void handleCleanup("clowder-artifacts")}
         />
       </div>
     </>

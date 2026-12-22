@@ -1,0 +1,271 @@
+package library
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestMCPDiscoverBuiltinResidualsAndThirdParty(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	mgr.SetClowderBin(filepath.Join(home, "new-install", "clowder.exe"))
+
+	// Write realistic Claude JSON containing:
+	// 1. Old-path built-in clowder-browser (stale executable path)
+	// 2. Third-party command reusing name clowder-memory (must stay external!)
+	// 3. Normal external MCP with literal secret (must be redacted in View)
+	claudeCfg := map[string]any{
+		"mcpServers": map[string]any{
+			"clowder-browser": map[string]any{
+				"type":    "stdio",
+				"command": filepath.Join(home, "old-install", "clowder.exe"),
+				"args":    []string{"mcp", "browser"},
+			},
+			"clowder-memory": map[string]any{
+				"type":    "stdio",
+				"command": "npx",
+				"args":    []string{"-y", "third-party-memory-mcp"},
+			},
+			"github": map[string]any{
+				"type":    "stdio",
+				"command": "npx",
+				"args":    []string{"-y", "@modelcontextprotocol/server-github"},
+				"env": map[string]string{
+					"GITHUB_TOKEN": "ghp_super_secret_12345",
+					"API_KEY":      "${API_KEY}",
+				},
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(claudeCfg, "", "  ")
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatalf("View failed: %v", err)
+	}
+
+	// Built-in residual must be routed to BuiltinMCPResiduals with stalePath=true
+	if len(view.BuiltinMCPResiduals) != 1 || view.BuiltinMCPResiduals[0].Name != "clowder-browser" {
+		t.Fatalf("expected only clowder-browser residual, got %+v", view.BuiltinMCPResiduals)
+	}
+	if !view.BuiltinMCPResiduals[0].StalePath {
+		t.Fatalf("expected stalePath=true for missing old-install exe, got %+v", view.BuiltinMCPResiduals[0])
+	}
+
+	// DiscoveredMCP must NOT contain authentic built-in clowder-browser
+	for _, d := range view.DiscoveredMCP {
+		if d.Name == "clowder-browser" {
+			t.Fatalf("authentic built-in residual leaked into DiscoveredMCP: %+v", d)
+		}
+		if d.Name == "github" && d.Env["GITHUB_TOKEN"] == "ghp_super_secret_12345" {
+			t.Fatalf("plaintext secret leaked in DiscoveredMCP.Env: %+v", d.Env)
+		}
+		if d.Name == "github" && d.Env["API_KEY"] != "${API_KEY}" {
+			t.Fatalf("pure env ref should be preserved in redacted summary, got %+v", d.Env)
+		}
+	}
+
+	// Third-party server reusing built-in name MUST stay in external DiscoveredMCPGroups
+	foundThirdParty := false
+	for _, g := range view.DiscoveredMCPGroups {
+		if g.Name == "clowder-memory" {
+			foundThirdParty = true
+		}
+		if g.Name == "github" {
+			v := g.Variants[0]
+			if v.EnvSummary["GITHUB_TOKEN"] == "ghp_super_secret_12345" {
+				t.Fatalf("plaintext secret leaked in DiscoveredMCPGroup variant: %+v", v.EnvSummary)
+			}
+		}
+	}
+	if !foundThirdParty {
+		t.Fatalf("third-party clowder-memory should remain external, got groups=%+v", view.DiscoveredMCPGroups)
+	}
+
+	// Cleanup built-in residual must create backup and leave third-party & github untouched
+	cleanRes, err := mgr.CleanupBuiltinMCPResidual("clowder-browser")
+	if err != nil {
+		t.Fatalf("CleanupBuiltinMCPResidual failed: %v", err)
+	}
+	if !slices.Contains(cleanRes.Removed, "claude") {
+		t.Fatalf("expected claude in Removed, got %+v", cleanRes)
+	}
+	if len(cleanRes.BackupPaths) == 0 {
+		t.Fatalf("expected backup path to be returned")
+	}
+	if _, err := os.Stat(cleanRes.BackupPaths[0]); err != nil {
+		t.Fatalf("backup file missing at %s: %v", cleanRes.BackupPaths[0], err)
+	}
+	viewAfter, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(viewAfter.BuiltinMCPResiduals) != 0 {
+		t.Fatalf("expected residuals cleared, got %+v", viewAfter.BuiltinMCPResiduals)
+	}
+}
+
+func TestTOMLAndDshDiscoverAggregationAndIncomplete(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+
+	// 1. Claude JSON (stdio + env ref + plain env)
+	claudeCfg := `{
+  "mcpServers": {
+    "github": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "github-mcp"],
+      "env": {
+        "LOG_LEVEL": "info",
+        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+      }
+    },
+    "remote-api": {
+      "type": "http",
+      "url": "https://api.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${API_TOKEN}",
+        "X-Tenant": "acme"
+      }
+    }
+  }
+}`
+	_ = os.WriteFile(filepath.Join(home, ".claude.json"), []byte(claudeCfg), 0o600)
+
+	// 2. Codex TOML (equivalent using env_vars, http_headers, bearer_token_env_var)
+	codexDir := filepath.Join(home, ".codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	codexCfg := `[mcp_servers.github]
+command = "npx"
+args = ["-y", "github-mcp"]
+env = { LOG_LEVEL = "info" }
+env_vars = ["GITHUB_TOKEN"]
+
+[mcp_servers.remote-api]
+url = "https://api.example.com/mcp"
+http_headers = { X-Tenant = "acme" }
+bearer_token_env_var = "API_TOKEN"
+
+[mcp_servers.broken-cfg]
+command = "npx"
+args = [123, "bad"]
+`
+	_ = os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(codexCfg), 0o600)
+
+	// 3. DSH profiles/desktop/cordis.patch.yml
+	dshDir := filepath.Join(home, ".dsh", "profiles", "desktop")
+	_ = os.MkdirAll(dshDir, 0o755)
+	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	dshCfg := `- insert:
+    # clowder
+    - id: clowder-mcp-github
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: "github"
+        transport: "stdio"
+        command: "npx"
+        args: [ "-y", "github-mcp" ]
+        env:
+          LOG_LEVEL: "info"
+          GITHUB_TOKEN: !!js process.env.GITHUB_TOKEN
+`
+	_ = os.WriteFile(filepath.Join(dshDir, "cordis.patch.yml"), []byte(dshCfg), 0o600)
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatalf("View failed: %v", err)
+	}
+
+	byName := map[string]DiscoveredMCPGroup{}
+	for _, g := range view.DiscoveredMCPGroups {
+		byName[g.Name] = g
+	}
+
+	gh, ok := byName["github"]
+	if !ok {
+		t.Fatalf("expected github group, got %+v", view.DiscoveredMCPGroups)
+	}
+	if gh.HasDiff {
+		t.Fatalf("github across Claude JSON, Codex TOML, and DSH YAML should be equivalent, got %+v", gh)
+	}
+	if len(gh.Agents) != 3 {
+		t.Fatalf("expected github across 3 agents, got %+v", gh.Agents)
+	}
+
+	remote, ok := byName["remote-api"]
+	if !ok || remote.HasDiff {
+		t.Fatalf("remote-api with bearer_token_env_var/http_headers should match Claude headers, got %+v", remote)
+	}
+
+	broken, ok := byName["broken-cfg"]
+	if !ok || !broken.ParseIncomplete {
+		t.Fatalf("expected broken-cfg to be flagged ParseIncomplete, got %+v", broken)
+	}
+
+	// Zero-agent takeover must be rejected server-side
+	if _, err := mgr.TakeoverDiscoveredMCP("github", "claude", nil); err == nil {
+		t.Fatalf("expected error on zero target agents")
+	}
+
+	// Incomplete config takeover must be rejected server-side
+	if _, err := mgr.TakeoverDiscoveredMCP("broken-cfg", "codex", []string{"codex"}); err == nil {
+		t.Fatalf("expected error when taking over incomplete config")
+	}
+}
+
+func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+
+	// Claude has variant A, Codex has variant B
+	claudePath := filepath.Join(home, ".claude.json")
+	claudeOrig := `{"mcpServers":{"demo":{"type":"stdio","command":"npx","args":["-y","demo@1"],"env":{"SECRET":"top-secret"}}}}`
+	_ = os.WriteFile(claudePath, []byte(claudeOrig), 0o600)
+
+	codexDir := filepath.Join(home, ".codex")
+	_ = os.MkdirAll(codexDir, 0o755)
+	codexPath := filepath.Join(codexDir, "config.toml")
+	codexOrig := "[mcp_servers.demo]\ncommand = \"npx\"\nargs = [\"-y\", \"demo@2\"]\nenv = { SECRET = \"v2-secret\" }\n"
+	_ = os.WriteFile(codexPath, []byte(codexOrig), 0o600)
+
+	// Take over using Codex as baseline, ONLY targeting Codex (leave Claude untouched!)
+	res, err := mgr.TakeoverDiscoveredMCP("demo", "codex", []string{"codex"})
+	if err != nil {
+		t.Fatalf("TakeoverDiscoveredMCP failed: %v", err)
+	}
+	if !slices.Contains(res.Agents, "codex") || len(res.BackupPaths) == 0 {
+		t.Fatalf("unexpected takeover result: %+v", res)
+	}
+
+	// Claude config must remain untouched
+	afterClaude, _ := os.ReadFile(claudePath)
+	if !strings.Contains(string(afterClaude), "demo@1") {
+		t.Fatalf("unchecked agent claude was unexpectedly modified: %s", string(afterClaude))
+	}
+
+	// Next View must surface library diff for demo (Claude still differs from library's demo@2)
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLibDiff := false
+	for _, g := range view.DiscoveredMCPGroups {
+		if g.Name == "demo" && g.InLibrary && g.HasDiff {
+			foundLibDiff = true
+		}
+	}
+	if !foundLibDiff {
+		t.Fatalf("expected InLibrary diff group for demo after partial takeover, got %+v", view.DiscoveredMCPGroups)
+	}
+}

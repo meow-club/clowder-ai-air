@@ -141,6 +141,63 @@
   box-shadow: 0 0 0 1.5px var(--paper);
 }
 
+/* Semantic 2: Detected external config (dashed blue border, soft blue tint, no online green dot) */
+.lib-agents.is-hand .lib-ag.is-detected,
+.lib-ag.is-detected {
+  background: var(--blue-tint);
+  border: 1px dashed color-mix(in srgb, var(--blue) 52%, transparent);
+}
+
+:root[data-theme="dark"] .lib-agents.is-hand .lib-ag.is-detected,
+:root[data-theme="dark"] .lib-ag.is-detected {
+  border-color: color-mix(in srgb, var(--blue) 68%, transparent);
+}
+
+.lib-agents.is-hand .lib-ag.is-detected .lib-ic,
+.lib-ag.is-detected .lib-ic {
+  filter: none;
+  opacity: 1;
+}
+
+.lib-agents.is-hand .lib-ag.is-detected::before,
+.lib-ag.is-detected::before {
+  content: none;
+}
+
+/* Semantic 3: Write-back failed (solid danger border + 6px danger corner dot) */
+.lib-agents.is-hand .lib-ag.is-err,
+.lib-ag.is-err {
+  background: var(--danger-tint);
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+.lib-agents.is-hand .lib-ag.is-err .lib-ic,
+.lib-ag.is-err .lib-ic {
+  filter: none;
+  opacity: 1;
+}
+
+.lib-agents.is-hand .lib-ag.is-err::before,
+.lib-ag.is-err::before {
+  content: none;
+}
+
+.lib-ag.is-err::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 1.5px var(--paper);
+}
+
+.lib-ag-static {
+  cursor: default;
+}
+
 .lib-ag:active:not(:disabled) {
   transform: scale(0.93);
 }

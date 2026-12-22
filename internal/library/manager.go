@@ -34,7 +34,7 @@ type Manager struct {
 
 	metaCache      *libraryMetaCache
 	targetCache    *targetDetectCache
-	mcpFileCache   *statCache[[]MCPServer]
+	mcpFileCache   *statCache[[]parsedMCPServer]
 	skillMetaCache *statCache[skillMetaEntry]
 	instrFileCache *statCache[string]
 	viewFlight     viewFlightGroup
@@ -115,7 +115,7 @@ func NewManager(dir string, opts ...Options) *Manager {
 		usePATH:        !opt.DisablePATH,
 		metaCache:      newLibraryMetaCache(),
 		targetCache:    newTargetDetectCache(opt.TargetCacheTTL),
-		mcpFileCache:   newStatCache[[]MCPServer](),
+		mcpFileCache:   newStatCache[[]parsedMCPServer](),
 		skillMetaCache: newStatCache[skillMetaEntry](),
 		instrFileCache: newStatCache[string](),
 	}
@@ -354,6 +354,7 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
+	discoveredMCP, discoveredGroups, builtinResiduals := m.discoverMCPState(lib, allTargets)
 
 	return View{
 		Problems:              problems,
@@ -366,7 +367,9 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
 		MCP:                   buildMCPViews(lib),
 		MCPRouter:             buildRouterView(lib, allTargets, routerStatsFn),
-		DiscoveredMCP:         m.discoverUnmanagedMCP(lib, allTargets),
+		DiscoveredMCP:         discoveredMCP,
+		DiscoveredMCPGroups:   discoveredGroups,
+		BuiltinMCPResiduals:   builtinResiduals,
 		Skills:                m.buildSkillViews(lib),
 		Projects:              buildProjectViews(lib),
 		MagpieDir:             m.magpieDir,

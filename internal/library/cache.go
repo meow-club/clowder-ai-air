@@ -526,6 +526,32 @@ func cloneView(src View) View {
 			out.DiscoveredMCP[i] = d
 		}
 	}
+	if src.DiscoveredMCPGroups != nil {
+		out.DiscoveredMCPGroups = make([]DiscoveredMCPGroup, len(src.DiscoveredMCPGroups))
+		for i, g := range src.DiscoveredMCPGroups {
+			g.Agents = slices.Clone(g.Agents)
+			if g.Variants != nil {
+				g.Variants = make([]DiscoveredMCPVariant, len(g.Variants))
+				for j, v := range src.DiscoveredMCPGroups[i].Variants {
+					v.Agents = slices.Clone(v.Agents)
+					v.Args = slices.Clone(v.Args)
+					v.EnvKeys = slices.Clone(v.EnvKeys)
+					v.EnvSummary = cloneStringMap(v.EnvSummary)
+					v.HeaderKeys = slices.Clone(v.HeaderKeys)
+					v.HeaderSummary = cloneStringMap(v.HeaderSummary)
+					g.Variants[j] = v
+				}
+			}
+			out.DiscoveredMCPGroups[i] = g
+		}
+	}
+	if src.BuiltinMCPResiduals != nil {
+		out.BuiltinMCPResiduals = make([]BuiltinMCPResidual, len(src.BuiltinMCPResiduals))
+		for i, r := range src.BuiltinMCPResiduals {
+			r.Agents = slices.Clone(r.Agents)
+			out.BuiltinMCPResiduals[i] = r
+		}
+	}
 	if src.Skills != nil {
 		out.Skills = make([]SkillView, len(src.Skills))
 		for i, sk := range src.Skills {
