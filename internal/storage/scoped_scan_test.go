@@ -222,3 +222,28 @@ func TestClassifyUntrackedCtxRespectsCancel(t *testing.T) {
 		t.Fatalf("canceled classify must return %s, got %s", UntrackedNormal, got)
 	}
 }
+
+func TestClassifyUntrackedReadErrorStaysReadOnly(t *testing.T) {
+	root := t.TempDir()
+	empty := filepath.Join(root, "vanished")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace the directory with a regular file after Lstat so ReadDir fails with a non-EOF error.
+	if err := os.Remove(empty); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(empty, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readAtMost(empty, 2); ok {
+		t.Fatal("expected readAtMost to return ok=false when ReadDir fails")
+	}
+	if got := ClassifyUntrackedCtx(context.Background(), empty, fi); got != UntrackedNormal {
+		t.Fatalf("read error must fall back to %s, got %s", UntrackedNormal, got)
+	}
+}

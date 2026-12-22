@@ -4,7 +4,7 @@ import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useR
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type StorageScanScope, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
 import { SearchField } from "../ui/SearchField";
@@ -325,7 +325,7 @@ function StorageStatusFeedback({
 }
 
 function StorageSummaryCard({
-  snapshot, groups, group, scanning, busy, progress, showRescan, showErrorBanner, scanButton, incompleteWorktrees, cleanableCount, shellCount, L, onScan, onFullScan, onFullWorktrees, onCancelScan, onDismissError, onSelectGroup,
+  snapshot, groups, group, scanning, busy, progress, showRescan, showErrorBanner, scanButton, incompleteWorktrees, cleanableCount, shellCounts, L, onScan, onFullScan, onFullWorktrees, onCancelScan, onDismissError, onSelectGroup,
 }: {
   snapshot: StorageSnapshot;
   groups: StorageGroupInfo[];
@@ -338,7 +338,7 @@ function StorageSummaryCard({
   scanButton: React.ReactNode;
   incompleteWorktrees: number;
   cleanableCount: number;
-  shellCount: number;
+  shellCounts: { removable: number; cached: number };
   L: BilingualFn;
   onScan: () => void;
   onFullScan: () => void;
@@ -409,7 +409,8 @@ function StorageSummaryCard({
       <div className="storage-line">
         <div><small>{L("已统计文件大小", "Total file size")}</small><strong className="storage-total">{size(snapshot.bytes)}</strong></div>
         {snapshot.cleanBytes ? <small className="storage-cleanable-sum">{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small>
-          : shellCount > 0 ? <small className="storage-cleanable-sum">{L(`可移除 ${shellCount} 个空壳`, `${shellCount} shell(s) removable`)}</small>
+          : shellCounts.removable > 0 ? <small className="storage-cleanable-sum">{L(`可移除 ${shellCounts.removable} 个空壳`, `${shellCounts.removable} shell(s) removable`)}</small>
+          : shellCounts.cached > 0 ? <small className="storage-cleanable-sum">{L(`${shellCounts.cached} 个空壳待核验`, `${shellCounts.cached} shell(s) need verification`)}</small>
           : cleanableCount > 0 ? <small className="storage-cleanable-sum">{L(`${cleanableCount} 项可清理`, `${cleanableCount} cleanable`)}</small>
           : <small className="storage-cleanable-sum">{L("暂无可清理项", "Nothing to clean")}</small>}
       </div>
@@ -641,7 +642,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   });
   const incompleteWorktrees = entries.filter(e => e.group === "worktrees" && e.sizeState !== "complete").length;
   const cleanableCount = cleanableStorageCount(entries);
-  const shellCount = entries.filter(e => e.cleanKind === "untracked_shell" && Boolean(e.cleanTargetId || e.cached)).length;
+  const shellCounts = shellCleanupCounts(entries, snapshot);
   const rows = storageRows(entries, group, query, only, retained);
   const scanning = snapshot?.status === "scanning";
   const cached = Boolean(snapshot?.cached);
@@ -696,7 +697,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {hasSummary && snapshot && <StorageSummaryCard
           snapshot={snapshot} groups={groups} group={group} scanning={scanning} busy={busy} progress={progress}
           showRescan={showRescan} showErrorBanner={showErrorBanner} scanButton={scanButton}
-          incompleteWorktrees={incompleteWorktrees} cleanableCount={cleanableCount} shellCount={shellCount} L={L}
+          incompleteWorktrees={incompleteWorktrees} cleanableCount={cleanableCount} shellCounts={shellCounts} L={L}
           onScan={() => triggerScan()}
           onFullScan={() => triggerScan(undefined, "all", true)}
           onFullWorktrees={() => triggerScan(undefined, "worktrees", true)}

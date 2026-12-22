@@ -2,11 +2,14 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 )
 
 // readAtMost reads up to max directory entries without enumerating large trees.
+// Only nil and io.EOF count as successful reads; any other error returns ok=false.
 func readAtMost(path string, max int) ([]os.DirEntry, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -14,8 +17,8 @@ func readAtMost(path string, max int) ([]os.DirEntry, bool) {
 	}
 	defer f.Close()
 	items, err := f.ReadDir(max)
-	if err != nil && len(items) == 0 {
-		return items, true
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false
 	}
 	return items, true
 }

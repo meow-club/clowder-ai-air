@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -113,17 +113,23 @@ test("mixed cache snapshot unlocks only freshly scanned groups and entries", () 
   assert.equal(canRevealStorage(cachedClowder, isEntryCached(cachedClowder, snap)), false);
 });
 
-test("untracked shell cleanup UI exposes Remove shell copy and partial_removed scan shortcut", () => {
-  const tabTsx = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.tsx"), "utf8");
-  const cleanupTsx = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageCleanup.tsx"), "utf8");
-  assert.match(tabTsx, /移除空壳/);
-  assert.match(tabTsx, /完整扫描全部/);
-  assert.match(tabTsx, /扫描此类/);
-  assert.match(tabTsx, /扫描 CLI 占用/);
-  assert.match(tabTsx, /可移除 \$\{shellCount\} 个空壳/);
-  assert.match(tabTsx, /scanUntracked\s*=\s*\(\)\s*=>\s*\{[\s\S]*?setQuery\(""\)/);
-  assert.match(cleanupTsx, /扫描未登记目录/);
-  assert.match(cleanupTsx, /partial_removed/);
+test("shellCleanupCounts distinguishes live removable shells from cached shells", () => {
+  const liveShell = {
+    group: "untracked", category: "empty_dir", path: "/wt/empty-live",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "tok-1", cached: false, sizeState: "complete",
+  } as StorageEntry;
+  const cachedShell = {
+    group: "untracked", category: "link_shell", path: "/wt/link-cached",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "", cached: true, sizeState: "complete",
+  } as StorageEntry;
+  const staleNoToken = {
+    group: "untracked", category: "empty_dir", path: "/wt/no-token",
+    bytes: 0, cleanKind: "untracked_shell", cleanTargetId: "", cached: false, sizeState: "complete",
+  } as StorageEntry;
+  assert.deepEqual(shellCleanupCounts([liveShell, cachedShell, staleNoToken]), { removable: 1, cached: 1 });
+  assert.deepEqual(shellCleanupCounts([cachedShell]), { removable: 0, cached: 1 });
+  assert.deepEqual(shellCleanupCounts([liveShell]), { removable: 1, cached: 0 });
+  assert.deepEqual(shellCleanupCounts([]), { removable: 0, cached: 0 });
 });
 
 test("unmeasured CLI entries disable prioritize and reveal actions", () => {

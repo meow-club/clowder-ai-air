@@ -60,6 +60,17 @@ export function cleanableStorageCount(entries: StorageEntry[]) {
   return entries.filter(e => Boolean(e.cleanKind)).length;
 }
 
+export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSnapshot): { removable: number; cached: number } {
+  let removable = 0;
+  let cached = 0;
+  for (const e of entries) {
+    if (e.cleanKind !== "untracked_shell") continue;
+    if (isEntryCached(e, snapshot)) cached++;
+    else if (e.cleanTargetId) removable++;
+  }
+  return { removable, cached };
+}
+
 export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean, retained?: ReadonlyMap<string, number>) {
   const term = query.trim().toLowerCase();
   return entries.filter(e => (!group || e.group === group) && (!only || Boolean(e.cleanKind) || Boolean(e.cleanTargetId) || retained?.has(e.path))
