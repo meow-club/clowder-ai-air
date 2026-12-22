@@ -137,6 +137,9 @@ test("isEnglishMemoryText stays conservative across English, mixed, and path-onl
   assert.equal(isEnglishMemoryText('git config --global user.name "Felix Chen"'), false);
   assert.equal(isEnglishMemoryText("C:\\Program Files (x86)\\Microsoft Edge\\Application\\msedge.exe"), false);
   assert.equal(isEnglishMemoryText("Always run `go test ./internal/memory` before merging pull requests."), true);
+  assert.equal(isEnglishMemoryText("Go tests must pass before merging any pull request."), true);
+  assert.equal(isEnglishMemoryText("Set the default language to Simplified Chinese."), true);
+  assert.equal(isEnglishMemoryText("Clowder stores long-term memories in a local SQLite database."), true);
 });
 
 test("memoryTranslateErrorText maps timeout, cancel, and 404 clearly", (t) => {

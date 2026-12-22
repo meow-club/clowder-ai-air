@@ -123,7 +123,8 @@ export function formatMemoryDateTime(iso: string): string {
     + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 const PURE_PATH_RE = /^(?:[A-Za-z]:\\|\\\\|\/)[^\r\n]*$/;
-const PURE_CLI_CMD_RE = /^(?:git|go|npm|npx|pnpm|yarn|node|python|python3|pip|cargo|docker|kubectl|gh|curl|wget|cd|ls|dir|cat|echo|export|set|cp|mv|rm|mkdir|chmod|chown|ssh|scp|powershell|pwsh|cmd|bash|sh|clowder)\s+[^\r\n]+$/i;
+const PURE_CLI_CMD_HEAD = /^(?:git|go|npm|npx|pnpm|yarn|node|python|python3|pip|cargo|docker|kubectl|gh|curl|wget|cd|ls|dir|cat|echo|export|set|cp|mv|rm|mkdir|chmod|chown|ssh|scp|powershell|pwsh|cmd|bash|sh|clowder)\s+/;
+const CLI_SYNTAX_HINT = /(?:^|\s)--?[A-Za-z][A-Za-z0-9_-]*|[A-Za-z0-9_]+=[^\s]+|[A-Za-z]:\\|\/[\w.-]+\/|[\w-]+\.[\w-]+|\||&&|\$\(/;
 const CODE_OR_PATH_NOISE = /`[^`]*`|https?:\/\/\S+|"[^"]*"|'[^']*'|[A-Za-z]:\\[^\s]+|\/(?:[\w.-]+\/)+[\w.-]*|--?[A-Za-z0-9_-]+/g;
 const HAN_CHAR = /\p{Script=Han}/u;
 const ENGLISH_WORD = /[A-Za-z]{2,}/g;
@@ -135,7 +136,13 @@ export function isEnglishMemoryText(raw: string): boolean {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed || HAN_CHAR.test(trimmed)) return false;
   if (PURE_PATH_RE.test(trimmed)) return false;
-  if (!trimmed.includes("\n") && PURE_CLI_CMD_RE.test(trimmed) && !/[.!?]\s+[A-Z]/.test(trimmed)) {
+  if (
+    !trimmed.includes("\n")
+    && PURE_CLI_CMD_HEAD.test(trimmed)
+    && CLI_SYNTAX_HINT.test(trimmed)
+    && !/[.!?]$/.test(trimmed)
+    && !/[.!?]\s+[A-Z]/.test(trimmed)
+  ) {
     return false;
   }
   const cleaned = trimmed.replace(CODE_OR_PATH_NOISE, " ").trim();
