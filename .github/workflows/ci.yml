@@ -79,8 +79,9 @@ jobs:
         run: |
           $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $compiler)) { choco install nsis -y --no-progress }
-          $setup = "$env:RUNNER_TEMP\setup.exe"
-          $desktop = "$env:WINDIR\System32\whoami.exe"
+          $setup = "$env:RUNNER_TEMP\Clowder-AI-amd64-installer.exe"
+          $desktop = "$env:RUNNER_TEMP\desktop.exe"
+          Copy-Item "$env:WINDIR\System32\whoami.exe" $desktop
           & $compiler -WX -DWAILS_SKIP_WEBVIEW2 "-DARG_WAILS_AMD64_BINARY=$desktop" "-DARG_CLI_BINARY=$env:WINDIR\System32\hostname.exe" "-DARG_OUTFILE=$setup" project.nsi
           if ($LASTEXITCODE) { throw 'NSIS compilation failed' }
 
