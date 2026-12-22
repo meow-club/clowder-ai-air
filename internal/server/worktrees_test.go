@@ -419,21 +419,46 @@ func TestFinishBranchRejectsMovedRef(t *testing.T) {
 
 func TestFinishBranchWithDetachedMain(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	repo := t.TempDir()
-	mustRunGit(t, repo, "init", "-b", "main")
-	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
-	mustRunGit(t, repo, "checkout", "--detach", "HEAD")
-	head := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
-	mustRunGit(t, repo, "branch", "feature", head)
+	for _, tc := range []struct {
+		name string
+		// parsed mirrors production: parseGitWorktreePorcelain fills a detached
+		// main worktree's Branch with the short SHA, which flows into finishBranch.
+		parsed bool
+	}{
+		{name: "short_sha_from_parsed_worktree", parsed: true},
+		{name: "empty_main_branch", parsed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			repo := t.TempDir()
+			mustRunGit(t, repo, "init", "-b", "main")
+			mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+			mustRunGit(t, repo, "checkout", "--detach", "HEAD")
+			head := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
+			mustRunGit(t, repo, "branch", "feature", head)
 
-	var result storage.BranchResult
-	finishBranch(ctx, repo, "", worktreeEntryView{Head: head, Branch: "feature"}, &result)
-	if result.BranchStatus != "deleted" || result.BranchReason != "" {
-		t.Fatalf("expected branch merged into detached main HEAD deleted, got %+v", result)
-	}
-	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
-		t.Fatal("feature branch survived")
+			mainBranch := ""
+			if tc.parsed {
+				_, list, err := listProjectGitWorktrees(ctx, repo)
+				if err != nil || len(list) == 0 || !list[0].Detached {
+					t.Fatalf("expected detached main worktree in list, got %+v err=%v", list, err)
+				}
+				mainBranch = list[0].Branch
+				if mainBranch == "" || mainBranch == "HEAD" || len(mainBranch) != 7 {
+					t.Fatalf("expected 7-char short SHA placeholder for detached main, got %q", mainBranch)
+				}
+			}
+
+			var result storage.BranchResult
+			finishBranch(ctx, repo, mainBranch, worktreeEntryView{Head: head, Branch: "feature"}, &result)
+			if result.BranchStatus != "deleted" || result.BranchReason != "" {
+				t.Fatalf("expected branch merged into detached main HEAD deleted, got %+v", result)
+			}
+			if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
+				t.Fatal("feature branch survived")
+			}
+		})
 	}
 }
 

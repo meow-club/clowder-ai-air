@@ -730,8 +730,18 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 		// Align deletion with the local-main ancestry check used for removability.
 		// `git branch -d` consults the branch upstream and wrongly refuses branches
 		// already merged into local main but not yet pushed to their remote.
+		// A detached main worktree has its MainBranch filled with a short SHA by
+		// parseGitWorktreePorcelain, so only trust it when the main worktree is
+		// actually on a branch; otherwise compare against its detached HEAD.
+		mainDetached := false
+		for _, other := range list {
+			if other.IsMain {
+				mainDetached = other.Detached
+				break
+			}
+		}
 		mainTarget := "HEAD"
-		if mainBranch != "" {
+		if mainBranch != "" && !mainDetached {
 			mainTarget = "refs/heads/" + mainBranch
 		}
 		_, err = runGit(ctx, mainPath, "merge-base", "--is-ancestor", wt.Head, mainTarget)
@@ -741,7 +751,11 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 		if err == nil {
 			// `git branch -d` also drops branch.<name>.* config; keep that side
 			// effect after CAS ref deletion. Most branches have no config section.
-			_, _ = runGit(ctx, mainPath, "config", "--remove-section", "branch."+wt.Branch)
+			if _, cfgErr := runGit(ctx, mainPath, "config", "--remove-section", "branch."+wt.Branch); cfgErr != nil {
+				if stderr := gitErrorStderr(cfgErr); !strings.Contains(strings.ToLower(stderr), "no such section") {
+					log.Printf("worktree finish branch config cleanup branch=%s err=%v stderr=%s", wt.Branch, cfgErr, stderr)
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -750,4 +764,13 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 	}
 	branch.BranchStatus = "deleted"
 	branch.BranchReason = ""
+}
+
+// gitErrorStderr extracts git's diagnostic output from a failed runGit call.
+func gitErrorStderr(err error) string {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return ""
+	}
+	return strings.TrimSpace(string(exitErr.Stderr))
 }
