@@ -98,6 +98,7 @@ type turnRunner struct {
 	errPhase             string
 	finalCls             ClassifiedError
 	turnSeq              uint64
+	stallCfg             StallOptions
 }
 
 func (tr *turnRunner) addCleanup(fn func()) {
@@ -158,6 +159,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	e.mu.Lock()
 	tr.turnSeq = slot.stall.turnSeq
+	tr.stallCfg = e.stall
 	e.mu.Unlock()
 	defer tr.runCleanups()
 

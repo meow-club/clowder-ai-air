@@ -234,7 +234,7 @@ func (h *acpRunHandle) steerViaMethod(ctx context.Context, params map[string]any
 	return nil
 }
 
-func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) {
+func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) error {
 	h.mu.Lock()
 	ch, cleanup, err := h.conn.startCall("session/prompt", map[string]any{"sessionId": h.sessionID, "prompt": fullPrompt}, h.observeResult)
 	if err != nil {
@@ -242,13 +242,14 @@ func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) {
 		h.closed = true
 		h.doneOnce.Do(func() { close(h.allDone) })
 		h.mu.Unlock()
-		return
+		return err
 	}
 	h.inFlight++
 	h.lastPrompt++
 	seq := h.lastPrompt
 	h.mu.Unlock()
 	go h.awaitPrompt(ch, cleanup, seq)
+	return nil
 }
 
 func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func(), seq uint64) {
@@ -336,6 +337,12 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		return fallback(err)
 	}
 	sess.connRef.Store(conn)
+	guard := armStartupCancelProtection(ctx, conn, procCancel, func() {
+		if sid := sess.activeSessionIDSnapshot(); sid != "" {
+			_ = conn.Notify("session/cancel", map[string]any{"sessionId": sid})
+		}
+	})
+	defer guard.close()
 
 	initTimeout := r.InitTimeout
 	if initTimeout <= 0 {
@@ -389,12 +396,20 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		allDone:       make(chan struct{}),
 	}
 	sess.readyForUpdates.Store(true)
-	sess.handle.startInitialPrompt(fullPrompt)
+	if err := sess.handle.startInitialPrompt(fullPrompt); err != nil {
+		sess.abortConn(conn)
+		return nil, fmt.Errorf("acp session/prompt: %w", err)
+	}
+	if ctx.Err() != nil {
+		sess.abortConn(conn)
+		return nil, ctx.Err()
+	}
+	guard.close()
 
 	go sess.watchTurnLifecycle(conn, meta.SessionID)
 
 	if mode != acpSteerNone {
 		return sess.handle, nil
 	}
-	return staticRunHandle{events: sess.eventsCh}, nil
+	return newStaticRunHandle(sess.eventsCh, sess.handle.ForceKill), nil
 }

@@ -36,15 +36,23 @@ type PlannedRestartTurn struct {
 	InterruptedMessageID string `json:"interruptedMessageId,omitempty"`
 	ReturnToAgentID      string `json:"returnToAgentId,omitempty"`
 	HopDepth             int    `json:"hopDepth,omitempty"`
+	StallRecovery        bool   `json:"stallRecovery,omitempty"`
 }
 
 type PlannedRestartParallelGroup struct {
-	TopicID        string                         `json:"topicId"`
-	ThenNotify     string                         `json:"thenNotify"`
-	HopDepth       int                            `json:"hopDepth,omitempty"`
-	Targets        []string                       `json:"targets"`
-	Outcomes       map[string]store.MessageStatus `json:"outcomes,omitempty"`
-	SuppressReturn bool                           `json:"suppressReturn,omitempty"`
+	TopicID            string                         `json:"topicId"`
+	ThenNotify         string                         `json:"thenNotify"`
+	HopDepth           int                            `json:"hopDepth,omitempty"`
+	Targets            []string                       `json:"targets"`
+	Outcomes           map[string]store.MessageStatus `json:"outcomes,omitempty"`
+	SuppressReturn     bool                           `json:"suppressReturn,omitempty"`
+	StallRecovery      bool                           `json:"stallRecovery,omitempty"`
+	StallAttempted     bool                           `json:"stallAttempted,omitempty"`
+	StallDispatched    bool                           `json:"stallDispatched,omitempty"`
+	StallOutcome       handoffReturnOutcome           `json:"stallOutcome,omitempty"`
+	StallTarget        string                         `json:"stallTarget,omitempty"`
+	StallBlockedReason string                         `json:"stallBlockedReason,omitempty"`
+	StallInfos         []stallRecoveryInfo            `json:"stallInfos,omitempty"`
 }
 
 // PlannedRestartManifest is the one-shot handover snapshot persisted into the
@@ -138,12 +146,19 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 		if g != nil && !g.finalized && !g.voided && e.topicStopEpoch[k.topicID] == g.stopEpoch {
 			if _, ok := indices[g]; !ok {
 				snapshot := PlannedRestartParallelGroup{
-					TopicID:        g.topicID,
-					ThenNotify:     g.thenNotify,
-					HopDepth:       g.hopDepth,
-					Targets:        slices.Clone(g.targets),
-					Outcomes:       maps.Clone(g.outcomes),
-					SuppressReturn: g.suppressReturn,
+					TopicID:            g.topicID,
+					ThenNotify:         g.thenNotify,
+					HopDepth:           g.hopDepth,
+					Targets:            slices.Clone(g.targets),
+					Outcomes:           maps.Clone(g.outcomes),
+					SuppressReturn:     g.suppressReturn,
+					StallRecovery:      g.stallRecovery,
+					StallAttempted:     g.stallAttempted,
+					StallDispatched:    g.stallDispatched,
+					StallOutcome:       g.stallOutcome,
+					StallTarget:        g.stallTarget,
+					StallBlockedReason: g.stallBlockedReason,
+					StallInfos:         slices.Clone(g.stallInfos),
 				}
 				complete := true
 				for _, id := range g.targets {
@@ -165,6 +180,10 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 				}
 			}
 		}
+		stallRecovery := s.stallRecovery
+		if g != nil && (g.stallRecovery || g.stallDispatched) {
+			stallRecovery = true
+		}
 		turns = append(turns, PlannedRestartTurn{
 			ParallelGroup:        indices[g],
 			TopicID:              k.topicID,
@@ -172,6 +191,7 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 			InterruptedMessageID: s.activeMsgID,
 			ReturnToAgentID:      s.activeReturnTo,
 			HopDepth:             s.hopDepth,
+			StallRecovery:        stallRecovery,
 		})
 	}
 	sort.Slice(turns, func(i, j int) bool {
@@ -318,13 +338,20 @@ func (e *Engine) initPlannedRestartGroupsLocked(manifest PlannedRestartManifest)
 		outcomes := map[string]store.MessageStatus{}
 		maps.Copy(outcomes, p.Outcomes)
 		groups[i+1] = &parallelGroup{
-			topicID:        p.TopicID,
-			targets:        p.Targets,
-			thenNotify:     p.ThenNotify,
-			hopDepth:       p.HopDepth,
-			outcomes:       outcomes,
-			suppressReturn: p.SuppressReturn,
-			stopEpoch:      e.topicStopEpoch[p.TopicID],
+			topicID:            p.TopicID,
+			targets:            p.Targets,
+			thenNotify:         p.ThenNotify,
+			hopDepth:           p.HopDepth,
+			outcomes:           outcomes,
+			suppressReturn:     p.SuppressReturn,
+			stallRecovery:      p.StallRecovery,
+			stallAttempted:     p.StallAttempted,
+			stallDispatched:    p.StallDispatched,
+			stallOutcome:       p.StallOutcome,
+			stallTarget:        p.StallTarget,
+			stallBlockedReason: p.StallBlockedReason,
+			stallInfos:         slices.Clone(p.StallInfos),
+			stopEpoch:          e.topicStopEpoch[p.TopicID],
 		}
 	}
 	return groups
@@ -600,6 +627,9 @@ func (e *Engine) recoverOnePlannedRestartTurn(
 	}
 
 	routingNote := plannedRestartRoutingNote(loc)
+	if turn.StallRecovery || (g != nil && (g.stallRecovery || g.stallDispatched)) {
+		routingNote = appendStallRecoveryMarker(routingNote)
+	}
 	sysMsg, err := e.store.CreateMessage(ctx, store.Message{
 		TopicID:     turn.TopicID,
 		Channel:     store.ChannelPublic,

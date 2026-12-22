@@ -291,7 +291,11 @@ func TestStallRecoveryQueuedPersistentMarkerInherited(t *testing.T) {
 		t.Fatal("queued recovery entry must reference the persisted summary message")
 	}
 	srcMsg, err := st.GetMessage(ctx, entry.SourceMessageID)
-	if err != nil || !hasStallRecoveryMarker(srcMsg.RoutingNote) {
+	if err != nil || !hasStallRecoveryMarker(srcMsg.RoutingNote) ||
+		!strings.Contains(srcMsg.RoutingNote, "outcome=queued") ||
+		!strings.Contains(srcMsg.RoutingNote, "target=pm") ||
+		!strings.Contains(srcMsg.RoutingNote, "agent=worker") ||
+		!strings.Contains(srcMsg.RoutingNote, "msg=") {
 		t.Fatalf("recovery summary message must carry marker in DB: %+v err=%v", srcMsg, err)
 	}
 

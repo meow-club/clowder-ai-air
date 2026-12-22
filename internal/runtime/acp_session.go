@@ -77,6 +77,12 @@ func (s *acpRunSession) abortConn(conn *jsonrpcConn) {
 	conn.WaitReaderTimeout(2 * time.Second)
 }
 
+func (s *acpRunSession) activeSessionIDSnapshot() string {
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.activeSessionID
+}
+
 func (s *acpRunSession) jsonrpcHandlers() jsonrpcHandlers {
 	return jsonrpcHandlers{
 		OnServerRequest: func(id json.RawMessage, method string, params json.RawMessage) {

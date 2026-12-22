@@ -123,12 +123,26 @@ type ForceKiller interface {
 
 // staticRunHandle wraps a read-only event channel for adapters without mid-turn steer.
 type staticRunHandle struct {
-	events <-chan Event
+	events    <-chan Event
+	forceKill *func()
 }
 
 func (h staticRunHandle) Events() <-chan Event { return h.events }
+func (h staticRunHandle) ForceKill() {
+	if h.forceKill != nil && *h.forceKill != nil {
+		(*h.forceKill)()
+	}
+}
 func (h staticRunHandle) Steer(_ context.Context, _ string, _ ...Attachment) error {
 	return ErrSteerUnsupported
+}
+
+func newStaticRunHandle(events <-chan Event, forceKill func()) staticRunHandle {
+	h := staticRunHandle{events: events}
+	if forceKill != nil {
+		h.forceKill = &forceKill
+	}
+	return h
 }
 
 // Runner executes a single agent turn and streams normalized events until close.
@@ -707,7 +721,10 @@ func runStreamingCLI(
 		emitTerminalEvent(ch, Event{Kind: EventDone})
 	}()
 
-	return staticRunHandle{events: ch}, nil
+	return newStaticRunHandle(ch, func() {
+		proc.snapshotTree()
+		proc.killNow()
+	}), nil
 }
 
 // composePromptWithSystemAndImages builds a plain-text prompt for CLIs without

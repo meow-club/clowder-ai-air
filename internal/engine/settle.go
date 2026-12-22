@@ -22,7 +22,7 @@ func (e *Engine) resolveSingleHandoffReturnTarget(topicID, speakerID string, rep
 			}
 		}
 	}
-	if candidate == "" || strings.EqualFold(candidate, "human") || candidate == speakerID {
+	if candidate == "" || isExplicitHumanTarget(candidate) || candidate == speakerID {
 		return ""
 	}
 	for _, a := range agents {

@@ -52,12 +52,7 @@ type StallOptions struct {
 }
 
 func defaultStallOptions() StallOptions {
-	return StallOptions{
-		ProbeDelay:     defaultStallProbeDelay,
-		WarnLead:       defaultStallWarnLead,
-		StopAfter:      defaultStallStopAfter,
-		ReclaimTimeout: defaultStallReclaim,
-	}
+	return (StallOptions{}).normalized()
 }
 
 func (o StallOptions) normalized() StallOptions {
@@ -77,29 +72,33 @@ func (o StallOptions) normalized() StallOptions {
 }
 
 // SetStallOptions overrides stall watchdog thresholds/clock (primarily for tests).
+// Call before starting turns: each turn snapshots its config at start.
 func (e *Engine) SetStallOptions(opts StallOptions) {
 	e.mu.Lock()
-	cur := e.stall
-	if opts.ProbeDelay > 0 {
-		cur.ProbeDelay = opts.ProbeDelay
-	}
-	if opts.WarnLead > 0 {
-		cur.WarnLead = opts.WarnLead
-	}
-	if opts.StopAfter > 0 {
-		cur.StopAfter = opts.StopAfter
-	}
-	if opts.ReclaimTimeout > 0 {
-		cur.ReclaimTimeout = opts.ReclaimTimeout
-	}
-	if opts.Tick > 0 {
-		cur.Tick = opts.Tick
-	}
-	if opts.Now != nil {
-		cur.Now = opts.Now
-	}
-	e.stall = cur.normalized()
+	e.stall = e.stall.merge(opts).normalized()
 	e.mu.Unlock()
+}
+
+func (o StallOptions) merge(override StallOptions) StallOptions {
+	if override.ProbeDelay > 0 {
+		o.ProbeDelay = override.ProbeDelay
+	}
+	if override.WarnLead > 0 {
+		o.WarnLead = override.WarnLead
+	}
+	if override.StopAfter > 0 {
+		o.StopAfter = override.StopAfter
+	}
+	if override.ReclaimTimeout > 0 {
+		o.ReclaimTimeout = override.ReclaimTimeout
+	}
+	if override.Tick > 0 {
+		o.Tick = override.Tick
+	}
+	if override.Now != nil {
+		o.Now = override.Now
+	}
+	return o
 }
 
 func stallTimeFrom(cfg StallOptions) time.Time {
@@ -347,9 +346,9 @@ func (tr *turnRunner) checkStall() {
 	e := tr.e
 	key := slotKey{topicID: tr.task.topicID, agentID: tr.task.agentID}
 
-	// Lock-free fast path: options are fixed before turns start, and only the
+	// Lock-free fast path: options are snapshotted at turn start, and only the
 	// atomic progress timestamp is read. Active streaming turns return here.
-	cfg := e.stall
+	cfg := tr.stallCfg
 	now := stallTimeFrom(cfg)
 	if lastNano := tr.slot.stall.lastProgressAt.Load(); lastNano > 0 {
 		silence := now.Sub(time.Unix(0, lastNano).UTC())
@@ -372,7 +371,7 @@ func (tr *turnRunner) checkStall() {
 	stopEpoch := uint64(0)
 	for {
 		e.mu.Lock()
-		cfg = e.stall
+		cfg = tr.stallCfg
 		now = e.stallNowLocked()
 		s := e.slots[key]
 		if s == nil || s != tr.slot || !s.busy || s.stall.turnSeq != tr.turnSeq {

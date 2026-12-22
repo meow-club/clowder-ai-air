@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,11 @@ func TestStallCancelHelperProcess(t *testing.T) {
 		b, _ := json.Marshal(v)
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
+	markReady := func() {
+		if p := os.Getenv("STALL_CANCEL_READY"); p != "" {
+			_ = os.WriteFile(p, []byte("1"), 0600)
+		}
+	}
 	if mode == "claude-noread" {
 		// Never consumes stdin: used to block the parent's initial frame write.
 		time.Sleep(60 * time.Second)
@@ -32,6 +38,72 @@ func TestStallCancelHelperProcess(t *testing.T) {
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 
 	switch mode {
+	case "acp-noread":
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.Unmarshal([]byte(line), &req)
+			switch req.Method {
+			case "initialize":
+				writeMsg(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1}})
+			case "session/new":
+				writeMsg(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": "stall-acp-noread"}})
+				markReady()
+				time.Sleep(60 * time.Second)
+				return
+			}
+		}
+	case "codex-noread":
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.Unmarshal([]byte(line), &req)
+			switch req.Method {
+			case "initialize":
+				writeMsg(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+			case "thread/start", "thread/resume":
+				writeMsg(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+					"thread": map[string]any{"id": "stall-codex-noread", "model": "mock"},
+					"model":  "mock",
+				}})
+				markReady()
+				time.Sleep(60 * time.Second)
+				return
+			}
+		}
+	case "pi-noread":
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var req struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal([]byte(line), &req)
+			if req.Type == "get_state" {
+				writeMsg(map[string]any{"id": req.ID, "type": "response", "success": true, "data": map[string]any{
+					"sessionId": "stall-pi-noread",
+					"model":     map[string]any{"id": "mock"},
+				}})
+				markReady()
+				time.Sleep(60 * time.Second)
+				return
+			}
+		}
 	case "acp":
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
@@ -207,6 +279,179 @@ func TestClaudeInitialFrameWriteBlockedCancelDoesNotHang(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("Claude Run hung on a blocked initial frame write after cancel")
 	}
+}
+
+func waitHelperReady(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for helper ready marker %s", path)
+}
+
+func runInitialPromptBlockedCancelTest(t *testing.T, mode string, run func(ctx context.Context, req RunRequest) (RunHandle, error)) {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "ready")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type runResult struct {
+		handle RunHandle
+		err    error
+	}
+	cwd := t.TempDir()
+	resCh := make(chan runResult, 1)
+	go func() {
+		h, err := run(ctx, RunRequest{
+			Cwd:    cwd,
+			Prompt: strings.Repeat("X", 4*1024*1024),
+			Env: map[string]string{
+				"STALL_CANCEL_HELPER": mode,
+				"STALL_CANCEL_READY":  ready,
+			},
+		})
+		resCh <- runResult{handle: h, err: err}
+	}()
+	waitHelperReady(t, ready)
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case res := <-resCh:
+		t.Fatalf("Run returned before cancel despite a blocked initial prompt write (handle=%v err=%v)", res.handle, res.err)
+	default:
+	}
+	cancel()
+	select {
+	case res := <-resCh:
+		if res.err == nil {
+			t.Fatal("expected an error from the canceled initial prompt write")
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("Run hung on a blocked initial prompt write after cancel")
+	}
+}
+
+func TestACPInitialPromptWriteBlockedCancelDoesNotHang(t *testing.T) {
+	t.Parallel()
+	r := &ACPRunner{
+		Binary: os.Args[0],
+		Args:   []string{"-test.run=TestStallCancelHelperProcess"},
+	}
+	runInitialPromptBlockedCancelTest(t, "acp-noread", r.Run)
+}
+
+func TestCodexInitialPromptWriteBlockedCancelDoesNotHang(t *testing.T) {
+	t.Parallel()
+	r := &CodexRunner{
+		Binary: os.Args[0],
+		Args:   []string{"-test.run=TestStallCancelHelperProcess"},
+	}
+	runInitialPromptBlockedCancelTest(t, "codex-noread", r.Run)
+}
+
+func TestPiInitialPromptWriteBlockedCancelDoesNotHang(t *testing.T) {
+	t.Parallel()
+	r := &PiRunner{
+		Binary:     os.Args[0],
+		SessionDir: t.TempDir(),
+		Args:       []string{"-test.run=TestStallCancelHelperProcess"},
+	}
+	runInitialPromptBlockedCancelTest(t, "pi-noread", r.Run)
+}
+
+func TestStaticRunHandlesPreserveForceKill(t *testing.T) {
+	t.Parallel()
+	t.Run("acp-non-steer", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		r := &ACPRunner{
+			Binary: os.Args[0],
+			Args:   []string{"-test.run=TestStallCancelHelperProcess"},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		handle, err := r.Run(ctx, RunRequest{
+			Cwd:    tmpDir,
+			Prompt: "hello",
+			Env:    map[string]string{"STALL_CANCEL_HELPER": "acp"},
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		waitEventText(t, handle, "ready")
+		fk, ok := handle.(ForceKiller)
+		if !ok {
+			t.Fatalf("non-steer ACP handle %T lost ForceKill capability", handle)
+		}
+		done := make(chan struct{})
+		go func() {
+			fk.ForceKill()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ForceKill blocked on static ACP handle")
+		}
+		// Keep context alive: the force-killed process must still close events.
+		eventsClosed := make(chan struct{})
+		go func() {
+			for range handle.Events() {
+			}
+			close(eventsClosed)
+		}()
+		select {
+		case <-eventsClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("force-killed static ACP handle did not close events")
+		}
+	})
+	t.Run("streaming-cli", func(t *testing.T) {
+		t.Parallel()
+		// runStreamingCLI is exercised by legacy one-shot adapters; force-killing
+		// its managed process must terminate the stream without panicking.
+		env := append(os.Environ(), "STALL_CANCEL_HELPER=sleep")
+		handle, err := runStreamingCLI(
+			context.Background(),
+			os.Args[0],
+			[]string{"-test.run=TestStallCancelHelperProcess"},
+			t.TempDir(),
+			env,
+			"hello",
+			nil,
+			func([]byte, func(Event)) {},
+		)
+		if err != nil {
+			t.Fatalf("runStreamingCLI: %v", err)
+		}
+		fk, ok := handle.(ForceKiller)
+		if !ok {
+			t.Fatalf("streaming handle %T lost ForceKill capability", handle)
+		}
+		done := make(chan struct{})
+		go func() {
+			fk.ForceKill()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ForceKill blocked on streaming handle")
+		}
+		eventsClosed := make(chan struct{})
+		go func() {
+			for range handle.Events() {
+			}
+			close(eventsClosed)
+		}()
+		select {
+		case <-eventsClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("force-killed streaming handle did not close events")
+		}
+	})
 }
 
 func waitEventText(t *testing.T, handle RunHandle, want string) {

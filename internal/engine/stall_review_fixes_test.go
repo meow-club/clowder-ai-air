@@ -443,7 +443,14 @@ func TestStallRecoveryPublishesStructuredOutcome(t *testing.T) {
 			}
 			if data["outcome"] == "dispatched" && data["targetAgentId"] == "pm" && data["summaryMessageId"] != "" {
 				msgID, _ := data["summaryMessageId"].(string)
-				if m, gErr := st.GetMessage(ctx, msgID); gErr == nil && hasStallRecoveryMarker(m.RoutingNote) {
+				if data["agentId"] != "worker" || data["messageId"] == "" {
+					t.Fatalf("stall_recovery event missing stalled agent/message identity: %+v", data)
+				}
+				if m, gErr := st.GetMessage(ctx, msgID); gErr == nil && hasStallRecoveryMarker(m.RoutingNote) &&
+					strings.Contains(m.RoutingNote, "outcome=dispatched") &&
+					strings.Contains(m.RoutingNote, "target=pm") &&
+					strings.Contains(m.RoutingNote, "agent=worker") &&
+					strings.Contains(m.RoutingNote, "msg=") {
 					found = true
 				}
 			}

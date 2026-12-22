@@ -238,6 +238,18 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 	sess.connRef.Store(conn)
 	sess.handle.conn = conn
+	guard := armStartupCancelProtection(ctx, conn, procCancel, func() {
+		sess.handle.stateMu.Lock()
+		tid, turnID := sess.handle.threadID, sess.handle.activeTurnID
+		sess.handle.stateMu.Unlock()
+		if tid == "" || turnID == "" {
+			return
+		}
+		intCtx, intCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer intCancel()
+		_, _ = conn.Call(intCtx, "turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID})
+	})
+	defer guard.close()
 
 	// Handshake: initialize -> initialized -> thread/resume|start -> turn/start.
 	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -252,6 +264,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		sess.abortConn(conn)
 		return nil, err
 	}
+	if ctx.Err() != nil {
+		sess.abortConn(conn)
+		return nil, ctx.Err()
+	}
+	guard.close()
 
 	go sess.watchLifecycle(conn)
 	return sess.handle, nil

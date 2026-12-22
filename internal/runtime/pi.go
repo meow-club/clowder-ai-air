@@ -67,12 +67,30 @@ type piRunSession struct {
 
 func (h *piRunHandle) Events() <-chan Event { return h.events }
 
+func (h *piRunHandle) SnapshotTree() {
+	if h != nil && h.proc != nil {
+		h.proc.snapshotTree()
+	}
+}
+
+func (h *piRunHandle) Close() {
+	if h != nil {
+		h.closeStdin()
+	}
+}
+
+func (h *piRunHandle) Kill() {
+	if h != nil && h.proc != nil {
+		h.proc.killNow()
+	}
+}
+
 func (h *piRunHandle) ForceKill() {
-	if h == nil || h.proc == nil {
+	if h == nil {
 		return
 	}
-	h.proc.snapshotTree()
-	h.proc.killNow()
+	h.SnapshotTree()
+	h.Kill()
 }
 
 func (h *piRunHandle) writeJSON(v any) error {
@@ -287,6 +305,12 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		readerDone: make(chan struct{}),
 		settledCh:  make(chan struct{}),
 	}
+	guard := armStartupCancelProtection(ctx, handle, procCancel, func() {
+		abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		_, _ = handle.request(abortCtx, "abort", nil)
+	})
+	defer guard.close()
 
 	go sess.runReaderLoop()
 
@@ -305,6 +329,14 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		// Let Run return so the caller can drain events while Pi answers get_state.
 		go sess.captureState()
 	}
+	if ctx.Err() != nil {
+		handle.SnapshotTree()
+		handle.Kill()
+		procCancel()
+		handle.Close()
+		return nil, ctx.Err()
+	}
+	guard.close()
 
 	go sess.watchCancel()
 	return handle, nil

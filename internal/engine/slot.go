@@ -51,13 +51,18 @@ type parallelGroup struct {
 	stallRecovery                     bool
 	stallAttempted                    bool
 	stallDispatched                   bool
+	stallOutcome                      handoffReturnOutcome
+	stallTarget                       string
+	stallBlockedReason                string
 	stallInfos                        []stallRecoveryInfo
+	lastFinisher                      string
 }
 
 func (e *Engine) finishLocked(t queuedTask, status store.MessageStatus, suppress bool) {
 	if g := t.parallel; g != nil && !g.voided && !g.finalized {
 		g.suppressReturn = g.suppressReturn || suppress
 		g.outcomes[t.agentID] = status
+		g.lastFinisher = t.agentID
 		e.finalizeParallelLocked(g)
 	}
 	if t.done == nil {
@@ -110,6 +115,7 @@ type agentSlot struct {
 	liveTail         string
 	hopDepth         int
 	busy             bool
+	stallRecovery    bool
 
 	// Pure in-memory stall watchdog state (0 new tables/columns).
 	stall stallState
@@ -360,10 +366,11 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	defer e.wg.Done()
 	topicID := g.topicID
 	var parallelErrMsg *store.Message
+	parallelErrAgentID := ""
 	defer func() {
 		if parallelErrMsg != nil {
 			if latest, gErr := e.store.GetTopic(context.Background(), topicID); gErr == nil && latest.Status == store.TopicError {
-				e.maybeNotifySpawnReturnOnError(context.Background(), topicID, "", *parallelErrMsg, latest.StatusNote)
+				e.maybeNotifySpawnReturnOnError(context.Background(), topicID, parallelErrAgentID, *parallelErrMsg, latest.StatusNote)
 			}
 		}
 	}()
@@ -378,6 +385,10 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	stalls := append([]stallRecoveryInfo(nil), g.stallInfos...)
 	stallDispatched := g.stallDispatched
 	stallRecovery := g.stallRecovery
+	stallOutcome := g.stallOutcome
+	stallTarget := g.stallTarget
+	stallBlockedReason := g.stallBlockedReason
+	lastFinisher := g.lastFinisher
 	e.mu.Unlock()
 	if stopped {
 		return
@@ -387,13 +398,17 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 		statuses[i] = g.outcomes[id]
 	}
 	if len(stalls) > 0 {
-		if errMsg := e.finishParallelGroupWithStall(ctx, g, tp, stalls, statuses, stallDispatched); errMsg != nil {
+		if errMsg := e.finishParallelGroupWithStall(ctx, g, tp, stalls, statuses, stallDispatched, stallOutcome, stallTarget, stallBlockedReason); errMsg != nil {
 			parallelErrMsg = errMsg
+			parallelErrAgentID = lastFinisher
+			if parallelErrAgentID == "" && len(stalls) > 0 {
+				parallelErrAgentID = stalls[len(stalls)-1].AgentID
+			}
 		}
 		return
 	}
 	target := g.thenNotify
-	if target == "human" || g.suppressReturn {
+	if isExplicitHumanTarget(target) || g.suppressReturn {
 		target = ""
 	} else if ag, err := e.getResolvedAgent(ctx, target); err != nil || !ag.IsCallable() {
 		target = ""
@@ -415,6 +430,7 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	if target == "" {
 		m := msg
 		parallelErrMsg = &m
+		parallelErrAgentID = lastFinisher
 		return
 	}
 	e.dispatchHandoffReturn(topicID, target, "", "汇总各方并行产出并给出结论", msg, hop)
@@ -565,6 +581,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = task.hopDepth
+	s.stallRecovery = hasStallRecoveryMarker(task.routingNote) || hasStallRecoveryMarker(task.trigger.RoutingNote)
 	s.resetStallLocked(e.stallNowLocked(), e.stall, e.topicStopEpoch[task.topicID])
 	e.mu.Unlock()
 	return task, runCtx, cancel, true
@@ -610,5 +627,6 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = 0
+	s.stallRecovery = false
 	s.clearStallLocked()
 }
