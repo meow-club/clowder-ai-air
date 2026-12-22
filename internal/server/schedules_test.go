@@ -45,6 +45,21 @@ func TestSchedulesCRUDAndRunNow(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
+	t.Run("impossible date", func(t *testing.T) {
+		resp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", strings.NewReader(`{"name":"bad","cronExpr":"0 0 31 2 *","prompt":"hi"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "未来 5 年内没有可触发的时间") || strings.Contains(string(body), "context deadline exceeded") {
+			t.Fatalf("got %d: %s", resp.StatusCode, body)
+		}
+	})
+
 	// Invalid cron rejected
 	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/schedules", bytes.NewBufferString(`{"name":"bad","cronExpr":"99 * * * *","prompt":"hi"}`))
 	badResp, err := http.DefaultClient.Do(badReq)

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -377,9 +378,10 @@ func ComputeNextRun(cronExpr, timezone string, after time.Time) (time.Time, erro
 	}
 	next := cron.Next(after, loc)
 	if next.IsZero() {
-		return time.Time{}, errInvalidScheduleTime
+		return time.Time{}, ErrNoNextRun
 	}
 	return next, nil
 }
 
-var errInvalidScheduleTime = context.DeadlineExceeded
+// ErrNoNextRun indicates that a valid expression has no match in the search window.
+var ErrNoNextRun = errors.New("no matching schedule time within 5 years")

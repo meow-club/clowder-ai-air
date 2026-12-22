@@ -156,7 +156,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	var nextPtr *time.Time
 	next, err := scheduler.ComputeNextRun(cronExpr, tz, time.Now().UTC())
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", err))
+		writeErr(w, http.StatusBadRequest, formatScheduleCronErr(err))
 		return
 	}
 	if enabled {
@@ -312,6 +312,13 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	return recomputeNext, nil
 }
 
+func formatScheduleCronErr(err error) error {
+	if errors.Is(err, scheduler.ErrNoNextRun) {
+		return errors.New("未来 5 年内没有可触发的时间，请检查日期组合")
+	}
+	return fmt.Errorf("Cron 表达式无效: %w", err)
+}
+
 func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 	if cur.Enabled && (recomputeNext || cur.NextRunAt == nil) {
 		tz, _, tzErr := scheduler.ValidateTimezone(cur.Timezone)
@@ -321,14 +328,14 @@ func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 		cur.Timezone = tz
 		next, cErr := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
 		if cErr != nil {
-			return fmt.Errorf("Cron 表达式无效: %w", cErr)
+			return formatScheduleCronErr(cErr)
 		}
 		cur.NextRunAt = &next
 		return nil
 	}
 	if !cur.Enabled {
 		if _, cErr := scheduler.ParseCron(cur.CronExpr); cErr != nil {
-			return fmt.Errorf("Cron 表达式无效: %w", cErr)
+			return formatScheduleCronErr(cErr)
 		}
 	}
 	return nil

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -141,5 +142,53 @@ func TestValidateTimezoneAndComputeNextRun(t *testing.T) {
 	// LoadTimezone remains safe fallback for legacy DB records
 	if fallback := LoadTimezone("Mars/Phobos"); fallback == nil {
 		t.Fatal("expected LoadTimezone fallback to be non-nil")
+	}
+}
+
+func TestNextAcrossClockChanges(t *testing.T) {
+	for _, tc := range []struct{ zone, expr, after, want string }{
+		{"America/New_York", "0 3 * * *", "2027-11-07 04:59", "2027-11-07 08:00"},
+		{"America/New_York", "30 1 * * *", "2027-11-07 05:30", "2027-11-07 06:30"},
+		{"Australia/Lord_Howe", "45 1 * * *", "2027-04-03 14:45", "2027-04-03 15:15"},
+		{"America/New_York", "0 2 * * *", "2027-03-14 06:59", "2027-03-15 06:00"},
+		{"America/Havana", "0 1 14 3 *", "2027-03-14 03:00", "2027-03-14 05:00"},
+		{"Asia/Kolkata", "0 9 * * *", "2027-01-01 03:20", "2027-01-01 03:30"},
+		{"Asia/Kathmandu", "0 9 * * *", "2027-01-01 03:10", "2027-01-01 03:15"},
+		{"UTC", "0 0 29 2 *", "2027-01-01 00:00", "2028-02-29 00:00"},
+		{"UTC", "0 0 31 2 *", "2027-01-01 00:00", "0001-01-01 00:00"},
+	} {
+		t.Run(tc.zone+"/"+tc.expr, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := ParseCron(tc.expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			utc := func(s string) time.Time {
+				v, err := time.Parse("2006-01-02 15:04", s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+			after, want := utc(tc.after), utc(tc.want)
+			result := make(chan time.Time, 1)
+			go func() { result <- c.Next(after, loc) }()
+			select {
+			case got := <-result:
+				if !got.Equal(want) {
+					t.Fatalf("got %v, want %v", got.UTC(), want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Next did not terminate")
+			}
+			if want.IsZero() {
+				if _, err := ComputeNextRun(tc.expr, tc.zone, after); !errors.Is(err, ErrNoNextRun) {
+					t.Fatalf("expected ErrNoNextRun, got %v", err)
+				}
+			}
+		})
 	}
 }
