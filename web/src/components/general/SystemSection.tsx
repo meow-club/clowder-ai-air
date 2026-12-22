@@ -1,4 +1,7 @@
-import { lazy, Suspense, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { api, type LegacyDetectResponse } from "../../lib/api";
+import { fetchCached, getCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
+import { shouldShowSettingsLegacyMigration } from "./legacyMigrationVisibility";
 import type { Agent, Locale, LocalePref, Topic, UpdateChannel } from "../../lib/api";
 import {
   applyAppUpdate,
@@ -398,6 +401,21 @@ export function SystemSection({
 }: SystemSectionProps) {
   const { L } = useI18n();
   const desktopApp = isDesktopApp();
+  const [manualRequested, setManualRequested] = useState(false);
+  const [detected, setDetected] = useState(() => getCached<LegacyDetectResponse>(VIEW_CACHE_KEYS.legacyMigrationDetect));
+  useEffect(() => {
+    if (detected) return;
+    let active = true;
+    const key = VIEW_CACHE_KEYS.legacyMigrationDetect;
+    const cached = getCached<LegacyDetectResponse>(key);
+    if (cached) setDetected(cached);
+    else void fetchCached(key, () => api.detectLegacyMigration("")).then(
+      result => { if (active) setDetected(result); },
+      () => { /* Manual import remains available. */ },
+    );
+    return () => { active = false; };
+  }, [detected]);
+  const showMigration = shouldShowSettingsLegacyMigration(detected, manualRequested);
   const ctrl = useSystemRuntimeState(supportsDesktopSystemControls());
   const updateState = useSyncExternalStore(
     subscribeAppUpdateState,
@@ -436,24 +454,28 @@ export function SystemSection({
         <div className="inset-div" />
 
         <SystemRuntimeControls ctrl={ctrl} />
-        <DeveloperOptionsSection state={ctrl.desktopState} pid={ctrl.runtime?.pid ?? 0} onOpenTopic={onOpenMigrationTopic} />
+        <DeveloperOptionsSection state={ctrl.desktopState} pid={ctrl.runtime?.pid ?? 0} onOpenTopic={onOpenMigrationTopic}
+          onRequestLegacyMigration={showMigration ? undefined : () => setManualRequested(true)} />
       </div>
 
-      <div className="general-sec-head general-sec-gap">
-        <span>{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
-        <span className="general-sec-note">
-          {L("只读扫描，在话题里确认后再迁移", "Read-only scan; confirm scope in a topic before migrating")}
-        </span>
-      </div>
-      <Suspense fallback={null}>
-        <LegacyMigration
-          variant="settings"
-          agents={migrationAgents}
-          onStarted={onMigrationStarted}
-          onOpenTopic={onOpenMigrationTopic}
-          onConfigure={onConfigureMembers}
-        />
-      </Suspense>
+      {showMigration && <>
+        <div className="general-sec-head general-sec-gap">
+          <span>{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
+          <span className="general-sec-note">
+            {L("只读扫描，在话题里确认后再迁移", "Read-only scan; confirm scope in a topic before migrating")}
+          </span>
+        </div>
+        <Suspense fallback={null}>
+          <LegacyMigration
+            variant="settings"
+            autoFocusPath={manualRequested}
+            agents={migrationAgents}
+            onStarted={onMigrationStarted}
+            onOpenTopic={onOpenMigrationTopic}
+            onConfigure={onConfigureMembers}
+          />
+        </Suspense>
+      </>}
     </>
   );
 }

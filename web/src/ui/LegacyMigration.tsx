@@ -9,6 +9,7 @@ import { buildLegacySummaryLines, type LegacySummaryLines } from "./legacyMigrat
 import "./LegacyMigration.css";
 
 interface Props {
+  autoFocusPath?: boolean;
   variant?: "banner" | "settings";
   agents: Agent[];
   hideWhenNoReadyAgents?: boolean;
@@ -417,6 +418,7 @@ function LegacyMigrationSettingsView({
 
 export function LegacyMigration({
   variant = "banner",
+  autoFocusPath,
   agents,
   hideWhenNoReadyAgents = false,
   configureLabel,
@@ -427,6 +429,15 @@ export function LegacyMigration({
   const { L } = useI18n();
   const isSettings = variant === "settings";
   const state = useLegacyMigrationState(agents, onStarted);
+
+  const focused = useRef(false);
+  const { inputRef, busy } = state;
+  useEffect(() => {
+    if (!autoFocusPath || focused.current || busy || !inputRef.current) return;
+    focused.current = true;
+    inputRef.current.focus({ preventScroll: true });
+    inputRef.current.scrollIntoView({ block: "nearest" });
+  }, [autoFocusPath, busy, inputRef]);
 
   if (!isSettings) {
     if (hideWhenNoReadyAgents && state.readyAgents.length === 0) return null;

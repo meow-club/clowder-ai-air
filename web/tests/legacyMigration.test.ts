@@ -1,3 +1,4 @@
+import { shouldShowSettingsLegacyMigration as show } from "../src/components/general/legacyMigrationVisibility.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -88,4 +89,22 @@ test("classifyMarkdownHref and markdownUrlTransform support safe clowder://membe
   assert.match(decorators, /if \(!href \|\| !href\.trim\(\)\) \{\s*return <span>\{children\}<\/span>;\s*\}/);
   assert.match(decorators, /ctx\.knownMemberIds && !ctx\.knownMemberIds\.has\(classified\.memberId\)/);
   assert.match(decorators, /md-topic-ref is-static/);
+});
+
+test("settings shows migration for data, history or explicit requests only", () => {
+  const empty = { found: false, dismissed: false, activeSource: null, candidates: [] };
+  assert.equal(show(undefined, false), false);
+  assert.equal(show(empty, false), false);
+  assert.equal(show({ ...empty, lastTopicId: " " }, false), false);
+  assert.equal(show({ ...empty, found: true, dismissed: true }, false), true);
+  assert.equal(show({ ...empty, lastTopicId: "previous" }, false), true);
+  assert.equal(show(undefined, true), true);
+  assert.equal(show(empty, true), true);
+});
+
+test("manual import remains enabled independently of factory reset", () => {
+  const options = read("src/components/general/DeveloperOptionsSection.tsx");
+  const button = options.match(/<button\b[^>]*onClick=\{onRequestLegacyMigration\}[^>]*>/)?.[0];
+  assert.ok(button);
+  assert.doesNotMatch(button, /\bdisabled\b/);
 });

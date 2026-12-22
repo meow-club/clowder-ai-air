@@ -4,9 +4,10 @@ import { useI18n } from "../../lib/i18n";
 import { type DesktopSystemState, openLocalSystemPath } from "../../lib/desktopSystem";
 import { FactoryResetModal } from "./FactoryResetModal";
 
-export function DeveloperOptionsSection({ state, pid, onOpenTopic }: {
+export function DeveloperOptionsSection({ state, pid, onOpenTopic, onRequestLegacyMigration }: {
   state: DesktopSystemState | null;
   pid: number;
+  onRequestLegacyMigration?: () => void;
   onOpenTopic?: (id: string) => void;
 }) {
   const { L } = useI18n();
@@ -47,6 +48,22 @@ export function DeveloperOptionsSection({ state, pid, onOpenTopic }: {
           onClick={() => setTarget(dir || "")}>{L("清除全部数据并重启…", "Clear all data and restart…")}</button>
       </div>
     </div>}
+    {open && onRequestLegacyMigration && <>
+      <div className="inset-div" />
+      <div className="general-inset-row general-runtime-row">
+        <div className="general-row-copy">
+          <div className="general-row-inline">
+            <span className="general-row-title">{L("旧版 Clowder AI", "Legacy Clowder AI")}</span>
+            <span className="general-row-hint">{L("手动指定非默认目录导入旧版数据", "Pick a custom folder to import legacy data")}</span>
+          </div>
+        </div>
+        <div className="general-row-ctrl general-runtime-ctrl">
+          <button type="button" className="btn btn-sm" onClick={onRequestLegacyMigration}>
+            <FolderOpen size={12} />{L("从旧版目录搬家…", "Move from legacy folder…")}
+          </button>
+        </div>
+      </div>
+    </>}
     {target && <FactoryResetModal dir={target} pid={pid} onCancel={() => setTarget("")} onOpenTopic={onOpenTopic} />}
   </>;
 }
