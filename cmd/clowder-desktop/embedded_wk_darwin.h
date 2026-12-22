@@ -26,10 +26,10 @@ static void clowderEBClearDialog(ClowderEBTab *tab) {
     [answer release];
 }
 
-static void clowderEBCheckLoad(ClowderEBHost *host, ClowderEBTab *tab, WKNavigation *nav, NSURL *dest) {
-    NSString *old = [tab.lastURL componentsSeparatedByString:@"#"].firstObject;
+static void clowderEBCheckLoad(ClowderEBHost *host, ClowderEBTab *tab, WKNavigation *nav, NSURL *dest, NSString *cur) {
+    NSString *old = [cur componentsSeparatedByString:@"#"].firstObject;
     NSString *next = [dest.absoluteString componentsSeparatedByString:@"#"].firstObject;
-    if (!nav || ([old isEqualToString:next] && ![tab.lastURL isEqualToString:dest.absoluteString])) {
+    if (!nav || ([old isEqualToString:next] && (dest.fragment != nil || [cur containsString:@"#"]))) {
         tab.pendingURL = nil;
         clowderEBEmitTabEvent(host,tab,"cancelled",nil,1,0,nil,nil);
     }
@@ -42,6 +42,11 @@ void clowderEBShow(void *ptr, const char *key, const char *json) {
         ClowderEBTab *tab = host->tabs[[NSString stringWithUTF8String:key]];
         if (!tab.answer || tab.sheet) return;
         NSDictionary *info = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:nil];
+        if (!tab.webView || tab.webView.isHidden || !host->nsWindow || !host->nsWindow.isVisible ||
+            host->nsWindow.attachedSheet || ![info isKindOfClass:[NSDictionary class]]) {
+            clowderEBClearDialog(tab);
+            return;
+        }
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];
         tab.sheet = alert;
         alert.messageText = tab.webView.URL.host ?: @"Website";

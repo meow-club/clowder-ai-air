@@ -165,7 +165,7 @@ static void clowderEBRestoreMainFocus(ClowderEBHost *host, WKWebView *leaving) {
     [self holdDialog:@"confirm" message:message initial:nil answer:^(BOOL ok, NSString *text){ done(ok); }];
 }
 - (void)webView:(WKWebView *)wv runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)initial initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
-    [self holdDialog:@"prompt" message:prompt initial:initial answer:^(BOOL ok, NSString *text){ done(ok ? (text.length ? text : initial) : nil); }];
+    [self holdDialog:@"prompt" message:prompt initial:initial answer:^(BOOL ok, NSString *text){ done(ok ? (text ?: initial) : nil); }];
 }
 - (void)webView:(WKWebView *)wv decidePolicyForNavigationResponse:(WKNavigationResponse *)response decisionHandler:(void (^)(WKNavigationResponsePolicy))done {
     NSString *url = response.response.URL.absoluteString;
@@ -578,8 +578,9 @@ void clowderEBNavigate(void *hostPtr, const char *tabIDC, const char *urlC) {
             if (u == nil) return;
             clowderEBClearDialog(tab);
             tab.pendingURL = urlStr;
+            NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
             WKNavigation *nav = [tab.webView loadRequest:[NSURLRequest requestWithURL:u]];
-            clowderEBCheckLoad(host,tab,nav,u);
+            clowderEBCheckLoad(host,tab,nav,u,cur);
         }
     });
 }
@@ -666,6 +667,7 @@ void clowderEBAction(void *hostPtr, const char *tabIDC, int kind) {
             ClowderEBTab *tab = host->tabs[tabID];
             if (tab == nil || tab.disposed || tab.webView == nil) return;
             clowderEBClearDialog(tab);
+            NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
             WKNavigation *nav = nil;
             NSURL *dest = nil;
             switch (kind) {
@@ -682,7 +684,7 @@ void clowderEBAction(void *hostPtr, const char *tabIDC, int kind) {
                     [tab.webView stopLoading];
                     break;
             }
-            clowderEBCheckLoad(host,tab,nav,dest);
+            clowderEBCheckLoad(host,tab,nav,dest,cur);
         }
     });
 }

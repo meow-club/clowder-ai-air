@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,12 +18,13 @@ type browserRequest struct {
 	Type, ID, SessionID, AgentID, TopicID, Tool string
 	TabIDs                                      []int
 	Args                                        struct {
-		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level, PromptText string
-		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front                bool
-		Clear, Accept                                                                                *bool
-		MaxChars, Limit, Amount, Width, Height                                                       int
-		Scale, Seconds, Timeout                                                                      float64
-		Modifiers, Values, Paths                                                                     []string
+		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level string
+		PromptText                                                                       *string
+		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front    bool
+		Clear, Accept                                                                    *bool
+		MaxChars, Limit, Amount, Width, Height                                           int
+		Scale, Seconds, Timeout                                                          float64
+		Modifiers, Values, Paths                                                         []string
 	}
 }
 
@@ -201,7 +203,17 @@ func (h *browserHost) handle(ctx context.Context, req browserRequest) (result br
 	out = browserMap{}
 	if req.Tool == "browser_dialog" {
 		accept := req.Args.Accept == nil || *req.Args.Accept
-		err = h.onUI(op, func() error { return t.answerDialog(accept, req.Args.PromptText) })
+		err = h.onUI(op, func() error {
+			var prompt struct{ Initial string }
+			if req.Args.PromptText != nil {
+				prompt.Initial = *req.Args.PromptText
+			} else if d := t.engine.Dialog(); len(d) > 0 {
+				if err := json.Unmarshal(d, &prompt); err != nil {
+					return err
+				}
+			}
+			return t.answerDialog(accept, prompt.Initial)
+		})
 	} else if len(t.engine.Dialog()) == 0 {
 		if err = t.prepare(op); err == nil {
 			err = t.execute(op, req, created, out)

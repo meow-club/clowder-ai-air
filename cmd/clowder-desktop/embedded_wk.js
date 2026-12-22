@@ -7,16 +7,19 @@
     const text = () => document.body?.innerText || ''
     const press = (target, key) => {
       const parts = key.split('+'), k = parts.pop()
-      if (parts.length || k !== 'Enter') throw Error('UNSUPPORTED: native key actions require the external Chrome extension')
+      if (parts.some(p => p !== 'Shift') || ['Tab','Control','Meta','Alt'].includes(k))
+        throw Error('UNSUPPORTED: native key actions require the external Chrome extension')
       target.focus()
-      const event = {key: k === 'Space' ? ' ' : k, bubbles: true, cancelable: true,
-        ctrlKey: parts.includes('Control'), metaKey: parts.includes('Meta'),
-        shiftKey: parts.includes('Shift'), altKey: parts.includes('Alt')}
+      const event = {key: k === 'Space' ? ' ' : k, bubbles: true, cancelable: true, shiftKey: parts.includes('Shift')}
       const allowed = target.dispatchEvent(new KeyboardEvent('keydown', event))
-      if (allowed && target.matches('button,a[href]')) target.click()
-      else if (allowed && target.matches('input') && target.form) target.form.requestSubmit()
-      else if (allowed) throw Error('UNSUPPORTED: native Enter requires the external Chrome extension')
-      target.dispatchEvent(new KeyboardEvent('keyup', event))
+      try {
+        if (allowed && k === 'Enter') {
+          if (target.matches('button,a[href]')) target.click()
+          else if (target.matches('input') && target.form) target.form.requestSubmit()
+        }
+      } finally {
+        target.dispatchEvent(new KeyboardEvent('keyup', event))
+      }
     }
     switch (tool) {
       case 'browser_snapshot': {
