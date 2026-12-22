@@ -53,6 +53,7 @@ type PlannedRestartParallelGroup struct {
 	StallTarget        string                         `json:"stallTarget,omitempty"`
 	StallBlockedReason string                         `json:"stallBlockedReason,omitempty"`
 	StallInfos         []stallRecoveryInfo            `json:"stallInfos,omitempty"`
+	StallSummaryMsgID  string                         `json:"stallSummaryMsgId,omitempty"`
 }
 
 // PlannedRestartManifest is the one-shot handover snapshot persisted into the
@@ -159,6 +160,7 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 					StallTarget:        g.stallTarget,
 					StallBlockedReason: g.stallBlockedReason,
 					StallInfos:         slices.Clone(g.stallInfos),
+					StallSummaryMsgID:  g.stallSummaryMsgID,
 				}
 				complete := true
 				for _, id := range g.targets {
@@ -351,6 +353,7 @@ func (e *Engine) initPlannedRestartGroupsLocked(manifest PlannedRestartManifest)
 			stallTarget:        p.StallTarget,
 			stallBlockedReason: p.StallBlockedReason,
 			stallInfos:         slices.Clone(p.StallInfos),
+			stallSummaryMsgID:  p.StallSummaryMsgID,
 			stopEpoch:          e.topicStopEpoch[p.TopicID],
 		}
 	}
@@ -538,6 +541,13 @@ func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartMani
 		}
 	}
 
+	stallSummaryMsgID := ""
+	if g != nil {
+		e.mu.Lock()
+		stallSummaryMsgID = g.stallSummaryMsgID
+		e.mu.Unlock()
+	}
+
 	for _, m := range msgs {
 		if interruptedMsg != nil {
 			if m.Seq <= interruptedMsg.Seq {
@@ -547,6 +557,12 @@ func (e *Engine) restartMessage(ctx context.Context, manifest PlannedRestartMani
 			continue
 		}
 		if manifestInterruptedMsgIDs[m.ID] || batchCreatedMsgIDs[m.ID] {
+			continue
+		}
+		// The early parallel stall takeover summary is created by this engine
+		// before the planned restart; it is part of the interrupted group state,
+		// not a post-restart superseding message.
+		if stallSummaryMsgID != "" && m.ID == stallSummaryMsgID {
 			continue
 		}
 		// Completed siblings are absent from Turns. Only proposal cards carry ApprovalID.

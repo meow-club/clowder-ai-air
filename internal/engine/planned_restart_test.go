@@ -119,6 +119,20 @@ func TestPlannedRestartPrepareFlushesStreamsAndAtomicConsume(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for claude progress")
 	}
+	// MockRunner emits into a buffered channel; wait until the engine has
+	// actually consumed the text/tool events before snapshotting streams.
+	waitStallUntil(t, 3*time.Second, "claude progress consumed by engine", func() bool {
+		msgID, _, active := eng.ActiveTurnInfo(tp.ID, "claude")
+		if !active || msgID == "" {
+			return false
+		}
+		sb := eng.getStreamBuffer(msgID)
+		if sb == nil {
+			return false
+		}
+		content, _, tools, _ := sb.snapshot()
+		return strings.Contains(content, "前半段正文尚未到定时刷盘周期") && len(tools) > 0
+	})
 
 	// Start a quiet DM turn on codex to verify DM slots are excluded from the manifest.
 	if _, err := eng.SendPeerDM(ctx, PeerDMInput{

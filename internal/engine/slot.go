@@ -55,6 +55,7 @@ type parallelGroup struct {
 	stallTarget                       string
 	stallBlockedReason                string
 	stallInfos                        []stallRecoveryInfo
+	stallSummaryMsgID                 string
 	lastFinisher                      string
 }
 

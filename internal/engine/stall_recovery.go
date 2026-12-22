@@ -156,6 +156,9 @@ func (tr *turnRunner) handleParallelStallAfterFinalize(info stallRecoveryInfo, m
 		deferBlockedInbox: true,
 	})
 	e.mu.Lock()
+	if res.SummaryMessageID != "" {
+		g.stallSummaryMsgID = res.SummaryMessageID
+	}
 	if res.Outcome != handoffReturnNone {
 		g.stallRecovery = true
 		g.stallDispatched = true
@@ -267,6 +270,50 @@ func (e *Engine) updateStallSummaryNote(ctx context.Context, msg store.Message, 
 	return msg
 }
 
+// mergeStallRecoveryRoutingNote keeps any pre-existing human-readable routing
+// note on the original stalled message while replacing older stall-recovery
+// markers with the single structured token set.
+func mergeStallRecoveryRoutingNote(existing string, outcome handoffReturnOutcome, target string, infos []stallRecoveryInfo) string {
+	structured := formatStallRecoveryNote(outcome, target, infos)
+	existing = strings.TrimSpace(existing)
+	if existing == "" {
+		return structured
+	}
+	segments := strings.FieldsFunc(existing, func(r rune) bool { return r == '；' || r == ';' })
+	kept := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || strings.HasPrefix(seg, stallRecoveryMarker) {
+			continue
+		}
+		if strings.HasPrefix(seg, "outcome=") || strings.HasPrefix(seg, "target=") || strings.HasPrefix(seg, "agent=") || strings.HasPrefix(seg, "msg=") {
+			continue
+		}
+		kept = append(kept, seg)
+	}
+	if len(kept) == 0 {
+		return structured
+	}
+	return strings.Join(kept, "；") + "；" + structured
+}
+
+// persistStallRecoveryNote stores the structured stall recovery outcome on an
+// existing persisted message (0 new tables/columns) so reconnecting clients can
+// restore blocked/none outcomes from the original turn.
+func (e *Engine) persistStallRecoveryNote(ctx context.Context, msg store.Message, outcome handoffReturnOutcome, target string, infos []stallRecoveryInfo) {
+	if msg.ID == "" {
+		return
+	}
+	note := mergeStallRecoveryRoutingNote(msg.RoutingNote, outcome, target, infos)
+	if msg.RoutingNote == note {
+		return
+	}
+	msg.RoutingNote = note
+	if err := e.store.UpdateMessage(ctx, msg); err != nil {
+		applog.Warn("engine", "stall.original_note_failed", "topic", applog.ShortID(msg.TopicID), "msg", applog.ShortID(msg.ID), "err", err)
+	}
+}
+
 // publishStallRecovery emits the structured live takeover result. Reconnect
 // recovery is rebuilt from persisted state: summary message (structured routing
 // note), target reply triggerMessageId / queue entry sourceMessageId, or topic
@@ -341,6 +388,7 @@ func (e *Engine) recoverFromStall(req stallRecoveryRequest) stallRecoveryResult 
 			return result
 		}
 		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, blockedReason, loc, req.errMsg)
+		e.persistStallRecoveryNote(ctx, req.errMsg, handoffReturnNone, "", req.infos)
 		e.publishStallRecovery(req.topicID, "", stalledAgentID, stalledMessageID, "", handoffReturnNone, blockedReason)
 		return result
 	}
@@ -370,6 +418,7 @@ func (e *Engine) recoverFromStall(req stallRecoveryRequest) stallRecoveryResult 
 			return result
 		}
 		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, reason, loc, req.errMsg)
+		e.persistStallRecoveryNote(ctx, req.errMsg, handoffReturnNone, target, req.infos)
 		e.publishStallRecovery(req.topicID, "", stalledAgentID, stalledMessageID, target, handoffReturnNone, reason)
 		return result
 	}
@@ -379,10 +428,11 @@ func (e *Engine) recoverFromStall(req stallRecoveryRequest) stallRecoveryResult 
 	if dErr != nil {
 		reason := i18n.Pick(loc, "异常交回派发失败", "failed to dispatch recovery handoff")
 		result.Reason = reason
+		result.SummaryMessageID = summaryMsg.ID
+		summaryMsg = e.updateStallSummaryNote(ctx, summaryMsg, handoffReturnNone, target, req.infos)
 		if req.deferBlockedInbox {
 			return result
 		}
-		summaryMsg = e.updateStallSummaryNote(ctx, summaryMsg, handoffReturnNone, target, req.infos)
 		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, reason, loc, summaryMsg)
 		e.publishStallRecovery(req.topicID, summaryMsg.ID, stalledAgentID, stalledMessageID, target, handoffReturnNone, reason)
 		return result

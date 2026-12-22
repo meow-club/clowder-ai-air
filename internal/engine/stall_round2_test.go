@@ -382,6 +382,105 @@ func TestStallSingleBlockedNoneEventOmitsEmptySummaryMessageID(t *testing.T) {
 	if ev["outcome"] != "none" || ev["agentId"] != "worker" || ev["messageId"] != workerMsgID {
 		t.Fatalf("none event missing stalled identity: %+v (want worker/%s)", ev, workerMsgID)
 	}
+	origMsg, err := st.GetMessage(ctx, workerMsgID)
+	if err != nil {
+		t.Fatalf("read original stalled message: %v", err)
+	}
+	if !strings.Contains(origMsg.RoutingNote, "stall_recovery=1;outcome=none") {
+		t.Fatalf("single none outcome must persist structured marker on original message: %q", origMsg.RoutingNote)
+	}
+	if !strings.Contains(origMsg.RoutingNote, "agent=worker") || !strings.Contains(origMsg.RoutingNote, "msg="+workerMsgID) {
+		t.Fatalf("single none outcome must persist agent/msg identity: %q", origMsg.RoutingNote)
+	}
+}
+
+func TestStallSingleNonePreservesExistingOriginalRoutingNote(t *testing.T) {
+	t.Parallel()
+	clock := newFakeStallClock(time.Now().UTC())
+	eng, st := newStallMockEngine(t, clock, runtime.NewMockRunner())
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "保留原备注"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:     tp.ID,
+		SenderType:  store.SenderAgent,
+		AgentID:     "worker",
+		Content:     "halfway",
+		Status:      store.StatusError,
+		RoutingNote: "手动备注；stall_recovery=1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := eng.recoverFromStall(stallRecoveryRequest{
+		topicID:          tp.ID,
+		preferred:        "human",
+		infos:            []stallRecoveryInfo{{AgentID: "worker", AgentName: "Worker", OriginalMessageID: origMsg.ID}},
+		finishingAgentID: "worker",
+		errMsg:           origMsg,
+	})
+	if res.Outcome != handoffReturnNone {
+		t.Fatalf("explicit human target must persist none outcome, got %+v", res)
+	}
+	updated, err := st.GetMessage(ctx, origMsg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(updated.RoutingNote, "手动备注；stall_recovery=1;outcome=none;") {
+		t.Fatalf("original routing note not safely merged: %q", updated.RoutingNote)
+	}
+	if strings.Contains(updated.RoutingNote, "stall_recovery=1;stall_recovery") || strings.Count(updated.RoutingNote, "stall_recovery=1") != 1 {
+		t.Fatalf("structured marker must stay unique: %q", updated.RoutingNote)
+	}
+	if !strings.Contains(updated.RoutingNote, "agent=worker") || !strings.Contains(updated.RoutingNote, "msg="+origMsg.ID) {
+		t.Fatalf("merged structured note missing identity: %q", updated.RoutingNote)
+	}
+}
+
+func TestStallParallelEarlyDispatchFailureCorrectsSummaryNote(t *testing.T) {
+	t.Parallel()
+	clock := newFakeStallClock(time.Now().UTC())
+	eng, st := newStallMockEngine(t, clock, runtime.NewMockRunner(),
+		store.Agent{ID: "pm", Name: "pm", DisplayName: "PM", Available: true},
+	)
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "早发派发失败纠偏", LeadAgentID: "pm"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.mu.Lock()
+	eng.resetPending = true
+	eng.mu.Unlock()
+	t.Cleanup(func() {
+		eng.mu.Lock()
+		eng.resetPending = false
+		eng.mu.Unlock()
+	})
+	res := eng.recoverFromStall(stallRecoveryRequest{
+		topicID:           tp.ID,
+		preferred:         "pm",
+		infos:             []stallRecoveryInfo{{AgentID: "codex", AgentName: "Codex", OriginalMessageID: "codex-orig-msg"}},
+		finishingAgentID:  "codex",
+		deferBlockedInbox: true,
+	})
+	if res.Outcome != handoffReturnNone || res.SummaryMessageID == "" {
+		t.Fatalf("failed early dispatch must return none with persisted summary ID: %+v", res)
+	}
+	summaryMsg, err := st.GetMessage(ctx, res.SummaryMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(summaryMsg.RoutingNote, "outcome=none") {
+		t.Fatalf("failed early dispatch left stale predicted outcome: %q", summaryMsg.RoutingNote)
+	}
+	if strings.Contains(summaryMsg.RoutingNote, "outcome=dispatched") || strings.Contains(summaryMsg.RoutingNote, "outcome=queued") {
+		t.Fatalf("failed early dispatch must not persist dispatched/queued: %q", summaryMsg.RoutingNote)
+	}
+	if !strings.Contains(summaryMsg.RoutingNote, "agent=codex") || !strings.Contains(summaryMsg.RoutingNote, "msg=codex-orig-msg") {
+		t.Fatalf("corrected summary note missing identity: %q", summaryMsg.RoutingNote)
+	}
 }
 
 func TestPlannedRestartPreservesStallRecoveryBudget(t *testing.T) {
@@ -676,5 +775,234 @@ func TestPlannedRestartRestoresParallelStallDedupState(t *testing.T) {
 	}
 	if !strings.Contains(archive.RoutingNote, "outcome=dispatched") || !strings.Contains(archive.RoutingNote, "target=pm") || !strings.Contains(archive.RoutingNote, "agent=codex,gemini") {
 		t.Fatalf("restored archive summary lost structured outcome metadata: %q", archive.RoutingNote)
+	}
+}
+
+func TestPlannedRestartResumesParallelGroupAfterEarlyStallSummary(t *testing.T) {
+	t.Parallel()
+	clock := newFakeStallClock(time.Now().UTC())
+	st, err := store.Open(filepath.Join(t.TempDir(), "planned-parallel-early.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "pm", Name: "pm", DisplayName: "PM", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "mock", Available: true},
+		{ID: "gemini", Name: "gemini", DisplayName: "Gemini", Adapter: "mock", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	codexStarted := make(chan struct{})
+	geminiStarted := make(chan struct{})
+	pmStarted := make(chan struct{})
+	geminiProgress := make(chan struct{}, 1)
+	reg1 := runtime.NewDefaultRegistry()
+	reg1.Register("mock", &runtime.MockRunner{SteerHandler: func(runCtx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess1-" + req.AgentID})
+		switch req.AgentID {
+		case "codex":
+			close(codexStarted)
+			for {
+				select {
+				case <-steerCh:
+				case <-runCtx.Done():
+					return
+				}
+			}
+		case "gemini":
+			close(geminiStarted)
+			for {
+				select {
+				case <-geminiProgress:
+					emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "gemini progress"})
+				case <-runCtx.Done():
+					return
+				}
+			}
+		case "pm":
+			close(pmStarted)
+			for {
+				select {
+				case <-steerCh:
+				case <-runCtx.Done():
+					return
+				}
+			}
+		}
+	}})
+	eng1 := New(st, reg1)
+	eng1.SetStallOptions(stallTestConfig(clock))
+	eng1.SetPlannedRestartStagger(0)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "并行早发摘要在计划重启后续接", LeadAgentID: "pm"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trigger, err := st.CreateMessage(ctx, store.Message{TopicID: tp.ID, SenderType: store.SenderUser, Content: "并行"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := clock.Now()
+	eng1.dispatchParallelGroupTargets(tp.ID, []string{"codex", "gemini"}, trigger, false, "", "", "", 0, "pm", nil)
+	<-codexStarted
+	<-geminiStarted
+	waitStallUntil(t, 3*time.Second, "both parallel turns active", func() bool {
+		codexID, _, codexActive := eng1.ActiveTurnInfo(tp.ID, "codex")
+		geminiID, _, geminiActive := eng1.ActiveTurnInfo(tp.ID, "gemini")
+		return codexActive && geminiActive && codexID != "" && geminiID != ""
+	})
+	// Keep gemini alive past codex's stop threshold, then let codex stall first.
+	clock.Advance(20 * time.Minute)
+	geminiProgress <- struct{}{}
+	waitStallUntil(t, 3*time.Second, "gemini progress at +20m", func() bool {
+		stt, ok := eng1.ActiveAgentStates(tp.ID)["gemini"]
+		return ok && stt.LastProgressAt != nil && stt.LastProgressAt.Equal(base.Add(20*time.Minute))
+	})
+	clock.Advance(10 * time.Minute)
+	waitStallUntil(t, 4*time.Second, "codex stopped while gemini still running", func() bool {
+		states := eng1.ActiveAgentStates(tp.ID)
+		_, codexActive := states["codex"]
+		_, geminiActive := states["gemini"]
+		return !codexActive && geminiActive
+	})
+	waitStallUntil(t, 4*time.Second, "early stall summary dispatched and recorded", func() bool {
+		eng1.mu.Lock()
+		s := eng1.slots[slotKey{topicID: tp.ID, agentID: "gemini"}]
+		recorded := s != nil && s.activeParallel != nil && s.activeParallel.stallDispatched && s.activeParallel.stallSummaryMsgID != ""
+		eng1.mu.Unlock()
+		if !recorded {
+			return false
+		}
+		select {
+		case <-pmStarted:
+			return true
+		default:
+			return false
+		}
+	})
+	var earlySummary store.Message
+	for _, m := range mustListMessages(t, st, tp.ID) {
+		if m.SenderType == store.SenderSystem && strings.Contains(m.Content, "并行结果") && strings.Contains(m.Content, "自动止损异常摘要") {
+			earlySummary = m
+			break
+		}
+	}
+	if earlySummary.ID == "" {
+		t.Fatal("missing persisted early parallel stall summary")
+	}
+
+	manifest, err := eng1.PreparePlannedRestart(ctx, "update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.ParallelGroups) != 1 {
+		t.Fatalf("expected 1 parallel group in manifest, got %+v", manifest.ParallelGroups)
+	}
+	pg := manifest.ParallelGroups[0]
+	if pg.StallSummaryMsgID != earlySummary.ID || !pg.StallDispatched || !pg.StallAttempted || len(pg.StallInfos) != 1 || pg.StallInfos[0].AgentID != "codex" {
+		t.Fatalf("manifest lost early parallel stall state: %+v", pg)
+	}
+	var geminiTurn *PlannedRestartTurn
+	for i := range manifest.Turns {
+		if manifest.Turns[i].AgentID == "gemini" {
+			geminiTurn = &manifest.Turns[i]
+		}
+	}
+	if geminiTurn == nil || geminiTurn.ParallelGroup != 1 || !geminiTurn.StallRecovery {
+		t.Fatalf("manifest missing resumed parallel sibling turn: %+v", manifest.Turns)
+	}
+	eng1.CancelAllForPlannedRestart("update")
+	eng1.Wait()
+
+	consumed, ok, err := ConsumePlannedRestartManifest(ctx, st)
+	if err != nil || !ok {
+		t.Fatalf("consume manifest: ok=%v err=%v", ok, err)
+	}
+	if len(consumed.ParallelGroups) != 1 || consumed.ParallelGroups[0].StallSummaryMsgID != earlySummary.ID {
+		t.Fatalf("consumed manifest lost early summary ID: %+v", consumed.ParallelGroups)
+	}
+
+	resumedGeminiStarted := make(chan struct{})
+	geminiSteer := make(chan struct{})
+	var pmCalls atomic.Int32
+	reg2 := runtime.NewDefaultRegistry()
+	reg2.Register("mock", &runtime.MockRunner{SteerHandler: func(runCtx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess2-" + req.AgentID})
+		switch req.AgentID {
+		case "gemini":
+			close(resumedGeminiStarted)
+			for {
+				select {
+				case <-geminiSteer:
+				case <-runCtx.Done():
+					return
+				}
+			}
+		case "pm":
+			pmCalls.Add(1)
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "pm resumed"})
+		}
+	}})
+	eng2 := New(st, reg2)
+	eng2.SetStallOptions(stallTestConfig(clock))
+	eng2.SetPlannedRestartStagger(0)
+	eng2.RecoverPlannedRestartTurns(ctx, consumed, nil)
+	select {
+	case <-resumedGeminiStarted:
+	case <-time.After(4 * time.Second):
+		t.Fatal("resumed parallel sibling gemini was not dispatched after planned restart")
+	}
+	waitStallUntil(t, 3*time.Second, "resumed gemini active", func() bool {
+		stt, ok := eng2.ActiveAgentStates(tp.ID)["gemini"]
+		return ok && stt.MessageID != ""
+	})
+	geminiResumedID := eng2.ActiveAgentStates(tp.ID)["gemini"].MessageID
+	resumedMsg, err := st.GetMessage(ctx, geminiResumedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasStallRecoveryMarker(resumedMsg.RoutingNote) {
+		t.Fatalf("resumed parallel sibling lost budget marker: %q", resumedMsg.RoutingNote)
+	}
+	waitStallUntil(t, 3*time.Second, "resumed pm turn completed", func() bool {
+		return pmCalls.Load() == 1 && len(eng2.ActiveAgents(tp.ID)) == 1
+	})
+	clock.Advance(30 * time.Minute)
+	waitStallUntil(t, 5*time.Second, "resumed gemini stalls into final archive summary", func() bool {
+		if len(eng2.ActiveAgents(tp.ID)) != 0 {
+			return false
+		}
+		for _, m := range mustListMessages(t, st, tp.ID) {
+			if m.SenderType == store.SenderSystem && strings.Contains(m.Content, "异常成员") && strings.Contains(m.Content, "后续成员摘要如下") {
+				return true
+			}
+		}
+		return false
+	})
+	eng2.Wait()
+	time.Sleep(80 * time.Millisecond)
+	if pmCalls.Load() != 1 {
+		t.Fatalf("second parallel stall must not wake PM again, got %d PM runs", pmCalls.Load())
+	}
+	var archive *store.Message
+	for _, m := range mustListMessages(t, st, tp.ID) {
+		if m.SenderType == store.SenderSystem && strings.Contains(m.Content, "异常成员") && strings.Contains(m.Content, "后续成员摘要如下") {
+			cp := m
+			archive = &cp
+		}
+	}
+	if archive == nil {
+		t.Fatal("missing final parallel archive summary after planned restart")
+	}
+	if !strings.Contains(archive.Content, geminiResumedID) {
+		t.Fatalf("final archive summary missing resumed sibling details (%s):\n%s", geminiResumedID, archive.Content)
+	}
+	if !strings.Contains(archive.RoutingNote, "outcome=dispatched") || !strings.Contains(archive.RoutingNote, "agent=codex,gemini") {
+		t.Fatalf("final archive summary missing structured outcome metadata: %q", archive.RoutingNote)
 	}
 }
