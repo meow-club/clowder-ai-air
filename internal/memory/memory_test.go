@@ -985,3 +985,93 @@ func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
 	must(t, err == nil && len(items) == 1 && items[0].Kind == KindEpisode && items[0].Text == "发布前必须实跑全量相关门禁",
 		"explicit episode not saved: %+v %v", items, err)
 }
+
+func TestTranslateItemReadOnlyFenceAndErrors(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	var gotSys, gotUser, reply string
+	var compErr error
+	comp := func(c context.Context, agentID, system, user string) (string, error) {
+		calls++
+		gotSys, gotUser = system, user
+		if compErr != nil {
+			return "", compErr
+		}
+		return reply, nil
+	}
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp), WithExtractTimeout(80*time.Millisecond))
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj-tr")}
+	saved := save(t, svc, actor, Input{
+		Text:  "Always run go test before merging PRs into main",
+		Kind:  KindRule,
+		Scope: ScopeGlobal,
+	})
+	var beforeVer int64
+	var beforeUpd int64
+	must(t, svc.db.QueryRowContext(ctx, "SELECT version, updated FROM memories WHERE id=?", saved.ID).Scan(&beforeVer, &beforeUpd) == nil, "read before")
+
+	// Empty id fails early without calling the model.
+	_, err := svc.TranslateItem(ctx, "  ")
+	must(t, errors.Is(err, ErrInvalid) && calls == 0, "empty id: %v calls=%d", err, calls)
+
+	// Missing item returns ErrNotFound without calling the model.
+	_, err = svc.TranslateItem(ctx, "missing-id")
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "missing id: %v calls=%d", err, calls)
+
+	// Missing agent returns ErrAgentRequired without calling the model.
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, ErrAgentRequired) && calls == 0, "no agent: %v calls=%d", err, calls)
+
+	// Configure agent and test read-only translation.
+	_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config: %v", err)
+	reply = "```json\n{\"text\":\"合并 PR 前始终运行 go test\"}\n```"
+	res, err := svc.TranslateItem(ctx, saved.ID)
+	must(t, err == nil && res.ID == saved.ID && res.Text == "合并 PR 前始终运行 go test", "translate: %+v %v", res, err)
+	must(t, strings.Contains(gotSys, "不可信") && strings.Contains(gotSys, "简体中文"), "prompt: %s", gotSys)
+	must(t, strings.Contains(gotUser, "Always run go test"), "user prompt: %s", gotUser)
+
+	// Historical rows containing secret-like strings are redacted before reaching the model.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		legacy := Memory{ID: "legacy-secret", Scope: ScopeGlobal, Kind: KindFact, Text: "Use gateway token=secret123 for staging", Version: 1, Updated: 1700000000000}
+		return svc.put(ctx, tx, &legacy)
+	}) == nil, "seed legacy secret row")
+	_, err = svc.TranslateItem(ctx, "legacy-secret")
+	must(t, err == nil, "translate legacy secret: %v", err)
+	must(t, !strings.Contains(gotUser, "secret123") && strings.Contains(gotUser, "[redacted]"), "redaction: %s", gotUser)
+
+	// Database row must stay completely untouched.
+	var afterText string
+	var afterVer, afterUpd int64
+	must(t, svc.db.QueryRowContext(ctx, "SELECT text, version, updated FROM memories WHERE id=?", saved.ID).Scan(&afterText, &afterVer, &afterUpd) == nil, "read after")
+	must(t, afterText == saved.Text && afterVer == beforeVer && afterUpd == beforeUpd, "db mutated: text=%q ver=%d/%d upd=%d/%d", afterText, afterVer, beforeVer, afterUpd, beforeUpd)
+
+	// Invalid JSON and unsafe output are rejected.
+	reply = `{"text":""}`
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, errBadOutput), "empty json text: %v", err)
+	reply = `not-json`
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, errBadOutput), "bad json: %v", err)
+
+	// Timeout maps to DeadlineExceeded.
+	compErr = context.DeadlineExceeded
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, context.DeadlineExceeded), "timeout: %v", err)
+	compErr = nil
+
+	// Forgotten item and forgotten-fence twin must never be sent to the model.
+	twin := save(t, svc, actor, Input{Text: "Internal build cache lives in .tools/gocache", Kind: KindFact, Scope: ScopeGlobal})
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		f := twin
+		f.ID = "forgotten-twin"
+		f.Archived = "forgotten"
+		return svc.put(ctx, tx, &f)
+	}) == nil, "seed forgotten twin")
+	prevCalls := calls
+	_, err = svc.TranslateItem(ctx, twin.ID)
+	must(t, errors.Is(err, ErrNotFound) && calls == prevCalls, "fenced twin must not call model: %v calls=%d/%d", err, calls, prevCalls)
+	must(t, svc.DeleteItem(ctx, saved.ID) == nil, "forget item")
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, ErrNotFound) && calls == prevCalls, "forgotten item must not call model: %v calls=%d/%d", err, calls, prevCalls)
+}

@@ -972,3 +972,63 @@ func TestMemoryAutoExtractUsesResolvedLocale(t *testing.T) {
 	check(i18n.PrefEn, "english extraction prompt fact", "请记住第一条")
 	check(i18n.PrefZhCN, "中文提炼界面语言事实", "请记住第二条")
 }
+
+func TestMemoryTranslateItemHTTP(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open: %v", err)
+	defer st.Close()
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "cat-tr", Name: "cat-tr", DisplayName: "cat-tr", Adapter: "mock", Model: "mock-model-x", ReasoningEffort: "low", Available: true})
+	memTestMust(t, err == nil, "agent: %v", err)
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	reg.Register("mock", mock)
+	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if strings.Contains(req.SystemPrompt, "只读翻译器") {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"text":"始终在提交前运行测试"}`})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	}
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetMemoryDir(filepath.Join(root, "memory"))
+	defer func() { _ = srv.Close() }()
+	h := srv.Handler()
+
+	do := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Host = "127.0.0.1:3030"
+		req.RemoteAddr = "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	svc := srv.memoryService()
+	saved, err := svc.Save(ctx, memory.Actor{}, memory.Input{Text: "Always run tests before committing changes", Kind: memory.KindRule, Scope: memory.ScopeGlobal})
+	memTestMust(t, err == nil, "save: %v", err)
+
+	// Missing agent returns 400 agent not selected.
+	rec := do("POST", "/api/v1/memory/items/"+saved.ID+"/translate")
+	memTestMust(t, rec.Code == 400 && strings.Contains(rec.Body.String(), "agent not selected"), "no agent: %d %s", rec.Code, rec.Body.String())
+
+	// Enable agent and translate.
+	_, err = svc.SetConfig(ctx, memory.Config{Enabled: false, DreamEnabled: false, DreamIntervalMinutes: 60, AgentID: "cat-tr"})
+	memTestMust(t, err == nil, "set config: %v", err)
+	rec = do("POST", "/api/v1/memory/items/"+saved.ID+"/translate")
+	memTestMust(t, rec.Code == 200, "translate: %d %s", rec.Code, rec.Body.String())
+	var out memory.TranslationView
+	memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &out) == nil && out.ID == saved.ID && out.Text == "始终在提交前运行测试", "body: %s", rec.Body.String())
+
+	// Original memory remains unchanged.
+	items, err := svc.ListItems(ctx, "Always run tests", memory.ScopeGlobal)
+	memTestMust(t, err == nil && len(items) == 1 && items[0].Text == saved.Text, "original mutated: %+v %v", items, err)
+
+	// Missing and forgotten items return 404.
+	rec = do("POST", "/api/v1/memory/items/does-not-exist/translate")
+	memTestMust(t, rec.Code == 404, "missing: %d %s", rec.Code, rec.Body.String())
+	memTestMust(t, svc.DeleteItem(ctx, saved.ID) == nil, "delete: %v", err)
+	rec = do("POST", "/api/v1/memory/items/"+saved.ID+"/translate")
+	memTestMust(t, rec.Code == 404, "forgotten: %d %s", rec.Code, rec.Body.String())
+}

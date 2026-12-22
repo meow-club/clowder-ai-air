@@ -122,3 +122,34 @@ export function formatMemoryDateTime(iso: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+const CODE_OR_PATH_NOISE = /`[^`]*`|https?:\/\/\S+|[A-Za-z]:\\[^\s]+|\/(?:[\w.-]+\/)+[\w.-]*|--?[A-Za-z0-9_-]+/g;
+const HAN_CHAR = /\p{Script=Han}/u;
+const ENGLISH_WORD = /[A-Za-z]{2,}/g;
+/**
+ * Conservative detector for English-only durable memory prose.
+ * Excludes mixed Chinese/English technical rules, URLs, paths, commands, and short tokens.
+ */
+export function isEnglishMemoryText(raw: string): boolean {
+  const cleaned = String(raw ?? "").replace(CODE_OR_PATH_NOISE, " ").trim();
+  if (!cleaned || HAN_CHAR.test(cleaned)) return false;
+  const words = cleaned.match(ENGLISH_WORD) ?? [];
+  const letters = words.reduce((sum, word) => sum + word.length, 0);
+  return words.length >= 4 && letters >= 18;
+}
+export function isMemoryAgentRequiredError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 400 && /agent not selected/i.test(err.message);
+}
+export function memoryTranslateErrorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 504 || err.code === "memory_timeout") {
+      return tr("翻译超时，请稍后重试", "Translation timed out, please retry");
+    }
+    if (err.status === 499 || err.code === "request_canceled") {
+      return tr("翻译已取消", "Translation canceled");
+    }
+    if (err.status === 404) {
+      return tr("该条记忆已不存在或已遗忘", "This memory is unavailable or forgotten");
+    }
+  }
+  return errorText(err);
+}

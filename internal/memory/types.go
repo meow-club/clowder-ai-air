@@ -110,6 +110,10 @@ type ItemView struct {
 	AgentID   string `json:"agentId"`
 	UpdatedAt string `json:"updatedAt"`
 }
+type TranslationView struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
 type DreamRunView struct {
 	ID              string `json:"id"`
 	CreatedAt       string `json:"createdAt"`

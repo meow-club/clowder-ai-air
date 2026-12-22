@@ -599,6 +599,11 @@ export const libraryApi = {
       { method: "PUT", body: JSON.stringify(body) }),
   deleteMemoryItem: (id: string) =>
     req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  translateMemoryItem: (id: string, signal?: AbortSignal) =>
+    req<{ id: string; text: string }>(`/api/v1/memory/items/${encodeURIComponent(id)}/translate`, {
+      method: "POST",
+      ...(signal ? { signal } : {}),
+    }),
   listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
   getMemoryDreamDetail: (id: string, signal?: AbortSignal) =>
     req<MemoryDreamDetail>(`/api/v1/memory/dreams/${encodeURIComponent(id)}`, signal ? { signal } : undefined),
