@@ -140,6 +140,58 @@ function MemberEmptyUnknownView({
   );
 }
 
+function MemberEmptyNoCLIView({
+  scanning, syncingDetected, onOpenCLITools, onSyncDetected, onRescanHarnesses,
+}: {
+  scanning: boolean;
+  syncingDetected: boolean;
+  onOpenCLITools?: (focusAdapter?: string) => void;
+  onSyncDetected: (adapters?: string[]) => void;
+  onRescanHarnesses: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="member-empty-title">
+        {L("尚未检测到本机 AI CLI", "No local AI CLIs detected")}
+      </div>
+      <div className="member-empty-desc">
+        {L(
+          "先安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI，完成后会自动同步到团队。",
+          "Install Claude Code, Codex, DeepSeek (dsh), or another supported CLI first. It will sync to your team automatically.",
+        )}
+      </div>
+      <div className="member-empty-actions">
+        {onOpenCLITools ? (
+          <button type="button" className="btn primary" onClick={() => onOpenCLITools()}>
+            <Terminal size={14} />
+            <span>{L("安装 CLI", "Install CLI")}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn primary"
+            disabled={scanning || syncingDetected}
+            onClick={() => onSyncDetected()}
+          >
+            <RefreshSpinner active={scanning || syncingDetected} size={13} />
+            <span>{scanning || syncingDetected ? L("正在扫描...", "Scanning...") : L("扫描本机 CLI", "Scan local CLIs")}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn"
+          disabled={scanning || syncingDetected}
+          onClick={onRescanHarnesses}
+        >
+          <RefreshSpinner active={scanning} size={13} />
+          <span>{L("重新扫描", "Rescan")}</span>
+        </button>
+      </div>
+    </>
+  );
+}
+
 export function MemberEmptyState({
   unaddedInstalledHarnesses,
   outdatedInstalledHarnesses = [],
@@ -288,52 +340,13 @@ export function MemberEmptyState({
             onSyncDetected={onSyncDetected}
           />
         ) : (
-          <>
-            <div className="member-empty-title">
-              {L("尚未检测到本机 AI CLI", "No local AI CLIs detected")}
-            </div>
-            <div className="member-empty-desc">
-              {L(
-                "先安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI，完成后会自动同步到团队。",
-                "Install Claude Code, Codex, DeepSeek (dsh), or another supported CLI first. It will sync to your team automatically.",
-              )}
-            </div>
-            <div className="member-empty-actions">
-              {onOpenCLITools ? (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => onOpenCLITools()}
-                >
-                  <Terminal size={14} />
-                  <span>{L("安装 CLI", "Install CLI")}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={scanning || syncingDetected}
-                  onClick={() => onSyncDetected()}
-                >
-                  <RefreshSpinner active={scanning || syncingDetected} size={13} />
-                  <span>
-                    {scanning || syncingDetected
-                      ? L("正在扫描...", "Scanning...")
-                      : L("扫描本机 CLI", "Scan local CLIs")}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn"
-                disabled={scanning || syncingDetected}
-                onClick={onRescanHarnesses}
-              >
-                <RefreshSpinner active={scanning} size={13} />
-                <span>{L("重新扫描", "Rescan")}</span>
-              </button>
-            </div>
-          </>
+          <MemberEmptyNoCLIView
+            scanning={scanning}
+            syncingDetected={syncingDetected}
+            onOpenCLITools={onOpenCLITools}
+            onSyncDetected={onSyncDetected}
+            onRescanHarnesses={onRescanHarnesses}
+          />
         )}
         {scanFeedback && <div className="member-empty-feedback">{scanFeedback}</div>}
         {memberErr && <div className="member-empty-err">{memberErr}</div>}
