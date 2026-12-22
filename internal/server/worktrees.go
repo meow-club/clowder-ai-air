@@ -71,12 +71,11 @@ type parsedWorktree struct {
 	IsMain   bool
 }
 
-func isUNCOrNetworkPath(p string) bool {
-	if len(p) < 2 {
-		return false
-	}
-	return (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
-}
+var (
+	worktreeGitRunner = runGit
+	worktreeLstat     = os.Lstat
+	worktreeReadDir   = os.ReadDir
+)
 
 func canonicalPath(p string) string {
 	p = strings.TrimSpace(p)
@@ -84,9 +83,9 @@ func canonicalPath(p string) string {
 		return ""
 	}
 	clean := filepath.Clean(p)
-	// Never invoke EvalSymlinks on UNC/network paths (//host/share, \\host\share):
+	// Never invoke EvalSymlinks on UNC/device/network paths (//host/share, \\host\share, \??\...):
 	// on Windows it triggers blocking SMB/MUP resolution (~21s per attempt).
-	if isUNCOrNetworkPath(p) || isUNCOrNetworkPath(clean) {
+	if procutil.IsUNCOrDevicePath(p) || procutil.IsUNCOrDevicePath(clean) {
 		return procutil.PathKey(clean)
 	}
 	if eval, err := filepath.EvalSymlinks(clean); err == nil && eval != "" {
@@ -160,6 +159,9 @@ func parseGitWorktreePorcelain(raw string) []parsedWorktree {
 	// Identify main worktree: `.git` is a directory (linked worktrees have a `.git` file).
 	foundMain := false
 	for i := range list {
+		if procutil.IsUNCOrDevicePath(list[i].Path) {
+			continue
+		}
 		if info, err := os.Stat(filepath.Join(list[i].Path, ".git")); err == nil && info.IsDir() {
 			list[i].IsMain = true
 			foundMain = true
@@ -173,16 +175,19 @@ func parseGitWorktreePorcelain(raw string) []parsedWorktree {
 }
 
 func listProjectGitWorktrees(ctx context.Context, projectPath string) (isGit bool, entries []parsedWorktree, err error) {
-	out, gErr := runGit(ctx, projectPath, "rev-parse", "--is-inside-work-tree")
+	if procutil.IsUNCOrDevicePath(projectPath) {
+		return false, nil, nil
+	}
+	out, gErr := worktreeGitRunner(ctx, projectPath, "rev-parse", "--is-inside-work-tree")
 	if gErr != nil {
-		if _, err := os.Lstat(filepath.Join(projectPath, ".git")); !os.IsNotExist(err) {
+		if _, err := worktreeLstat(filepath.Join(projectPath, ".git")); !os.IsNotExist(err) {
 			return false, nil, gErr
 		}
 	}
 	if gErr != nil || strings.TrimSpace(string(out)) != "true" {
 		return false, nil, nil
 	}
-	out, gErr = runGit(ctx, projectPath, "worktree", "list", "--porcelain")
+	out, gErr = worktreeGitRunner(ctx, projectPath, "worktree", "list", "--porcelain")
 	if gErr != nil {
 		return true, nil, gErr
 	}

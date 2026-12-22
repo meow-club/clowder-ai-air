@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -28,7 +29,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid path"))
 		return
 	}
-	if isUNCOrDevicePath(rawPath) {
+	if procutil.IsUNCOrDevicePath(rawPath) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error": "permission denied",
 			"code":  "permission_denied",

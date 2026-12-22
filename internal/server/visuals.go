@@ -363,7 +363,7 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 	resolved, matchedRoot, err = s.resolveTopicFileOnce(ctx, tp, cleanPath)
 	if errors.Is(err, os.ErrNotExist) && strings.Contains(cleanPath, "%") {
 		if unescaped, uErr := url.PathUnescape(cleanPath); uErr == nil && unescaped != cleanPath {
-			if isUNCOrDevicePath(unescaped) {
+			if procutil.IsUNCOrDevicePath(unescaped) {
 				return "", "", os.ErrPermission
 			}
 			return s.resolveTopicFileOnce(ctx, tp, filepath.Clean(unescaped))
@@ -373,7 +373,7 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 }
 
 func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
-	if isUNCOrDevicePath(cleanPath) {
+	if procutil.IsUNCOrDevicePath(cleanPath) {
 		return "", "", os.ErrPermission
 	}
 
@@ -602,7 +602,7 @@ func normalizeFileURIPath(host, uPath string) string {
 
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	s := strings.TrimSpace(raw)
-	if isUNCOrDevicePath(s) {
+	if procutil.IsUNCOrDevicePath(s) {
 		return s, 0, 0
 	}
 	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
@@ -658,7 +658,7 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 		}
 	}
 
-	if isUNCOrDevicePath(s) {
+	if procutil.IsUNCOrDevicePath(s) {
 		return s, startLine, endLine
 	}
 

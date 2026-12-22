@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestExtractPathsFromToolInput(t *testing.T) {
@@ -99,7 +101,7 @@ func TestExtractPathsSkipsURLsAndUNCPaths(t *testing.T) {
 
 	got := extractPathsFromCommand(sample, cwd)
 	for _, p := range got {
-		if isUNCOrNetworkPath(p) {
+		if procutil.IsUNCOrDevicePath(p) {
 			t.Fatalf("unexpected UNC/network path extracted: %q (all=%v)", p, got)
 		}
 	}

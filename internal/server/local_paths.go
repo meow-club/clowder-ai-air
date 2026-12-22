@@ -116,10 +116,13 @@ func inspectLocalPaths(rawPaths []string) []LocalPathItem {
 			break
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		if trimmed == "" || strings.ContainsRune(trimmed, 0) || procutil.IsUNCOrDevicePath(trimmed) {
 			continue
 		}
 		clean := filepath.Clean(trimmed)
+		if procutil.IsUNCOrDevicePath(clean) {
+			continue
+		}
 		if abs, err := filepath.Abs(clean); err == nil {
 			clean = abs
 		}

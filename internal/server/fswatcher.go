@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -43,7 +45,23 @@ func isHiddenTreeEntry(name string) bool {
 }
 
 func readTreeListing(target string, includeHidden bool) (treeListing, error) {
+	if procutil.IsUNCOrDevicePath(target) {
+		err := errors.New("UNC, device, and remote file:// paths are not supported")
+		return treeListing{
+			Path:    strings.TrimSpace(target),
+			Entries: []treeEntry{},
+			Error:   err.Error(),
+		}, err
+	}
 	clean := filepath.Clean(target)
+	if procutil.IsUNCOrDevicePath(clean) {
+		err := errors.New("UNC, device, and remote file:// paths are not supported")
+		return treeListing{
+			Path:    clean,
+			Entries: []treeEntry{},
+			Error:   err.Error(),
+		}, err
+	}
 	entries, err := os.ReadDir(clean)
 	if err != nil {
 		return treeListing{
@@ -234,10 +252,13 @@ func (fw *fsWatcher) SetClientWatches(clientID, topicID string, rawPaths []strin
 	desired := make(map[string]struct{}, len(rawPaths))
 	for _, raw := range rawPaths {
 		raw = strings.TrimSpace(raw)
-		if raw == "" {
+		if raw == "" || procutil.IsUNCOrDevicePath(raw) {
 			continue
 		}
 		clean := filepath.Clean(raw)
+		if procutil.IsUNCOrDevicePath(clean) {
+			continue
+		}
 		if _, exists := desired[clean]; exists {
 			continue
 		}

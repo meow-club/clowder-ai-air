@@ -153,6 +153,9 @@ func (s *Server) resolveTopicFSParent(ctx context.Context, tp store.Topic, paren
 	if parentReq == "" {
 		parentReq = tp.Projects[0].Path
 	}
+	if procutil.IsUNCOrDevicePath(parentReq) {
+		return "", "", http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported")
+	}
 	var matchedRoot, resolvedParent string
 	for _, proj := range tp.Projects {
 		if res, rErr := resolveWithinRoot(parentReq, proj.Path); rErr == nil {
@@ -252,6 +255,9 @@ func (s *Server) resolveTopicFSSearchRoots(ctx context.Context, tp store.Topic, 
 }
 
 func searchRepoFS(proj store.Project, qLower string, includeHidden bool) ([]fsSearchHit, bool) {
+	if procutil.IsUNCOrDevicePath(proj.Path) {
+		return nil, false
+	}
 	root := filepath.Clean(proj.Path)
 	visited := 0
 	truncated := false
@@ -405,6 +411,10 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	if matchedProj == nil {
 		writeErr(w, http.StatusForbidden, errors.New("repo is not attached to this topic"))
+		return
+	}
+	if procutil.IsUNCOrDevicePath(matchedProj.Path) {
+		writeErr(w, http.StatusBadRequest, errors.New("UNC, device, and remote file:// paths are not supported"))
 		return
 	}
 

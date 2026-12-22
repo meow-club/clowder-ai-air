@@ -2,36 +2,10 @@ package server
 
 import (
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
-
-// isUNCOrDevicePath reports whether raw looks like a Windows UNC path
-// (\\server\share, //server/share, /\server/share, \/server\share),
-// a Windows device namespace path (\\?\..., \\.\...), or a remote-host file:// URI.
-// Rejecting these before touching the filesystem prevents SMB/NetNTLM leaks on Windows.
-func isUNCOrDevicePath(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return false
-	}
-	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
-		if u, err := url.Parse(s); err == nil && u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-			return true
-		}
-		after := s[7:]
-		trimmedLeft := strings.TrimLeft(after, "/")
-		if strings.HasPrefix(after, `\\`) || strings.HasPrefix(after, "//") || strings.HasPrefix(trimmedLeft, `\\`) {
-			return true
-		}
-	}
-	if len(s) >= 2 && (s[0] == '\\' || s[0] == '/') && (s[1] == '\\' || s[1] == '/') {
-		return true
-	}
-	return false
-}
 
 func isWindowsDrivePath(p string) bool {
 	return len(p) >= 2 &&

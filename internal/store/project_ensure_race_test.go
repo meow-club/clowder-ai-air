@@ -78,9 +78,29 @@ func TestEnsureProjectInvalidPath(t *testing.T) {
 	}
 	defer st.Close()
 
-	for _, raw := range []string{"", "   ", ".", "./"} {
+	for _, raw := range []string{
+		"", "   ", ".", "./",
+		`\\192.0.2.1\share`,
+		`//192.0.2.1/share`,
+		`/\192.0.2.1/share`,
+		`\/192.0.2.1\share`,
+		`\\?\C:\Windows`,
+		`\\.\pipe\foo`,
+		`\??\C:\Windows`,
+		`/??/C:/Windows`,
+		`file://192.0.2.1/share`,
+		`file:////192.0.2.1/share`,
+		`file:///\\192.0.2.1\share`,
+	} {
 		if _, err := st.EnsureProject(context.Background(), "bad", raw); !errors.Is(err, ErrInvalidProjectPath) {
 			t.Fatalf("EnsureProject(%q) err=%v want ErrInvalidProjectPath", raw, err)
 		}
+	}
+	projects, err := st.ListProjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("expected 0 stored projects after rejecting invalid/UNC paths, got %+v", projects)
 	}
 }

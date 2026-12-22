@@ -202,7 +202,13 @@ func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
 }
 
 func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
-	fi, err := os.Stat(p.Dir)
+	if procutil.IsUNCOrDevicePath(p.Dir) {
+		res.Problems = append(res.Problems, Problem{
+			Scope: p.Dir, Kind: "project", Error: "UNC, device, and remote file:// paths are not supported",
+		})
+		return
+	}
+	fi, err := libraryPathStat(p.Dir)
 	if err != nil || !fi.IsDir() {
 		res.Problems = append(res.Problems, Problem{
 			Scope: p.Dir, Kind: "project", Error: "project directory does not exist",
@@ -608,8 +614,10 @@ func (m *Manager) removeProject(lib *Library, dir string) (SyncResult, error) {
 	p.Skills = nil
 	p.Servers = nil
 	res := SyncResult{}
-	if fi, err := os.Stat(p.Dir); err == nil && fi.IsDir() {
-		m.syncProject(lib, p, &res)
+	if !procutil.IsUNCOrDevicePath(p.Dir) {
+		if fi, err := libraryPathStat(p.Dir); err == nil && fi.IsDir() {
+			m.syncProject(lib, p, &res)
+		}
 	}
 	lib.Projects = slices.Delete(lib.Projects, idx, idx+1)
 	return res, nil

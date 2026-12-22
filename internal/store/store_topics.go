@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const topicSelectCols = `
@@ -66,9 +68,15 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	if trimmed == "" {
 		return Project{}, ErrInvalidProjectPath
 	}
+	if procutil.IsUNCOrDevicePath(trimmed) {
+		return Project{}, fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+	}
 	cleanPath := filepath.Clean(trimmed)
 	if cleanPath == "" || cleanPath == "." {
 		return Project{}, ErrInvalidProjectPath
+	}
+	if procutil.IsUNCOrDevicePath(cleanPath) {
+		return Project{}, fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
 	}
 
 	if existing, err := s.getProjectByPath(ctx, cleanPath); err == nil {

@@ -13,8 +13,11 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+var schedulePathStat = os.Stat
+
 // ValidateScheduleProjectPaths cleans, expands ~, deduplicates (case-insensitively on Windows),
 // and verifies that every non-empty configured project path exists and is a directory.
+// UNC, device namespace, and remote file:// paths are rejected before any filesystem stat.
 // Empty/whitespace-only entries are ignored; an empty list returns (nil, nil).
 func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {
@@ -27,15 +30,21 @@ func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 		if trimmed == "" {
 			continue
 		}
+		if procutil.IsUNCOrDevicePath(trimmed) {
+			return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
+		}
 		p := procutil.ExpandHomePath(trimmed)
 		if p == "" || p == "." {
 			return nil, fmt.Errorf("配置的工作目录无效：%s", trimmed)
+		}
+		if procutil.IsUNCOrDevicePath(p) {
+			return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
 		}
 		key := procutil.PathKey(p)
 		if _, dup := seen[key]; dup {
 			continue
 		}
-		st, err := os.Stat(p)
+		st, err := schedulePathStat(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("配置的工作目录不存在：%s", p)

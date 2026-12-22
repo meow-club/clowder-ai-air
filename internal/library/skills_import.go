@@ -146,8 +146,14 @@ func formatRejectedSkillCandidatesError(source string, rejected []rejectedSkillC
 }
 
 func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (scanRoot, resolvedSource string, cleanup func(), err error) {
+	if procutil.IsUNCOrDevicePath(source) {
+		return "", "", nil, fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", source)
+	}
 	expanded := expandHome(source, m.homeDir)
-	if fi, err := os.Stat(expanded); err == nil && fi.IsDir() {
+	if procutil.IsUNCOrDevicePath(expanded) {
+		return "", "", nil, fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", source)
+	}
+	if fi, err := libraryPathStat(expanded); err == nil && fi.IsDir() {
 		return expanded, expanded, nil, nil
 	}
 	gitURL := normalizeGitSource(source)

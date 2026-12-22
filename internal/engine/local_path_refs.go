@@ -135,7 +135,7 @@ func extractReferencedLocalPaths(
 
 func resolveExplicitExistingLocalPath(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsRune(s, 0) {
+	if s == "" || strings.ContainsRune(s, 0) || procutil.IsUNCOrDevicePath(s) {
 		return "", false
 	}
 
@@ -175,10 +175,13 @@ func resolveExplicitExistingLocalPath(raw string) (string, bool) {
 		s = filepath.Join(home, s[2:])
 	}
 
-	if !filepath.IsAbs(s) {
+	if !filepath.IsAbs(s) || procutil.IsUNCOrDevicePath(s) {
 		return "", false
 	}
 	clean := filepath.Clean(s)
+	if procutil.IsUNCOrDevicePath(clean) {
+		return "", false
+	}
 	// Avoid treating root "/" or bare drive root as an implicit grant.
 	if clean == "/" || clean == `\` || (len(clean) <= 3 && reWinDrivePrefix.MatchString(clean)) {
 		return "", false

@@ -65,11 +65,11 @@ type discoveredPlugin struct {
 
 func normalizeSource(raw string) (sourceType string, normalized string) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || procutil.IsUNCOrDevicePath(s) {
 		return "", ""
 	}
 	// Existing local path takes precedence.
-	if expanded := expandOSPath(s); expanded != "" {
+	if expanded := expandOSPath(s); expanded != "" && !procutil.IsUNCOrDevicePath(expanded) {
 		if _, err := os.Stat(expanded); err == nil {
 			if abs, err := filepath.Abs(expanded); err == nil {
 				return "local", abs
@@ -101,6 +101,9 @@ func normalizeSource(raw string) (sourceType string, normalized string) {
 
 // Install fetches, validates, installs (or updates) one or more plugins, then reloads active registries.
 func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResult, error) {
+	if procutil.IsUNCOrDevicePath(req.Source) {
+		return InstallResult{}, fmt.Errorf("不支持 UNC、设备或远端 file:// 插件源路径：%s", strings.TrimSpace(req.Source))
+	}
 	srcType, src := normalizeSource(req.Source)
 	if src == "" {
 		return InstallResult{}, errors.New("请提供插件源地址（Git 仓库 URL、压缩包 URL 或本地路径）")
