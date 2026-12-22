@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser/cdpengine"
-	"github.com/wailsapp/wails/v3/pkg/application"
+
 	w "github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
@@ -28,106 +26,49 @@ func (t *browserTab) backgroundBounds() w.RECT {
 	return w.RECT{Left: -1280 * dpi / 96, Bottom: 800 * dpi / 96}
 }
 
-var errModal = errors.New("dialog pending")
-
-const collabHoldDuration = 30 * time.Second
-
-type relayTab struct {
+type platformTab struct {
 	receiverStart        int
 	dialogArgs, deferral *wvObject
-	modal                chan struct{}
 	engine               cdpengine.Engine
-	gate                 chan struct{}
-	updates              chan struct{}
-	gone                 chan struct{}
-	cancel               context.CancelFunc
-	collabHold           *time.Timer
-	reset                atomic.Bool
 	listening            bool
-	lastSession          string
 }
 
-func (t *browserTab) stopCollabHold() {
-	if t.collabHold != nil {
-		t.collabHold.Stop()
-		t.collabHold = nil
-	}
-}
-
-func (h *browserHost) addTab(t *browserTab) {
-	h.seq++
-	t.BrowserID = h.seq
-	t.engine.Transport = t
-	t.modal = make(chan struct{}, 1)
-	t.gate = make(chan struct{}, 1)
-	t.updates = make(chan struct{}, 1)
-	t.gone = make(chan struct{})
-	h.tabs[t.TabID] = t
-}
-func (t *browserTab) changed() {
-	select {
-	case t.updates <- struct{}{}:
-	default:
-	}
-	t.host.notify()
-}
-func (t *browserTab) detachRelay() {
-	if t.gone == nil {
-		return
-	}
-	select {
-	case <-t.gone:
-		return
-	default:
-		close(t.gone)
-	}
-	if t.deferral != nil {
-		_ = t.answerDialog(false, "")
-	}
-	t.stopCollabHold()
-	if t.cancel != nil {
-		t.cancel()
-	}
-	for sid, id := range t.host.selected {
-		if id == t.BrowserID {
-			delete(t.host.selected, sid)
-		}
-	}
-	t.host.bridge.emitSSE("browser_closed", t.browserState)
-	t.host.notify()
-}
-func (t *browserTab) available() error {
-	if !t.live() {
-		return errors.New("tab closed")
-	}
-	if t.Paused {
-		return errors.New("PAUSED: user has control")
+func (t *browserTab) initPlatform()       { t.engine.Transport = t }
+func (t *browserTab) platformReady() bool { return t.web != nil }
+func (t *browserTab) controlDialogs() error {
+	if t.web != nil {
+		return t.defaultDialogs(t.Paused || t.Owner == "")
 	}
 	return nil
 }
-func (t *browserTab) ready(ctx context.Context) error {
-	for {
-		var ready bool
-		err := t.host.onUI(ctx, func() error {
-			if err := t.available(); err != nil {
-				return err
-			}
-			if t.Error != "" {
-				return errors.New(t.Error)
-			}
-			ready = t.web != nil && (!t.Loading || t.deferral != nil)
-			return nil
-		})
-		if err != nil || ready {
+func (t *browserTab) endCapture() { t.unsubscribe() }
+func (t *browserTab) wakePlatform() error {
+	if t.ext != nil {
+		if err := t.ext.call(69); err != nil {
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.gone:
-			return errors.New("tab closed")
-		case <-t.updates:
+	}
+	if t.ctrl != nil && t.host.active != t {
+		if err := t.ctrl.putBounds(t.backgroundBounds()); err != nil {
+			return err
 		}
+	}
+	if t.web != nil && t.Owner == "" {
+		if err := t.defaultDialogs(false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (t *browserTab) finishPlatform() {
+	if t.ctrl != nil && t.host.active != t {
+		t.fail(t.ctrl.call(4, 0))
+	}
+	if t.web != nil && t.Owner == "" {
+		t.fail(t.defaultDialogs(true))
+	}
+	if (t.Owner == "" || t.Paused) && len(t.engine.Dialog()) == 0 {
+		t.unsubscribe()
 	}
 }
 func (t *browserTab) SendCDP(ctx context.Context, method string, args any) (json.RawMessage, error) {
@@ -234,80 +175,6 @@ func (t *browserTab) subscribe() (err error) {
 		t.remove = append(t.remove, func() error { receiver.release(); return nil })
 	}
 	return nil
-}
-func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error {
-	if err := t.available(); err != nil {
-		return err
-	}
-	if !t.host.canOperate(t, req.SessionID) {
-		return errors.New("tab belongs to another session")
-	}
-	if t.suspend != nil {
-		t.suspend.Stop()
-	}
-	if t.ext != nil {
-		if err := t.ext.call(69); err != nil {
-			return err
-		}
-	}
-	if t.ctrl != nil && t.host.active != t {
-		if err := t.ctrl.putBounds(t.backgroundBounds()); err != nil {
-			return err
-		}
-	}
-	if t.lastSession != req.SessionID {
-		t.reset.Store(true)
-		t.lastSession = req.SessionID
-	}
-	if t.web != nil && t.Owner == "" {
-		if err := t.defaultDialogs(false); err != nil {
-			return err
-		}
-	}
-	t.stopCollabHold()
-	t.Operator = req.AgentID
-	t.Operation = req.Tool
-	t.used = time.Now()
-	t.cancel = cancel
-	t.emit()
-	return nil
-}
-func (t *browserTab) finish() {
-	if !t.live() {
-		return
-	}
-	if t.ctrl != nil && t.host.active != t {
-		t.fail(t.ctrl.call(4, 0))
-	}
-	if t.web != nil && t.Owner == "" {
-		t.fail(t.defaultDialogs(true))
-	}
-	if (t.Owner == "" || t.Paused) && len(t.engine.Dialog()) == 0 {
-		t.unsubscribe()
-	}
-	t.Operation = ""
-	t.cancel = nil
-	t.stopCollabHold()
-	if t.Owner == "" && !t.Paused && t.Operator != "" {
-		// Keep Mode A collaboration strip visible during short-command gaps.
-		t.collabHold = time.AfterFunc(collabHoldDuration, func() {
-			if application.Get() == nil {
-				return
-			}
-			application.InvokeAsync(func() {
-				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
-					return
-				}
-				t.Operator = ""
-				t.collabHold = nil
-				t.emit()
-			})
-		})
-	} else {
-		t.Operator = ""
-	}
-	t.emit()
-	t.scheduleSuspend()
 }
 func (t *browserTab) prepare(ctx context.Context) error {
 	if err := t.ready(ctx); err != nil {

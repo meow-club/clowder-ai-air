@@ -1,3 +1,5 @@
+//go:build windows || (darwin && !ios && !purego)
+
 package main
 
 import (
@@ -7,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -109,6 +112,9 @@ func (h *browserHost) report(ctx context.Context, kind string) (browserMap, erro
 	if kind == "hello" {
 		var tools []any
 		for _, v := range mcpbrowser.Tools() {
+			if runtime.GOOS == "darwin" && v["name"] == "browser_upload" {
+				continue
+			}
 			tools = append(tools, v["name"])
 		}
 		msg["browser"] = "Clowder"
@@ -204,7 +210,7 @@ func (h *browserHost) serveBrowser(parent context.Context, db string) {
 			reply := browserMap{"type": "result", "id": req.ID}
 			if err != nil {
 				code := "BROWSER_ERROR"
-				if prefix, _, ok := strings.Cut(err.Error(), ":"); ok && (prefix == "PAUSED" || prefix == "CAPACITY" || prefix == "STALE_REF") {
+				if prefix, _, ok := strings.Cut(err.Error(), ":"); ok && (prefix == "UNSUPPORTED" || prefix == "PAUSED" || prefix == "CAPACITY" || prefix == "STALE_REF") {
 					code = prefix
 				}
 				reply["error"] = browserMap{"code": code, "message": err.Error()}
@@ -263,16 +269,170 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 		t.cancel()
 	}
 	var err error
-	if t.Paused && t.deferral != nil {
+	if t.Paused && len(t.engine.Dialog()) != 0 {
 		err = t.answerDialog(false, "")
 	}
-	if t.web != nil {
-		err = errors.Join(err, t.defaultDialogs(t.Paused || t.Owner == ""))
-	}
+	err = errors.Join(err, t.controlDialogs())
 	if t.Paused && t.Operation == "" {
 		t.Operator = ""
-		t.unsubscribe()
+		t.endCapture()
 	}
 	t.ManagedCount = h.managedCount()
 	return t.browserState, err
+}
+
+var errModal = errors.New("dialog pending")
+
+const collabHoldDuration = 30 * time.Second
+
+type relayTab struct {
+	platformTab
+	modal       chan struct{}
+	gate        chan struct{}
+	updates     chan struct{}
+	gone        chan struct{}
+	cancel      context.CancelFunc
+	collabHold  *time.Timer
+	reset       atomic.Bool
+	lastSession string
+}
+
+func (t *browserTab) stopCollabHold() {
+	if t.collabHold != nil {
+		t.collabHold.Stop()
+		t.collabHold = nil
+	}
+}
+
+func (h *browserHost) addTab(t *browserTab) {
+	h.seq++
+	t.BrowserID = h.seq
+	t.initPlatform()
+	t.modal = make(chan struct{}, 1)
+	t.gate = make(chan struct{}, 1)
+	t.updates = make(chan struct{}, 1)
+	t.gone = make(chan struct{})
+	h.tabs[t.TabID] = t
+}
+func (t *browserTab) changed() {
+	select {
+	case t.updates <- struct{}{}:
+	default:
+	}
+	t.host.notify()
+}
+func (t *browserTab) detachRelay() {
+	if t.gone == nil {
+		return
+	}
+	select {
+	case <-t.gone:
+		return
+	default:
+		close(t.gone)
+	}
+	if len(t.engine.Dialog()) != 0 {
+		_ = t.answerDialog(false, "")
+	}
+	t.stopCollabHold()
+	if t.cancel != nil {
+		t.cancel()
+	}
+	for sid, id := range t.host.selected {
+		if id == t.BrowserID {
+			delete(t.host.selected, sid)
+		}
+	}
+	if t.host.bridge != nil {
+		t.host.bridge.emitSSE("browser_closed", t.browserState)
+	}
+	t.host.notify()
+}
+func (t *browserTab) available() error {
+	if !t.live() {
+		return errors.New("tab closed")
+	}
+	if t.Paused {
+		return errors.New("PAUSED: user has control")
+	}
+	return nil
+}
+func (t *browserTab) ready(ctx context.Context) error {
+	for {
+		var ready bool
+		err := t.host.onUI(ctx, func() error {
+			if err := t.available(); err != nil {
+				return err
+			}
+			if t.Error != "" {
+				return errors.New(t.Error)
+			}
+			ready = t.platformReady() && (!t.Loading || len(t.engine.Dialog()) != 0)
+			return nil
+		})
+		if err != nil || ready {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.gone:
+			return errors.New("tab closed")
+		case <-t.updates:
+		}
+	}
+}
+func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error {
+	if err := t.available(); err != nil {
+		return err
+	}
+	if !t.host.canOperate(t, req.SessionID) {
+		return errors.New("tab belongs to another session")
+	}
+	if t.suspend != nil {
+		t.suspend.Stop()
+	}
+	if err := t.wakePlatform(); err != nil {
+		return err
+	}
+	if t.lastSession != req.SessionID {
+		t.reset.Store(true)
+		t.lastSession = req.SessionID
+	}
+	t.stopCollabHold()
+	t.Operator = req.AgentID
+	t.Operation = req.Tool
+	t.used = time.Now()
+	t.cancel = cancel
+	t.emit()
+	return nil
+}
+func (t *browserTab) finish() {
+	if !t.live() {
+		return
+	}
+	t.finishPlatform()
+	t.Operation = ""
+	t.cancel = nil
+	t.stopCollabHold()
+	if t.Owner == "" && !t.Paused && t.Operator != "" {
+		// Keep Mode A collaboration strip visible during short-command gaps.
+		t.collabHold = time.AfterFunc(collabHoldDuration, func() {
+			if application.Get() == nil {
+				return
+			}
+			application.InvokeAsync(func() {
+				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
+					return
+				}
+				t.Operator = ""
+				t.collabHold = nil
+				t.emit()
+			})
+		})
+	} else {
+		t.Operator = ""
+	}
+	t.emit()
+	t.scheduleSuspend()
 }

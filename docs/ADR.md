@@ -41,6 +41,7 @@
 为让所有本机 Agent 免配置复用用户日常 Chrome 登录态并摆脱外部扩展依赖，将固定 RSA 公钥/固定扩展 ID 的纯 JS MV3 扩展通过 `//go:embed` 内嵌进单二进制（一键释放到 `~/Clowder Browser Extension`，Chrome 开发者模式加载免上架）；服务端暴露 loopback + 固定 `Origin` 校验的 WebSocket Relay、Streamable HTTP MCP（`/api/v1/browser/mcp`）与增量无障碍树 Diff，CLI 提供 `clowder mcp browser` stdio 桥与 `clowder browser install/status/clean`。实行所有权硬隔离与三层自动回收（stdio 退出秒收、空闲 3 分钟定时回收、单会话上限 6 页 LRU 淘汰），并配防误伤护栏（拖出 `Clowder` 分组、专注浏览 ≥4 秒或在 Popup 点保留即转交人类所有权，永不误关用户自有标签页）。
 - **曾考虑的方案**：上架 Chrome Web Store，或由猫咖拉起独立无头 Chromium/Playwright 进程。因前者引入审核周期与外部账号依赖、后者无法复用用户日常 Chrome 登录态而否决。
 - **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，外置扩展引用用户标签页时一律克隆同 URL 到独立分组内操作。桌面内置浏览器通过无 Origin、实例凭证鉴权的回环连接复用 Relay。模式 A 允许显式引用用户页原地协同，须明确展示操控方与动作，暂停后宿主硬拦截。保留操作解除托管，所有关闭与回收命令均不得关闭用户页。
+- macOS 内置端仅使用公开 WKWebView API。快照与交互基于主文档 DOM 和合成事件，控制台仅记录当前文档脚本日志与异常，截图仅支持视口 PNG。文件上传、长截图、网络日志和 Cookie 管理需使用外置 Chrome 扩展。
 
 ### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
 为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗），失败或未登录时降级到自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。

@@ -74,7 +74,7 @@ func (f *fakeDarwinBrowserNative) HideAll() {
 	f.presentedTab = ""
 }
 
-func (f *fakeDarwinBrowserNative) SuspendMedia(_ string) {}
+func (f *fakeDarwinBrowserNative) SetMediaSuspended(string, bool) {}
 
 func (f *fakeDarwinBrowserNative) Action(tabID string, kind int) {
 	f.actions = append(f.actions, tabID+":"+string(rune('0'+kind)))
@@ -143,7 +143,7 @@ func TestDarwinBrowserStopDuringStartup(t *testing.T) {
 func TestDarwinBrowserViewportOrderAndLayout(t *testing.T) {
 	fn := newFakeDarwinBrowserNative()
 	h := &browserHost{tabs: map[string]*browserTab{}, native: fn}
-	defer h.resetSessionTabs()
+	defer h.shutdown()
 	if _, err := h.command(browserCommand{Action: "create", TabID: "t1", URL: "https://example.org/"}); err != nil {
 		t.Fatal(err)
 	}
@@ -246,5 +246,40 @@ func TestDarwinEmbeddedBrowserReloadHook(t *testing.T) {
 	fn.focusedReload = false
 	if embeddedBrowserHandleReload() {
 		t.Fatal("expected reload hook to pass through when embedded webview is not focused")
+	}
+}
+
+func (f *fakeDarwinBrowserNative) Run(string, string, uint64)       {}
+func (f *fakeDarwinBrowserNative) Answer(string, bool, string) bool { return false }
+
+func TestDarwinManagedSession(t *testing.T) {
+	h := &browserHost{native: newFakeDarwinBrowserNative(), tabs: map[string]*browserTab{}, relayHost: relayHost{collaboration: true, selected: map[string]int{}, backend: func() string { return "http://localhost:3030" }}}
+	r := browserRequest{Type: "call", Tool: "browser_navigate", SessionID: "one", TopicID: "topic"}
+	r.Args.URL = "http://127.0.0.1:3030"
+	if _, err := h.newManaged(r); err == nil {
+		t.Fatal("allowed host origin")
+	}
+	r.Args.URL = "https://example.org/"
+	tab, err := h.newManaged(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.resetSessionTabs()
+	if tab.TopicID != "topic" || h.managedCount() != 1 {
+		t.Fatal(tab.browserState)
+	}
+	if _, err = h.control(tab, "pause"); err != nil {
+		t.Fatal(err)
+	}
+	h.selected["one"] = tab.BrowserID
+	if _, _, err = h.resolve(r); err == nil {
+		t.Fatal("paused tab accessible")
+	}
+	if _, err = h.control(tab, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	h.reap(browserRequest{Type: "clean_all"})
+	if !tab.live() || tab.Owner != "" {
+		t.Fatal("lost kept tab")
 	}
 }
