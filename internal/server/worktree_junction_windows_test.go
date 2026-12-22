@@ -3,11 +3,15 @@ package server
 import (
 	"context"
 	"encoding/binary"
+
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
@@ -40,7 +44,9 @@ func makeJunction(t *testing.T, path, target string) {
 	}
 }
 
-func TestWorktreeJunctionRemoval(t *testing.T) {
+func TestWorktreeJunctionRemoval(t *testing.T) { testJunctionRemoval(t, false) }
+func TestWorktreeJunctionMixed(t *testing.T)   { testJunctionRemoval(t, true) }
+func testJunctionRemoval(t *testing.T, mixed bool) {
 	t.Parallel()
 	repo, tree, w := junctionFixture(t)
 	shared := t.TempDir()
@@ -65,6 +71,40 @@ func TestWorktreeJunctionRemoval(t *testing.T) {
 	fi, err := os.Lstat(dangling)
 	if err != nil || fi.Mode().Perm()&0200 != 0 {
 		t.Fatal(err, fi)
+	}
+	if mixed {
+		bin := filepath.Join(tree, "bin")
+		deep := filepath.Join(bin, strings.Repeat("pnpm-package-", 10), strings.Repeat("dependency-", 12))
+		if err := os.MkdirAll(deep, 0700); err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(bin, shared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustRunGit(t, repo, "config", "core.longpaths", "true")
+		links := map[string]string{
+			filepath.Join(bin, "relative"): rel,
+			filepath.Join(bin, "file"):     sentinel,
+			filepath.Join(bin, "dir"):      shared,
+			filepath.Join(bin, "missing"):  "absent",
+			filepath.Join(deep, "link"):    shared,
+		}
+		for path, target := range links {
+			makeTestSymlink(t, target, path)
+			if filepath.Dir(path) == bin {
+				ptr, err := windows.UTF16PtrFromString(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := windows.SetFileAttributes(ptr, windows.FILE_ATTRIBUTE_READONLY); err != nil {
+					t.Fatal(err)
+				}
+				if fi, err := os.Lstat(path); err != nil || fi.Mode().Perm()&0200 != 0 {
+					t.Fatal(err, fi)
+				}
+			}
+		}
 	}
 	var branch storage.BranchResult
 	if err := removeWorktree(t.Context(), repo, "main", w, &branch, nil); err != nil {
@@ -135,7 +175,7 @@ func TestWorktreeJunctionTags(t *testing.T) {
 		for i, u := range name {
 			binary.LittleEndian.PutUint16(data[16+i*2:], u)
 		}
-		if localMount(data) != tc.want {
+		if removableLink(data) != tc.want {
 			t.Fatal(tc)
 		}
 	}
@@ -168,5 +208,103 @@ func TestWorktreeRemovedAtDeadline(t *testing.T) {
 	var b storage.BranchResult
 	if err := confirmRemoval(t.Context(), repo, "main", w, &b, context.DeadlineExceeded); err != nil || b.BranchStatus != "deleted" {
 		t.Fatal(err, b)
+	}
+}
+
+func TestWorktreeJunctionSymlinkTags(t *testing.T) {
+	le := binary.LittleEndian
+	for flags, target := range []string{"\\??\\C:\\shared", ".pnpm\\pkg\\node_modules\\pkg"} {
+		name, err := windows.UTF16FromString(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := uint16(2 * (len(name) - 1))
+		data := make([]byte, 20+2*n)
+		le.PutUint32(data, windows.IO_REPARSE_TAG_SYMLINK)
+		le.PutUint16(data[4:], uint16(len(data)-8))
+		le.PutUint16(data[8:], n)
+		le.PutUint16(data[10:], n)
+		le.PutUint16(data[14:], n)
+		le.PutUint32(data[16:], uint32(flags))
+		for i, u := range name[:len(name)-1] {
+			le.PutUint16(data[20+2*i:], u)
+			le.PutUint16(data[20+int(n)+2*i:], u)
+		}
+		if !removableLink(data) || removableLink(data[:19]) {
+			t.Fatal(target)
+		}
+		for _, bad := range [][2]uint16{{4, 0}, {8, 1}, {8, n + 2}, {10, 0}, {10, 1}, {10, n + 2}, {12, 1}, {12, 2 * n}, {14, 1}, {14, 2*n + 2}, {16, 2}, {20 + n + 2, 0}} {
+			b := append([]byte(nil), data...)
+			le.PutUint16(b[bad[0]:], bad[1])
+			if removableLink(b) {
+				t.Fatal(target, bad)
+			}
+		}
+	}
+}
+
+func TestWorktreeJunctionPNPM(t *testing.T) {
+	repo, tree, w := junctionFixture(t)
+	dir := filepath.Join(tree, "bin", "node_modules")
+	target := filepath.Join(".pnpm", "pkg@1", "node_modules", "pkg")
+	if err := os.MkdirAll(filepath.Join(dir, target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1000 {
+		makeTestSymlink(t, target, filepath.Join(dir, "pkg"+strconv.Itoa(i)))
+	}
+	count := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+	handles := func() uint32 {
+		var n uint32
+		if ok, _, err := count.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&n))); ok == 0 {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := handles()
+	peak := before
+	start := time.Now()
+	err := removeWorktree(t.Context(), repo, "main", w, &storage.BranchResult{}, func(context.Context) error {
+		peak = max(peak, handles())
+		return nil
+	})
+	after := handles()
+	t.Logf("1000 links elapsed=%s handles before=%d sampled peak=%d after=%d", time.Since(start), before, peak, after)
+	if after >= peak && peak > before {
+		t.Errorf("handle count did not fall after removal: %d -> %d", peak, after)
+	}
+	if err != nil {
+		t.Fatalf("%#v %v", err, err)
+	}
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if _, list, err := listProjectGitWorktrees(t.Context(), repo); err != nil || len(list) != 1 {
+		t.Fatal(err, list)
+	}
+}
+
+func makeTestSymlink(t *testing.T, target, path string) {
+	t.Helper()
+	err := os.Symlink(target, path)
+	if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+		t.Skipf("cannot create Windows symlinks: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorktreeJunctionLongPaths(t *testing.T) {
+	tail := strings.Repeat("deep\\", 60) + "link"
+	for path, want := range map[string]string{
+		"C:\\" + tail:                "\\\\?\\C:\\" + tail,
+		"\\\\server\\share\\" + tail: "\\\\?\\UNC\\server\\share\\" + tail,
+		"\\\\?\\C:\\" + tail:         "\\\\?\\C:\\" + tail,
+		"C:\\short":                  "C:\\short",
+	} {
+		if got := linkOpenPath(path); got != want {
+			t.Fatalf("%q => %q, want %q", path, got, want)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -44,8 +45,41 @@ func localMount(data []byte) bool {
 	return strings.HasPrefix(path, "\\??\\") && len(path) >= 7 && path[5:7] == ":\\" && ((path[4] >= 'A' && path[4] <= 'Z') || (path[4] >= 'a' && path[4] <= 'z'))
 }
 
+func removableLink(data []byte) bool {
+	le := binary.LittleEndian
+	if len(data) < 20 || le.Uint32(data) != windows.IO_REPARSE_TAG_SYMLINK {
+		return localMount(data)
+	}
+	if int(le.Uint16(data[4:]))+8 != len(data) || le.Uint32(data[16:])&^1 != 0 || le.Uint16(data[10:]) == 0 {
+		return false
+	}
+	// Both UTF-16 names use byte offsets relative to PathBuffer.
+	for _, field := range []int{8, 12} {
+		off, n := 20+int(le.Uint16(data[field:])), int(le.Uint16(data[field+2:]))
+		if off%2 != 0 || n%2 != 0 || off+n > len(data) {
+			return false
+		}
+		for i := off; i < off+n; i += 2 {
+			if le.Uint16(data[i:]) == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func linkOpenPath(path string) string {
+	if len(path) < 248 || !filepath.IsAbs(path) || strings.HasPrefix(path, "\\\\?\\") || strings.HasPrefix(path, "\\\\.\\") {
+		return path
+	}
+	if strings.HasPrefix(path, "\\\\") {
+		return "\\\\?\\UNC\\" + path[2:]
+	}
+	return "\\\\?\\" + path
+}
+
 func junctionHandle(path string) (windows.Handle, error) {
-	p, err := windows.UTF16PtrFromString(path)
+	p, err := windows.UTF16PtrFromString(linkOpenPath(path))
 	if err != nil {
 		return 0, err
 	}
@@ -56,7 +90,7 @@ func junctionHandle(path string) (windows.Handle, error) {
 	var buf [windows.MAXIMUM_REPARSE_DATA_BUFFER_SIZE]byte
 	var n uint32
 	err = windows.DeviceIoControl(h, windows.FSCTL_GET_REPARSE_POINT, nil, 0, &buf[0], uint32(len(buf)), &n, nil)
-	if err != nil || !localMount(buf[:n]) {
+	if err != nil || !removableLink(buf[:n]) {
 		windows.CloseHandle(h)
 		if err == nil {
 			err = storage.ErrUnsafe
@@ -68,7 +102,7 @@ func junctionHandle(path string) (windows.Handle, error) {
 
 // Pin each ancestor against rename while descending. Never open a reparse point as a directory.
 func pinDirectory(path string) (windows.Handle, error) {
-	p, err := windows.UTF16PtrFromString(path)
+	p, err := windows.UTF16PtrFromString(linkOpenPath(path))
 	if err != nil {
 		return 0, err
 	}
@@ -154,8 +188,9 @@ func checkIgnored(ctx context.Context, root string, plan []junction) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
 	defer cancel()
-	cmd := procutil.CommandContext(ctx, "git", "-C", root, "check-ignore", "--stdin", "-z")
+	cmd := procutil.CommandContext(ctx, "git", "-C", root, "-c", "core.fsmonitor=false", "check-ignore", "--stdin", "-z")
 	cmd.Env = gitCommandEnv()
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = strings.NewReader(names.String())
 	out, err := cmd.Output()
 	if err != nil {
