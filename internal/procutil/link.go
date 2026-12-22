@@ -69,6 +69,17 @@ func IsLinkInfo(fi fs.FileInfo) bool {
 	return isLinkFileInfo(fi)
 }
 
+// IsWindowsSymlinkPrivilegeErr reports whether err is Windows
+// ERROR_PRIVILEGE_NOT_HELD returned when creating a symlink without
+// SeCreateSymbolicLinkPrivilege (for example, a standard Windows account
+// without Developer Mode). Always returns false on non-Windows platforms.
+func IsWindowsSymlinkPrivilegeErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isWindowsSymlinkPrivilegeErr(err)
+}
+
 func normalizeWindowsLinkTarget(target string) string {
 	t := strings.TrimSpace(target)
 	if t == "" {

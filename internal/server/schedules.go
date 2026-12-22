@@ -158,7 +158,12 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		agentIDs = *in.AgentIDs
 	}
 	if in.ProjectPaths != nil {
-		projectPaths = *in.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		projectPaths = cleaned
 	}
 
 	var nextPtr *time.Time
@@ -235,6 +240,14 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.ProjectPaths == nil && in.Enabled != nil && *in.Enabled && len(cur.ProjectPaths) > 0 {
+		cleaned, err := scheduler.ValidateProjectPaths(cur.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cur.ProjectPaths = cleaned
+	}
 	if err := recomputeScheduleNextRun(&cur, recomputeNext); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -306,7 +319,11 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 		cur.AgentIDs = *in.AgentIDs
 	}
 	if in.ProjectPaths != nil {
-		cur.ProjectPaths = *in.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)
+		if err != nil {
+			return false, err
+		}
+		cur.ProjectPaths = cleaned
 	}
 	if in.TopicMode != nil {
 		if *in.TopicMode == store.ScheduleTopicNew {
@@ -441,7 +458,12 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 		target.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*body.CheckTimeoutSec)
 	}
 	if body.ProjectPaths != nil {
-		target.ProjectPaths = *body.ProjectPaths
+		cleaned, err := scheduler.ValidateProjectPaths(*body.ProjectPaths)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		target.ProjectPaths = cleaned
 	}
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
 		target.Name = strings.TrimSpace(*body.Name)

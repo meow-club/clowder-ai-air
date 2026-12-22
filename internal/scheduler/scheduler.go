@@ -292,6 +292,25 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 	var checkOut string
 	var checkResPtr *CheckResult
 
+	validPaths, dirErr := ValidateProjectPaths(sc.ProjectPaths)
+	if dirErr != nil {
+		msg := dirErr.Error()
+		applog.Warn("scheduler", "run.invalid_project_dir", "id", applog.ShortID(sc.ID), "name", sc.Name, "manual", manual, "err", dirErr)
+		if strings.TrimSpace(sc.CheckCmd) != "" && !skipCheck {
+			res := CheckResult{
+				Status:   CheckStatusError,
+				ExitCode: -1,
+				Summary:  msg,
+			}
+			checkResPtr = &res
+			_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, res.Status, res.Summary)
+		}
+		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", msg, sc.LastTopicID, "")
+		s.publishChanged()
+		return RunOutcome{Triggered: false, CheckResult: checkResPtr}, dirErr
+	}
+	sc.ProjectPaths = validPaths
+
 	if strings.TrimSpace(sc.CheckCmd) != "" && !skipCheck {
 		// Prevent overlapping alerts on recurring conditional monitors while the
 		// previous wake is still actively running in its topic.
@@ -347,7 +366,11 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 	tp, msg, err := s.engine.TriggerSchedule(ctx, sc, manual, triggerAt, checkOut)
 	if err != nil {
 		applog.Error("scheduler", "run.fail", "id", applog.ShortID(sc.ID), "name", sc.Name, "manual", manual, "err", err)
-		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", err.Error(), tp.ID, "")
+		lastTopicID := tp.ID
+		if lastTopicID == "" {
+			lastTopicID = sc.LastTopicID
+		}
+		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", err.Error(), lastTopicID, "")
 		s.publishChanged()
 		return RunOutcome{Triggered: false, CheckResult: checkResPtr, Topic: tp, Message: msg}, err
 	}

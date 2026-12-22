@@ -68,6 +68,60 @@ var safeAudioMIMEs = map[string]string{
 	".aac":  "audio/aac",
 }
 
+// safeTextMIMEs provides cross-platform deterministic MIME types for common
+// plain-text, structured-text, and config extensions so OS MIME registries
+// (for example Windows HKCR\.csv -> application/vnd.ms-excel or /etc/mime.types
+// .ts -> video/mp2t, .rs -> application/rls-services+xml) cannot alter
+// attachment classification or inline preview behavior.
+// Active document extensions (.html, .htm, .xhtml, .xml, .xsl, etc.) MUST NOT
+// appear here; they remain governed by isActiveDocumentType.
+var safeTextMIMEs = map[string]string{
+	".csv":        "text/csv",
+	".tsv":        "text/tab-separated-values",
+	".txt":        "text/plain",
+	".md":         "text/markdown",
+	".markdown":   "text/markdown",
+	".log":        "text/plain",
+	".yaml":       "text/plain",
+	".yml":        "text/plain",
+	".toml":       "text/plain",
+	".ini":        "text/plain",
+	".cfg":        "text/plain",
+	".conf":       "text/plain",
+	".env":        "text/plain",
+	".properties": "text/plain",
+	".tex":        "text/plain",
+	".rtf":        "text/rtf",
+}
+
+// deterministicAttachmentMIME returns a cross-platform built-in MIME type for
+// known safe media, PDF, plain-text, JSON, and source-code extensions without
+// consulting OS MIME tables or the Windows registry. Active document extensions
+// are always excluded so their security handling remains governed by
+// isActiveDocumentType.
+func deterministicAttachmentMIME(ext string) (string, bool) {
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext == "" || activeDocumentExts[ext] {
+		return "", false
+	}
+	if m, ok := safeMediaMIMEs[ext]; ok {
+		return m, true
+	}
+	if m, ok := safePDFMIMEs[ext]; ok {
+		return m, true
+	}
+	if m, ok := safeTextMIMEs[ext]; ok {
+		return m, true
+	}
+	if ext == ".json" {
+		return "application/json", true
+	}
+	if _, ok := extToLang[ext]; ok {
+		return "text/plain", true
+	}
+	return "", false
+}
+
 func classifyRawPreviewMedia(ext string) (kind string, mimeType string, ok bool) {
 	if m, yes := safeMediaMIMEs[ext]; yes {
 		return "image", m, true

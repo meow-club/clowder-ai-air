@@ -194,3 +194,7 @@ func isWindowsReparsePoint(fi fs.FileInfo) bool {
 	d, ok := fi.Sys().(*syscall.Win32FileAttributeData)
 	return ok && d != nil && d.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
+
+func isWindowsSymlinkPrivilegeErr(err error) bool {
+	return errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD)
+}

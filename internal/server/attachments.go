@@ -557,7 +557,7 @@ func sanitizeAttachmentName(raw string) string {
 
 func detectAttachmentMIME(filename, headerCT string, sample []byte) string {
 	ext := strings.ToLower(filepath.Ext(filename))
-	if m, ok := safeMediaMIMEs[ext]; ok {
+	if m, ok := deterministicAttachmentMIME(ext); ok {
 		return m
 	}
 	if headerCT != "" {
@@ -573,9 +573,6 @@ func detectAttachmentMIME(filename, headerCT string, sample []byte) string {
 			if mediatype, _, err := mime.ParseMediaType(byExt); err == nil && mediatype != "" {
 				return strings.ToLower(mediatype)
 			}
-		}
-		if _, ok := extToLang[ext]; ok {
-			return "text/plain"
 		}
 	}
 	if len(sample) > 0 {

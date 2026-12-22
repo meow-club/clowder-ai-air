@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func setupTestEnv(t *testing.T) (*Manager, string) {
@@ -318,7 +320,7 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Put a legacy .clowder-v2 symlink in ~/.claude/skills/my-skill -> should be cleanly taken over
+	// Put a legacy .clowder-v2 link in ~/.claude/skills/my-skill -> should be cleanly taken over
 	legacyV2Target := filepath.Join(home, ".clowder-v2", "library", "skills", "my-skill")
 	if err := os.MkdirAll(legacyV2Target, 0o755); err != nil {
 		t.Fatal(err)
@@ -326,11 +328,11 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(legacyV2Target, filepath.Join(home, ".claude", "skills", "my-skill")); err != nil {
+	if err := procutil.LinkDir(legacyV2Target, filepath.Join(home, ".claude", "skills", "my-skill")); err != nil {
 		t.Fatal(err)
 	}
 
-	// Put a legacy Magpie symlink in ~/.gemini/config/skills/my-skill -> should also be cleanly taken over
+	// Put a legacy Magpie link in ~/.gemini/config/skills/my-skill -> should also be cleanly taken over
 	legacyTarget := filepath.Join(home, ".config", "magpie", "library", "skills", "my-skill")
 	if err := os.MkdirAll(legacyTarget, 0o755); err != nil {
 		t.Fatal(err)
@@ -338,7 +340,7 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(legacyTarget, filepath.Join(home, ".gemini", "config", "skills", "my-skill")); err != nil {
+	if err := procutil.LinkDir(legacyTarget, filepath.Join(home, ".gemini", "config", "skills", "my-skill")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -350,14 +352,16 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 		t.Fatalf("unexpected imported skills: %+v", imported)
 	}
 
-	// Claude (.clowder-v2) and Antigravity (magpie) symlinks should now point to Clowder-L library
-	linkDst, err := os.Readlink(filepath.Join(home, ".claude", "skills", "my-skill"))
-	if err != nil || filepath.Clean(linkDst) != filepath.Clean(mgr.skillPath("my-skill")) {
-		t.Fatalf("expected claude symlink to point to clowder library, got %q err=%v", linkDst, err)
+	// Claude (.clowder-v2) and Antigravity (magpie) links should now point to Clowder-L library
+	claudeLinkPath := filepath.Join(home, ".claude", "skills", "my-skill")
+	linkDst, isLink := procutil.ReadLink(claudeLinkPath)
+	if !isLink || !procutil.SamePath(linkDst, mgr.skillPath("my-skill")) {
+		t.Fatalf("expected claude link to point to clowder library, got %q isLink=%v", linkDst, isLink)
 	}
-	agyDst, err := os.Readlink(filepath.Join(home, ".gemini", "config", "skills", "my-skill"))
-	if err != nil || filepath.Clean(agyDst) != filepath.Clean(mgr.skillPath("my-skill")) {
-		t.Fatalf("expected antigravity symlink to point to clowder library, got %q err=%v", agyDst, err)
+	agyLinkPath := filepath.Join(home, ".gemini", "config", "skills", "my-skill")
+	agyDst, agyIsLink := procutil.ReadLink(agyLinkPath)
+	if !agyIsLink || !procutil.SamePath(agyDst, mgr.skillPath("my-skill")) {
+		t.Fatalf("expected antigravity link to point to clowder library, got %q isLink=%v", agyDst, agyIsLink)
 	}
 
 	// Codex unmanaged skill should NOT be overwritten, and a problem must be reported
@@ -372,8 +376,8 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 	if _, err := mgr.SetSkillMode("copy"); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Lstat(filepath.Join(home, ".claude", "skills", "my-skill"))
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+	fi, err := os.Lstat(claudeLinkPath)
+	if err != nil || procutil.IsLink(claudeLinkPath) || !fi.IsDir() {
 		t.Fatalf("expected copy mode directory for claude, got %v err=%v", fi, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "my-skill", skillCopyMarker)); err != nil {
@@ -426,15 +430,16 @@ func TestProjectOverridesAndGitInfoExclude(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(projDir, "CLAUDE.md")); err != nil {
 		t.Fatalf("CLAUDE.md not created: %v", err)
 	}
-	// Antigravity project skill MUST be a copy (not symlink)
+	// Antigravity project skill MUST be a copy (not symlink/junction)
 	agySkillPath := filepath.Join(projDir, ".agents", "skills", "proj-skill")
-	if fi, err := os.Lstat(agySkillPath); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+	if fi, err := os.Lstat(agySkillPath); err != nil || procutil.IsLink(agySkillPath) || !fi.IsDir() {
 		t.Fatalf("expected Antigravity project skill to be a real directory copy, got %v err=%v", fi, err)
 	}
-	// Claude project skill is symlink
+	// Claude project skill is a link (symlink on Unix / symlink or NTFS junction on Windows)
 	claudeSkillPath := filepath.Join(projDir, ".claude", "skills", "proj-skill")
-	if fi, err := os.Lstat(claudeSkillPath); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("expected Claude project skill to be symlink, got %v err=%v", fi, err)
+	if target, isLink := procutil.ReadLink(claudeSkillPath); !isLink || !procutil.SamePath(target, mgr.skillPath("proj-skill")) {
+		fi, err := os.Lstat(claudeSkillPath)
+		t.Fatalf("expected Claude project skill to be a link to %q, got target=%q isLink=%v fi=%v err=%v", mgr.skillPath("proj-skill"), target, isLink, fi, err)
 	}
 
 	// Verify .git/info/exclude lists created files, NOT pre-existing AGENTS.md, and .gitignore was NOT created
@@ -530,10 +535,10 @@ func TestImportFromMagpieAndTakeover(t *testing.T) {
 	if err != nil || !strings.Contains(string(codexMD), "Global Rule A") || !strings.Contains(string(codexMD), "Persona B") {
 		t.Fatalf("codex AGENTS.md after takeover unexpected: err=%v\n%s", err, string(codexMD))
 	}
-	// Verify skill symlink points to Clowder library
-	dst, err := os.Readlink(filepath.Join(home, ".codex", "skills", "lesson"))
-	if err != nil || filepath.Clean(dst) != filepath.Clean(mgr.skillPath("lesson")) {
-		t.Fatalf("codex skill symlink not taken over: %q err=%v", dst, err)
+	// Verify skill link points to Clowder library
+	dst, isLink := procutil.ReadLink(filepath.Join(home, ".codex", "skills", "lesson"))
+	if !isLink || !procutil.SamePath(dst, mgr.skillPath("lesson")) {
+		t.Fatalf("codex skill link not taken over: target=%q isLink=%v", dst, isLink)
 	}
 	// Verify DSH MCP took over magpie-mcp-obscura
 	dshDesk, _ := os.ReadFile(filepath.Join(home, ".dsh", "profiles", "desktop", "cordis.patch.yml"))

@@ -45,7 +45,10 @@ func makeJunction(t *testing.T, path, target string) {
 }
 
 func TestWorktreeJunctionRemoval(t *testing.T) { testJunctionRemoval(t, false) }
-func TestWorktreeJunctionMixed(t *testing.T)   { testJunctionRemoval(t, true) }
+func TestWorktreeJunctionMixed(t *testing.T) {
+	requireWindowsSymlinkPrivilege(t)
+	testJunctionRemoval(t, true)
+}
 func testJunctionRemoval(t *testing.T, mixed bool) {
 	t.Parallel()
 	repo, tree, w := junctionFixture(t)
@@ -244,6 +247,7 @@ func TestWorktreeJunctionSymlinkTags(t *testing.T) {
 }
 
 func TestWorktreeJunctionPNPM(t *testing.T) {
+	requireWindowsSymlinkPrivilege(t)
 	repo, tree, w := junctionFixture(t)
 	dir := filepath.Join(tree, "bin", "node_modules")
 	target := filepath.Join(".pnpm", "pkg@1", "node_modules", "pkg")
@@ -288,9 +292,20 @@ func TestWorktreeJunctionPNPM(t *testing.T) {
 	}
 }
 
+func requireWindowsSymlinkPrivilege(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	makeTestSymlink(t, target, filepath.Join(dir, "link"))
+}
+
 func makeTestSymlink(t *testing.T, target, path string) {
 	t.Helper()
 	if err := os.Symlink(target, path); err != nil {
+		skipIfWindowsSymlinkPrivilegeErr(t, err)
 		t.Fatal(err)
 	}
 }

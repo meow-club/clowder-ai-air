@@ -14,9 +14,17 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+func skipIfWindowsSymlinkPrivilegeErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil && procutil.IsWindowsSymlinkPrivilegeErr(err) {
+		t.Skipf("skipping Windows symlink test without SeCreateSymbolicLinkPrivilege: %v", err)
+	}
+}
 
 func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 	tmp := t.TempDir()
@@ -39,7 +47,10 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Symlink escape attempt inside repo pointing outside.
-	_ = os.Symlink(secretFile, filepath.Join(repoDir, "escape.txt"))
+	escapeLinkErr := os.Symlink(secretFile, filepath.Join(repoDir, "escape.txt"))
+	if escapeLinkErr != nil && !procutil.IsWindowsSymlinkPrivilegeErr(escapeLinkErr) {
+		t.Fatalf("create escape.txt symlink: %v", escapeLinkErr)
+	}
 
 	// Tiny 1x1 PNG bytes.
 	pngBytes := []byte{
@@ -202,18 +213,21 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 		t.Fatalf("expected full/tilde relPath for outside file (not bare basename), got %q", outPreview.RelPath)
 	}
 
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("escape.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var symPreview struct {
-		Content string `json:"content"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&symPreview)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || symPreview.Content != "top-secret" {
-		t.Fatalf("expected 200 for symlink pointing outside workspace, got %d %+v", resp.StatusCode, symPreview)
-	}
+	t.Run("symlink-outside-workspace", func(t *testing.T) {
+		skipIfWindowsSymlinkPrivilegeErr(t, escapeLinkErr)
+		resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("escape.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var symPreview struct {
+			Content string `json:"content"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&symPreview)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || symPreview.Content != "top-secret" {
+			t.Fatalf("expected 200 for symlink pointing outside workspace, got %d %+v", resp.StatusCode, symPreview)
+		}
+	})
 
 	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("../outside/secret.txt"))
 	if err != nil {
@@ -384,12 +398,15 @@ func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(otherRepoDir, "LeadRoster.tsx"), []byte("wrong other project copy"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink inside subdir pointing outside workspace: must be skipped/rejected.
+	// Symlink inside subdir pointing outside workspace.
 	secret := filepath.Join(outsideDir, "SecretLeak.tsx")
 	if err := os.WriteFile(secret, []byte("top-secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Symlink(secret, filepath.Join(compDir, "SecretLeak.tsx"))
+	secretLinkErr := os.Symlink(secret, filepath.Join(compDir, "SecretLeak.tsx"))
+	if secretLinkErr != nil && !procutil.IsWindowsSymlinkPrivilegeErr(secretLinkErr) {
+		t.Fatalf("create SecretLeak.tsx symlink: %v", secretLinkErr)
+	}
 
 	dbPath := filepath.Join(tmp, "clowder.db")
 	st, err := store.Open(dbPath)
@@ -473,14 +490,17 @@ func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
 	}
 
 	// 4. Symlink inside subdir pointing outside workspace resolves cleanly (e.g. symlinked skills/docs).
-	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("SecretLeak.tsx:1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var symFallbackResp previewResp
-	_ = json.NewDecoder(resp.Body).Decode(&symFallbackResp)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || symFallbackResp.Content != "top-secret" {
-		t.Fatalf("expected 200 for symlinked file in subdir, got %d %+v", resp.StatusCode, symFallbackResp)
-	}
+	t.Run("symlink-subdir-fallback", func(t *testing.T) {
+		skipIfWindowsSymlinkPrivilegeErr(t, secretLinkErr)
+		resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("SecretLeak.tsx:1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var symFallbackResp previewResp
+		_ = json.NewDecoder(resp.Body).Decode(&symFallbackResp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || symFallbackResp.Content != "top-secret" {
+			t.Fatalf("expected 200 for symlinked file in subdir, got %d %+v", resp.StatusCode, symFallbackResp)
+		}
+	})
 }

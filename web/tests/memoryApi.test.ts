@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, api } from "../src/lib/api.ts";
+import { ApiError, api, isBackendReachabilityError } from "../src/lib/api.ts";
 function installFetch(body: unknown = { ok: true }, status = 200) {
   const calls: { url: string; method: string; body: unknown }[] = [];
   const original = globalThis.fetch;
@@ -64,4 +64,19 @@ test("memory MCP toggle returns {view,sync} and errors surface {error}", async (
       return true;
     });
   } finally { failing.restore(); }
+
+  const dreamTimeout = installFetch(
+    { error: "memory consolidation timed out", code: "memory_dream_timeout" },
+    504,
+  );
+  try {
+    await assert.rejects(() => api.runMemoryDream(), (err: unknown) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.status, 504);
+      assert.equal(err.code, "memory_dream_timeout");
+      assert.equal(err.message, "memory consolidation timed out");
+      assert.equal(isBackendReachabilityError(err), false);
+      return true;
+    });
+  } finally { dreamTimeout.restore(); }
 });

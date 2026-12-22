@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -820,5 +821,508 @@ func TestScheduleApprovalTimezoneAndReuseTopicValidation(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("schedule.update %v: expected 400, got %d body=%s", payload, resp.StatusCode, string(raw))
 		}
+	}
+}
+
+func TestUnregisteredActionTypeRejectedAndLegacyMissingHandlerFailsExplicitly(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	// 1. POST /api/v1/approvals with an unregistered actionType (explicit kind=action and inferred kind) returns 400.
+	wantAvailable := "migration.import_providers, schedule.create, schedule.delete, schedule.update"
+	for _, reqBody := range []map[string]any{
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "nope.nope",
+			"title":       "ghost action",
+		},
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"actionType":  "schedule.creat",
+			"title":       "typo action",
+		},
+	} {
+		rawBody, _ := json.Marshal(reqBody)
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(rawBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unregistered actionType %v, got %d body=%s", reqBody["actionType"], resp.StatusCode, string(raw))
+		}
+		if !strings.Contains(string(raw), reqBody["actionType"].(string)) || !strings.Contains(string(raw), wantAvailable) {
+			t.Fatalf("expected 400 body to list available actionTypes %q, got %s", wantAvailable, string(raw))
+		}
+	}
+	if list, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Limit: 50}); err != nil || len(list) != 0 {
+		t.Fatalf("unregistered action approvals must not persist, got %+v (err=%v)", list, err)
+	}
+
+	// 2. Existing/legacy pending approval whose handler is missing marks execStatus=failed with explicit receipt & wakes agent.
+	legacy, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "mock-cat",
+		AgentName:   "斑斑",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "legacy.missing",
+		ActionLabel: "旧动作",
+		Title:       "存量失效动作",
+		PayloadJSON: "{}",
+		Status:      store.ApprovalPending,
+		ExecStatus:  store.ApprovalExecNone,
+		WakePolicy:  store.ApprovalWakeOnReject,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolveResp, err := http.Post(ts.URL+"/api/v1/approvals/"+legacy.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolveResp.Body.Close()
+	if resolveResp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resolveResp.Body)
+		t.Fatalf("expected 200 on resolve, got %d body=%s", resolveResp.StatusCode, string(b))
+	}
+	var settled store.Approval
+	if err := json.NewDecoder(resolveResp.Body).Decode(&settled); err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != store.ApprovalApproved || settled.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected approved + execStatus=failed, got %+v", settled)
+	}
+	if !strings.Contains(settled.ExecError, "legacy.missing") {
+		t.Fatalf("expected execError containing legacy.missing, got %q", settled.ExecError)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	foundReceipt, foundReply := false, false
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		for _, m := range msgs {
+			if m.SenderType == store.SenderSystem &&
+				strings.Contains(m.Content, "【审批回执】已批准「存量失效动作」（legacy.missing）") &&
+				strings.Contains(m.Content, "执行失败：") &&
+				strings.Contains(m.Content, "legacy.missing") {
+				foundReceipt = true
+			}
+			if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && m.AgentID == "mock-cat" {
+				foundReply = true
+			}
+		}
+		if foundReceipt && foundReply {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundReceipt || !foundReply {
+		t.Fatalf("expected failure receipt and agent wake reply (receipt=%v, reply=%v)", foundReceipt, foundReply)
+	}
+}
+
+func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	fileInA := filepath.Join(dirA, "file.txt")
+	if err := os.WriteFile(fileInA, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(dirA, "missing-dir")
+
+	findPreviewValues := func(rows []store.ApprovalPreviewRow, label string) []store.ApprovalPreviewRow {
+		var out []store.ApprovalPreviewRow
+		for _, row := range rows {
+			if row.Label == label {
+				out = append(out, row)
+			}
+		}
+		return out
+	}
+
+	// 1. schedule.create WITHOUT checkCmd + single projectPath MUST include "工作目录" preview row.
+	singleBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		// Even if caller supplies a forged preview, server must overwrite with authoritative rows.
+		"preview": []map[string]any{
+			{"label": "伪造", "value": "safe"},
+		},
+		"payload": map[string]any{
+			"name":         "无前置脚本单目录任务",
+			"cronExpr":     "0 9 * * *",
+			"timezone":     "Asia/Shanghai",
+			"prompt":       "检查仓库状态",
+			"topicMode":    "new",
+			"projectPaths": []string{dirA},
+		},
+	})
+	singleResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(singleBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var singleProp store.Approval
+	_ = json.NewDecoder(singleResp.Body).Decode(&singleProp)
+	singleResp.Body.Close()
+	if singleResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for single projectPath without checkCmd, got %d", singleResp.StatusCode)
+	}
+	wdRows := findPreviewValues(singleProp.Preview, "工作目录")
+	if len(wdRows) != 1 || wdRows[0].Value != filepath.Clean(dirA) || !wdRows[0].Mono {
+		t.Fatalf("expected 工作目录 preview row %q without checkCmd, got %+v", filepath.Clean(dirA), singleProp.Preview)
+	}
+	if len(findPreviewValues(singleProp.Preview, "伪造")) != 0 {
+		t.Fatalf("caller-supplied forged preview must not override authoritative schedule preview: %+v", singleProp.Preview)
+	}
+
+	// 2. schedule.create WITHOUT checkCmd + multiple projectPaths (with blanks/duplicates) displays ALL paths.
+	multiBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":         "无前置脚本多目录任务",
+			"cronExpr":     "0 10 * * *",
+			"timezone":     "Asia/Shanghai",
+			"prompt":       "汇总多仓变更",
+			"topicMode":    "new",
+			"projectPaths": []string{"  " + dirA + string(filepath.Separator), "", dirB, dirA},
+		},
+	})
+	multiResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(multiBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var multiProp store.Approval
+	_ = json.NewDecoder(multiResp.Body).Decode(&multiProp)
+	multiResp.Body.Close()
+	if multiResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for multi projectPaths, got %d", multiResp.StatusCode)
+	}
+	multiWDRows := findPreviewValues(multiProp.Preview, "工作目录")
+	if len(multiWDRows) != 1 || !multiWDRows[0].Mono ||
+		multiWDRows[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) {
+		t.Fatalf("expected all projectPaths in 工作目录 preview, got %+v", multiProp.Preview)
+	}
+	// Approve and verify cleaned & deduplicated ProjectPaths persisted.
+	apResp, err := http.Post(ts.URL+"/api/v1/approvals/"+multiProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var multiSettled store.Approval
+	_ = json.NewDecoder(apResp.Body).Decode(&multiSettled)
+	apResp.Body.Close()
+	if multiSettled.Status != store.ApprovalApproved || multiSettled.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("expected approved+succeeded, got %+v", multiSettled)
+	}
+	schedules, err := st.ListSchedules(ctx)
+	if err != nil || len(schedules) != 1 {
+		t.Fatalf("expected 1 created schedule, got %+v (err=%v)", schedules, err)
+	}
+	if len(schedules[0].ProjectPaths) != 2 || schedules[0].ProjectPaths[0] != filepath.Clean(dirA) || schedules[0].ProjectPaths[1] != filepath.Clean(dirB) {
+		t.Fatalf("expected cleaned deduped projectPaths, got %+v", schedules[0].ProjectPaths)
+	}
+
+	// 3. schedule.create WITH checkCmd + multiple projectPaths shows BOTH 工作目录 (all paths) and 前置脚本.
+	checkBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":         "带脚本多目录任务",
+			"cronExpr":     "0 11 * * *",
+			"prompt":       "处理提醒",
+			"checkCmd":     "exit 0",
+			"topicMode":    "new",
+			"projectPaths": []string{dirA, dirB},
+		},
+	})
+	checkResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(checkBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkProp store.Approval
+	_ = json.NewDecoder(checkResp.Body).Decode(&checkProp)
+	checkResp.Body.Close()
+	if checkResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for checkCmd + multi projectPaths, got %d", checkResp.StatusCode)
+	}
+	checkWD := findPreviewValues(checkProp.Preview, "工作目录")
+	checkCmdRows := findPreviewValues(checkProp.Preview, "前置脚本")
+	if len(checkWD) != 1 || checkWD[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) || len(checkCmdRows) != 1 {
+		t.Fatalf("expected both 工作目录 (all paths) and 前置脚本, got %+v", checkProp.Preview)
+	}
+
+	// 4. schedule.create omitting projectPaths inherits topic.Projects and displays all of them.
+	projA, err := st.EnsureProject(ctx, "repo-a", dirA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := st.EnsureProject(ctx, "repo-b", dirB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundTopic, err := st.CreateTopic(ctx, store.Topic{Title: "绑定多项目话题"}, []string{projA.ID, projB.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inheritBody, _ := json.Marshal(map[string]any{
+		"topicId":     boundTopic.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":     "继承话题项目任务",
+			"cronExpr": "0 8 * * *",
+			"prompt":   "巡检",
+		},
+	})
+	inheritResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(inheritBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inheritProp store.Approval
+	_ = json.NewDecoder(inheritResp.Body).Decode(&inheritProp)
+	inheritResp.Body.Close()
+	if inheritResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for inherited topic projects, got %d", inheritResp.StatusCode)
+	}
+	inheritWD := findPreviewValues(inheritProp.Preview, "工作目录")
+	if len(inheritWD) != 1 || inheritWD[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) {
+		t.Fatalf("expected inherited topic projects in 工作目录 preview, got %+v", inheritProp.Preview)
+	}
+
+	// 5. schedule.create rejects non-existent path, file path, and bare "." with 400.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"missing", missingDir},
+		{"file", fileInA},
+		{"dot", "."},
+	} {
+		badBody, _ := json.Marshal(map[string]any{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "schedule.create",
+			"payload": map[string]any{
+				"name":         "非法目录-" + tc.name,
+				"cronExpr":     "0 9 * * *",
+				"prompt":       "hello",
+				"projectPaths": []string{tc.path},
+			},
+		})
+		badResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(badBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(badResp.Body)
+		badResp.Body.Close()
+		if badResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("schedule.create %s (%q): expected 400, got %d body=%s", tc.name, tc.path, badResp.StatusCode, string(raw))
+		}
+	}
+
+	// 6. schedule.create Execute re-checks directory existence if deleted between propose and approve.
+	ephemeralDir := filepath.Join(t.TempDir(), "ephemeral-work")
+	if err := os.MkdirAll(ephemeralDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ephBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":         "审批期间目录被删",
+			"cronExpr":     "0 9 * * *",
+			"prompt":       "hello",
+			"topicMode":    "new",
+			"projectPaths": []string{ephemeralDir},
+		},
+	})
+	ephResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(ephBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ephProp store.Approval
+	_ = json.NewDecoder(ephResp.Body).Decode(&ephProp)
+	ephResp.Body.Close()
+	if ephResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for ephemeral dir proposal, got %d", ephResp.StatusCode)
+	}
+	if err := os.RemoveAll(ephemeralDir); err != nil {
+		t.Fatal(err)
+	}
+	ephResolve, err := http.Post(ts.URL+"/api/v1/approvals/"+ephProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ephFailed store.Approval
+	_ = json.NewDecoder(ephResolve.Body).Decode(&ephFailed)
+	ephResolve.Body.Close()
+	if ephFailed.ExecStatus != store.ApprovalExecFailed || !strings.Contains(ephFailed.ExecError, "不存在") {
+		t.Fatalf("expected execStatus=failed when directory removed before approve, got %+v", ephFailed)
+	}
+	if afterScheds, _ := st.ListSchedules(ctx); len(afterScheds) != 1 {
+		t.Fatalf("failed execution must not create schedule, got %d", len(afterScheds))
+	}
+
+	// 7. schedule.update validates projectPaths, previews updates/clear, and re-checks on execute.
+	schedID := schedules[0].ID
+	for _, badPath := range []string{missingDir, fileInA} {
+		updBadBody, _ := json.Marshal(map[string]any{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "schedule.update",
+			"payload": map[string]any{
+				"scheduleId":   schedID,
+				"projectPaths": []string{badPath},
+			},
+		})
+		updBadResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updBadBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(updBadResp.Body)
+		updBadResp.Body.Close()
+		if updBadResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("schedule.update bad path %q: expected 400, got %d body=%s", badPath, updBadResp.StatusCode, string(raw))
+		}
+	}
+
+	// Valid schedule.update changing projectPaths shows 工作目录 preview and persists on approve.
+	dirC := t.TempDir()
+	updGoodBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.update",
+		"payload": map[string]any{
+			"scheduleId":   schedID,
+			"projectPaths": []string{dirB, dirC},
+		},
+	})
+	updGoodResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updGoodBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updGoodProp store.Approval
+	_ = json.NewDecoder(updGoodResp.Body).Decode(&updGoodProp)
+	updGoodResp.Body.Close()
+	if updGoodResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid schedule.update projectPaths, got %d", updGoodResp.StatusCode)
+	}
+	updWDRows := findPreviewValues(updGoodProp.Preview, "工作目录")
+	if len(updWDRows) != 1 || updWDRows[0].Value != filepath.Clean(dirB)+"\n"+filepath.Clean(dirC) {
+		t.Fatalf("expected updated 工作目录 preview, got %+v", updGoodProp.Preview)
+	}
+	updApResp, err := http.Post(ts.URL+"/api/v1/approvals/"+updGoodProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updSettled store.Approval
+	_ = json.NewDecoder(updApResp.Body).Decode(&updSettled)
+	updApResp.Body.Close()
+	if updSettled.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("expected schedule.update approve succeeded, got %+v", updSettled)
+	}
+	gotSched, err := st.GetSchedule(ctx, schedID)
+	if err != nil || len(gotSched.ProjectPaths) != 2 || gotSched.ProjectPaths[0] != filepath.Clean(dirB) || gotSched.ProjectPaths[1] != filepath.Clean(dirC) {
+		t.Fatalf("expected updated schedule projectPaths, got %+v (err=%v)", gotSched, err)
+	}
+
+	// Clearing projectPaths via schedule.update shows clear hint in preview and clears stored paths.
+	updClearBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.update",
+		"payload": map[string]any{
+			"scheduleId":   schedID,
+			"projectPaths": []string{},
+		},
+	})
+	updClearResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updClearBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updClearProp store.Approval
+	_ = json.NewDecoder(updClearResp.Body).Decode(&updClearProp)
+	updClearResp.Body.Close()
+	if updClearResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for clearing projectPaths, got %d", updClearResp.StatusCode)
+	}
+	clearWDRows := findPreviewValues(updClearProp.Preview, "工作目录")
+	if len(clearWDRows) != 1 || !strings.Contains(clearWDRows[0].Value, "清空") {
+		t.Fatalf("expected clear working dir preview row, got %+v", updClearProp.Preview)
+	}
+	clearApResp, err := http.Post(ts.URL+"/api/v1/approvals/"+updClearProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearApResp.Body.Close()
+	clearedSched, err := st.GetSchedule(ctx, schedID)
+	if err != nil || len(clearedSched.ProjectPaths) != 0 {
+		t.Fatalf("expected cleared projectPaths, got %+v (err=%v)", clearedSched, err)
+	}
+
+	// Directory deleted between schedule.update propose and approve fails execution without updating schedule.
+	updEphDir := filepath.Join(t.TempDir(), "upd-ephemeral")
+	if err := os.MkdirAll(updEphDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	updEphBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.update",
+		"payload": map[string]any{
+			"scheduleId":   schedID,
+			"projectPaths": []string{updEphDir},
+		},
+	})
+	updEphResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updEphBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updEphProp store.Approval
+	_ = json.NewDecoder(updEphResp.Body).Decode(&updEphProp)
+	updEphResp.Body.Close()
+	if updEphResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for schedule.update ephemeral dir, got %d", updEphResp.StatusCode)
+	}
+	if err := os.RemoveAll(updEphDir); err != nil {
+		t.Fatal(err)
+	}
+	updEphResolve, err := http.Post(ts.URL+"/api/v1/approvals/"+updEphProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updEphFailed store.Approval
+	_ = json.NewDecoder(updEphResolve.Body).Decode(&updEphFailed)
+	updEphResolve.Body.Close()
+	if updEphFailed.ExecStatus != store.ApprovalExecFailed || !strings.Contains(updEphFailed.ExecError, "不存在") {
+		t.Fatalf("expected schedule.update execStatus=failed when directory removed before approve, got %+v", updEphFailed)
+	}
+	unchangedSched, err := st.GetSchedule(ctx, schedID)
+	if err != nil || len(unchangedSched.ProjectPaths) != 0 {
+		t.Fatalf("failed schedule.update must not mutate projectPaths, got %+v (err=%v)", unchangedSched, err)
 	}
 }

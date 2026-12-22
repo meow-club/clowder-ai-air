@@ -285,11 +285,13 @@ function InboxHandledRow({
   const { L, resolvedLocale } = useI18n();
   const key = `apr:${a.id}`;
   const settledState = classifyApprovalState(a);
-  const isPositive = settledState === "approved" || settledState === "custom_reply";
+  const isExecFailed = settledState === "approved" && a.execStatus === "failed";
+  const isPositive = (settledState === "approved" && !isExecFailed) || settledState === "custom_reply";
   const isSkipped = settledState === "skipped";
-  const chipClass = isPositive ? "is-approved" : "is-rejected";
-  const chipText =
-    settledState === "approved"
+  const chipClass = isExecFailed ? "is-error" : isPositive ? "is-approved" : "is-rejected";
+  const chipText = isExecFailed
+    ? L("执行失败", "Failed")
+    : settledState === "approved"
       ? a.kind === "decision"
         ? L("已拍板", "Decided")
         : L("已批准", "Approved")

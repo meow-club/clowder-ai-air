@@ -125,6 +125,18 @@ func (e *Engine) executeApprovedAction(ctx context.Context, settled store.Approv
 	}
 	handler, ok := e.lookupApprovalHandler(settled.ActionType)
 	if !ok {
+		errMsg := i18n.Pick(
+			e.resolvedLocale(ctx),
+			fmt.Sprintf("未注册的 actionType %q，服务端未执行", settled.ActionType),
+			fmt.Sprintf("unregistered actionType %q; not executed on server", settled.ActionType),
+		)
+		if updated, uErr := e.store.UpdateApprovalExecution(ctx, settled.ID, store.ApprovalExecFailed, "", "", errMsg); uErr == nil {
+			settled = updated
+		} else {
+			settled.ExecStatus = store.ApprovalExecFailed
+			settled.ExecError = errMsg
+		}
+		applog.Warn("engine", "approval.exec_failed", "id", settled.ID, "action", settled.ActionType, "err", errMsg)
 		return settled
 	}
 	resVal, execSummary, execErr := handler.Execute(ctx, settled)
@@ -267,6 +279,8 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 		} else {
 			note = i18n.Pick(loc, "人类拒绝了你的提案，请根据拒绝原因调整方案", "The user rejected your proposal—adjust your plan based on their reason.")
 		}
+	} else if settled.ExecStatus == store.ApprovalExecFailed {
+		note = i18n.Pick(loc, "人类已批准你的提案，但服务端执行失败，请根据回执中的失败原因处理", "The user approved your proposal, but server-side execution failed—check the receipt and handle the error.")
 	}
 	_ = e.dispatchTargets(settled.TopicID, []string{targetAgent}, ModeExecute, receiptMsg, false, note, "", 0, "")
 }
@@ -302,7 +316,11 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 					parts = append(parts, "Executed on server")
 				}
 			case store.ApprovalExecFailed:
-				parts = append(parts, "Execution failed: "+a.ExecError)
+				if a.ExecError != "" {
+					parts = append(parts, "Execution failed: "+a.ExecError)
+				} else {
+					parts = append(parts, "Execution failed")
+				}
 			}
 		} else {
 			parts = append(parts, fmt.Sprintf("[Approval Receipt] Rejected \"%s\" (%s)", a.Title, a.ActionType))
@@ -338,7 +356,11 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 				parts = append(parts, "服务端已执行完成")
 			}
 		case store.ApprovalExecFailed:
-			parts = append(parts, "执行失败："+a.ExecError)
+			if a.ExecError != "" {
+				parts = append(parts, "执行失败："+a.ExecError)
+			} else {
+				parts = append(parts, "执行失败")
+			}
 		}
 	} else {
 		parts = append(parts, fmt.Sprintf("【审批回执】已拒绝「%s」（%s）", a.Title, a.ActionType))

@@ -5,28 +5,53 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-func expandSchedulePath(raw string) string {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return ""
+// ValidateScheduleProjectPaths cleans, expands ~, deduplicates (case-insensitively on Windows),
+// and verifies that every non-empty configured project path exists and is a directory.
+// Empty/whitespace-only entries are ignored; an empty list returns (nil, nil).
+func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
 	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, strings.TrimPrefix(p, "~/"))
+	out := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
 		}
+		p := procutil.ExpandHomePath(trimmed)
+		if p == "" || p == "." {
+			return nil, fmt.Errorf("配置的工作目录无效：%s", trimmed)
+		}
+		key := procutil.PathKey(p)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("配置的工作目录不存在：%s", p)
+			}
+			return nil, fmt.Errorf("无法访问工作目录 %s：%v", p, err)
+		}
+		if !st.IsDir() {
+			return nil, fmt.Errorf("配置的工作目录不是文件夹：%s", p)
+		}
+		seen[key] = struct{}{}
+		out = append(out, p)
 	}
-	return p
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // TriggerSchedule posts a first-party scheduled trigger message into the bound
@@ -112,15 +137,17 @@ func (e *Engine) resolveScheduleTopic(
 	triggerAt time.Time,
 	targetIDs []string,
 ) (store.Topic, error) {
+	validPaths, err := ValidateScheduleProjectPaths(sched.ProjectPaths)
+	if err != nil {
+		return store.Topic{}, err
+	}
 	var projectIDs []string
-	for _, rawPath := range sched.ProjectPaths {
-		p := expandSchedulePath(rawPath)
-		if p == "" {
-			continue
+	for _, p := range validPaths {
+		proj, pErr := e.store.EnsureProject(ctx, "", p)
+		if pErr != nil {
+			return store.Topic{}, fmt.Errorf("绑定工作目录失败 %s：%w", p, pErr)
 		}
-		if proj, pErr := e.store.EnsureProject(ctx, "", p); pErr == nil {
-			projectIDs = append(projectIDs, proj.ID)
-		}
+		projectIDs = append(projectIDs, proj.ID)
 	}
 
 	if sched.TopicMode == store.ScheduleTopicReuse && strings.TrimSpace(sched.TopicID) != "" {

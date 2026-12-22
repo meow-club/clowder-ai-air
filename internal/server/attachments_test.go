@@ -545,6 +545,7 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			data:               []byte("plain text notes\nsecond line\n"),
 			wantDispositionPfx: "inline;",
 			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/plain",
 		},
 		{
 			name:               "markdown",
@@ -552,6 +553,7 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			data:               []byte("# Title\n\nhello\n"),
 			wantDispositionPfx: "inline;",
 			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/markdown",
 		},
 		{
 			name:               "csv",
@@ -559,6 +561,47 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			data:               []byte("a,b\n1,2\n"),
 			wantDispositionPfx: "inline;",
 			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/csv",
+		},
+		{
+			name:               "tsv",
+			filename:           "data.tsv",
+			data:               []byte("a\tb\n1\t2\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/tab-separated-values",
+		},
+		{
+			name:               "yaml",
+			filename:           "config.yaml",
+			data:               []byte("key: value\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/plain",
+		},
+		{
+			name:               "typescript-not-video",
+			filename:           "app.ts",
+			data:               []byte("export const x: number = 1;\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/plain",
+		},
+		{
+			name:               "rust-not-xml",
+			filename:           "main.rs",
+			data:               []byte("fn main() {}\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/plain",
+		},
+		{
+			name:               "rtf",
+			filename:           "memo.rtf",
+			data:               []byte(`{\rtf1\ansi hello}`),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "text/rtf",
 		},
 		{
 			name:               "pdf",
@@ -614,6 +657,9 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			if err := json.Unmarshal(topicUpload.Body.Bytes(), &topicAtt); err != nil {
 				t.Fatalf("decode topic att: %v", err)
 			}
+			if tc.wantContentType != "" && topicAtt.MimeType != tc.wantContentType {
+				t.Fatalf("topic upload MimeType=%q want %q", topicAtt.MimeType, tc.wantContentType)
+			}
 
 			topicGet := httptest.NewRecorder()
 			h.ServeHTTP(topicGet, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/attachments/"+topicAtt.ID, nil))
@@ -631,6 +677,9 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			if err := json.Unmarshal(stagedUpload.Body.Bytes(), &stagedAtt); err != nil {
 				t.Fatalf("decode staged att: %v", err)
 			}
+			if tc.wantContentType != "" && stagedAtt.MimeType != tc.wantContentType {
+				t.Fatalf("staged upload MimeType=%q want %q", stagedAtt.MimeType, tc.wantContentType)
+			}
 			stagedGet := httptest.NewRecorder()
 			h.ServeHTTP(stagedGet, httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+stagedAtt.ID, nil))
 			assertHeaders(t, "staged-route", stagedGet, tc.wantDispositionPfx, tc.wantCSP, tc.wantContentType)
@@ -640,5 +689,93 @@ func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
 			h.ServeHTTP(dlGet, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/attachments/"+topicAtt.ID+"?download=1", nil))
 			assertHeaders(t, "topic-download", dlGet, "attachment;", tc.wantCSP, tc.wantContentType)
 		})
+	}
+}
+
+func TestDetectAttachmentMIMEDeterministicCrossPlatform(t *testing.T) {
+	t.Parallel()
+
+	// Common plain-text, structured-text, config, and code extensions must resolve
+	// deterministically without consulting OS MIME tables (e.g. Windows HKCR\.csv ->
+	// application/vnd.ms-excel or /etc/mime.types .ts -> video/mp2t, .rs -> +xml),
+	// even when a client sends a conflicting Content-Type header.
+	cases := []struct {
+		filename string
+		headerCT string
+		sample   []byte
+		want     string
+	}{
+		{filename: "data.csv", headerCT: "", sample: []byte("a,b\n1,2\n"), want: "text/csv"},
+		{filename: "DATA.CSV", headerCT: "application/vnd.ms-excel", sample: []byte("a,b\n1,2\n"), want: "text/csv"},
+		{filename: "table.tsv", headerCT: "application/octet-stream", sample: []byte("a\tb\n1\t2\n"), want: "text/tab-separated-values"},
+		{filename: "notes.txt", headerCT: "", sample: []byte("hello"), want: "text/plain"},
+		{filename: "README.md", headerCT: "", sample: []byte("# hi"), want: "text/markdown"},
+		{filename: "guide.markdown", headerCT: "", sample: []byte("# hi"), want: "text/markdown"},
+		{filename: "app.log", headerCT: "", sample: []byte("INFO ok"), want: "text/plain"},
+		{filename: "ci.yaml", headerCT: "", sample: []byte("a: 1"), want: "text/plain"},
+		{filename: "ci.yml", headerCT: "", sample: []byte("a: 1"), want: "text/plain"},
+		{filename: "Cargo.toml", headerCT: "", sample: []byte("[package]"), want: "text/plain"},
+		{filename: "php.ini", headerCT: "", sample: []byte("k=v"), want: "text/plain"},
+		{filename: "app.cfg", headerCT: "", sample: []byte("k=v"), want: "text/plain"},
+		{filename: "nginx.conf", headerCT: "", sample: []byte("events {}"), want: "text/plain"},
+		{filename: "local.env", headerCT: "", sample: []byte("A=1"), want: "text/plain"},
+		{filename: "app.properties", headerCT: "", sample: []byte("a=1"), want: "text/plain"},
+		{filename: "paper.tex", headerCT: "application/x-tex", sample: []byte(`\documentclass{article}`), want: "text/plain"},
+		{filename: "doc.rtf", headerCT: "application/rtf", sample: []byte(`{\rtf1 hi}`), want: "text/rtf"},
+		{filename: "index.ts", headerCT: "video/mp2t", sample: []byte("export const n = 1;"), want: "text/plain"},
+		{filename: "lib.rs", headerCT: "application/rls-services+xml", sample: []byte("pub fn f() {}"), want: "text/plain"},
+		{filename: "pkg.json", headerCT: "", sample: []byte(`{"ok":true}`), want: "application/json"},
+		{filename: "report.pdf", headerCT: "", sample: []byte("%PDF-1.4\n"), want: "application/pdf"},
+	}
+	for _, tc := range cases {
+		if got := detectAttachmentMIME(tc.filename, tc.headerCT, tc.sample); got != tc.want {
+			t.Errorf("detectAttachmentMIME(%q, %q) = %q, want %q", tc.filename, tc.headerCT, got, tc.want)
+		}
+		ext := strings.ToLower(filepath.Ext(tc.filename))
+		if isActiveDocumentType(ext, tc.want) {
+			t.Errorf("safe attachment %q (%q) unexpectedly classified as active document", tc.filename, tc.want)
+		}
+	}
+
+	// Active document extensions must NEVER be mapped by deterministicAttachmentMIME
+	// and must always remain blocked by isActiveDocumentType.
+	for ext := range activeDocumentExts {
+		if m, ok := deterministicAttachmentMIME(ext); ok {
+			t.Errorf("active document ext %q must not appear in deterministicAttachmentMIME (got %q)", ext, m)
+		}
+		if _, ok := safeTextMIMEs[ext]; ok {
+			t.Errorf("active document ext %q must not appear in safeTextMIMEs", ext)
+		}
+		if !isActiveDocumentType(ext, detectAttachmentMIME("payload"+ext, "", []byte("<doc/>"))) {
+			t.Errorf("active document ext %q lost active-document classification", ext)
+		}
+	}
+
+	// Verify serveTopicFileDownload also uses deterministic MIME (e.g. .csv -> text/csv, .ts -> text/plain).
+	tmp := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		wantCT string
+	}{
+		{name: "data.csv", wantCT: "text/csv"},
+		{name: "app.ts", wantCT: "text/plain"},
+	} {
+		p := filepath.Join(tmp, tc.name)
+		if err := os.WriteFile(p, []byte("a,b\n1,2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/download", nil)
+		serveTopicFileDownload(rec, req, tc.name, p, tc.name, strings.ToLower(filepath.Ext(tc.name)), "", info)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("serveTopicFileDownload(%s): status=%d", tc.name, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Type"); got != tc.wantCT {
+			t.Fatalf("serveTopicFileDownload(%s): Content-Type=%q want %q", tc.name, got, tc.wantCT)
+		}
 	}
 }

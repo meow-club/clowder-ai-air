@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -86,36 +86,25 @@ func NormalizeCheckTimeout(sec int) int {
 	return sec
 }
 
-func expandHomePath(raw string) string {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return ""
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
+// ValidateProjectPaths cleans, expands ~, deduplicates (case-insensitively on Windows),
+// and verifies that every non-empty configured project path exists and is a directory.
+// Empty/whitespace-only entries are ignored; an empty list returns (nil, nil).
+func ValidateProjectPaths(paths []string) ([]string, error) {
+	return engine.ValidateScheduleProjectPaths(paths)
 }
 
-func resolveCheckWorkingDir(projectPaths []string) string {
-	for _, raw := range projectPaths {
-		p := expandHomePath(raw)
-		if p == "" {
-			continue
-		}
-		if st, err := os.Stat(p); err == nil && st.IsDir() {
-			return p
-		}
+func resolveCheckWorkingDir(projectPaths []string) (string, error) {
+	valid, err := ValidateProjectPaths(projectPaths)
+	if err != nil {
+		return "", err
+	}
+	if len(valid) > 0 {
+		return valid[0], nil
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return home
+		return home, nil
 	}
-	return ""
+	return "", nil
 }
 
 // RunCheck executes a schedule's pre-flight condition script locally without waking any agent.
@@ -125,12 +114,21 @@ func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 		return CheckResult{Status: CheckStatusMatched, Summary: "未配置前置条件"}
 	}
 
+	wd, wdErr := resolveCheckWorkingDir(sc.ProjectPaths)
+	if wdErr != nil {
+		return CheckResult{
+			Status:   CheckStatusError,
+			ExitCode: -1,
+			Summary:  wdErr.Error(),
+		}
+	}
+
 	clowderruntime.HydrateProcessPATH(false)
 	timeoutSec := NormalizeCheckTimeout(sc.CheckTimeoutSec)
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	cmd, wd := buildScheduleCheckCmd(runCtx, sc, script)
+	cmd := buildScheduleCheckCmd(runCtx, sc, script, wd)
 	stdout := &limitedBuffer{limit: maxCheckStdoutBytes}
 	stderr := &limitedBuffer{limit: maxCheckStderrBytes}
 	cmd.Stdout = stdout
@@ -152,7 +150,7 @@ func RunCheck(ctx context.Context, sc store.Schedule) CheckResult {
 	return classifyCheckResult(res, runCtx.Err(), err, timeoutSec)
 }
 
-func buildScheduleCheckCmd(runCtx context.Context, sc store.Schedule, script string) (*exec.Cmd, string) {
+func buildScheduleCheckCmd(runCtx context.Context, sc store.Schedule, script, wd string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if goruntime.GOOS == "windows" {
 		psScript := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + script
@@ -160,7 +158,6 @@ func buildScheduleCheckCmd(runCtx context.Context, sc store.Schedule, script str
 	} else {
 		cmd = procutil.CommandContextTree(runCtx, "/bin/sh", "-c", script)
 	}
-	wd := resolveCheckWorkingDir(sc.ProjectPaths)
 	if wd != "" {
 		cmd.Dir = wd
 	}
@@ -178,7 +175,7 @@ func buildScheduleCheckCmd(runCtx context.Context, sc store.Schedule, script str
 		env = append(env, "CLOWDER_SCHEDULE_LAST_RUN="+sc.LastRunAt.UTC().Format(time.RFC3339))
 	}
 	cmd.Env = env
-	return cmd, wd
+	return cmd
 }
 
 func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) CheckResult {

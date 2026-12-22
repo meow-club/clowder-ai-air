@@ -109,10 +109,16 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if strings.TrimSpace(body.ActionType) == (providerImport{}).ActionType() {
+	actionType := strings.TrimSpace(body.ActionType)
+	switch actionType {
+	case (providerImport{}).ActionType():
 		body.Kind = store.ApprovalKindAction
 		body.Title, body.Summary, body.ActionLabel = "", "", ""
 		body.Preview, body.Options = nil, nil
+	case (&scheduleCreateApprovalHandler{}).ActionType(),
+		(&scheduleUpdateApprovalHandler{}).ActionType(),
+		(&scheduleDeleteApprovalHandler{}).ActionType():
+		body.Preview = nil
 	}
 	created, err := s.engine.CreateApproval(r.Context(), engine.CreateApprovalInput{
 		TopicID:         body.TopicID,
@@ -284,11 +290,71 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 			}
 		}
 	}
+	cleanPaths, err := scheduler.ValidateProjectPaths(p.ProjectPaths)
+	if err != nil {
+		return scheduleCreatePayload{}, err
+	}
+	p.ProjectPaths = cleanPaths
 	enabled := p.Enabled == nil || *p.Enabled
 	p.Enabled = &enabled
 	fresh := p.FreshSession == nil || *p.FreshSession
 	p.FreshSession = &fresh
 	return p, nil
+}
+
+func appendScheduleProjectPathsPreview(preview []store.ApprovalPreviewRow, label string, paths []string) []store.ApprovalPreviewRow {
+	if len(paths) == 0 {
+		return preview
+	}
+	var chunk []string
+	chunkRunes := 0
+	flush := func() {
+		if len(chunk) == 0 {
+			return
+		}
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: label,
+			Value: strings.Join(chunk, "\n"),
+			Mono:  true,
+		})
+		chunk = nil
+		chunkRunes = 0
+	}
+	for _, p := range paths {
+		pRunes := len([]rune(p))
+		addRunes := pRunes
+		if len(chunk) > 0 {
+			addRunes++ // newline separator
+		}
+		if len(chunk) > 0 && chunkRunes+addRunes > store.MaxSummaryRunes {
+			flush()
+		}
+		if len(chunk) == 0 && pRunes > store.MaxSummaryRunes {
+			clipped, _ := store.ClipRunes(p, store.MaxSummaryRunes)
+			preview = append(preview, store.ApprovalPreviewRow{
+				Label: label,
+				Value: clipped,
+				Mono:  true,
+			})
+			continue
+		}
+		chunk = append(chunk, p)
+		chunkRunes += addRunes
+	}
+	flush()
+	return preview
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func describeScheduleCreateTopic(topic store.Topic, p scheduleCreatePayload) string {
@@ -317,11 +383,11 @@ func buildScheduleCreatePreview(p scheduleCreatePayload, topicDesc string) []sto
 		{Label: "触发周期", Value: fmt.Sprintf("%s (%s)", p.CronExpr, p.Timezone), Mono: true},
 		{Label: "承载话题", Value: topicDesc},
 	}
+	if len(p.ProjectPaths) > 0 {
+		preview = appendScheduleProjectPathsPreview(preview, "工作目录", p.ProjectPaths)
+	}
 	if p.CheckCmd != "" {
 		preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: p.CheckCmd, Mono: true})
-		if len(p.ProjectPaths) > 0 {
-			preview = append(preview, store.ApprovalPreviewRow{Label: "工作目录", Value: p.ProjectPaths[0], Mono: true})
-		}
 		checkTimeout := scheduler.DefaultCheckTimeoutSec
 		if p.CheckTimeoutSec != nil {
 			checkTimeout = *p.CheckTimeoutSec
@@ -354,6 +420,11 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 	if err := h.server.validateScheduleReuseTopic(ctx, p.TopicMode, p.TopicID); err != nil {
 		return nil, "", err
 	}
+	cleanPaths, err := scheduler.ValidateProjectPaths(p.ProjectPaths)
+	if err != nil {
+		return nil, "", err
+	}
+	p.ProjectPaths = cleanPaths
 	enabled := p.Enabled == nil || *p.Enabled
 	fresh := p.FreshSession == nil || *p.FreshSession
 	var nextPtr *time.Time
@@ -402,6 +473,7 @@ type scheduleUpdatePayload struct {
 	Prompt          *string                  `json:"prompt,omitempty"`
 	CheckCmd        *string                  `json:"checkCmd,omitempty"`
 	CheckTimeoutSec *int                     `json:"checkTimeoutSec,omitempty"`
+	ProjectPaths    *[]string                `json:"projectPaths,omitempty"`
 	Enabled         *bool                    `json:"enabled,omitempty"`
 	TopicMode       *store.ScheduleTopicMode `json:"topicMode,omitempty"`
 	TopicID         *string                  `json:"topicId,omitempty"`
@@ -465,6 +537,23 @@ func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur sto
 		normTimeout := scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
 		p.CheckTimeoutSec = &normTimeout
 		cur.CheckTimeoutSec = normTimeout
+	}
+	if p.ProjectPaths != nil {
+		cleanPaths, pathErr := scheduler.ValidateProjectPaths(*p.ProjectPaths)
+		if pathErr != nil {
+			return store.Schedule{}, pathErr
+		}
+		if cleanPaths == nil {
+			cleanPaths = []string{}
+		}
+		p.ProjectPaths = &cleanPaths
+		cur.ProjectPaths = cleanPaths
+	} else if p.Enabled != nil && *p.Enabled && len(cur.ProjectPaths) > 0 {
+		cleanPaths, pathErr := scheduler.ValidateProjectPaths(cur.ProjectPaths)
+		if pathErr != nil {
+			return store.Schedule{}, pathErr
+		}
+		cur.ProjectPaths = cleanPaths
 	}
 	if p.TopicMode != nil {
 		nextMode := store.ScheduleTopicReuse
@@ -552,6 +641,15 @@ func buildScheduleUpdatePreview(cur, next store.Schedule) []store.ApprovalPrevie
 			clip = string([]rune(clip)[:100]) + "…"
 		}
 		preview = append(preview, store.ApprovalPreviewRow{Label: "新指令", Value: clip})
+	}
+	if !sameStringSlice(cur.ProjectPaths, next.ProjectPaths) {
+		if len(next.ProjectPaths) == 0 {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "工作目录", Value: "清空工作目录（恢复默认主目录）"})
+		} else {
+			preview = appendScheduleProjectPathsPreview(preview, "工作目录", next.ProjectPaths)
+		}
+	} else if next.CheckCmd != cur.CheckCmd && next.CheckCmd != "" && len(next.ProjectPaths) > 0 {
+		preview = appendScheduleProjectPathsPreview(preview, "工作目录", next.ProjectPaths)
 	}
 	if next.CheckCmd != cur.CheckCmd {
 		if next.CheckCmd == "" {

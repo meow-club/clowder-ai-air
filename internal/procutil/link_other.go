@@ -29,3 +29,7 @@ func readLinkFromInfo(path string, fi fs.FileInfo) (string, bool) {
 func isLinkFileInfo(fi fs.FileInfo) bool {
 	return fi.Mode()&os.ModeSymlink != 0
 }
+
+func isWindowsSymlinkPrivilegeErr(error) bool {
+	return false
+}

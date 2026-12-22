@@ -236,3 +236,26 @@ func TestMemoryCLIEndToEndWithServerContextValidation(t *testing.T) {
 		t.Fatalf("explicit --topic save failed: %v out=%s", err, out.String())
 	}
 }
+
+func TestMemoryCLIDreamTimeoutSurfacesClearError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/memory/dreams" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = w.Write([]byte(`{"error":"memory consolidation timed out","code":"memory_dream_timeout"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	var out bytes.Buffer
+	err := runMemoryCLI([]string{"--api", ts.URL, "dream", "run"}, "", &out)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "504") || !strings.Contains(msg, "memory consolidation timed out") || strings.Contains(msg, `{"error"`) {
+		t.Fatalf("expected clean 504 timeout error, got: %q", msg)
+	}
+}

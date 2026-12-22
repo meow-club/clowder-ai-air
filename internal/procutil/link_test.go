@@ -1,6 +1,7 @@
 package procutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,5 +72,14 @@ func TestLinkDirAndFileRoundTrip(t *testing.T) {
 	}
 	if got, err := os.ReadFile(sentinel); err != nil || string(got) != "v1" {
 		t.Fatalf("removing fileLink damaged source file: err=%v body=%q", err, string(got))
+	}
+}
+
+func TestIsWindowsSymlinkPrivilegeErrNonPrivilege(t *testing.T) {
+	if IsWindowsSymlinkPrivilegeErr(nil) {
+		t.Fatalf("expected false for nil error")
+	}
+	if IsWindowsSymlinkPrivilegeErr(errors.New("unrelated")) {
+		t.Fatalf("expected false for unrelated error")
 	}
 }

@@ -122,11 +122,14 @@
 }
 
 .inline-apr-mono {
+  display: inline-block;
+  max-width: 100%;
   font-family: var(--font-code);
   font-size: 0.82143rem;
   background: var(--subtle);
   padding: 1px 6px;
   border-radius: 4px;
+  white-space: pre-wrap;
 }
 
 /* Decision options */

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -474,6 +475,190 @@ func TestScheduleTimezoneAndReuseTopicValidation(t *testing.T) {
 	clearTopicResp.Body.Close()
 	if clearTopicResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 clearing deleted topicId, got %d", clearTopicResp.StatusCode)
+	}
+}
+
+func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "mock",
+		Name:        "mock",
+		DisplayName: "MockCat",
+		Adapter:     "mock",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	validDir := filepath.Join(home, "proj-valid")
+	if err := os.MkdirAll(validDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ephemeralDir := filepath.Join(t.TempDir(), "proj-ephemeral")
+	if err := os.MkdirAll(ephemeralDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(t.TempDir(), "no-such-dir-xyz")
+	regularFile := filepath.Join(t.TempDir(), "plain.txt")
+	if err := os.WriteFile(regularFile, []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	postJSON := func(path string, payload map[string]any) (int, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		resp, err := http.Post(ts.URL+path, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+	patchJSON := func(path string, payload map[string]any) (int, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, raw
+	}
+
+	// 1. POST /api/v1/schedules rejects non-existent dir, file, and mixed [valid, missing].
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{"missing", []string{missingDir}, "不存在"},
+		{"file", []string{regularFile}, "不是文件夹"},
+		{"mixed", []string{validDir, missingDir}, "不存在"},
+	} {
+		code, raw := postJSON("/api/v1/schedules", map[string]any{
+			"name":         "bad-" + tc.name,
+			"cronExpr":     "0 9 * * *",
+			"prompt":       "do it",
+			"agentIds":     []string{"mock"},
+			"projectPaths": tc.paths,
+		})
+		if code != http.StatusBadRequest || !strings.Contains(string(raw), tc.want) {
+			t.Fatalf("%s: expected 400 containing %q, got %d body=%s", tc.name, tc.want, code, string(raw))
+		}
+	}
+
+	// 2. POST /api/v1/schedules/test-check rejects non-existent projectPaths with 400.
+	tcCode, tcRaw := postJSON("/api/v1/schedules/test-check", map[string]any{
+		"checkCmd":     "exit 0",
+		"projectPaths": []string{missingDir},
+	})
+	if tcCode != http.StatusBadRequest || !strings.Contains(string(tcRaw), "不存在") {
+		t.Fatalf("draft test-check missing dir: expected 400, got %d body=%s", tcCode, string(tcRaw))
+	}
+
+	// 3. POST /api/v1/schedules accepts ~ expansion, trims blanks, and deduplicates.
+	okCmd := "pwd"
+	if goruntime.GOOS == "windows" {
+		okCmd = "(Get-Location).Path"
+	}
+	createCode, createRaw := postJSON("/api/v1/schedules", map[string]any{
+		"name":         "ephemeral-sched",
+		"cronExpr":     "0 9 * * *",
+		"prompt":       "do it",
+		"checkCmd":     okCmd,
+		"agentIds":     []string{"mock"},
+		"topicMode":    "new",
+		"projectPaths": []string{"  ", "~/proj-valid", validDir + string(filepath.Separator), ephemeralDir},
+	})
+	if createCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid projectPaths, got %d body=%s", createCode, string(createRaw))
+	}
+	var created store.Schedule
+	if err := json.Unmarshal(createRaw, &created); err != nil {
+		t.Fatal(err)
+	}
+	if len(created.ProjectPaths) != 2 || created.ProjectPaths[0] != validDir || created.ProjectPaths[1] != ephemeralDir {
+		t.Fatalf("expected cleaned deduplicated projectPaths [%q %q], got %+v", validDir, ephemeralDir, created.ProjectPaths)
+	}
+
+	// 4. PATCH /api/v1/schedules/{id} rejects non-existent projectPaths with 400.
+	pCode, pRaw := patchJSON("/api/v1/schedules/"+created.ID, map[string]any{
+		"projectPaths": []string{missingDir},
+	})
+	if pCode != http.StatusBadRequest || !strings.Contains(string(pRaw), "不存在") {
+		t.Fatalf("PATCH missing dir: expected 400, got %d body=%s", pCode, string(pRaw))
+	}
+
+	// 5. Delete ephemeralDir AFTER creation -> test-check, run, and skipCheck=true must all intercept.
+	if err := os.RemoveAll(ephemeralDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5a. Saved test-check without body returns structured CheckStatusError without falling back to home.
+	savedTestCode, savedTestRaw := postJSON("/api/v1/schedules/"+created.ID+"/test-check", map[string]any{})
+	var savedTestRes scheduler.CheckResult
+	_ = json.Unmarshal(savedTestRaw, &savedTestRes)
+	if savedTestCode != http.StatusOK || savedTestRes.Status != scheduler.CheckStatusError || savedTestRes.WorkingDir != "" || !strings.Contains(savedTestRes.Summary, ephemeralDir) {
+		t.Fatalf("expected saved test-check error without workingDir, got %d %+v", savedTestCode, savedTestRes)
+	}
+
+	// 5b. RunNow fails with 400, creates no topic, and persists lastStatus=error + lastError + lastCheckStatus=error.
+	runCode, runRaw := postJSON("/api/v1/schedules/"+created.ID+"/run", map[string]any{})
+	var runErr struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(runRaw, &runErr); err != nil {
+		t.Fatal(err)
+	}
+	if runCode != http.StatusBadRequest || !strings.Contains(runErr.Error, ephemeralDir) {
+		t.Fatalf("expected 400 on RunNow after dir deleted, got %d body=%s", runCode, string(runRaw))
+	}
+	runSkipCode, _ := postJSON("/api/v1/schedules/"+created.ID+"/run", map[string]any{"skipCheck": true})
+	if runSkipCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on RunNow(skipCheck=true) after dir deleted, got %d", runSkipCode)
+	}
+	topics, _ := st.ListTopics(ctx)
+	if len(topics) != 0 {
+		t.Fatalf("expected 0 topics created after missing dir run, got %d", len(topics))
+	}
+	afterRun, err := st.GetSchedule(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRun.LastStatus != "error" || !strings.Contains(afterRun.LastError, ephemeralDir) || afterRun.LastCheckStatus != scheduler.CheckStatusError {
+		t.Fatalf("expected persisted error state on schedule, got %+v", afterRun)
+	}
+
+	// 5c. Pausing a schedule with a deleted dir is allowed, re-enabling without fixing is rejected, clearing paths succeeds.
+	if code, raw := patchJSON("/api/v1/schedules/"+created.ID, map[string]any{"enabled": false}); code != http.StatusOK {
+		t.Fatalf("expected 200 pausing schedule with deleted dir, got %d body=%s", code, string(raw))
+	}
+	if code, raw := patchJSON("/api/v1/schedules/"+created.ID, map[string]any{"enabled": true}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 re-enabling schedule with deleted dir, got %d body=%s", code, string(raw))
+	}
+	if code, raw := patchJSON("/api/v1/schedules/"+created.ID, map[string]any{"projectPaths": []string{}, "enabled": true}); code != http.StatusOK {
+		t.Fatalf("expected 200 after clearing deleted projectPaths, got %d body=%s", code, string(raw))
 	}
 }
 

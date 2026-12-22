@@ -21,6 +21,24 @@ func HostHomeDir() string {
 	return home
 }
 
+// ExpandHomePath trims raw, expands a leading "~", "~/", or "~\" against
+// os.UserHomeDir(), and cleans the result. Blank input returns "".
+func ExpandHomePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return filepath.Clean(home)
+			}
+			return filepath.Clean(filepath.Join(home, p[2:]))
+		}
+	}
+	return filepath.Clean(p)
+}
+
 // RestoreHostHomeEnv restores HOME (and USERPROFILE on Windows) to
 // CLOWDER_HOST_HOME when Clowder itself is invoked from inside an isolated
 // agent process. This keeps os.UserHomeDir, os.UserCacheDir, os.UserConfigDir,

@@ -240,7 +240,11 @@ func serveTopicFileDownload(
 	defer f.Close()
 	ct := mediaMIME
 	if ct == "" {
-		ct = mime.TypeByExtension(ext)
+		if m, ok := deterministicAttachmentMIME(ext); ok {
+			ct = m
+		} else {
+			ct = mime.TypeByExtension(ext)
+		}
 	}
 	if ct == "" {
 		ct = "application/octet-stream"

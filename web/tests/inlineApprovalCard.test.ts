@@ -207,14 +207,51 @@ test("InlineApprovalCard renders inline custom row, skip/submit footer, and sett
 
     const rejectedActionHtml = renderToStaticMarkup(
       createElement(InlineApprovalCard, {
-        approval: makeActionApproval(),
+        approval: makeActionApproval({
+          preview: [
+            { label: "触发周期", value: "0 9 * * * (Asia/Shanghai)", mono: true },
+            { label: "工作目录", value: "/workspace/repo-a\n/workspace/repo-b", mono: true },
+          ],
+        }),
         agents: TEST_AGENTS,
         onResolve: async () => {},
       }),
     );
     assert.match(rejectedActionHtml, /已拒绝/);
     assert.match(rejectedActionHtml, /理由：暂不需要/);
+    assert.match(rejectedActionHtml, /工作目录/);
+    assert.match(rejectedActionHtml, /\/workspace\/repo-a\n\/workspace\/repo-b/);
     assert.doesNotMatch(rejectedActionHtml, /已回复|已跳过/);
+
+    const failedActionHtml = renderToStaticMarkup(
+      createElement(InlineApprovalCard, {
+        approval: makeActionApproval({
+          status: "approved",
+          decisionReason: "",
+          execStatus: "failed",
+          execError: '未注册的 actionType "nope.nope"，服务端未执行',
+        }),
+        agents: TEST_AGENTS,
+        onResolve: async () => {},
+      }),
+    );
+    assert.match(failedActionHtml, /inline-apr-chip is-failed/);
+    assert.match(failedActionHtml, /已批准 · 执行失败/);
+    assert.match(failedActionHtml, /执行失败：未注册的 actionType/);
+
+    const failedActionNoErrHtml = renderToStaticMarkup(
+      createElement(InlineApprovalCard, {
+        approval: makeActionApproval({
+          status: "approved",
+          decisionReason: "",
+          execStatus: "failed",
+          execError: "",
+        }),
+        agents: TEST_AGENTS,
+        onResolve: async () => {},
+      }),
+    );
+    assert.match(failedActionNoErrHtml, /inline-apr-settled-err">执行失败</);
   } finally {
     await vite.close();
   }

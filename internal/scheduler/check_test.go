@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"testing"
@@ -279,5 +281,123 @@ func TestSchedulerConditionalTriggerAndOutputInjection(t *testing.T) {
 	cur, _ := st.GetSchedule(ctx, tickSkip.ID)
 	if cur.LastCheckStatus != CheckStatusSkipped || cur.LastRunAt != nil || cur.TopicID != "" {
 		t.Fatalf("expected tick conditional skip with no wake, got %+v", cur)
+	}
+}
+
+func TestValidateProjectPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	subDir := filepath.Join(home, "repo-a")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherDir := t.TempDir()
+	filePath := filepath.Join(otherDir, "not-a-dir.txt")
+	if err := os.WriteFile(filePath, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingDir := filepath.Join(otherDir, "no-such-dir-xyz")
+
+	// Empty or whitespace-only -> nil, nil
+	if got, err := ValidateProjectPaths(nil); err != nil || got != nil {
+		t.Fatalf("empty paths: got (%v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := ValidateProjectPaths([]string{"", "   "}); err != nil || got != nil {
+		t.Fatalf("blank paths: got (%v, %v), want (nil, nil)", got, err)
+	}
+
+	// Expands ~, cleans, and deduplicates preserving order
+	got, err := ValidateProjectPaths([]string{"  ", "~/repo-a", subDir + string(filepath.Separator), otherDir})
+	if err != nil {
+		t.Fatalf("expected valid paths, got err: %v", err)
+	}
+	if len(got) != 2 || got[0] != subDir || got[1] != otherDir {
+		t.Fatalf("unexpected normalized paths: %v (want [%q %q])", got, subDir, otherDir)
+	}
+
+	// Missing directory -> error citing path
+	if _, err := ValidateProjectPaths([]string{missingDir}); err == nil || !strings.Contains(err.Error(), "不存在") || !strings.Contains(err.Error(), missingDir) {
+		t.Fatalf("expected missing dir error, got: %v", err)
+	}
+
+	// Mixed valid + missing -> error citing missing dir
+	if _, err := ValidateProjectPaths([]string{subDir, missingDir}); err == nil || !strings.Contains(err.Error(), "不存在") || !strings.Contains(err.Error(), missingDir) {
+		t.Fatalf("expected error on mixed valid+missing paths, got: %v", err)
+	}
+
+	// Regular file -> not a directory error
+	if _, err := ValidateProjectPaths([]string{filePath}); err == nil || !strings.Contains(err.Error(), "不是文件夹") {
+		t.Fatalf("expected not-a-dir error, got: %v", err)
+	}
+
+	// Bare relative dot -> invalid path error
+	if _, err := ValidateProjectPaths([]string{"."}); err == nil || !strings.Contains(err.Error(), "无效") {
+		t.Fatalf("expected invalid dot path error, got: %v", err)
+	}
+}
+
+func TestRunCheckMissingProjectDirDoesNotFallbackToHome(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	missingDir := filepath.Join(t.TempDir(), "no-such-dir-xyz")
+	markerFile := filepath.Join(home, "should-not-exist.marker")
+	touchCmd := "printf ran > '" + markerFile + "'; pwd"
+	if goruntime.GOOS == "windows" {
+		touchCmd = "Set-Content -Path '" + markerFile + "' -Value 'ran'; (Get-Location).Path"
+	}
+
+	// 1. Explicit non-existent projectPath must NOT fall back to home or run the script.
+	res := RunCheck(ctx, store.Schedule{
+		Name:            "missing-dir-check",
+		CheckCmd:        touchCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{missingDir},
+	})
+	if res.Status != CheckStatusError || res.ExitCode != -1 || res.WorkingDir != "" {
+		t.Fatalf("expected error without workingDir, got %+v", res)
+	}
+	if !strings.Contains(res.Summary, "不存在") || !strings.Contains(res.Summary, missingDir) {
+		t.Fatalf("expected summary citing missing dir %q, got %q", missingDir, res.Summary)
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("check script must not execute when configured directory is missing (marker err=%v)", err)
+	}
+
+	// 2. Regular file as projectPath also fails without running script.
+	regularFile := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resFile := RunCheck(ctx, store.Schedule{
+		Name:            "file-dir-check",
+		CheckCmd:        touchCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{regularFile},
+	})
+	if resFile.Status != CheckStatusError || !strings.Contains(resFile.Summary, "不是文件夹") {
+		t.Fatalf("expected not-a-dir check error, got %+v", resFile)
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("check script must not execute when projectPath is a file")
+	}
+
+	// 3. Empty / whitespace-only projectPaths preserves default home-dir fallback.
+	pwdCmd := "pwd"
+	if goruntime.GOOS == "windows" {
+		pwdCmd = "(Get-Location).Path"
+	}
+	resDefault := RunCheck(ctx, store.Schedule{
+		Name:            "default-home-check",
+		CheckCmd:        pwdCmd,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{"", "   "},
+	})
+	if resDefault.Status != CheckStatusMatched || resDefault.WorkingDir != home {
+		t.Fatalf("expected default home dir %q when projectPaths empty, got %+v", home, resDefault)
 	}
 }

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -66,6 +68,10 @@ func memoryRequest(client *http.Client, base, method, path string, body any, hea
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, fmt.Errorf("请求本机猫咖服务超时 (%s): %w", base, err)
+		}
 		return nil, fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
 	}
 	defer resp.Body.Close()
@@ -74,7 +80,14 @@ func memoryRequest(client *http.Client, base, method, path string, body any, hea
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return raw, fmt.Errorf("请求失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		msg := strings.TrimSpace(string(raw))
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errBody) == nil && strings.TrimSpace(errBody.Error) != "" {
+			msg = strings.TrimSpace(errBody.Error)
+		}
+		return raw, fmt.Errorf("请求失败 (%d): %s", resp.StatusCode, msg)
 	}
 	return raw, nil
 }

@@ -648,3 +648,184 @@ func TestMemoryContextErrorsAndCrossProjectSecurity(t *testing.T) {
 	rec = do("POST", "/api/v1/memory/items", map[string]any{"text": "ok rest agent", "kind": "fact", "scope": "agent", "agentId": "codex"}, nil)
 	memTestMust(t, rec.Code == 200, "REST agent save: %d %s", rec.Code, rec.Body.String())
 }
+
+func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open store: %v", err)
+	defer st.Close()
+	projA, err := st.EnsureProject(ctx, "proj-a", filepath.Join(root, "proj-a"))
+	memTestMust(t, err == nil, "proj-a: %v", err)
+	projB, err := st.EnsureProject(ctx, "proj-b", filepath.Join(root, "proj-b"))
+	memTestMust(t, err == nil, "proj-b: %v", err)
+	_, err = st.CreateAgent(ctx, store.Agent{
+		ID: "cat-dream", Name: "cat-dream", DisplayName: "cat-dream",
+		Adapter: "mock", Model: "mock-model", Available: true,
+	})
+	memTestMust(t, err == nil, "agent: %v", err)
+
+	// Verify default server configuration gives batch dream > 60s budget (~DefaultDreamTimeout).
+	t.Run("default_dream_budget_exceeds_60s", func(t *testing.T) {
+		reg := runtime.NewDefaultRegistry()
+		mock := runtime.NewMockRunner()
+		reg.Register("mock", mock)
+		var observedRemaining time.Duration
+		mock.Handler = func(runCtx context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			dl, ok := runCtx.Deadline()
+			if ok {
+				observedRemaining = time.Until(dl)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"proposals":[]}`})
+		}
+		srv := New(st, engine.New(st, reg), reg)
+		srv.SetMemoryDir(filepath.Join(root, "mem-default"))
+		defer srv.Close()
+		svc := srv.memoryService()
+		_, err := svc.SetConfig(ctx, memory.Config{DreamIntervalMinutes: 60, AgentID: "cat-dream"})
+		memTestMust(t, err == nil, "set config: %v", err)
+		_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: "默认预算一", Scope: memory.ScopeProject})
+		_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: "默认预算二", Scope: memory.ScopeProject})
+
+		req := httptest.NewRequest("POST", "/api/v1/memory/dreams", nil)
+		req.Host, req.RemoteAddr = "127.0.0.1:3030", "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		memTestMust(t, rec.Code == 200, "default dream status: %d %s", rec.Code, rec.Body.String())
+		memTestMust(t, observedRemaining > 2*time.Minute && observedRemaining <= memory.DefaultDreamTimeout,
+			"expected dream deadline > 2m (not 60s), got %v", observedRemaining)
+	})
+
+	// Controlled budgets (extract=60ms, dream=300ms) exercise slow success, timeout,
+	// caller shorter deadline, caller cancel, no leak, and no replay of committed scopes.
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	reg.Register("mock", mock)
+	srv := New(st, engine.New(st, reg), reg)
+	srv.memoryExtractTimeout = 60 * time.Millisecond
+	srv.memoryDreamTimeout = 300 * time.Millisecond
+	srv.SetMemoryDir(filepath.Join(root, "mem-controlled"))
+	defer srv.Close()
+
+	svc := srv.memoryService()
+	_, err = svc.SetConfig(ctx, memory.Config{DreamIntervalMinutes: 60, AgentID: "cat-dream"})
+	memTestMust(t, err == nil, "set config: %v", err)
+	h := srv.Handler()
+	postDream := func(reqCtx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/v1/memory/dreams", nil).WithContext(reqCtx)
+		req.Host, req.RemoteAddr = "127.0.0.1:3030", "127.0.0.1:54321"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1) Slow success: slower than extract budget (120ms > 60ms) but within dream budget (300ms).
+	_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: "慢成功记忆项 Alpha", Scope: memory.ScopeProject})
+	_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: "慢成功记忆项Alpha。", Scope: memory.ScopeProject})
+	mock.Handler = func(runCtx context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+		select {
+		case <-time.After(120 * time.Millisecond):
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"proposals":[]}`})
+		case <-runCtx.Done():
+			emit(runtime.Event{Kind: runtime.EventError, Err: "aborted: " + runCtx.Err().Error()})
+		}
+	}
+	rec := postDream(ctx)
+	memTestMust(t, rec.Code == 200 && strings.Contains(rec.Body.String(), `"ok":true`), "slow success failed: %d %s", rec.Code, rec.Body.String())
+	itemsA, err := svc.ListItems(ctx, "慢成功记忆项", memory.ScopeProject)
+	memTestMust(t, err == nil && len(itemsA) == 1, "slow success did not dedup: %+v %v", itemsA, err)
+
+	// 2) Timeout across two scopes: scope 1 commits fast; scope 2 exceeds dream budget and emits a
+	// sensitive error event on cancellation. Must return 504, leak nothing, and not replay scope 1.
+	const secretMemA = "CONFIDENTIAL-SCOPE-A-TOKEN"
+	const secretMemB = "CONFIDENTIAL-SCOPE-B-TOKEN"
+	const secretRunnerErr = "INTERNAL-RUNNER-STDERR-LEAK"
+	_, _ = svc.Save(ctx, memory.Actor{Project: projB.Path}, memory.Input{Text: secretMemB + " 一", Scope: memory.ScopeProject})
+	_, _ = svc.Save(ctx, memory.Actor{Project: projB.Path}, memory.Input{Text: secretMemB + " 二", Scope: memory.ScopeProject})
+	time.Sleep(10 * time.Millisecond)
+	_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: secretMemA + " 重复", Scope: memory.ScopeProject})
+	_, _ = svc.Save(ctx, memory.Actor{Project: projA.Path}, memory.Input{Text: secretMemA + "重复。", Scope: memory.ScopeProject})
+
+	runsBefore, err := svc.ListDreams(ctx)
+	memTestMust(t, err == nil, "list dreams before: %v", err)
+
+	var mu sync.Mutex
+	scopeACalls, scopeBCalls := 0, 0
+	mock.Handler = func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		isA := strings.Contains(req.Prompt, secretMemA)
+		isB := strings.Contains(req.Prompt, secretMemB)
+		if isA {
+			scopeACalls++
+		}
+		if isB {
+			scopeBCalls++
+		}
+		mu.Unlock()
+		if isA {
+			select {
+			case <-time.After(20 * time.Millisecond):
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: `{"proposals":[]}`})
+			case <-runCtx.Done():
+			}
+			return
+		}
+		<-runCtx.Done()
+		// Emit an EventError with internal details when canceled to verify timeout classification
+		// still maps to 504 without leaking internal runner text.
+		emit(runtime.Event{Kind: runtime.EventError, Err: secretRunnerErr + " " + secretMemB})
+	}
+	rec = postDream(ctx)
+	body := rec.Body.String()
+	memTestMust(t, rec.Code == 504, "expected 504 on dream timeout, got %d %s", rec.Code, body)
+	memTestMust(t, strings.Contains(body, `"memory consolidation timed out"`) && strings.Contains(body, `"memory_dream_timeout"`),
+		"unexpected 504 payload: %s", body)
+	for _, forbidden := range []string{secretMemA, secretMemB, secretRunnerErr, "internal error"} {
+		memTestMust(t, !strings.Contains(body, forbidden), "504 leaked %q: %s", forbidden, body)
+	}
+	mu.Lock()
+	gotA, gotB := scopeACalls, scopeBCalls
+	mu.Unlock()
+	memTestMust(t, gotA == 1 && gotB == 1, "scope replayed unexpectedly: A=%d B=%d", gotA, gotB)
+	runsAfter, err := svc.ListDreams(ctx)
+	memTestMust(t, err == nil && len(runsAfter) == len(runsBefore)+1, "expected exactly 1 new committed run, before=%d after=%d err=%v", len(runsBefore), len(runsAfter), err)
+	itemsAfterA, err := svc.ListItems(ctx, secretMemA, memory.ScopeProject)
+	memTestMust(t, err == nil && len(itemsAfterA) == 1, "committed scope A lost: %+v %v", itemsAfterA, err)
+	itemsAfterB, err := svc.ListItems(ctx, secretMemB, memory.ScopeProject)
+	memTestMust(t, err == nil && len(itemsAfterB) == 2, "timed out scope B mutated: %+v %v", itemsAfterB, err)
+
+	// 3) Shorter caller deadline (< 300ms dream budget) triggers 504 promptly.
+	mock.Handler = func(runCtx context.Context, _ runtime.RunRequest, _ func(runtime.Event)) {
+		<-runCtx.Done()
+	}
+	shortCtx, shortCancel := context.WithTimeout(ctx, 70*time.Millisecond)
+	defer shortCancel()
+	start := time.Now()
+	rec = postDream(shortCtx)
+	elapsed := time.Since(start)
+	memTestMust(t, rec.Code == 504 && strings.Contains(rec.Body.String(), `"memory_dream_timeout"`),
+		"short caller deadline: %d %s", rec.Code, rec.Body.String())
+	memTestMust(t, elapsed < 220*time.Millisecond, "short caller deadline took too long: %v", elapsed)
+
+	// 4) Explicit caller cancel returns 499 request_canceled (not 504, not 500).
+	runnerCanceled := make(chan struct{}, 1)
+	mock.Handler = func(runCtx context.Context, _ runtime.RunRequest, _ func(runtime.Event)) {
+		<-runCtx.Done()
+		select {
+		case runnerCanceled <- struct{}{}:
+		default:
+		}
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	rec = postDream(cancelCtx)
+	memTestMust(t, rec.Code == 499 && strings.Contains(rec.Body.String(), `"request_canceled"`) && !strings.Contains(rec.Body.String(), secretMemB),
+		"caller cancel: %d %s", rec.Code, rec.Body.String())
+	select {
+	case <-runnerCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not observe caller cancellation")
+	}
+}
