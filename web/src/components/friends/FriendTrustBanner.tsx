@@ -1,3 +1,4 @@
+import "./FriendTrustBanner.css";
 import { Lock } from "lucide-react";
 import type { FriendOwnerTrustState } from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";

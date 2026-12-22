@@ -321,12 +321,14 @@ export function MyProfilePane({
         </div>
       )}
 
+      {ownerTrust.kind !== "mobile" && (
       <MyProfileHero
         snapshot={snapshot}
         myInitial={myInitial}
         creatingInvite={creatingInvite}
         onOpenInvite={onOpenInvite}
       />
+      )}
 
       <div className="friends-sec-label">
         <span>{L("本机对外名片", "Local Card")}</span>
@@ -340,6 +342,7 @@ export function MyProfilePane({
         onCommitDisplayName={() => void handleCommitDisplayName()} onSetDefaultCat={handleSetDefaultCat} onToggleExposeCat={handleToggleExposeCat}
       />
 
+      {ownerTrust.kind !== "mobile" && <>
       <div className="friends-sec-label">
         <span>{L("最近可达网络", "Nearest Reachable Transport")}</span>
         <span>
@@ -352,6 +355,7 @@ export function MyProfilePane({
         snapshot={snapshot} lanPortDraft={lanPortDraft} onLanPortDraftChange={setLanPortDraft}
         onCommitLanPort={() => void handleCommitLanPort()} onSaveProfile={onSaveProfile} onRefresh={onRefresh}
       />
+      </>}
     </>
   );
 }

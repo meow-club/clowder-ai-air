@@ -16,6 +16,7 @@ export interface MobileRelayAppProps {
 
 export type MobileSheet =
   | "none"
+  | "friends"
   | "topics"
   | "inbox"
   | "devices"

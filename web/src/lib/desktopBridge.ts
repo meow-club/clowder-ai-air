@@ -31,7 +31,6 @@ export interface DesktopBridgeInfo {
   supportsEmbeddedBrowser?: boolean;
   supportsSystemControls?: boolean;
   supportsPluginAuth?: boolean;
-  canApproveFriendActions?: boolean;
   customTitlebar?: boolean;
 }
 
@@ -148,9 +147,6 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   }
   if (typeof obj.supportsPluginAuth === "boolean") {
     out.supportsPluginAuth = obj.supportsPluginAuth;
-  }
-  if (typeof obj.canApproveFriendActions === "boolean") {
-    out.canApproveFriendActions = obj.canApproveFriendActions;
   }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;

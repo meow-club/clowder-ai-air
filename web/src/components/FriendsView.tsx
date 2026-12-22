@@ -218,6 +218,7 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
   return (
     <div className="friends-view">
       <FriendsListPane
+        mobile={ownerTrust.kind === "mobile"}
         snapshot={snapshot} loading={actions.loading} selectedId={selectedId} myInitial={myInitial}
         localExposedAgents={localExposedAgents} onlineFriendsCount={onlineFriendsCount}
         creatingInvite={actions.creatingInvite}

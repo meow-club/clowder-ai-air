@@ -202,18 +202,6 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
     worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
-  if (isFlatFriendTopicMessage(msg, topicExternalKey)) {
-    return (
-      <MobileFriendGlassBoxRow
-        msg={msg}
-        topicId={topicId}
-        agents={agents}
-        agentById={agentById}
-        onOpenFile={onOpenFile}
-        onFillComposer={onFillComposer}
-      />
-    );
-  }
   const { L } = useI18n();
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -226,6 +214,18 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
     () => (worksById ? Array.from(worksById.values()) : undefined),
     [worksById],
   );
+  if (isFlatFriendTopicMessage(msg, topicExternalKey)) {
+    return (
+      <MobileFriendGlassBoxRow
+        msg={msg}
+        topicId={topicId}
+        agents={agents}
+        agentById={agentById}
+        onOpenFile={onOpenFile}
+        onFillComposer={onFillComposer}
+      />
+    );
+  }
   const openWork: OpenWork = (id, version, ref) => {
     const matched = worksById?.get(id) ?? worksList?.find((w) => w.slug === id);
     setPreview({

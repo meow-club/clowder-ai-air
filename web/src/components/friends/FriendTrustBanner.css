@@ -1,0 +1,25 @@
+.friends-trust-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--subtle);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-size: 0.85714rem;
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.friends-trust-banner.is-compact {
+  margin-bottom: 0;
+  padding: 7px 10px;
+  font-size: 0.82143rem;
+}
+
+.friends-trust-banner-ico {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ink-3);
+}

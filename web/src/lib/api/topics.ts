@@ -491,12 +491,13 @@ export const topicsApi = {
   resolveApproval: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string; decidedBy?: string },
-  ) =>
-    reqOwnerSensitive<Approval>(
-      `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`,
-      "POST",
-      body,
-    ),
+    friendSend = false,
+  ) => {
+    const path = `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`;
+    return friendSend
+      ? reqOwnerSensitive<Approval>(path, "POST", body)
+      : req<Approval>(path, { method: "POST", body: JSON.stringify(body) });
+  },
 
   cancelApproval: (approvalId: string, reason?: string) =>
     req<Approval>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/cancel`, {

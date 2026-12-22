@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useLayoutEffect, useRef } from "react";
 import { DataView } from "../DataView";
-import { FriendsView } from "../FriendsView";
 import { LibraryView } from "../LibraryView";
 import { NavRail } from "../NavRail";
 import { NewTopicDraft } from "../NewTopicDraft";
@@ -10,6 +9,7 @@ import { Sidebar } from "../Sidebar";
 import { UsagePage } from "../UsagePage";
 import { WorksLibrary } from "../WorksLibrary";
 
+const FriendsView = lazy(() => import("../FriendsView").then(m => ({ default: m.FriendsView })));
 const SchedulesView = lazy(() =>
   import("../SchedulesView").then((m) => ({ default: m.SchedulesView })),
 );
@@ -324,16 +324,18 @@ function AppSecondaryView(props: SecondaryViewProps) {
   }
   if (nav.friendsOpen) {
     return (
-      <FriendsView
-        agents={workspace.agents}
-        snapshot={extras.friendsSnapshot}
-        onSnapshotChange={extras.setFriendsSnapshot}
-        onOpenFriendTopic={async (deviceId) => {
-          const tp = await api.ensureFriendTopic(deviceId);
-          await workspace.refreshTopics();
-          nav.openTopicById(tp.id);
-        }}
-      />
+      <Suspense fallback={null}>
+        <FriendsView
+          agents={workspace.agents}
+          snapshot={extras.friendsSnapshot}
+          onSnapshotChange={extras.setFriendsSnapshot}
+          onOpenFriendTopic={async (deviceId) => {
+            const tp = await api.ensureFriendTopic(deviceId);
+            await workspace.refreshTopics();
+            nav.openTopicById(tp.id);
+          }}
+        />
+      </Suspense>
     );
   }
   if (nav.schedulesOpen) {

@@ -26,7 +26,7 @@ export interface FriendDetailPaneProps {
   publicRelayDisabled?: boolean;
   probing: boolean;
   openingTopic: boolean;
-  onProbe: (deviceId: string) => void;
+  onProbe?: (deviceId: string) => void;
   onOpenTopic: (deviceId: string) => void;
   onGoToMyProfile: (returnFriendId: string) => void;
   onCopyText: (text: string, okText: string) => void;
@@ -53,7 +53,7 @@ function FriendExposedCatsCard({ friend, onCopyText }: { friend: FriendView; onC
     <div className="friends-card">
       {friend.cats.length === 0 ? (
         <div className="friends-row-item">
-          <span className="friends-row-sub-text">{L("暂未同步对方猫列表，点右上角「测通」刷新", "No cat info yet — click Probe to sync")}</span>
+          <span className="friends-row-sub-text">{L("暂未同步对方猫列表", "No cat info yet")}</span>
         </div>
       ) : (
         friend.cats.map((c) => {
@@ -173,12 +173,63 @@ function FriendDetailHero({
         </div>
       </div>
       <div className="friends-hero-actions">
-        <button type="button" className="btn btn-sm" disabled={probing} onClick={() => onProbe(friend.deviceId)}>
+        {onProbe && <button type="button" className="btn btn-sm" disabled={probing} onClick={() => onProbe(friend.deviceId)}>
           <RefreshCw size={13} strokeWidth={1.85} /><span>{probing ? L("测通中…", "Probing…") : L("测通", "Probe")}</span>
-        </button>
+        </button>}
         <button type="button" className="btn primary btn-sm" disabled={openingTopic} onClick={() => onOpenTopic(friend.deviceId)}>
           <span>{L("打开独立话题", "Open Topic")}</span><ArrowUpRight size={13} strokeWidth={1.9} />
         </button>
+      </div>
+    </div>
+  );
+}
+
+function FriendShareNote({ locked, shareNoteDraft, onShareNoteDraftChange, onSaveShareNote }: {
+  locked: boolean;
+  shareNoteDraft: string;
+  onShareNoteDraftChange: (value: string) => void;
+  onSaveShareNote: () => void;
+}) {
+  const { L } = useI18n();
+  const shareNoteCount = countUnicodeRunes(shareNoteDraft);
+  const shareNoteOver = shareNoteCount > MAX_SHARE_NOTE_RUNES;
+  return (
+    <div className={`friends-row-item${locked ? " is-readonly" : ""}`}>
+      <div>
+        <div className="friends-row-label">{L("分享范围备注", "Sharing Note")}</div>
+        <div className="friends-row-sub-text">
+          {L("给自家猫看的边界提示，不发给对方；换行会自动理成空格", "Private reminder injected for local cats only")}
+        </div>
+      </div>
+      <div className="friends-share-note-wrap">
+        <div className="friends-share-note-row">
+          <input
+            type="text"
+            className={`friends-inline-input friends-share-note-input${shareNoteOver ? " is-over" : ""}`}
+            value={shareNoteDraft}
+            disabled={locked}
+            aria-invalid={shareNoteOver}
+            placeholder={L("例如：仅聊联调接口，不提本地密钥与报价", "e.g. Share API notes only, no secrets or pricing")}
+            onChange={(e) => onShareNoteDraftChange(sanitizeShareNoteInput(e.target.value))}
+            onBlur={onSaveShareNote}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.currentTarget.blur();
+              }
+            }}
+          />
+          <span className={`friends-share-note-count${shareNoteOver ? " is-over" : ""}`}>
+            {shareNoteCount}/{MAX_SHARE_NOTE_RUNES}
+          </span>
+        </div>
+        {shareNoteOver && (
+          <div className="friends-share-note-err">
+            {L(
+              `已超出 ${shareNoteCount - MAX_SHARE_NOTE_RUNES} 个字符，保存已拦截`,
+              `${shareNoteCount - MAX_SHARE_NOTE_RUNES} characters over limit — save blocked`,
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -210,8 +261,6 @@ function FriendPrivacyPolicyCard({
   const { L } = useI18n();
   const locked = !ownerTrust.trusted || savingPolicy;
   const policy = effectiveReplyPolicy(friend.replyPolicy);
-  const shareNoteCount = countUnicodeRunes(shareNoteDraft);
-  const shareNoteOver = shareNoteCount > MAX_SHARE_NOTE_RUNES;
   const customIds = friend.exposedCatIds ?? [];
   const inheritGlobal = customIds.length === 0;
   const globalIdsSet = useMemo(() => new Set(globalExposedAgents.map((a) => a.id)), [globalExposedAgents]);
@@ -261,44 +310,8 @@ function FriendPrivacyPolicyCard({
         </div>
       </div>
 
-      <div className={`friends-row-item${locked ? " is-readonly" : ""}`}>
-        <div>
-          <div className="friends-row-label">{L("分享范围备注", "Sharing Note")}</div>
-          <div className="friends-row-sub-text">
-            {L("给自家猫看的边界提示，不发给对方；换行会自动理成空格", "Private reminder injected for local cats only")}
-          </div>
-        </div>
-        <div className="friends-share-note-wrap">
-          <div className="friends-share-note-row">
-            <input
-              type="text"
-              className={`friends-inline-input friends-share-note-input${shareNoteOver ? " is-over" : ""}`}
-              value={shareNoteDraft}
-              disabled={locked}
-              aria-invalid={shareNoteOver}
-              placeholder={L("例如：仅聊联调接口，不提本地密钥与报价", "e.g. Share API notes only, no secrets or pricing")}
-              onChange={(e) => onShareNoteDraftChange(sanitizeShareNoteInput(e.target.value))}
-              onBlur={onSaveShareNote}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.currentTarget.blur();
-                }
-              }}
-            />
-            <span className={`friends-share-note-count${shareNoteOver ? " is-over" : ""}`}>
-              {shareNoteCount}/{MAX_SHARE_NOTE_RUNES}
-            </span>
-          </div>
-          {shareNoteOver && (
-            <div className="friends-share-note-err">
-              {L(
-                `已超出 ${shareNoteCount - MAX_SHARE_NOTE_RUNES} 个字符，保存已拦截`,
-                `${shareNoteCount - MAX_SHARE_NOTE_RUNES} characters over limit — save blocked`,
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+      <FriendShareNote locked={locked} shareNoteDraft={shareNoteDraft}
+        onShareNoteDraftChange={onShareNoteDraftChange} onSaveShareNote={onSaveShareNote} />
 
       <div className={`friends-row-item${locked ? " is-readonly" : ""}`}>
         {hasNoGlobalExposedCats ? (
@@ -543,7 +556,7 @@ export function FriendDetailPane({
         friend={friend}
         probing={probing}
         openingTopic={openingTopic}
-        onProbe={onProbe}
+        onProbe={ownerTrust.kind === "mobile" ? undefined : onProbe}
         onOpenTopic={onOpenTopic}
       />
 
@@ -574,20 +587,22 @@ export function FriendDetailPane({
       </div>
       <FriendExposedCatsCard friend={friend} onCopyText={onCopyText} />
 
-      <div className="friends-sec-label">
-        <span>{L("最近可达路径与备注", "Reachability & Alias")}</span>
-        <span>
-          {publicRelayDisabled && !fallbackRelayUrl
-            ? L("仅内网直连", "LAN Direct Only")
-            : L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}
-        </span>
-      </div>
-      <FriendReachabilityCard
-        friend={friend} fallbackRelayUrl={fallbackRelayUrl} publicRelayDisabled={publicRelayDisabled}
-        aliasDraft={aliasDraft} onAliasDraftChange={setAliasDraft} onSaveAlias={() => void handleSaveAlias()}
-        manualLanDraft={manualLanDraft} onManualLanDraftChange={setManualLanDraft} onSaveManualLan={() => void handleSaveManualLan()}
-        confirmRemoveId={confirmRemoveId} onRemove={() => void handleRemove()}
-      />
+      {ownerTrust.kind !== "mobile" && <>
+        <div className="friends-sec-label">
+          <span>{L("最近可达路径与备注", "Reachability & Alias")}</span>
+          <span>
+            {publicRelayDisabled && !fallbackRelayUrl
+              ? L("仅内网直连", "LAN Direct Only")
+              : L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}
+          </span>
+        </div>
+        <FriendReachabilityCard
+          friend={friend} fallbackRelayUrl={fallbackRelayUrl} publicRelayDisabled={publicRelayDisabled}
+          aliasDraft={aliasDraft} onAliasDraftChange={setAliasDraft} onSaveAlias={() => void handleSaveAlias()}
+          manualLanDraft={manualLanDraft} onManualLanDraftChange={setManualLanDraft} onSaveManualLan={() => void handleSaveManualLan()}
+          confirmRemoveId={confirmRemoveId} onRemove={() => void handleRemove()}
+        />
+      </>}
     </>
   );
 }

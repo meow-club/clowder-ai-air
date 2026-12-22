@@ -1,3 +1,4 @@
+import { isFriendSendApproval } from "../../lib/friendPrivacy";
 import { InboxFeedback } from "../ApprovalWorks";
 import { makeFileCenterTab } from "../CenterTabViewer";
 import { ChatPane } from "../chat/ChatPane";
@@ -187,7 +188,7 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onSend={h.onSend}
       approvalsById={approvalsById}
       onResolveApproval={async (approvalId, body) => {
-        workspace.upsertApproval(await api.resolveApproval(approvalId, body));
+        workspace.upsertApproval(await api.resolveApproval(approvalId, body, isFriendSendApproval(approvalsById.get(approvalId))));
       }}
       onCancel={h.onCancel}
       onDismissStatus={async () => {
