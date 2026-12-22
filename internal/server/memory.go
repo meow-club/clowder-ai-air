@@ -337,7 +337,7 @@ func (s *Server) registerMemoryRoutes() {
 		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
 		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
 		"GET /api/v1/memory/dreams": s.memDreams, "GET /api/v1/memory/dreams/{id}": s.memDreamDetail,
-		"POST /api/v1/memory/dreams":                s.memDreamCreate,
+		"POST /api/v1/memory/dreams":               s.memDreamCreate,
 		"POST /api/v1/memory/dreams/{id}/rollback": s.memRollback,
 		"PUT /api/v1/memory/mcp":                   s.memSetMCP,
 	}

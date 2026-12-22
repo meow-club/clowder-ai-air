@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -17,6 +18,19 @@ type dreamChange struct {
 type memRowState struct {
 	exists   bool
 	archived string
+}
+
+type forgottenMatchSet struct {
+	byFP   map[string]bool
+	byText map[string]bool
+}
+
+func (f forgottenMatchSet) matches(m Memory) bool {
+	if m.Text == "" {
+		return false
+	}
+	prefix := m.Scope + "\x00" + m.Owner + "\x00"
+	return f.byFP[prefix+fingerprint(m.Text)] || f.byText[prefix+m.Text]
 }
 
 func (s *Store) loadMemoryStates(ctx context.Context, ids []string) (map[string]memRowState, error) {
@@ -72,74 +86,82 @@ func (s *Store) loadMemoryStates(ctx context.Context, ids []string) (map[string]
 	return states, nil
 }
 
-func (s *Store) loadForgottenMatches(ctx context.Context, refs []Memory) (map[string]bool, error) {
-	matches := make(map[string]bool)
-	if len(refs) == 0 {
-		return matches, nil
+// loadForgottenMatches checks all candidate refs against archived='forgotten'
+// rows in batched row-value IN queries matching forgottenFence semantics
+// (same scope, owner, and either fingerprint or exact text).
+func (s *Store) loadForgottenMatches(ctx context.Context, refs []Memory) (forgottenMatchSet, error) {
+	out := forgottenMatchSet{
+		byFP:   make(map[string]bool),
+		byText: make(map[string]bool),
 	}
-	type scopeOwner struct{ scope, owner string }
-	groups := make(map[scopeOwner][]string)
-	seen := make(map[string]struct{}, len(refs))
+	if len(refs) == 0 {
+		return out, nil
+	}
+	type refKey struct{ scope, owner, fp, text string }
+	seen := make(map[refKey]struct{}, len(refs))
+	uniq := make([]refKey, 0, len(refs))
 	for _, m := range refs {
 		if m.Text == "" {
 			continue
 		}
-		fp := fingerprint(m.Text)
-		k := m.Scope + "\x00" + m.Owner + "\x00" + fp
+		k := refKey{scope: m.Scope, owner: m.Owner, fp: fingerprint(m.Text), text: m.Text}
 		if _, ok := seen[k]; ok {
 			continue
 		}
 		seen[k] = struct{}{}
-		so := scopeOwner{m.Scope, m.Owner}
-		groups[so] = append(groups[so], fp)
+		uniq = append(uniq, k)
 	}
-	const chunk = 400
-	for so, fps := range groups {
-		for i := 0; i < len(fps); i += chunk {
-			end := i + chunk
-			if end > len(fps) {
-				end = len(fps)
-			}
-			part := fps[i:end]
-			marks := strings.Repeat("?,", len(part)-1) + "?"
-			args := make([]any, 0, len(part)+2)
-			args = append(args, so.scope, so.owner)
-			for _, fp := range part {
-				args = append(args, fp)
-			}
-			// perf:allow chunked batch IN query per (scope, owner) using memories_fp index
-			rows, err := s.db.QueryContext(ctx, "SELECT fingerprint FROM memories WHERE scope=? AND owner=? AND archived='forgotten' AND fingerprint IN ("+marks+")", args...)
-			if err != nil {
-				return nil, err
-			}
-			for rows.Next() {
-				var fp string
-				if err := rows.Scan(&fp); err != nil {
-					_ = rows.Close()
-					return nil, err
-				}
-				matches[so.scope+"\x00"+so.owner+"\x00"+fp] = true
-			}
-			if err := rows.Err(); err != nil {
+	// Each tuple adds 6 bound parameters (3 for fingerprint IN, 3 for text IN); 100*6 = 600 < 999.
+	const chunk = 100
+	for i := 0; i < len(uniq); i += chunk {
+		end := i + chunk
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		part := uniq[i:end]
+		tupleMarks := strings.Repeat("(?,?,?),", len(part)-1) + "(?,?,?)"
+		args := make([]any, 0, len(part)*6)
+		for _, k := range part {
+			args = append(args, k.scope, k.owner, k.fp)
+		}
+		for _, k := range part {
+			args = append(args, k.scope, k.owner, k.text)
+		}
+		q := "SELECT scope,owner,fingerprint,text FROM memories WHERE archived='forgotten' AND ((scope,owner,fingerprint) IN (" + tupleMarks + ") OR (scope,owner,text) IN (" + tupleMarks + "))"
+		// perf:allow chunked row-value IN batch query (up to 100 refs per statement)
+		rows, err := s.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var scope, owner, fp, text string
+			if err := rows.Scan(&scope, &owner, &fp, &text); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return out, err
 			}
-			if err := rows.Close(); err != nil {
-				return nil, err
-			}
+			prefix := scope + "\x00" + owner + "\x00"
+			out.byFP[prefix+fp] = true
+			out.byText[prefix+text] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return out, err
+		}
+		if err := rows.Close(); err != nil {
+			return out, err
 		}
 	}
-	return matches, nil
+	return out, nil
 }
 
-func isMemoryForgotten(m Memory, states map[string]memRowState, fpMatches map[string]bool) bool {
+func isMemoryForgotten(m Memory, states map[string]memRowState, fms forgottenMatchSet) bool {
 	if m.Archived == "forgotten" {
 		return true
 	}
 	if st, ok := states[m.ID]; ok && st.archived == "forgotten" {
 		return true
 	}
-	return fpMatches[m.Scope+"\x00"+m.Owner+"\x00"+fingerprint(m.Text)]
+	return fms.matches(m)
 }
 
 func dreamPreviewText(text string) string {
@@ -178,17 +200,18 @@ func (s *Store) ListDreams(ctx context.Context) ([]DreamRunView, error) {
 			return nil, err
 		}
 		if raw != "" {
-			_ = json.Unmarshal([]byte(raw), &r.changes)
+			if err := json.Unmarshal([]byte(raw), &r.changes); err != nil {
+				return nil, fmt.Errorf("decode dream run %s: %w", r.id, err)
+			}
 		}
-		if len(r.changes) > 0 {
-			first := r.changes[0]
-			if first.Before.ID != "" {
-				ids = append(ids, first.Before.ID)
+		for _, ch := range r.changes {
+			if ch.Before.ID != "" {
+				ids = append(ids, ch.Before.ID)
 			}
-			if first.After.ID != "" {
-				ids = append(ids, first.After.ID)
+			if ch.After.ID != "" {
+				ids = append(ids, ch.After.ID)
 			}
-			refs = append(refs, first.Before)
+			refs = append(refs, ch.Before)
 		}
 		rawRows = append(rawRows, r)
 	}
@@ -199,17 +222,18 @@ func (s *Store) ListDreams(ctx context.Context) ([]DreamRunView, error) {
 	if err != nil {
 		return nil, err
 	}
-	fpMatches, err := s.loadForgottenMatches(ctx, refs)
+	fms, err := s.loadForgottenMatches(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DreamRunView, 0, len(rawRows))
 	for _, r := range rawRows {
+		rolledBack := r.rb != 0
 		view := DreamRunView{
 			ID:          r.id,
 			CreatedAt:   nowRFC3339(r.at),
 			Summary:     r.summary,
-			RolledBack:  r.rb != 0,
+			RolledBack:  rolledBack,
 			Reason:      r.reason,
 			Scope:       r.scope,
 			Owner:       r.owner,
@@ -217,12 +241,21 @@ func (s *Store) ListDreams(ctx context.Context) ([]DreamRunView, error) {
 		}
 		if len(r.changes) > 0 {
 			first := r.changes[0]
-			hidden := isMemoryForgotten(first.Before, states, fpMatches) ||
+			hidden := isMemoryForgotten(first.Before, states, fms) ||
 				(first.After.ID != "" && states[first.After.ID].archived == "forgotten")
 			if hidden {
 				view.PreviewHidden = true
 			} else {
 				view.Preview = dreamPreviewText(first.Before.Text)
+			}
+			if !rolledBack {
+				for _, ch := range r.changes {
+					beforeForgotten := isMemoryForgotten(ch.Before, states, fms) ||
+						(ch.After.ID != "" && states[ch.After.ID].archived == "forgotten")
+					if !beforeForgotten && states[ch.After.ID].exists {
+						view.RestorableCount++
+					}
+				}
 			}
 		}
 		out = append(out, view)
@@ -251,7 +284,7 @@ func (s *Store) GetDreamDetail(ctx context.Context, id string) (DreamDetailView,
 	var changes []dreamChange
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &changes); err != nil {
-			return DreamDetailView{}, err
+			return DreamDetailView{}, fmt.Errorf("decode dream run %s: %w", id, err)
 		}
 	}
 	ids := make([]string, 0, len(changes)*3)
@@ -275,7 +308,7 @@ func (s *Store) GetDreamDetail(ctx context.Context, id string) (DreamDetailView,
 	if err != nil {
 		return DreamDetailView{}, err
 	}
-	fpMatches, err := s.loadForgottenMatches(ctx, refs)
+	fms, err := s.loadForgottenMatches(ctx, refs)
 	if err != nil {
 		return DreamDetailView{}, err
 	}
@@ -286,7 +319,7 @@ func (s *Store) GetDreamDetail(ctx context.Context, id string) (DreamDetailView,
 			Action: ch.Action,
 			After:  DreamAfterView{Archived: ch.After.Archived},
 		}
-		beforeForgotten := isMemoryForgotten(ch.Before, states, fpMatches) ||
+		beforeForgotten := isMemoryForgotten(ch.Before, states, fms) ||
 			(ch.After.ID != "" && states[ch.After.ID].archived == "forgotten")
 		if beforeForgotten {
 			cv.Unavailable = "forgotten"
@@ -301,7 +334,7 @@ func (s *Store) GetDreamDetail(ctx context.Context, id string) (DreamDetailView,
 			}
 		}
 		if ch.Related != nil {
-			if isMemoryForgotten(*ch.Related, states, fpMatches) {
+			if isMemoryForgotten(*ch.Related, states, fms) {
 				cv.RelatedUnavailable = "forgotten"
 			} else {
 				cv.Related = &DreamRefView{ID: ch.Related.ID, Kind: ch.Related.Kind, Text: ch.Related.Text}

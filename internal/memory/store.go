@@ -454,7 +454,7 @@ func (s *Store) recordDream(ctx context.Context, tx *sql.Tx, scope, owner, reaso
 	if _, err := tx.ExecContext(ctx, "INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES(?,?,?,?,?,?,?,0)", id, scope, owner, at, reason, summary, string(b)); err != nil {
 		return DreamRunView{}, err
 	}
-	view := DreamRunView{
+	return DreamRunView{
 		ID:          id,
 		CreatedAt:   nowRFC3339(at),
 		Summary:     summary,
@@ -462,11 +462,7 @@ func (s *Store) recordDream(ctx context.Context, tx *sql.Tx, scope, owner, reaso
 		Scope:       scope,
 		Owner:       owner,
 		ChangeCount: len(changes),
-	}
-	if len(changes) > 0 {
-		view.Preview = dreamPreviewText(changes[0].Before.Text)
-	}
-	return view, nil
+	}, nil
 }
 func (s *Store) RollbackDream(ctx context.Context, id string) (DreamRollbackResult, error) {
 	var res DreamRollbackResult

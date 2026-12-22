@@ -866,4 +866,38 @@ func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
 		return e
 	}) == nil, "dreamTx stale")
 	must(t, skippedRun.ChangeCount == 0 && skippedRun.Summary == "无需整理", "stale edit should be skipped %+v", skippedRun)
+
+	// 8. dreamTx skips edits when Related was forgotten/modified concurrently (SE P1-2).
+	older := save(t, svc, actor, Input{Text: "保留项失效测试-旧", Scope: ScopeProject})
+	newer := save(t, svc, actor, Input{Text: "保留项失效测试-新", Scope: ScopeProject})
+	must(t, svc.DeleteItem(ctx, newer.ID) == nil, "forget newer before commit")
+	olderAfter := older
+	olderAfter.Archived = "duplicate"
+	relCopy := newer
+	var staleRelRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		staleRelRun, e = svc.dreamTx(ctx, tx, ScopeProject, actor.Project, "idle", []dreamChange{{Before: older, After: olderAfter, Related: &relCopy, Action: "duplicate"}})
+		return e
+	}) == nil, "dreamTx stale related")
+	must(t, staleRelRun.ChangeCount == 0 && staleRelRun.Summary == "无需整理", "stale related should be skipped %+v", staleRelRun)
+	stillActive, err := svc.Search(ctx, actor, Query{Query: "保留项失效测试-旧", Limit: 5})
+	must(t, err == nil && len(stillActive) == 1 && stillActive[0].ID == older.ID, "older must stay active %+v %v", stillActive, err)
+
+	// 9. recordDream does not leak raw Preview (SE P1-1), and ListDreams reports RestorableCount (SE P2-2).
+	must(t, r.ChangeCount == 1 && r.RestorableCount == 1, "expected restorable count 1, got %+v", r)
+	var directRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		directRun, e = svc.recordDream(ctx, tx, ScopeProject, actor.Project, "manual", "去重合并 1 条", []dreamChange{{Before: oldRule, After: oldRule, Action: "duplicate"}})
+		return e
+	}) == nil, "recordDream direct")
+	must(t, directRun.Preview == "", "recordDream must not return unredacted preview, got %q", directRun.Preview)
+	listedAfter, err := svc.ListDreams(ctx)
+	must(t, err == nil, "list dreams after direct %v", err)
+	for _, lr := range listedAfter {
+		if lr.ID == directRun.ID {
+			must(t, lr.PreviewHidden && lr.Preview == "" && lr.RestorableCount == 0, "forgotten run should hide preview and report restorableCount=0: %+v", lr)
+		}
+	}
 }

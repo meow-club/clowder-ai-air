@@ -106,6 +106,7 @@ export interface MemoryDreamRun {
   scope?: string;
   owner?: string;
   changeCount?: number;
+  restorableCount?: number;
   preview?: string;
   previewHidden?: boolean;
 }

@@ -111,16 +111,17 @@ type ItemView struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 type DreamRunView struct {
-	ID            string `json:"id"`
-	CreatedAt     string `json:"createdAt"`
-	Summary       string `json:"summary"`
-	RolledBack    bool   `json:"rolledBack"`
-	Reason        string `json:"reason,omitempty"`
-	Scope         string `json:"scope,omitempty"`
-	Owner         string `json:"owner,omitempty"`
-	ChangeCount   int    `json:"changeCount"`
-	Preview       string `json:"preview,omitempty"`
-	PreviewHidden bool   `json:"previewHidden,omitempty"`
+	ID              string `json:"id"`
+	CreatedAt       string `json:"createdAt"`
+	Summary         string `json:"summary"`
+	RolledBack      bool   `json:"rolledBack"`
+	Reason          string `json:"reason,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	Owner           string `json:"owner,omitempty"`
+	ChangeCount     int    `json:"changeCount"`
+	RestorableCount int    `json:"restorableCount"`
+	Preview         string `json:"preview,omitempty"`
+	PreviewHidden   bool   `json:"previewHidden,omitempty"`
 }
 type DreamRefView struct {
 	ID   string `json:"id"`

@@ -59,6 +59,7 @@ func dreamSummary(edits []dreamChange) string {
 }
 func (s *Store) dreamTx(ctx context.Context, tx *sql.Tx, scope, owner, reason string, edits []dreamChange) (DreamRunView, error) {
 	applied := make([]dreamChange, 0, len(edits))
+	archivedIDs := make(map[string]bool, len(edits))
 	for i := range edits {
 		edit := edits[i]
 		cur, err := loadMemory(ctx, tx, edit.Before.ID)
@@ -71,10 +72,26 @@ func (s *Store) dreamTx(ctx context.Context, tx *sql.Tx, scope, owner, reason st
 		if cur.Archived != "" || (edit.Before.Version != 0 && cur.Version != edit.Before.Version) {
 			continue
 		}
+		if edit.Related != nil {
+			if archivedIDs[edit.Related.ID] {
+				continue
+			}
+			relCur, err := loadMemory(ctx, tx, edit.Related.ID)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return DreamRunView{}, err
+			}
+			if relCur.Archived != "" || (edit.Related.Version != 0 && relCur.Version != edit.Related.Version) {
+				continue
+			}
+		}
 		edit.After.Version, edit.After.Updated = cur.Version, s.now().UnixMilli()
 		if err := s.put(ctx, tx, &edit.After); err != nil {
 			return DreamRunView{}, err
 		}
+		archivedIDs[edit.Before.ID] = true
 		applied = append(applied, edit)
 	}
 	return s.recordDream(ctx, tx, scope, owner, reason, dreamSummary(applied), applied)

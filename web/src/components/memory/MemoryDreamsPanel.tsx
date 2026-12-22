@@ -36,6 +36,7 @@ import { MemoryStateBox } from "./MemoryItemForm";
 
 export interface MemoryDreamsPanelProps {
   dreams: MemoryDreamRun[];
+  dreamsVersion?: number;
   dreamsLoading: boolean;
   dreamsErr: string | null;
   readyAgent: Agent | undefined;
@@ -242,10 +243,12 @@ function MemoryDreamRunCard({
   const changeCount = run.changeCount ?? 0;
   const hasChanges = changeCount > 0;
   const changes = detail?.changes ?? [];
-  const restorableCount = detail ? changes.filter((c) => c.restorable).length : null;
+  const restorableCount = detail
+    ? changes.filter((c) => c.restorable).length
+    : (typeof run.restorableCount === "number" ? run.restorableCount : null);
   const skippedCount = detail ? changes.length - restorableCount! : 0;
   const allUnavailable = hasChanges && !run.rolledBack && restorableCount === 0;
-  const canRollback = hasChanges && !run.rolledBack && (restorableCount === null || restorableCount > 0);
+  const canRollback = hasChanges && !run.rolledBack && restorableCount !== null && restorableCount > 0;
   const ReasonIcon = run.reason === "correction" ? RefreshCw : Sparkles;
 
   return (
@@ -368,20 +371,17 @@ function MemoryDreamRunCard({
   );
 }
 
-export function MemoryDreamsPanel({
+function useDreamDetailState({
   dreams,
-  dreamsLoading,
-  dreamsErr,
-  readyAgent,
-  readyAgents,
-  agentMap,
-  projectMap,
-  onRetryDreams,
-  onOpenSettings,
-  onOpenMemberSettings,
+  dreamsVersion,
   onRollback,
   onNotice,
-}: MemoryDreamsPanelProps) {
+}: {
+  dreams: MemoryDreamRun[];
+  dreamsVersion: number;
+  onRollback: (run: MemoryDreamRun) => Promise<MemoryDreamRollbackResult>;
+  onNotice: (notice: { kind: "ok" | "err"; text: string }) => void;
+}) {
   const { L } = useI18n();
   const [busyId, setBusyId] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -392,6 +392,13 @@ export function MemoryDreamsPanel({
 
   const detailSeq = useRef(0);
   const detailAbort = useRef<AbortController | null>(null);
+  const rollbackSeq = useRef(0);
+  const expandedIdRef = useRef<string | null>(null);
+  const dreamsRef = useRef<MemoryDreamRun[]>(dreams);
+  const prevVersionRef = useRef(dreamsVersion);
+
+  expandedIdRef.current = expandedId;
+  dreamsRef.current = dreams;
 
   const cancelDetail = () => {
     detailSeq.current += 1;
@@ -406,25 +413,22 @@ export function MemoryDreamsPanel({
     const seq = ++detailSeq.current;
     const ctrl = new AbortController();
     detailAbort.current = ctrl;
+    expandedIdRef.current = id;
     setExpandedId(id);
     setDetail(null);
     setDetailErr(null);
     setDetailLoading(true);
     try {
       const next = await api.getMemoryDreamDetail(id, ctrl.signal);
-      if (seq !== detailSeq.current) return;
+      if (seq !== detailSeq.current || expandedIdRef.current !== id) return;
       setDetail(next);
       setDetailErr(null);
       if (confirmAfterLoad) {
         const restorable = next.changes.filter((c) => c.restorable).length;
-        if (restorable > 0 && !next.rolledBack) {
-          setConfirmRollbackId(id);
-        } else {
-          setConfirmRollbackId(null);
-        }
+        setConfirmRollbackId(restorable > 0 && !next.rolledBack ? id : null);
       }
     } catch (e) {
-      if (seq !== detailSeq.current) return;
+      if (seq !== detailSeq.current || expandedIdRef.current !== id) return;
       setDetailErr(errorText(e));
       if (confirmAfterLoad) setConfirmRollbackId(null);
     } finally {
@@ -435,21 +439,42 @@ export function MemoryDreamsPanel({
     }
   };
 
+  useEffect(() => {
+    if (prevVersionRef.current === dreamsVersion) return;
+    prevVersionRef.current = dreamsVersion;
+    const activeId = expandedIdRef.current;
+    cancelDetail();
+    setDetail(null);
+    setDetailErr(null);
+    setDetailLoading(false);
+    setConfirmRollbackId(null);
+    if (!activeId) return;
+    const stillPresent = dreamsRef.current.find((r) => r.id === activeId && (r.changeCount ?? 0) > 0);
+    if (stillPresent) void loadDetail(activeId);
+    else {
+      expandedIdRef.current = null;
+      setExpandedId(null);
+    }
+  }, [dreamsVersion]);
+
   const handleToggleExpand = (run: MemoryDreamRun) => {
+    rollbackSeq.current += 1;
+    setConfirmRollbackId(null);
     if (expandedId === run.id) {
       cancelDetail();
+      expandedIdRef.current = null;
       setExpandedId(null);
       setDetail(null);
       setDetailErr(null);
       setDetailLoading(false);
-      if (confirmRollbackId === run.id) setConfirmRollbackId(null);
       return;
     }
-    setConfirmRollbackId(null);
     void loadDetail(run.id);
   };
 
   const handleStartRollback = (run: MemoryDreamRun) => {
+    rollbackSeq.current += 1;
+    setConfirmRollbackId(null);
     if (expandedId === run.id && detail && detail.id === run.id && !detailLoading && !detailErr) {
       setConfirmRollbackId(run.id);
       return;
@@ -458,36 +483,51 @@ export function MemoryDreamsPanel({
   };
 
   const handleConfirmRollback = async (run: MemoryDreamRun) => {
+    const rbSeq = ++rollbackSeq.current;
     setBusyId(run.id);
     try {
       const res = await onRollback(run);
-      setConfirmRollbackId(null);
-      if (expandedId === run.id) {
-        void loadDetail(run.id);
-      }
-      if (res.skipped > 0) {
-        onNotice({
-          kind: "ok",
-          text: L(
+      if (rollbackSeq.current === rbSeq) setConfirmRollbackId((cur) => (cur === run.id ? null : cur));
+      const msg = res.skipped > 0
+        ? L(
             `已回滚：恢复 ${res.restored} 条旧记忆，跳过 ${res.skipped} 条不可恢复记忆（当前保留的新记忆未受影响）`,
             `Rolled back: restored ${res.restored} old memor${res.restored === 1 ? "y" : "ies"}, skipped ${res.skipped} unavailable (kept memories unchanged)`,
-          ),
-        });
-      } else {
-        onNotice({
-          kind: "ok",
-          text: L(
+          )
+        : L(
             `已回滚：恢复 ${res.restored} 条旧记忆（当前保留的新记忆未受影响）`,
             `Rolled back: restored ${res.restored} old memor${res.restored === 1 ? "y" : "ies"} (kept memories unchanged)`,
-          ),
-        });
-      }
+          );
+      onNotice({ kind: "ok", text: msg });
     } catch (e) {
       onNotice({ kind: "err", text: L("回滚失败：", "Rollback failed: ") + errorText(e) });
     } finally {
       setBusyId("");
     }
   };
+
+  return {
+    busyId, expandedId, detail, detailLoading, detailErr, confirmRollbackId,
+    setConfirmRollbackId, loadDetail, handleToggleExpand, handleStartRollback, handleConfirmRollback,
+  };
+}
+
+export function MemoryDreamsPanel({
+  dreams,
+  dreamsVersion = 0,
+  dreamsLoading,
+  dreamsErr,
+  readyAgent,
+  readyAgents,
+  agentMap,
+  projectMap,
+  onRetryDreams,
+  onOpenSettings,
+  onOpenMemberSettings,
+  onRollback,
+  onNotice,
+}: MemoryDreamsPanelProps) {
+  const { L } = useI18n();
+  const s = useDreamDetailState({ dreams, dreamsVersion, onRollback, onNotice });
 
   return (
     <div id="mem-panel-dreams" role="tabpanel" aria-labelledby="mem-tab-dreams" className="mem-panel">
@@ -514,7 +554,7 @@ export function MemoryDreamsPanel({
       ) : (
         <div className="mem-list">
           {dreams.map((run) => {
-            const isExpanded = expandedId === run.id;
+            const isExpanded = s.expandedId === run.id;
             const project = run.scope === "project" && run.owner ? projectMap.get(run.owner) : undefined;
             const agent = run.scope === "agent" && run.owner ? agentMap.get(run.owner) : undefined;
             return (
@@ -524,16 +564,16 @@ export function MemoryDreamsPanel({
                 project={project}
                 agent={agent}
                 expanded={isExpanded}
-                detail={isExpanded ? detail : null}
-                detailLoading={isExpanded && detailLoading}
-                detailErr={isExpanded ? detailErr : null}
-                confirmingRollback={confirmRollbackId === run.id}
-                rollingBack={busyId === run.id}
-                onToggleExpand={() => handleToggleExpand(run)}
-                onRetryDetail={() => void loadDetail(run.id)}
-                onStartRollback={() => handleStartRollback(run)}
-                onCancelRollback={() => setConfirmRollbackId(null)}
-                onConfirmRollback={() => void handleConfirmRollback(run)}
+                detail={isExpanded ? s.detail : null}
+                detailLoading={isExpanded && s.detailLoading}
+                detailErr={isExpanded ? s.detailErr : null}
+                confirmingRollback={s.confirmRollbackId === run.id}
+                rollingBack={s.busyId === run.id}
+                onToggleExpand={() => s.handleToggleExpand(run)}
+                onRetryDetail={() => void s.loadDetail(run.id)}
+                onStartRollback={() => s.handleStartRollback(run)}
+                onCancelRollback={() => s.setConfirmRollbackId(null)}
+                onConfirmRollback={() => void s.handleConfirmRollback(run)}
               />
             );
           })}

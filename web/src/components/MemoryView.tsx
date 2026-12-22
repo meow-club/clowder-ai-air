@@ -215,7 +215,7 @@ function MemoryViewBody({
       )}
       {view === "dreams" && (
         <MemoryDreamsPanel
-          dreams={data.dreams} dreamsLoading={data.dreamsLoading} dreamsErr={data.dreamsErr}
+          dreams={data.dreams} dreamsVersion={data.dreamsVersion} dreamsLoading={data.dreamsLoading} dreamsErr={data.dreamsErr}
           readyAgent={readyAgent} readyAgents={readyAgents}
           agentMap={agentMap} projectMap={projectMap}
           onRetryDreams={() => void data.loadDreams()}
