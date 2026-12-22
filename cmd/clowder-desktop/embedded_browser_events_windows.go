@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/w32"
@@ -15,7 +16,9 @@ func (t *browserTab) listen(obj *wvObject, slot int, fn func(*wvObject) error) e
 		}
 	})
 	defer drop(cb)
-	if obj == t.ctrl {
+	if slot == 3 {
+		cb.id = iid("e2fda4be-5456-406c-a261-3d452138362c")
+	} else if obj == t.ctrl {
 		cb.id = iid("05ea24bd-6452-4926-9014-4b82b498135d")
 		if slot == 19 {
 			cb.id = iid("b29c7e28-fa79-41a8-8e44-65811c76dcb2")
@@ -27,6 +30,8 @@ func (t *browserTab) listen(obj *wvObject, slot int, fn func(*wvObject) error) e
 			13: "c79a420c-efd9-4058-9295-3e8b4bcab645",
 			15: "d33a35bf-1c49-4f98-93ab-006e0533fe1c",
 			44: "d4c185fe-c81c-4989-97af-2d3fa7ab5651",
+			19: "ef381bf9-afa8-4e37-91c4-8ac48524bdfb",
+			55: "ab00b74c-15f1-4646-80e8-e76341d25d71",
 			46: "f5f2b923-953e-4042-9f95-f3a118e1afd4",
 		}[slot])
 	}
@@ -67,7 +72,7 @@ func (t *browserTab) attach() error {
 		}
 	}
 	for slot, fn := range map[int]func(*wvObject) error{
-		7: t.startNavigation, 11: t.metadata, 13: t.metadata, 15: t.completed, 46: t.metadata,
+		19: t.openDialog, 55: t.guardRequest, 7: t.startNavigation, 11: t.metadata, 13: t.metadata, 15: t.completed, 46: t.metadata,
 		44: func(a *wvObject) error {
 			if err := a.call(6, 1); err != nil {
 				return err
@@ -76,7 +81,7 @@ func (t *browserTab) attach() error {
 			if err != nil {
 				return err
 			}
-			if u, err := browserURL(raw); err == nil {
+			if u, err := h.target(raw); err == nil {
 				h.bridge.emitSSE("browser_open", map[string]string{"url": u, "tabId": t.TabID})
 			}
 			return nil
@@ -86,9 +91,20 @@ func (t *browserTab) attach() error {
 			return err
 		}
 	}
+	if err := t.web.call(57, word(windows.StringToUTF16Ptr("*")), 0); err != nil {
+		return err
+	}
 	if !h.overlay {
 		const script = "document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent='::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#8888;border-radius:8px}';document.head?.append(s)})"
 		if err := t.web.call(27, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(script))), 0); err != nil {
+			return err
+		}
+	}
+	if err := t.ctrl.putBounds(backgroundBounds); err != nil {
+		return err
+	}
+	if t.Owner != "" {
+		if err := t.defaultDialogs(false); err != nil {
 			return err
 		}
 	}
@@ -124,8 +140,10 @@ func (t *browserTab) startNavigation(a *wvObject) error {
 		}
 		return err
 	}
-	u, err := browserURL(raw)
+	u, err := t.host.target(raw)
 	if err != nil {
+		t.Loading = false
+		t.fail(err)
 		return a.call(8, 1)
 	}
 	if err = a.call(9, uintptr(unsafe.Pointer(&t.NavigationID))); err != nil {
@@ -187,5 +205,32 @@ func (t *browserTab) completed(a *wvObject) error {
 		return err
 	}
 	t.complete(id, ok != 0, status, code)
+	t.reset.Store(true)
+	t.scheduleSuspend()
 	return t.metadata(nil)
+}
+
+// Block subresource requests too: a page can reach local services without navigating.
+func (t *browserTab) guardRequest(a *wvObject) error {
+	var req *wvObject
+	if err := a.call(3, uintptr(unsafe.Pointer(&req))); err != nil {
+		return err
+	}
+	defer req.release()
+	raw, err := req.text(3)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return nil
+	}
+	if _, err = t.host.target(raw); err == nil {
+		return nil
+	}
+	var response *wvObject
+	if err = t.host.env.call(4, 0, 403, word(windows.StringToUTF16Ptr("Forbidden")), word(windows.StringToUTF16Ptr("")), uintptr(unsafe.Pointer(&response))); err != nil {
+		return err
+	}
+	defer response.release()
+	return a.call(5, word(response))
 }

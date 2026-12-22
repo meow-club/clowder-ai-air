@@ -57,7 +57,7 @@
 | `008` | 作品库（`works` / `clowder work`） | 仅显式交稿叠版，普通截图/改码不自动入库；HTML 快照强制严格 CSP 沙箱 |
 | `009` | 外部事件（`ingress` / `clowder emit`） | 仅 `/api/v1/ingest/{sourceId}` + 同表流，不内置 IM SDK；不推进 `last_read_seq` 且包裹 `<external_event>` |
 | `010` | 原生资源库（`internal/library`） | 仅标记块增量写回与 `applied` 所有权增删，改前备份；未托管同名技能默认跳过提示，仅在用户显式授权时先无损备份再覆盖纳入托管；项目级写入 `.git/info/exclude` 禁改 `.gitignore` |
-| `011` | 浏览器 MCP（`internal/browser`） | 内嵌 MV3 扩展 + loopback/固定 Origin 校验；仅关自建标签页，用户标签一律克隆操作 |
+| `011` | 浏览器 MCP（`internal/browser`） | 内嵌 MV3 扩展 + loopback/固定 Origin 校验；仅关自建标签页，外置用户页一律克隆，内置页可轻协同（强状态提示、宿主暂停硬拦截、永不误关） |
 | `012` | 联网搜索 MCP（`internal/websearch`） | loopback 限定；`web_fetch` 强制逐跳校验公开 IP 防 SSRF |
 | `013` | 多账号 & API 池（`internal/accounts`） | `0600` 持久化 + 公开 View 剥离明文密钥；全内置 CLI 须过 `AccountParity` & `PrepareAccountRuntime` |
 | `014` | 零中断热交接（`internal/handoff`） | loopback 限定；Unix `SCM_RIGHTS` 排空交接、Windows 回退空闲重启；新增迁移须向后兼容 |

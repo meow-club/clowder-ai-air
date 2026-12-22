@@ -175,6 +175,7 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 	var onActivated func()
 	if br != nil {
 		br.SetQuickBrowser(newQB)
+		br.browserShell = s
 		installBrowser(br, newWin)
 		winCtrl := newWailsWindowController(newWin, br.EmitWindowState)
 		br.SetWindowController(winCtrl)

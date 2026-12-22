@@ -15,6 +15,7 @@ import (
 
 // All host and tab mutations run on the Wails UI thread.
 type browserHost struct {
+	relayHost
 	win                                                 *application.WebviewWindow
 	bridge                                              *desktopBridge
 	parent, child                                       w.HWND
@@ -25,6 +26,7 @@ type browserHost struct {
 	active                                              *browserTab
 }
 type browserTab struct {
+	relayTab
 	browserState
 	host             *browserHost
 	ctrl, web, ext   *wvObject
@@ -45,6 +47,12 @@ func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
 	b.quickBrowserMu.Lock()
 	b.embedded = browser.command
 	b.quickBrowserMu.Unlock()
+	b.mu.Lock()
+	if !b.closed {
+		browser.connect(b.browserShell)
+		b.browserStop = browser.stop
+	}
+	b.mu.Unlock()
 	// Browser tabs are session-only. A main document reload unmounts React
 	// without guaranteeing cleanup effects or outstanding HTTP calls run.
 	win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
@@ -65,6 +73,7 @@ func (t *browserTab) live() bool { return t.host.tabs[t.TabID] == t }
 func (t *browserTab) emit() {
 	if t.live() {
 		t.host.bridge.emitSSE("browser_state", t.browserState)
+		t.changed()
 	}
 }
 
@@ -78,6 +87,7 @@ func (t *browserTab) fail(err error) {
 
 func (t *browserTab) dispose() {
 	delete(t.host.tabs, t.TabID)
+	t.detachRelay()
 	if t.suspend != nil {
 		t.suspend.Stop()
 	}
@@ -99,6 +109,9 @@ func (t *browserTab) dispose() {
 func (h *browserHost) choices() []browserChoice {
 	candidates := make([]browserEvictionCandidate, 0, len(h.tabs))
 	for _, t := range h.tabs {
+		if t.Owner != "" {
+			continue
+		}
 		candidates = append(candidates, browserEvictionCandidate{
 			TabID:  t.TabID,
 			Title:  t.Title,
@@ -121,14 +134,25 @@ func (h *browserHost) hide() {
 	if t == nil || t.ctrl == nil {
 		return
 	}
-	t.fail(t.ctrl.call(4, 0))
-	if t.ext != nil {
+	if t.Operator != "" {
+		t.fail(t.ctrl.putBounds(backgroundBounds))
+	} else {
+		t.fail(t.ctrl.call(4, 0))
+	}
+	t.scheduleSuspend()
+}
+func (t *browserTab) scheduleSuspend() {
+	h := t.host
+	if t.suspend != nil {
+		t.suspend.Stop()
+	}
+	if t.ext != nil && t.Operator == "" && t.Owner == "" && h.active != t {
 		t.suspend = time.AfterFunc(4*time.Second, func() {
 			if application.Get() == nil {
 				return
 			}
 			application.InvokeAsync(func() {
-				if !t.live() || h.active == t || t.Loading {
+				if !t.live() || h.active == t || t.Loading || t.Operator != "" || t.Owner != "" {
 					return
 				}
 				cb := callback(func(hr uintptr, _ *wvObject) {
@@ -192,7 +216,9 @@ func (h *browserHost) start() error {
 	if h.env != nil || h.starting {
 		return nil
 	}
-	h.parent = w.HWND(uintptr(h.win.NativeWindow()))
+	if h.parent == 0 {
+		h.parent = w.HWND(uintptr(h.win.NativeWindow()))
+	}
 	if h.child == 0 {
 		w.SetWindowLong(h.parent, w.GWL_STYLE, uint32(w.GetWindowLong(h.parent, w.GWL_STYLE))|w.WS_CLIPCHILDREN)
 		h.child = w.CreateWindowEx(0, windows.StringToUTF16Ptr("STATIC"), nil, w.WS_CHILD|w.WS_CLIPCHILDREN, 0, 0, 1, 1, h.parent, 0, 0, nil)
@@ -248,7 +274,9 @@ func (t *browserTab) create() error {
 			t.dispose()
 			return
 		}
-		t.fail(h.layout())
+		if h.view.TabID == t.TabID {
+			t.fail(h.layout())
+		}
 	})
 	defer drop(cb)
 	cb.id = iid("6c4819f3-c9b7-4260-8127-c9f5bde7f68c")
@@ -267,18 +295,18 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	t := h.tabs[c.TabID]
 	switch c.Action {
 	case "create", "navigate":
-		u, err := browserURL(c.URL)
+		u, err := h.target(c.URL)
 		if err != nil {
 			return empty, err
 		}
 		if t == nil {
-			if len(h.tabs) >= 3 {
+			if h.userCount() >= 3 {
 				s := browserState{TabID: c.TabID, URL: u, Limit: h.choices()}
 				h.bridge.emitSSE("browser_state", s)
 				return s, nil
 			}
 			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID}, used: time.Now()}
-			h.tabs[c.TabID] = t
+			h.addTab(t)
 		}
 		t.pinned = c.Pinned
 		if t.web != nil && c.Action == "create" {
@@ -301,6 +329,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		h.view = c
 		return empty, h.layout()
+	case "pause", "resume", "keep":
+		return h.control(t, c.Action)
 	case "stop":
 		if t == nil || t.web == nil {
 			return empty, nil
@@ -342,6 +372,9 @@ func browserWindowProc(hwnd uintptr, msg uint32, wp, lp uintptr) (uintptr, bool)
 	switch msg {
 	case w.WM_DESTROY:
 		h.closed = true
+		if h.stop != nil {
+			h.stop()
+		}
 		h.hide()
 		for _, t := range h.tabs {
 			t.dispose()

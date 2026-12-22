@@ -1,0 +1,361 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/meow-club/clowder-ai-air/internal/browser/cdpengine"
+	w "github.com/wailsapp/wails/v3/pkg/w32"
+	"golang.org/x/sys/windows"
+)
+
+// WebView2 ignores mouse input when IsVisible is false. Clip the entire
+// controller outside the shared child HWND while running background actions.
+var backgroundBounds = w.RECT{Left: -1280, Right: 0, Bottom: 800}
+
+var errModal = errors.New("dialog pending")
+
+type relayTab struct {
+	receiverStart        int
+	dialogArgs, deferral *wvObject
+	modal                chan struct{}
+	engine               cdpengine.Engine
+	gate                 chan struct{}
+	updates              chan struct{}
+	gone                 chan struct{}
+	cancel               context.CancelFunc
+	reset                atomic.Bool
+	listening            bool
+	lastSession          string
+}
+
+func (h *browserHost) addTab(t *browserTab) {
+	h.seq++
+	t.BrowserID = h.seq
+	t.engine.Transport = t
+	t.modal = make(chan struct{}, 1)
+	t.gate = make(chan struct{}, 1)
+	t.updates = make(chan struct{}, 1)
+	t.gone = make(chan struct{})
+	h.tabs[t.TabID] = t
+}
+func (t *browserTab) changed() {
+	select {
+	case t.updates <- struct{}{}:
+	default:
+	}
+	t.host.notify()
+}
+func (t *browserTab) detachRelay() {
+	if t.gone == nil {
+		return
+	}
+	close(t.gone)
+	if t.deferral != nil {
+		_ = t.answerDialog(false, "")
+	}
+	if t.cancel != nil {
+		t.cancel()
+	}
+	for sid, id := range t.host.selected {
+		if id == t.BrowserID {
+			delete(t.host.selected, sid)
+		}
+	}
+	t.host.bridge.emitSSE("browser_closed", t.browserState)
+	t.host.notify()
+}
+func (t *browserTab) available() error {
+	if !t.live() {
+		return errors.New("tab closed")
+	}
+	if t.Paused {
+		return errors.New("PAUSED: user has control")
+	}
+	return nil
+}
+func (t *browserTab) ready(ctx context.Context) error {
+	for {
+		var ready bool
+		err := t.host.onUI(ctx, func() error {
+			if err := t.available(); err != nil {
+				return err
+			}
+			if t.Error != "" {
+				return errors.New(t.Error)
+			}
+			ready = t.web != nil && (!t.Loading || t.deferral != nil)
+			return nil
+		})
+		if err != nil || ready {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.gone:
+			return errors.New("tab closed")
+		case <-t.updates:
+		}
+	}
+}
+func (t *browserTab) SendCDP(ctx context.Context, method string, args any) (json.RawMessage, error) {
+	data, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	type result struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan result, 1)
+	err = t.host.onUI(ctx, func() error {
+		if !t.live() || t.web == nil {
+			return errors.New("tab closed")
+		}
+		if t.Paused && method != "Emulation.clearDeviceMetricsOverride" && method != "Runtime.releaseObject" {
+			return errors.New("PAUSED")
+		}
+		cb := callback(func(hr uintptr, p *wvObject) {
+			if !t.live() {
+				return
+			}
+			r := result{err: hresult(hr)}
+			if r.err == nil {
+				r.raw = json.RawMessage(windows.UTF16PtrToString((*uint16)(unsafe.Pointer(p))))
+			}
+			done <- r
+		})
+		defer drop(cb)
+		cb.id = iid("5c4889f0-5ef6-4c5a-952c-d8f1b92d0574")
+		return t.web.call(36, word(windows.StringToUTF16Ptr(method)), word(windows.StringToUTF16Ptr(string(data))), word(cb))
+	})
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-t.modal:
+		return nil, errModal
+	case r := <-done:
+		return r.raw, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-t.gone:
+		return nil, errors.New("tab closed")
+	}
+}
+
+// Receivers are owned by the tab and removed before releasing the controller.
+func (t *browserTab) unsubscribe() {
+	if !t.listening {
+		return
+	}
+	for _, remove := range t.remove[t.receiverStart:] {
+		if err := remove(); err != nil {
+			log.Print(err)
+		}
+	}
+	t.remove = t.remove[:t.receiverStart]
+	t.listening = false
+}
+func (t *browserTab) subscribe() (err error) {
+	if t.listening {
+		return nil
+	}
+	t.receiverStart = len(t.remove)
+	t.listening = true
+	defer func() {
+		if err != nil {
+			t.unsubscribe()
+		}
+	}()
+	for _, name := range []string{"Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Network.loadingFailed", "Page.downloadWillBegin", "Page.javascriptDialogOpening", "Page.javascriptDialogClosed"} {
+		var receiver *wvObject
+		if err := t.web.call(42, word(windows.StringToUTF16Ptr(name)), uintptr(unsafe.Pointer(&receiver))); err != nil {
+			return err
+		}
+		if err := t.listen(receiver, 3, func(a *wvObject) error {
+			raw, err := a.text(3)
+			if err != nil {
+				return err
+			}
+			if name == "Page.downloadWillBegin" {
+				t.host.bridge.emitSSE("browser_download", map[string]any{"tabId": t.TabID, "download": json.RawMessage(raw)})
+			} else {
+				t.engine.Record(name, json.RawMessage(raw))
+				if name == "Page.javascriptDialogOpening" {
+					select {
+					case t.modal <- struct{}{}:
+					default:
+					}
+				} else if name == "Page.javascriptDialogClosed" {
+					select {
+					case <-t.modal:
+					default:
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			receiver.release()
+			return err
+		}
+		t.remove = append(t.remove, func() error { receiver.release(); return nil })
+	}
+	return nil
+}
+func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error {
+	if err := t.available(); err != nil {
+		return err
+	}
+	if t.Owner != "" && t.Owner != req.SessionID {
+		return errors.New("tab belongs to another session")
+	}
+	if t.suspend != nil {
+		t.suspend.Stop()
+	}
+	if t.ext != nil {
+		if err := t.ext.call(69); err != nil {
+			return err
+		}
+	}
+	if t.ctrl != nil && t.host.active != t {
+		if err := t.ctrl.putBounds(backgroundBounds); err != nil {
+			return err
+		}
+	}
+	if t.lastSession != req.SessionID {
+		t.reset.Store(true)
+		t.lastSession = req.SessionID
+	}
+	if t.web != nil && t.Owner == "" {
+		if err := t.defaultDialogs(false); err != nil {
+			return err
+		}
+	}
+	t.Operator = req.SessionID
+	t.Operation = req.Tool
+	t.used = time.Now()
+	t.cancel = cancel
+	t.emit()
+	return nil
+}
+func (t *browserTab) finish() {
+	if !t.live() {
+		return
+	}
+	if t.ctrl != nil && t.host.active != t {
+		t.fail(t.ctrl.call(4, 0))
+	}
+	if t.web != nil && t.Owner == "" {
+		t.fail(t.defaultDialogs(true))
+	}
+	if (t.Owner == "" || t.Paused) && len(t.engine.Dialog()) == 0 {
+		t.unsubscribe()
+	}
+	t.Operator = ""
+	t.Operation = ""
+	t.cancel = nil
+	t.emit()
+	t.scheduleSuspend()
+}
+func (t *browserTab) prepare(ctx context.Context) error {
+	if err := t.ready(ctx); err != nil {
+		return err
+	}
+	if t.reset.Swap(false) {
+		t.engine.ResetRefs()
+	}
+	var enable bool
+	if err := t.host.onUI(ctx, func() error {
+		if t.host.active != t {
+			if err := t.ctrl.call(4, 1); err != nil {
+				return err
+			}
+		}
+		enable = !t.listening
+		return t.subscribe()
+	}); err != nil {
+		return err
+	}
+	if enable {
+		for _, domain := range []string{"Page", "Runtime", "Network"} {
+			if _, err := t.SendCDP(ctx, domain+".enable", map[string]any{}); err != nil {
+				return fmt.Errorf("enable %s: %w", domain, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (t *browserTab) defaultDialogs(enabled bool) error {
+	var settings *wvObject
+	if err := t.web.call(3, uintptr(unsafe.Pointer(&settings))); err != nil {
+		return err
+	}
+	defer settings.release()
+	var flag uintptr
+	if enabled {
+		flag = 1
+	}
+	return settings.call(8, flag)
+}
+func (t *browserTab) openDialog(a *wvObject) error {
+	message, err := a.text(5)
+	if err != nil {
+		return err
+	}
+	var kind uint32
+	if err = a.call(4, uintptr(unsafe.Pointer(&kind))); err != nil {
+		return err
+	}
+	if err = a.call(10, uintptr(unsafe.Pointer(&t.deferral))); err != nil {
+		return err
+	}
+	syscall.SyscallN(a.table[1], word(a))
+	t.dialogArgs = a
+	raw, _ := json.Marshal(browserMap{"message": message, "type": map[uint32]string{0: "alert", 1: "confirm", 2: "prompt", 3: "beforeunload"}[kind]})
+	t.engine.Record("Page.javascriptDialogOpening", raw)
+	select {
+	case t.modal <- struct{}{}:
+	default:
+	}
+	t.changed()
+	return nil
+}
+func (t *browserTab) answerDialog(accept bool, text string) (err error) {
+	if t.deferral == nil {
+		return errors.New("no dialog open")
+	}
+	d, a := t.deferral, t.dialogArgs
+	t.deferral = nil
+	t.dialogArgs = nil
+	defer a.release()
+	defer d.release()
+	defer func() { err = errors.Join(err, d.call(3)) }()
+	select {
+	case <-t.modal:
+	default:
+	}
+	t.engine.Record("Page.javascriptDialogClosed", nil)
+	if accept {
+		if text != "" {
+			p, err := windows.UTF16PtrFromString(text)
+			if err != nil {
+				return err
+			}
+			if err = a.call(9, word(p)); err != nil {
+				return err
+			}
+		}
+		return a.call(6)
+	}
+	return nil
+}

@@ -205,6 +205,9 @@ type bridgeSSEEvent struct {
 }
 
 type desktopBridge struct {
+	browserShell *desktopShell
+	browserStop  context.CancelFunc
+
 	freshReset atomic.Bool
 	server     *http.Server
 	baseURL    string
@@ -601,6 +604,9 @@ func (b *desktopBridge) Close() error {
 	b.mu.Lock()
 	if !b.closed {
 		b.closed = true
+		if b.browserStop != nil {
+			b.browserStop()
+		}
 		for ch := range b.clients {
 			close(ch)
 			delete(b.clients, ch)
