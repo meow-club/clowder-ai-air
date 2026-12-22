@@ -143,8 +143,11 @@ func (s *browserState) complete(id uint64, success bool, status, code int32) boo
 		return false
 	}
 	s.Loading = false
-	s.Error = ""
 	const cancelled = 14 // COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+	if code == cancelled && s.Error != "" {
+		return true
+	}
+	s.Error = ""
 	if !success && status == 0 && code != 0 && code != cancelled {
 		s.Error = fmt.Sprintf("WebView2 (WebErrorStatus %d)", code)
 	}

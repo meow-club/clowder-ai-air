@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,13 +21,15 @@ import (
 )
 
 type relayHost struct {
-	lifetime context.Context
-	seq      int
-	selected map[string]int
-	stop     context.CancelFunc
-	dispatch func(func())
-	status   chan struct{}
-	backend  func() string
+	// Enabled only when the workbench provides visible controls (PR 3).
+	collaboration bool
+	lifetime      context.Context
+	seq           int
+	selected      map[string]int
+	stop          context.CancelFunc
+	dispatch      func(func())
+	status        chan struct{}
+	backend       func() string
 }
 type browserMap = map[string]any
 
@@ -89,7 +92,9 @@ func (h *browserHost) onUI(ctx context.Context, fn func() error) error {
 func (h *browserHost) origins() []string {
 	var blocked []string
 	if h.backend != nil {
-		blocked = append(blocked, h.backend())
+		if u := h.backend(); u != "" {
+			blocked = append(blocked, u)
+		}
 	}
 	if h.bridge != nil && h.bridge.baseURL != "" {
 		blocked = append(blocked, h.bridge.baseURL)
@@ -170,9 +175,21 @@ func (h *browserHost) serveBrowser(parent context.Context, db string) {
 	}()
 	slots := make(chan struct{}, 32)
 	for {
-		var req browserRequest
-		if wsjson.Read(ctx, conn, &req) != nil {
+		var envelope struct {
+			browserRequest
+			Args json.RawMessage
+		}
+		if wsjson.Read(ctx, conn, &envelope) != nil {
 			return
+		}
+		req := envelope.browserRequest
+		if len(envelope.Args) > 0 {
+			if err := json.Unmarshal(envelope.Args, &req.Args); err != nil {
+				if send(browserMap{"type": "result", "id": req.ID, "error": browserMap{"code": "BAD_ARGS", "message": err.Error()}}) != nil {
+					return
+				}
+				continue
+			}
 		}
 		select {
 		case slots <- struct{}{}:
@@ -221,22 +238,19 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 		t.scheduleSuspend()
 	}
 	t.Paused = action != "resume"
-	if t.Paused && t.deferral != nil {
-		if err := t.answerDialog(false, ""); err != nil {
-			return t.browserState, err
-		}
-	}
-	if action == "keep" && t.web != nil {
-		if err := t.defaultDialogs(true); err != nil {
-			return t.browserState, err
-		}
-	}
+	defer t.emit()
 	if t.Paused && t.cancel != nil {
 		t.cancel()
 	}
-	if t.Paused && t.Operator == "" {
+	var err error
+	if t.Paused && t.deferral != nil {
+		err = t.answerDialog(false, "")
+	}
+	if t.web != nil {
+		err = errors.Join(err, t.defaultDialogs(t.Paused || t.Owner == ""))
+	}
+	if t.Paused && t.Operation == "" {
 		t.unsubscribe()
 	}
-	t.emit()
-	return t.browserState, nil
+	return t.browserState, err
 }

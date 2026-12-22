@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,13 @@ import (
 
 // WebView2 ignores mouse input when IsVisible is false. Clip the entire
 // controller outside the shared child HWND while running background actions.
-var backgroundBounds = w.RECT{Left: -1280, Right: 0, Bottom: 800}
+func (t *browserTab) backgroundBounds() w.RECT {
+	dpi := int32(w.GetDpiForWindow(t.host.parent))
+	if dpi == 0 {
+		dpi = 96
+	}
+	return w.RECT{Left: -1280 * dpi / 96, Bottom: 800 * dpi / 96}
+}
 
 var errModal = errors.New("dialog pending")
 
@@ -57,7 +64,12 @@ func (t *browserTab) detachRelay() {
 	if t.gone == nil {
 		return
 	}
-	close(t.gone)
+	select {
+	case <-t.gone:
+		return
+	default:
+		close(t.gone)
+	}
 	if t.deferral != nil {
 		_ = t.answerDialog(false, "")
 	}
@@ -128,8 +140,19 @@ func (t *browserTab) SendCDP(ctx context.Context, method string, args any) (json
 				return
 			}
 			r := result{err: hresult(hr)}
-			if r.err == nil {
+			if p != nil {
 				r.raw = json.RawMessage(windows.UTF16PtrToString((*uint16)(unsafe.Pointer(p))))
+				if r.err != nil && len(r.raw) > 0 {
+					r.err = fmt.Errorf("%w: %s", r.err, r.raw)
+				} else if r.err == nil && bytes.Contains(r.raw, []byte(`"code"`)) {
+					var detail struct {
+						Code    int
+						Message string
+					}
+					if json.Unmarshal(r.raw, &detail) == nil && detail.Code != 0 && detail.Message != "" {
+						r.err = fmt.Errorf("CDP %d: %s", detail.Code, detail.Message)
+					}
+				}
 			}
 			done <- r
 		})
@@ -176,7 +199,7 @@ func (t *browserTab) subscribe() (err error) {
 			t.unsubscribe()
 		}
 	}()
-	for _, name := range []string{"Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Network.loadingFailed", "Page.downloadWillBegin", "Page.javascriptDialogOpening", "Page.javascriptDialogClosed"} {
+	for _, name := range []string{"Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Network.loadingFailed", "Page.downloadWillBegin"} {
 		var receiver *wvObject
 		if err := t.web.call(42, word(windows.StringToUTF16Ptr(name)), uintptr(unsafe.Pointer(&receiver))); err != nil {
 			return err
@@ -190,17 +213,6 @@ func (t *browserTab) subscribe() (err error) {
 				t.host.bridge.emitSSE("browser_download", map[string]any{"tabId": t.TabID, "download": json.RawMessage(raw)})
 			} else {
 				t.engine.Record(name, json.RawMessage(raw))
-				if name == "Page.javascriptDialogOpening" {
-					select {
-					case t.modal <- struct{}{}:
-					default:
-					}
-				} else if name == "Page.javascriptDialogClosed" {
-					select {
-					case <-t.modal:
-					default:
-					}
-				}
 			}
 			return nil
 		}); err != nil {
@@ -215,7 +227,7 @@ func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error 
 	if err := t.available(); err != nil {
 		return err
 	}
-	if t.Owner != "" && t.Owner != req.SessionID {
+	if !t.host.canOperate(t, req.SessionID) {
 		return errors.New("tab belongs to another session")
 	}
 	if t.suspend != nil {
@@ -227,7 +239,7 @@ func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error 
 		}
 	}
 	if t.ctrl != nil && t.host.active != t {
-		if err := t.ctrl.putBounds(backgroundBounds); err != nil {
+		if err := t.ctrl.putBounds(t.backgroundBounds()); err != nil {
 			return err
 		}
 	}
@@ -240,7 +252,7 @@ func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error 
 			return err
 		}
 	}
-	t.Operator = req.SessionID
+	t.Operator = req.AgentID
 	t.Operation = req.Tool
 	t.used = time.Now()
 	t.cancel = cancel

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"unsafe"
 
@@ -30,7 +31,7 @@ func (t *browserTab) listen(obj *wvObject, slot int, fn func(*wvObject) error) e
 			13: "c79a420c-efd9-4058-9295-3e8b4bcab645",
 			15: "d33a35bf-1c49-4f98-93ab-006e0533fe1c",
 			44: "d4c185fe-c81c-4989-97af-2d3fa7ab5651",
-			19: "ef381bf9-afa8-4e37-91c4-8ac48524bdfb",
+			21: "ef381bf9-afa8-4e37-91c4-8ac48524bdfb",
 			55: "ab00b74c-15f1-4646-80e8-e76341d25d71",
 			46: "f5f2b923-953e-4042-9f95-f3a118e1afd4",
 		}[slot])
@@ -72,7 +73,7 @@ func (t *browserTab) attach() error {
 		}
 	}
 	for slot, fn := range map[int]func(*wvObject) error{
-		19: t.openDialog, 55: t.guardRequest, 7: t.startNavigation, 11: t.metadata, 13: t.metadata, 15: t.completed, 46: t.metadata,
+		21: t.openDialog, 55: t.guardRequest, 7: t.startNavigation, 11: t.metadata, 13: t.metadata, 15: t.completed, 46: t.metadata,
 		44: func(a *wvObject) error {
 			if err := a.call(6, 1); err != nil {
 				return err
@@ -100,7 +101,7 @@ func (t *browserTab) attach() error {
 			return err
 		}
 	}
-	if err := t.ctrl.putBounds(backgroundBounds); err != nil {
+	if err := t.ctrl.putBounds(t.backgroundBounds()); err != nil {
 		return err
 	}
 	if t.Owner != "" {
@@ -213,15 +214,23 @@ func (t *browserTab) completed(a *wvObject) error {
 // Block subresource requests too: a page can reach local services without navigating.
 func (t *browserTab) guardRequest(a *wvObject) error {
 	var req *wvObject
-	if err := a.call(3, uintptr(unsafe.Pointer(&req))); err != nil {
-		return err
+	if err := a.call(3, uintptr(unsafe.Pointer(&req))); err != nil || req == nil {
+		log.Printf("WebView2 resource request unavailable: %v", err)
+		return nil
 	}
 	defer req.release()
 	raw, err := req.text(3)
 	if err != nil {
-		return err
+		log.Printf("WebView2 resource URI: %v", err)
+		return nil
 	}
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+	scheme, rest, _ := strings.Cut(raw, ":")
+	switch strings.ToLower(scheme) {
+	case "ws", "http":
+		raw = "http:" + rest
+	case "wss", "https":
+		raw = "https:" + rest
+	default:
 		return nil
 	}
 	if _, err = t.host.target(raw); err == nil {

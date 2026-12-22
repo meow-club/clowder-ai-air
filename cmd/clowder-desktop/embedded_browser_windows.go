@@ -134,8 +134,8 @@ func (h *browserHost) hide() {
 	if t == nil || t.ctrl == nil {
 		return
 	}
-	if t.Operator != "" {
-		t.fail(t.ctrl.putBounds(backgroundBounds))
+	if t.Operation != "" {
+		t.fail(t.ctrl.putBounds(t.backgroundBounds()))
 	} else {
 		t.fail(t.ctrl.call(4, 0))
 	}
@@ -146,13 +146,13 @@ func (t *browserTab) scheduleSuspend() {
 	if t.suspend != nil {
 		t.suspend.Stop()
 	}
-	if t.ext != nil && t.Operator == "" && t.Owner == "" && h.active != t {
+	if t.ext != nil && t.Operation == "" && t.Owner == "" && h.active != t {
 		t.suspend = time.AfterFunc(4*time.Second, func() {
 			if application.Get() == nil {
 				return
 			}
 			application.InvokeAsync(func() {
-				if !t.live() || h.active == t || t.Loading || t.Operator != "" || t.Owner != "" {
+				if !t.live() || h.active == t || t.Loading || t.Operation != "" || t.Owner != "" {
 					return
 				}
 				cb := callback(func(hr uintptr, _ *wvObject) {

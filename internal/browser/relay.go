@@ -534,6 +534,7 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 		"type":      "call",
 		"id":        callID,
 		"sessionId": sessionID,
+		"agentId":   ctx.Value(browserAgentKey{}),
 		"tool":      tool,
 		"args":      args,
 	}); err != nil {

@@ -15,9 +15,9 @@ import (
 )
 
 type browserRequest struct {
-	Type, ID, SessionID, Tool string
-	TabIDs                    []int
-	Args                      struct {
+	Type, ID, SessionID, AgentID, Tool string
+	TabIDs                             []int
+	Args                               struct {
 		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level, PromptText string
 		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front                bool
 		Clear, Accept                                                                                *bool
@@ -35,6 +35,9 @@ func (h *browserHost) reap(req browserRequest) browserMap {
 	}
 	var closed []int
 	for _, t := range h.tabs {
+		if t.Owner == "" && t.deferral != nil && (req.Type == "clean_all" || req.Type == "reap_session" && t.lastSession == req.SessionID) {
+			t.fail(t.answerDialog(false, ""))
+		}
 		if t.Owner == "" || t.Paused {
 			continue
 		}
@@ -64,7 +67,7 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 	if len(h.tabs)-h.userCount() >= 4 {
 		var oldest *browserTab
 		for _, t := range h.tabs {
-			if t.Owner != "" && !t.Paused && t.Operator == "" && !t.Loading && t != h.active && (oldest == nil || t.used.Before(oldest.used)) {
+			if t.Owner == req.SessionID && !t.Paused && t.Operation == "" && !t.Loading && t != h.active && (oldest == nil || t.used.Before(oldest.used)) {
 				oldest = t
 			}
 		}
@@ -89,6 +92,9 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 	}
 	return t, nil
 }
+func (h *browserHost) canOperate(t *browserTab, sid string) bool {
+	return t.Owner == sid || t.Owner == "" && h.collaboration
+}
 func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, error) {
 	if req.Type != "call" {
 		return nil, h.reap(req), nil
@@ -100,8 +106,13 @@ func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, erro
 	tabs := req.Tool == "browser_tabs"
 	if tabs && (a.Action == "" || a.Action == "list") {
 		var b strings.Builder
+		var tabs []*browserTab
 		for _, t := range h.tabs {
-			if t.Owner == "" || t.Owner == req.SessionID {
+			tabs = append(tabs, t)
+		}
+		slices.SortFunc(tabs, func(a, b *browserTab) int { return a.BrowserID - b.BrowserID })
+		for _, t := range tabs {
+			if h.canOperate(t, req.SessionID) {
 				fmt.Fprintf(&b, "t%d %s %s (managed=%t paused=%t)\n", t.BrowserID, t.Title, t.URL, t.Owner != "", t.Paused)
 			}
 		}
@@ -124,7 +135,7 @@ func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, erro
 		target = t
 	} else {
 		for _, t := range h.tabs {
-			if t.BrowserID == id && (t.Owner == "" || t.Owner == req.SessionID) {
+			if t.BrowserID == id && h.canOperate(t, req.SessionID) {
 				target = t
 				break
 			}
@@ -146,7 +157,7 @@ func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, erro
 	h.selected[req.SessionID] = target.BrowserID
 	return target, nil, nil
 }
-func (h *browserHost) handle(ctx context.Context, req browserRequest) (browserMap, error) {
+func (h *browserHost) handle(ctx context.Context, req browserRequest) (result browserMap, retErr error) {
 	var t *browserTab
 	var out browserMap
 	var created bool
@@ -170,6 +181,13 @@ func (h *browserHost) handle(ctx context.Context, req browserRequest) (browserMa
 	}
 	op, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer func() {
+		if op.Err() != nil && ctx.Err() == nil {
+			if reason := h.onUI(ctx, t.available); reason != nil {
+				retErr = reason
+			}
+		}
+	}()
 	if err = h.onUI(op, func() error { return t.begin(req, cancel) }); err != nil {
 		return nil, err
 	}
@@ -177,24 +195,7 @@ func (h *browserHost) handle(ctx context.Context, req browserRequest) (browserMa
 	out = browserMap{}
 	if req.Tool == "browser_dialog" {
 		accept := req.Args.Accept == nil || *req.Args.Accept
-		var native bool
-		err = h.onUI(op, func() error {
-			native = t.deferral != nil
-			if native {
-				return t.answerDialog(accept, req.Args.PromptText)
-			}
-			select {
-			case <-t.modal:
-			default:
-			}
-			return nil
-		})
-		if err == nil && !native {
-			err = t.engine.HandleDialog(op, accept, req.Args.PromptText)
-			if err != nil && op.Err() == nil && len(t.engine.Dialog()) == 0 {
-				return browserMap{"text": "Dialog already closed by the browser."}, nil
-			}
-		}
+		err = h.onUI(op, func() error { return t.answerDialog(accept, req.Args.PromptText) })
 	} else if len(t.engine.Dialog()) == 0 {
 		if err = t.prepare(op); err == nil {
 			err = t.execute(op, req, created, out)

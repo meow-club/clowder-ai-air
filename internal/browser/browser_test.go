@@ -78,6 +78,7 @@ func TestDiffSnapshots(t *testing.T) {
 }
 
 func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
+	t.Setenv("CLOWDER_AGENT_ID", "agent-test")
 	relay := NewRelay()
 
 	defer relay.Close()
@@ -137,6 +138,9 @@ func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
 				args, _ := msg["args"].(map[string]any)
 				mu.Lock()
 				var res map[string]any
+				if strings.HasPrefix(sid, "stdio-") && msg["agentId"] != "agent-test" {
+					t.Error("missing agent identity")
+				}
 				if tool == "browser_tabs" && args["action"] == "new" {
 					nextTabID++
 					tid := nextTabID

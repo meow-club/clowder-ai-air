@@ -53,7 +53,7 @@ func TestEmbeddedLive(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<button onclick="this.textContent='Done'">Save</button><button onclick="alert('Smoke?');this.textContent='Returned'">Prompt</button><input type="file" aria-label="Upload">`)
+		fmt.Fprint(w, `<button onclick="this.textContent='Done'">Save</button><button onclick="this.textContent=String(confirm('Smoke?'))">Prompt</button><input type="file" aria-label="Upload"><button onclick="this.textContent=prompt('Value?')">Input</button><iframe srcdoc="<p>Child frame</p>"></iframe>`)
 	}))
 	defer site.Close()
 	relay := mcpbrowser.NewRelay()
@@ -68,6 +68,7 @@ func TestEmbeddedLive(t *testing.T) {
 	jobs := make(chan func(), 32)
 	h := &browserHost{bridge: &desktopBridge{baseURL: blocked.URL}, parent: parent, tabs: map[string]*browserTab{}}
 	h.backend = func() string { return srv.URL }
+	h.collaboration = true
 	h.selected = map[string]int{}
 	h.dispatch = func(fn func()) { jobs <- fn }
 	h.status = make(chan struct{}, 1)
@@ -136,6 +137,9 @@ func TestEmbeddedLive(t *testing.T) {
 }
 func smokeEmbedded(ctx context.Context, h *browserHost, r *mcpbrowser.Relay, site, file string) error {
 	call := func(tool string, args browserMap) (json.RawMessage, error) { return r.Call(ctx, "test", tool, args) }
+	if _, err := call("browser_scroll", browserMap{"amount": 1.5}); err == nil || !strings.Contains(err.Error(), "BAD_ARGS") {
+		return fmt.Errorf("bad args: %v", err)
+	}
 	if _, err := call("browser_tabs", browserMap{"action": "new", "url": h.bridge.baseURL}); err == nil {
 		return fmt.Errorf("allowed bridge")
 	}
@@ -143,7 +147,7 @@ func smokeEmbedded(ctx context.Context, h *browserHost, r *mcpbrowser.Relay, sit
 		return fmt.Errorf("allowed redirect")
 	}
 	v, err := call("browser_tabs", browserMap{"action": "new", "url": site})
-	if err != nil || !strings.Contains(string(v), "Save") {
+	if err != nil || !strings.Contains(string(v), "Save") || !strings.Contains(string(v), "Child frame") {
 		return fmt.Errorf("snapshot %s %v", v, err)
 	}
 	if err = os.WriteFile(file, []byte("local test"), 0600); err != nil {
@@ -166,18 +170,27 @@ func smokeEmbedded(ctx context.Context, h *browserHost, r *mcpbrowser.Relay, sit
 	if err != nil {
 		return fmt.Errorf("click %s %v", v, err)
 	}
-	v, err = call("browser_click", browserMap{"ref": "e2"})
-	if err != nil {
-		return err
-	}
-	if strings.Contains(string(v), "Smoke?") {
-		_, err = call("browser_dialog", browserMap{"accept": true})
-		if err != nil {
+	for _, accept := range []bool{true, false} {
+		v, err = call("browser_click", browserMap{"ref": "e2"})
+		if err != nil || !strings.Contains(string(v), "Smoke?") {
+			return fmt.Errorf("confirm not intercepted %s %v", v, err)
+		}
+		if _, err = call("browser_dialog", browserMap{"accept": accept}); err != nil {
 			return err
 		}
+		if _, err = call("browser_wait", browserMap{"text": fmt.Sprint(accept), "timeout": 3}); err != nil {
+			return fmt.Errorf("confirm result %t: %w", accept, err)
+		}
 	}
-	if _, err = call("browser_wait", browserMap{"text": "Returned", "timeout": 3}); err != nil {
+	v, err = call("browser_click", browserMap{"ref": "e4"})
+	if err != nil || !strings.Contains(string(v), "Value?") {
+		return fmt.Errorf("prompt not intercepted %s %v", v, err)
+	}
+	if _, err = call("browser_dialog", browserMap{"accept": true, "promptText": "filled"}); err != nil {
 		return err
+	}
+	if _, err = call("browser_wait", browserMap{"text": "filled", "timeout": 3}); err != nil {
+		return fmt.Errorf("prompt result: %w", err)
 	}
 	v, err = call("browser_screenshot", browserMap{"png": true})
 	if err != nil || !strings.Contains(string(v), "iVBOR") {
@@ -185,6 +198,28 @@ func smokeEmbedded(ctx context.Context, h *browserHost, r *mcpbrowser.Relay, sit
 	}
 	control := func(action string) error {
 		return h.onUI(ctx, func() error { _, err := h.command(browserCommand{TabID: "agent-2", Action: action}); return err })
+	}
+	waiting := make(chan error, 1)
+	go func() { _, err := call("browser_wait", browserMap{"seconds": 15}); waiting <- err }()
+	for {
+		var running bool
+		if err = h.onUI(ctx, func() error { running = h.tabs["agent-2"].Operation == "browser_wait"; return nil }); err != nil {
+			return err
+		}
+		if running {
+			break
+		}
+		select {
+		case err = <-waiting:
+			return fmt.Errorf("wait ended before pause %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err = control("pause"); err != nil {
+		return err
+	}
+	if err = <-waiting; err == nil || !strings.Contains(err.Error(), "PAUSED") {
+		return fmt.Errorf("in-flight pause %v", err)
 	}
 	if err = control("keep"); err != nil {
 		return err
