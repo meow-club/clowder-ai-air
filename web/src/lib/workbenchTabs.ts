@@ -26,7 +26,17 @@ export type PreviewTab =
   // Unpublished visuals are session-only. Never serialize their source.
   | { id: string; kind: "visual"; title: string; html?: string; file?: string; pinned?: boolean };
 
-export type BrowserTab = { id: string; kind: "browser"; url: string; title: string; pinned?: boolean };
+export type BrowserTab = {
+  id: string;
+  kind: "browser";
+  url: string;
+  title: string;
+  pinned?: boolean;
+  owner?: string;
+  operator?: string;
+  operation?: string;
+  paused?: boolean;
+};
 
 export type TerminalTabStatus = "connecting" | "running" | "exited" | "error";
 

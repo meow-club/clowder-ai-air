@@ -176,18 +176,41 @@ function useWorkbenchBrowserBridge(params: {
   useEffect(() => {
     if (!supportsEmbeddedBrowser()) return;
     return subscribeBrowser({
-      browser_state: ({ tabId, title, url }) => {
+      browser_state: ({ tabId, title, url, owner, operator, operation, paused }) => {
         for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
           const tab = state.tabs.find((t) => t.id === tabId);
-          if (tab?.kind !== "browser" || !url || (tab.url === url && tab.title === (title || url))) {
-            continue;
-          }
+          if (tab?.kind !== "browser") continue;
+          const nextUrl = url || tab.url;
+          const nextTitle = url ? title || url : tab.title;
+          const unchanged =
+            tab.url === nextUrl &&
+            tab.title === nextTitle &&
+            tab.owner === owner &&
+            tab.operator === operator &&
+            tab.operation === operation &&
+            Boolean(tab.paused) === Boolean(paused);
+          if (unchanged) continue;
           applyTopicWorkbench(
             id,
             (curr) => ({
               ...curr,
-              tabs: curr.tabs.map((t) => (t.id === tabId ? { ...tab, url, title: title || url } : t)),
+              tabs: curr.tabs.map((t) =>
+                t.id === tabId
+                  ? { ...tab, url: nextUrl, title: nextTitle, owner, operator, operation, paused }
+                  : t,
+              ),
             }),
+            false,
+          );
+        }
+      },
+      browser_closed: ({ tabId }) => {
+        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+          const tab = state.tabs.find((t) => t.id === tabId);
+          if (tab?.kind !== "browser") continue;
+          applyTopicWorkbench(
+            id,
+            (curr) => closeTab(tab.pinned ? toggleTabPinned(curr, tabId) : curr, tabId),
             false,
           );
         }

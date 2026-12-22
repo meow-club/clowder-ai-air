@@ -112,7 +112,7 @@ func TestBrowserCapacity(t *testing.T) {
 }
 
 func TestEmbeddedBrowserOwnership(t *testing.T) {
-	h := &browserHost{bridge: &desktopBridge{}, tabs: map[string]*browserTab{}, starting: true}
+	h := &browserHost{relayHost: relayHost{selected: map[string]int{}}, bridge: &desktopBridge{}, tabs: map[string]*browserTab{}, starting: true}
 	user := &browserTab{host: h, browserState: browserState{TabID: "user"}}
 	h.addTab(user)
 	req := browserRequest{Type: "call", SessionID: "s", Tool: "browser_tabs"}
@@ -125,6 +125,16 @@ func TestEmbeddedBrowserOwnership(t *testing.T) {
 	if _, _, err := h.resolve(req); err == nil {
 		t.Fatal("user tab exposed without controls")
 	}
+	h.collaboration = true
+	if target, _, err := h.resolve(req); err != nil || target != user {
+		t.Fatalf("user tab unavailable with Mode A collaboration enabled: target=%v err=%v", target, err)
+	}
+	req.Tool = "browser_tabs"
+	req.Args.Action = "close"
+	if _, _, err := h.resolve(req); err == nil || !user.live() {
+		t.Fatal("user tab closed under Mode A collaboration")
+	}
+	req.Tool = "browser_snapshot"
 	req.Args.URL = "https://example.org/"
 	for range 4 {
 		if _, err := h.newManaged(req); err != nil {

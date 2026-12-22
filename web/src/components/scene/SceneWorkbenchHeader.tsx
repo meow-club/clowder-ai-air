@@ -50,7 +50,13 @@ interface SceneWorkbenchHeaderProps {
 }
 
 function getWorkbenchTabTooltip(tab: WorkbenchTab, L: ReturnType<typeof useI18n>["L"]): string {
-  if (tab.kind === "browser") return tab.url || tab.title;
+  if (tab.kind === "browser") {
+    const base = tab.url || tab.title;
+    if (tab.paused) return L(`${base}（已暂停操控）`, `${base} (Paused)`);
+    if (tab.operation) return L(`${base}（Agent 操控中）`, `${base} (Agent controlling)`);
+    if (tab.owner) return L(`${base}（Agent 托管页）`, `${base} (Agent-managed tab)`);
+    return base;
+  }
   if (tab.kind === "diff") {
     return L(`${tab.repoName}/${tab.relPath}（Git 更改）`, `${tab.repoName}/${tab.relPath} (Git changes)`);
   }
@@ -122,6 +128,13 @@ function WorkbenchTabItem({
     >
       <WorkbenchTabIcon tab={tab} />
       <span className="wb-tab-name">{tab.title}</span>
+      {tab.kind === "browser" && tab.paused ? (
+        <span className="wb-tab-dot is-paused" title={L("已暂停操作", "Paused")} aria-hidden="true" />
+      ) : tab.kind === "browser" && tab.operation ? (
+        <span className="wb-tab-dot is-active-op" title={L("猫猫正在操作", "Agent controlling")} aria-hidden="true" />
+      ) : tab.kind === "browser" && tab.owner ? (
+        <span className="wb-tab-dot is-managed" title={L("Agent 托管页", "Agent-managed tab")} aria-hidden="true" />
+      ) : null}
       {tab.kind === "terminal" && (
         <span className="wb-tab-term-dot" data-status={tab.status || "running"} aria-hidden="true" />
       )}

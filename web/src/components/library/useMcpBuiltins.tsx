@@ -123,7 +123,11 @@ export function useBrowserMcpState({ setBusy, setNotice, applyView }: CommonBuil
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api.enableBrowserMCP(true, {
+      const hasEmbedded = Boolean(
+        browserStatus?.embeddedConnected ||
+          browserStatus?.browsers?.some((b) => b.kind === "embedded"),
+      );
+      const res = await api.enableBrowserMCP(!hasEmbedded, {
         browserId: selectedBrowserId || undefined,
         browserHint: detectClientBrowserHint(),
       });
@@ -131,8 +135,20 @@ export function useBrowserMcpState({ setBusy, setNotice, applyView }: CommonBuil
       setBrowserStatus(res.status);
       setBrowserOpenResult(res.openResult ?? null);
       syncSelectedBrowser(res.status, res.openResult);
-      if (res.status.connected) {
-        setNotice({ kind: "ok", text: L("已启用 Clowder Browser 并同步配置", "Enabled Clowder Browser and synced its configuration") });
+      if (res.status.connected || res.status.embeddedConnected) {
+        const embeddedNow = Boolean(
+          res.status.embeddedConnected ||
+            res.status.browsers?.some((b) => b.kind === "embedded"),
+        );
+        setNotice({
+          kind: "ok",
+          text: embeddedNow
+            ? L(
+                "已启用 Clowder Browser（桌面内置浏览器开箱可用）并同步配置",
+                "Enabled Clowder Browser (built-in browser ready) and synced its configuration",
+              )
+            : L("已启用 Clowder Browser 并同步配置", "Enabled Clowder Browser and synced its configuration"),
+        });
       } else {
         setBrowserGuideOpen(true);
       }

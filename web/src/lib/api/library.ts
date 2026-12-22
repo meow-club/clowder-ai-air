@@ -21,9 +21,12 @@ export interface BrowserOpenResult {
 
 export interface BrowserStatus {
   connected: boolean;
+  embeddedConnected?: boolean;
+  extensionConnected?: boolean;
   browsers: {
     id: string;
     browser: string;
+    kind?: "embedded" | "extension" | string;
     version: string;
     managedCount: number;
     connectedAt: string;

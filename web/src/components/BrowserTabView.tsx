@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Clock,
   Copy,
   ExternalLink,
@@ -14,9 +15,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import type { Agent } from "../lib/api";
 import { classifyBrowserError } from "../lib/browserViewport";
 import {
   browserCommand,
+  browserControl,
   isWindowsDesktopChrome,
   retryLimitedPage,
   subscribeBrowser,
@@ -24,10 +27,11 @@ import {
   triggerNativeResize,
   type BrowserState,
 } from "../lib/desktopBridge";
-import { useI18n } from "../lib/i18n";
+import { tr, useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { openExternalLink } from "../lib/openRouter";
 import type { BrowserTab } from "../lib/workbenchTabs";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { useBrowserViewport } from "./useBrowserViewport";
 import "./BrowserTabView.css";
 
@@ -157,6 +161,152 @@ function getBrowserErrorReason(issue: string | undefined, L: ReturnType<typeof u
   return L("请检查网址或稍后重试", "Check the address or try again later.");
 }
 
+function formatBrowserOperationLabel(op: string | undefined, L: ReturnType<typeof useI18n>["L"]): string {
+  switch (op) {
+    case "browser_navigate": return L("跳转网页", "Navigating");
+    case "browser_snapshot": return L("读取页面快照", "Reading snapshot");
+    case "browser_click": return L("点击页面元素", "Clicking element");
+    case "browser_type": return L("输入文本", "Typing text");
+    case "browser_press": return L("按键操作", "Pressing key");
+    case "browser_hover": return L("悬停元素", "Hovering element");
+    case "browser_select": return L("选择下拉项", "Selecting option");
+    case "browser_scroll": return L("滚动页面", "Scrolling page");
+    case "browser_upload": return L("上传文件", "Uploading file");
+    case "browser_screenshot": return L("截取画面", "Taking screenshot");
+    case "browser_dialog": return L("处理弹窗", "Handling dialog");
+    case "browser_wait": return L("等待页面就绪", "Waiting for page");
+    case "browser_console": return L("读取控制台", "Reading console");
+    default: return L("执行页面操作", "Operating page");
+  }
+}
+
+export function BrowserAgentBar({
+  state,
+  agents,
+  busy,
+  eventBanner,
+  onControl,
+  onDismissBanner,
+}: {
+  state?: BrowserState;
+  agents: Agent[];
+  busy: boolean;
+  eventBanner?: { kind: "ok" | "neutral" | "error"; text: string };
+  onControl: (action: "pause" | "resume" | "keep") => void;
+  onDismissBanner: () => void;
+}) {
+  const { L } = useI18n();
+  const isManaged = Boolean(state?.owner);
+  const isPaused = Boolean(state?.paused);
+  const isActing = Boolean(state?.operation) && !isPaused;
+  const operatorAgent = state?.operator ? agents.find((a) => a.id === state.operator) : undefined;
+  const operatorName = operatorAgent?.name || state?.operator || L("猫猫", "Agent");
+
+  if (!isActing && !isPaused && !isManaged && !eventBanner) return null;
+
+  const avatar = operatorAgent ? (
+    <AgentAvatar agent={operatorAgent} size={AVATAR_SIZE.control} />
+  ) : (
+    <span className="browser-agent-fallback" aria-hidden="true">
+      <Bot size={13} />
+    </span>
+  );
+
+  if (isPaused) {
+    return (
+      <div className="browser-agent-bar is-paused" role="status">
+        <div className="browser-agent-left">
+          {avatar}
+          <span className="browser-agent-text">
+            <strong>{L("已暂停猫猫操控", "Agent control paused")}</strong>
+            {" · "}
+            {L("宿主层已硬拦截后续指令，当前由你接管", "Host blocks further actions while you take over")}
+          </span>
+        </div>
+        <div className="browser-agent-acts">
+          {isManaged && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onControl("keep")}>
+              {L("保留为我的页面", "Keep as my tab")}
+            </button>
+          )}
+          <button type="button" className="btn primary btn-sm" disabled={busy} onClick={() => onControl("resume")}>
+            {L("恢复操控", "Resume")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isActing) {
+    const opLabel = formatBrowserOperationLabel(state?.operation, L);
+    return (
+      <div className="browser-agent-bar" role="status">
+        <div className="browser-agent-left">
+          {avatar}
+          <span className="browser-agent-text">
+            <strong>{operatorName}</strong>{" "}
+            {isManaged
+              ? L(`正在操控托管页 · ${opLabel}`, `operating managed tab · ${opLabel}`)
+              : L(`正在协同操控 · ${opLabel}`, `co-operating · ${opLabel}`)}
+            {!isManaged && (
+              <span className="browser-agent-sub">
+                {" · "}
+                {L("永不关闭你的标签页", "Never closes your tab")}
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="browser-agent-acts">
+          {isManaged && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onControl("keep")}>
+              {L("保留为我的页面", "Keep as my tab")}
+            </button>
+          )}
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onControl("pause")}>
+            {L("暂停 / 接管", "Pause / take over")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (eventBanner) {
+    const cls = eventBanner.kind === "ok" ? " is-ok" : eventBanner.kind === "error" ? " is-error" : " is-neutral";
+    return (
+      <div className={`browser-agent-bar${cls}`} role="status">
+        <div className="browser-agent-left">
+          <span className="browser-agent-text">
+            <strong>{eventBanner.text}</strong>
+          </span>
+        </div>
+        <div className="browser-agent-acts">
+          <button type="button" className="btn ghost btn-sm" onClick={onDismissBanner}>
+            {L("知道了", "Dismiss")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="browser-agent-bar is-neutral" role="status">
+      <div className="browser-agent-left">
+        {avatar}
+        <span className="browser-agent-text">
+          <strong>{L("Agent 托管页", "Agent-managed tab")}</strong>
+          {" · "}
+          {L("空闲或会话结束后自动回收", "Auto-closes when idle or after session")}
+        </span>
+      </div>
+      <div className="browser-agent-acts">
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onControl("keep")}>
+          {L("保留为我的页面", "Keep as my tab")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function BrowserStatusOverlay(props: {
   supported: boolean;
   limit?: BrowserState["limit"];
@@ -208,6 +358,20 @@ function BrowserStatusOverlay(props: {
                     ? L("正在连接网站", "Connecting to the site")
                     : L("关闭弹层或结束拖动后恢复", "Close the overlay or finish resizing to resume.")}
       </span>
+      {limit && (
+        <div className="browser-quota-metrics">
+          <div className="browser-quota-box">
+            <div className="browser-quota-label">{L("你的自有标签页", "Your tabs")}</div>
+            <div className="browser-quota-val">3 / 3 {L("页", "")}</div>
+            <div className="browser-quota-hint">{L("永不自动关闭", "Never auto-closed")}</div>
+          </div>
+          <div className="browser-quota-box">
+            <div className="browser-quota-label">{L("猫猫托管标签页", "Agent-managed")}</div>
+            <div className="browser-quota-val">{L("上限 4 页", "Max 4")}</div>
+            <div className="browser-quota-hint is-amber">{L("独立配额 · 可安全清理", "Separate quota")}</div>
+          </div>
+        </div>
+      )}
       {issue && <small>{issue}</small>}
       {current && (!supported || limit || issue || slow) && (
         <div className="browser-actions">
@@ -304,10 +468,13 @@ function useBrowserTabSync(
   const [state, setState] = useState<BrowserState>();
   const [error, setError] = useState("");
   const [releasing, setReleasing] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [eventBanner, setEventBanner] = useState<{ kind: "ok" | "neutral" | "error"; text: string }>();
   const fail = useCallback((e: Error) => setError(e.message), []);
   const current = state?.url || tab.url;
   const initial = useRef(tab.url);
   const pinned = useRef(tab.pinned);
+  const seenDisconnect = useRef(false);
   pinned.current = tab.pinned;
   const loading = state?.loading ?? Boolean(current);
   const { slow, notice, setNotice } = useBrowserTransientFlags(loading, state?.navigationId);
@@ -321,14 +488,44 @@ function useBrowserTabSync(
         .then((s) => (s.limit ? s : browserCommand("state", tab.id, { pinned: pinned.current })))
         .then((s) => {
           if (alive && s.tabId) setState(s);
+          if (alive && seenDisconnect.current) {
+            seenDisconnect.current = false;
+            setEventBanner({
+              kind: "ok",
+              text: tr(
+                "已恢复连接 · 归属已同步，无法确认归属的页面默认保留给你",
+                "Reconnected · ownership synced; unverified tabs stay yours",
+              ),
+            });
+          }
         })
-        .catch(fail);
+        .catch((e: Error) => {
+          if (!alive) return;
+          seenDisconnect.current = true;
+          fail(e);
+        });
     };
     const off = subscribeBrowser({
       browser_state: (s) => {
         if (s.tabId === tab.id) {
           setState(s);
           if (!s.error) setError("");
+        }
+      },
+      browser_closed: (s) => {
+        if (s.tabId === tab.id) {
+          setEventBanner({
+            kind: "neutral",
+            text: tr("该标签页已由宿主或会话关闭", "This tab was closed by the host or session"),
+          });
+        }
+      },
+      browser_download: (ev) => {
+        if (ev.tabId === tab.id) {
+          setEventBanner({
+            kind: "ok",
+            text: tr("已触发文件下载", "File download started"),
+          });
         }
       },
       browser_key: (e) => {
@@ -360,6 +557,25 @@ function useBrowserTabSync(
       .catch(fail);
   }
 
+  async function runControl(action: "pause" | "resume" | "keep") {
+    setControlBusy(true);
+    setError("");
+    try {
+      const next = await browserControl(action, tab.id);
+      if (next.tabId) setState(next);
+      if (action === "keep") {
+        setEventBanner({
+          kind: "ok",
+          text: tr("已转为你的自有标签页，解除自动回收", "Kept as your tab; auto-close disabled"),
+        });
+      }
+    } catch (e) {
+      fail(e as Error);
+    } finally {
+      setControlBusy(false);
+    }
+  }
+
   useLayoutEffect(
     () =>
       retryLimitedPage(state, (next) => {
@@ -381,16 +597,22 @@ function useBrowserTabSync(
     }
   }
 
-  return { url, setURL, state, error, slow, notice, setNotice, releasing, fail, current, loading, run, replacePage };
+  return {
+    url, setURL, state, error, slow, notice, setNotice, releasing,
+    controlBusy, eventBanner, setEventBanner,
+    fail, current, loading, run, runControl, replacePage,
+  };
 }
 
 export function BrowserTabView({
   tab,
+  agents = [],
   onQuote,
   onReleased,
   windowFixed,
 }: {
   tab: BrowserTab;
+  agents?: Agent[];
   windowFixed: boolean;
   onReleased: (id: string) => void;
   onQuote: (url: string, title: string) => void;
@@ -398,8 +620,11 @@ export function BrowserTabView({
   const { L } = useI18n();
   const supported = supportsEmbeddedBrowser();
   const address = useRef<HTMLInputElement>(null);
-  const { url, setURL, state, error, slow, notice, setNotice, releasing, fail, current, loading, run, replacePage } =
-    useBrowserTabSync(tab, supported, address, onReleased);
+  const {
+    url, setURL, state, error, slow, notice, setNotice, releasing,
+    controlBusy, eventBanner, setEventBanner,
+    fail, current, loading, run, runControl, replacePage,
+  } = useBrowserTabSync(tab, supported, address, onReleased);
   const limit = state?.limit;
   const issue = error || state?.error;
   const waiting = loading && ((!state?.canBack && !state?.title) || slow);
@@ -435,6 +660,14 @@ export function BrowserTabView({
           setNotice({ text: L("已插入输入框", "Inserted into draft") });
         }}
         onExternal={external}
+      />
+      <BrowserAgentBar
+        state={state}
+        agents={agents}
+        busy={controlBusy}
+        eventBanner={eventBanner}
+        onControl={(action) => void runControl(action)}
+        onDismissBanner={() => setEventBanner(undefined)}
       />
       <div className="browser-slot" ref={slot}>
         {(!supported || limit || issue || slow || !current || waiting || covered) && (

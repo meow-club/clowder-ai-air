@@ -547,17 +547,8 @@ export function triggerNativeTitlebarDoubleClick(): boolean {
   return postNativeWailsMessage("wails:drag:doubleclick");
 }
 
-export interface BrowserState {
-  limit?: { tabId: string; title: string; pinned: boolean }[];
-  tabId: string;
-  url: string;
-  title: string;
-  navigationId: number;
-  loading: boolean;
-  canBack: boolean;
-  canForward: boolean;
-  error?: string;
-}
+export type { BrowserDownloadEvent, BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
+import type { BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
 
 export function supportsEmbeddedBrowser() {
   return getDesktopBridgeInfo()?.supportsEmbeddedBrowser === true;
@@ -583,11 +574,8 @@ export async function browserCommand(action: string, tabId: string, data = {}): 
   return res.json();
 }
 
-interface BrowserEvents {
-  browser_state?: (state: BrowserState) => void;
-  browser_key?: (data: { tabId: string; key: string }) => void;
-  browser_open?: (data: { tabId: string; url: string }) => void;
-  reconnect?: () => void;
+export function browserControl(action: "pause" | "resume" | "keep", tabId: string): Promise<BrowserState> {
+  return browserCommand(action, tabId);
 }
 
 export function subscribeBrowser(events: BrowserEvents) {
@@ -666,7 +654,7 @@ function ensureSharedDesktopBridgeES(url: string): void {
   es.addEventListener("open", () => {
     for (const sub of desktopBridgeSubs) sub.reconnect?.();
   });
-  for (const name of ["browser_state", "browser_key", "browser_open"] as const) {
+  for (const name of ["browser_state", "browser_closed", "browser_download", "browser_key", "browser_open"] as const) {
     es.addEventListener(name, (event) => {
       try {
         const data = JSON.parse((event as MessageEvent<string>).data);

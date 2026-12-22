@@ -189,7 +189,7 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		Args:      []string{"mcp", "browser"},
 		Local:     true,
 		Disabled:  false,
-		Note:      "猫咖原生 Chrome 浏览器工具（复用本机登录态 + 空闲与退出自动回收标签页）",
+		Note:      "猫咖内置浏览器工具（桌面端开箱即用，复用本机登录态；也可选配外置 Chrome / Edge 扩展，空闲与退出自动回收托管页）",
 	})
 	if err != nil {
 		writeLibError(w, http.StatusInternalServerError, err.Error())

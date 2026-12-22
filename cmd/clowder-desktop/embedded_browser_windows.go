@@ -43,7 +43,14 @@ func supportsEmbeddedBrowserPlatform() bool { return true }
 func embeddedBrowserHandleReload() bool { return false }
 
 func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
-	browser = &browserHost{win: win, bridge: b, tabs: make(map[string]*browserTab)}
+	// PR 3 ships the visible collaboration strip and pause/takeover controls,
+	// so enable ADR 011 Mode A user-tab collaboration on Windows.
+	browser = &browserHost{
+		win:       win,
+		bridge:    b,
+		tabs:      make(map[string]*browserTab),
+		relayHost: relayHost{collaboration: true},
+	}
 	b.quickBrowserMu.Lock()
 	b.embedded = browser.command
 	b.quickBrowserMu.Unlock()

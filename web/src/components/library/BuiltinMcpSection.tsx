@@ -135,7 +135,7 @@ function BuiltinWebSearchRow({
           {hasWebSearchMCP ? (
             <>
               <button type="button" className="btn btn-sm" onClick={() => setWebSearchOpen(true)}>
-                {L("配置搜索源", "Configure")}
+                {L("管理", "Manage")}
               </button>
               <button
                 type="button"

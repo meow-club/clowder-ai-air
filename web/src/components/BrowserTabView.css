@@ -1,9 +1,9 @@
 .scene-col:has(.browser-view) { transition: none !important; }
 .browser-view { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative;  }
 .browser-bar { height: 38px; flex-shrink: 0; display: flex; gap: 3px; align-items: center; position: relative; padding: 0 6px; border-bottom: 1px solid var(--hairline); }
-.browser-view button { display: inline-flex; align-items: center; justify-content: center; padding: 6px; color: var(--ink-2); border-radius: 6px; }
-.browser-view button:hover { background: var(--hover); }
-.browser-view button:disabled { opacity: .4; }
+.browser-bar > button { display: inline-flex; align-items: center; justify-content: center; padding: 6px; color: var(--ink-2); border-radius: 6px; }
+.browser-bar > button:hover { background: var(--hover); }
+.browser-bar > button:disabled { opacity: .4; }
 .browser-bar svg { width: 15px; height: 15px; }
 .browser-address { flex: 1; min-width: 0; position: relative; }
 .browser-address input { width: 100%; height: 27px; padding: 0 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--hairline); border-radius: 7px; font-size: .857rem; }
@@ -16,6 +16,28 @@
   .browser-progress::after { animation: browser-loading 6s ease-out; transform-origin: left; }
 }
 @keyframes browser-loading { from { transform: scaleX(.08); } to { transform: scaleX(1); } }
+.browser-agent-bar { min-height: 36px; padding: 5px 10px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .85714rem; background: var(--blue-tint); color: var(--ink); flex-shrink: 0; }
+.browser-agent-bar.is-paused { background: var(--amber-tint); }
+.browser-agent-bar.is-error { background: var(--danger-tint); }
+.browser-agent-bar.is-neutral { background: var(--subtle); }
+.browser-agent-bar.is-ok { background: var(--green-tint); color: var(--green); }
+.browser-agent-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 200px; }
+.browser-agent-fallback { width: 20px; height: 20px; border-radius: 6px; display: inline-grid; place-items: center; background: var(--paper); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--hairline); flex-shrink: 0; }
+.browser-agent-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-agent-text strong { color: var(--ink-strong); font-weight: 600; }
+.browser-agent-bar.is-ok .browser-agent-text strong { color: var(--green); }
+.browser-agent-sub { color: var(--ink-2); font-size: .82143rem; }
+.browser-agent-acts { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.wb-tab-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.wb-tab-dot.is-active-op { background: var(--blue); }
+.wb-tab-dot.is-paused { background: var(--amber); }
+.wb-tab-dot.is-managed { background: var(--ink-3); }
+.browser-quota-metrics { width: 100%; max-width: 420px; margin-top: 6px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; text-align: left; }
+.browser-quota-box { padding: 9px 11px; border-radius: 8px; background: var(--scene-bg); box-shadow: inset 0 0 0 1px var(--hairline); }
+.browser-quota-label { font-size: .78571rem; color: var(--ink-3); }
+.browser-quota-val { font-size: 1rem; font-weight: 600; color: var(--ink-strong); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.browser-quota-hint { font-size: .75rem; color: var(--green); margin-top: 2px; }
+.browser-quota-hint.is-amber { color: var(--amber); }
 .browser-slot { margin: 0 5px 5px 6px; flex: 1; min-height: 0; display: grid; place-items: center; font-size: .929rem; text-align: center; color: var(--ink-2); overflow: auto; overflow-wrap: anywhere; }
 .browser-edge { position: fixed; z-index: 40; }
 .browser-edge[data-edge="e"] { right: 0; bottom: 5px; width: 5px; cursor: e-resize; }
@@ -33,6 +55,8 @@
 .browser-actions button:first-child:hover { background: var(--blue-solid-hover); filter: none; }
 @container scene (max-width: 440px) {
   .browser-bar .browser-extra { display: none; }
+  .browser-agent-text { white-space: normal; }
+  .browser-quota-metrics { grid-template-columns: 1fr; }
 }
 @container scene (max-width: 300px) {
   .browser-bar { gap: 0; padding: 0 2px; }
