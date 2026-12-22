@@ -482,14 +482,17 @@ func preserveRedactedMCPSecrets(next *MCPServer, existing MCPServer) error {
 
 func restoreRedactedMap(next, existing map[string]string, label string) error {
 	for k, v := range next {
-		if v != redactedPlaceholder {
+		if v == redactedPlaceholder {
+			orig, ok := existing[k]
+			if !ok || orig == "" || strings.Contains(orig, redactedPlaceholder) {
+				return fmt.Errorf("%s %q contains a redacted placeholder; please re-enter the credential", label, k)
+			}
+			next[k] = orig
 			continue
 		}
-		orig, ok := existing[k]
-		if !ok || orig == "" || orig == redactedPlaceholder {
+		if strings.Contains(v, redactedPlaceholder) {
 			return fmt.Errorf("%s %q contains a redacted placeholder; please re-enter the credential", label, k)
 		}
-		next[k] = orig
 	}
 	return nil
 }
@@ -498,37 +501,63 @@ func restoreRedactedArgs(next, existing []string) error {
 	if len(next) == 0 {
 		return nil
 	}
-	eqOrig := map[string]string{}
-	flagOrig := map[string]string{}
+	eqOrig := map[string][]string{}
+	flagOrig := map[string][]string{}
 	for i := 0; i < len(existing); i++ {
 		a := existing[i]
 		if k, v, ok := strings.Cut(a, "="); ok && isSensitiveKey(k) {
-			eqOrig[k] = v
+			eqOrig[k] = append(eqOrig[k], v)
 			continue
 		}
 		if strings.HasPrefix(a, "-") && isSensitiveKey(a) && i+1 < len(existing) && !strings.HasPrefix(existing[i+1], "-") {
-			flagOrig[a] = existing[i+1]
+			flagOrig[a] = append(flagOrig[a], existing[i+1])
 			i++
 		}
 	}
+	eqCount := map[string]int{}
+	flagCount := map[string]int{}
 	for i := 0; i < len(next); i++ {
 		a := next[i]
-		if k, v, ok := strings.Cut(a, "="); ok && v == redactedPlaceholder {
-			orig, found := eqOrig[k]
-			if !found || orig == "" || orig == redactedPlaceholder {
-				return fmt.Errorf("arg %q contains a redacted placeholder; please re-enter the credential", k)
-			}
-			next[i] = k + "=" + orig
+		if k, _, ok := strings.Cut(a, "="); ok && isSensitiveKey(k) {
+			eqCount[k]++
 			continue
 		}
-		if a == redactedPlaceholder {
+		if strings.HasPrefix(a, "-") && isSensitiveKey(a) && i+1 < len(next) && !strings.HasPrefix(next[i+1], "-") {
+			flagCount[a]++
+			i++
+		}
+	}
+	eqIdx := map[string]int{}
+	flagIdx := map[string]int{}
+	for i := 0; i < len(next); i++ {
+		a := next[i]
+		if k, v, ok := strings.Cut(a, "="); ok && isSensitiveKey(k) {
+			idx := eqIdx[k]
+			eqIdx[k] = idx + 1
+			if v == redactedPlaceholder {
+				origs := eqOrig[k]
+				if eqCount[k] != len(origs) || idx >= len(origs) || origs[idx] == "" || strings.Contains(origs[idx], redactedPlaceholder) {
+					return fmt.Errorf("arg %q contains a redacted placeholder; please re-enter the credential", k)
+				}
+				next[i] = k + "=" + origs[idx]
+				continue
+			}
+		} else if a == redactedPlaceholder {
 			if i > 0 && strings.HasPrefix(next[i-1], "-") && isSensitiveKey(next[i-1]) {
-				orig, found := flagOrig[next[i-1]]
-				if found && orig != "" && orig != redactedPlaceholder {
-					next[i] = orig
+				flag := next[i-1]
+				idx := flagIdx[flag]
+				flagIdx[flag] = idx + 1
+				origs := flagOrig[flag]
+				if flagCount[flag] == len(origs) && idx < len(origs) && origs[idx] != "" && !strings.Contains(origs[idx], redactedPlaceholder) {
+					next[i] = origs[idx]
 					continue
 				}
 			}
+			return fmt.Errorf("arg at position %d contains a redacted placeholder; please re-enter the credential", i)
+		} else if i > 0 && strings.HasPrefix(next[i-1], "-") && isSensitiveKey(next[i-1]) && !strings.HasPrefix(a, "-") {
+			flagIdx[next[i-1]]++
+		}
+		if strings.Contains(next[i], redactedPlaceholder) {
 			return fmt.Errorf("arg at position %d contains a redacted placeholder; please re-enter the credential", i)
 		}
 	}

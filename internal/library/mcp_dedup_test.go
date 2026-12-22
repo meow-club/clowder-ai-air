@@ -507,6 +507,68 @@ custom_flag = true
 	}
 }
 
+func TestPreserveRedactedDuplicateArgsAndPartialPlaceholder(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+
+	orig := MCPServer{
+		Name:      "dup-secret",
+		Transport: "stdio",
+		Command:   "node",
+		Args:      []string{"--token=first", "--token=second"},
+		Env:       map[string]string{"API_KEY": "real-key-123"},
+		Agents:    []string{"claude"},
+	}
+	if _, err := mgr.UpsertMCP(orig); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redacted MCPServer
+	for _, s := range view.MCP {
+		if s.Name == "dup-secret" {
+			redacted = s
+		}
+	}
+	// Editing note must preserve both duplicate --token values in order
+	redacted.Note = "edited note"
+	if _, err := mgr.UpsertMCP(redacted); err != nil {
+		t.Fatalf("expected duplicate --token edit to succeed, got: %v", err)
+	}
+	got, ok, err := mgr.GetMCP("dup-secret")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(dup-secret) failed: ok=%v err=%v", ok, err)
+	}
+	if !slices.Equal(got.Args, []string{"--token=first", "--token=second"}) {
+		t.Fatalf("duplicate --token values corrupted: got %v", got.Args)
+	}
+
+	// Appending a character to redacted placeholder (••••x) MUST be rejected and preserve original secret
+	partial := redacted
+	partial.Env = map[string]string{"API_KEY": redactedPlaceholder + "x"}
+	if _, err := mgr.UpsertMCP(partial); err == nil {
+		t.Fatalf("expected error when saving partial redacted env value %q", partial.Env["API_KEY"])
+	}
+	after, ok, err := mgr.GetMCP("dup-secret")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(dup-secret) after rejected save failed: ok=%v err=%v", ok, err)
+	}
+	if after.Env["API_KEY"] != "real-key-123" {
+		t.Fatalf("rejected save mutated stored secret: got %q", after.Env["API_KEY"])
+	}
+
+	// Same check for partial placeholder inside an arg value (--token=••••x)
+	partialArg := redacted
+	partialArg.Args = []string{"--token=" + redactedPlaceholder + "x", "--token=" + redactedPlaceholder}
+	if _, err := mgr.UpsertMCP(partialArg); err == nil {
+		t.Fatalf("expected error when saving partial redacted arg value")
+	}
+}
+
 func TestDSHMultiProfileVariantSelection(t *testing.T) {
 	home := t.TempDir()
 	libDir := filepath.Join(home, ".clowder-l", "library")
