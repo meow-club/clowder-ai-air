@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   canTakeoverSkillVariant,
   collectFailedSkillAgents,
+  collectUnmanagedSkillAgents,
   filterDiscoveredSkillGroups,
   formatSkillSize,
   safeSkillVariantAgents,
@@ -70,4 +71,39 @@ test("DiscoveredSkillsSection uses preview.hasSkillMd matching API contract", ()
   );
   assert.equal(src.includes("preview.hasSkillMD"), false);
   assert.equal(src.includes("preview.hasSkillMd"), true);
+});
+
+test("collectUnmanagedSkillAgents isolates skill_unmanaged problems for takeover retry", () => {
+  const targets = [
+    { id: "claude", name: "Claude Code", installed: true, canInstructions: true, canMcp: true, canSkills: true },
+    { id: "codex", name: "Codex", installed: true, canInstructions: true, canMcp: true, canSkills: true },
+  ];
+  const problems = [
+    { scope: "codex", kind: "skill", code: "skill_unmanaged", item: "demo-skill", error: "locked" },
+    { scope: "claude", kind: "skill", code: "sync_io", item: "demo-skill", error: "temp io" },
+  ];
+  assert.deepEqual([...collectUnmanagedSkillAgents(problems, targets, "demo-skill")], ["codex"]);
+  assert.deepEqual([...collectUnmanagedSkillAgents(problems, targets, "other-skill")], []);
+});
+
+test("SkillsTab destructures onRetrySync and routes unmanaged retry to takeoverLibrarySkill", () => {
+  const src = fs.readFileSync(
+    path.join(import.meta.dirname, "../src/components/library/SkillsTab.tsx"),
+    "utf8",
+  );
+  const fnMatch = src.match(/function SkillRow\(\{([\s\S]*?)\}: \{/);
+  assert.ok(fnMatch, "SkillRow function header should exist");
+  assert.equal(/\bonRetrySync\b/.test(fnMatch[1]), true, "SkillRow must destructure onRetrySync");
+  assert.equal(src.includes("api.takeoverLibrarySkill(name, unmanaged)"), true);
+  assert.equal(src.includes("api.syncLibrary()"), true);
+});
+
+test("DiscoveredSkillsSection keeps banner retry synced with latest selection and cleans up on unmount", () => {
+  const src = fs.readFileSync(
+    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
+    "utf8",
+  );
+  assert.equal(src.includes("handleTakeoverRef.current()"), true);
+  assert.equal(src.includes("ownsRetryNoticeRef"), true);
+  assert.equal(src.includes("[canSubmit, failedMessage, selectionKey]"), true);
 });

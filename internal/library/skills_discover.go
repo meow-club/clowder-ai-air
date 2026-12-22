@@ -49,7 +49,7 @@ type skillDigestCache struct {
 }
 
 func newSkillDigestCache() *skillDigestCache {
-	return &skillDigestCache{entries: make(map[string]skillDigestCacheEntry)}
+	return &skillDigestCache{entries: map[string]skillDigestCacheEntry{}}
 }
 
 type discoveredSkillEntry struct {
@@ -60,10 +60,7 @@ type discoveredSkillEntry struct {
 	digest       skillDigestResult
 }
 
-func shouldSkipSkillWalkDir(name string) bool {
-	return name == ".git" || name == "node_modules"
-}
-
+func shouldSkipSkillWalkDir(name string) bool { return name == ".git" || name == "node_modules" }
 func shouldSkipSkillMarker(name string) bool {
 	return name == skillCopyMarker || name == legacyMagpieCopyMark
 }
@@ -270,6 +267,12 @@ func computeSkillDirDigest(root string) skillDigestResult {
 	}
 }
 
+func hasValidSkillMD(dir string) bool {
+	mdPath := filepath.Join(dir, "SKILL.md")
+	fi, err := os.Lstat(mdPath)
+	return err == nil && !fi.IsDir() && isSkillFileContained(dir, mdPath)
+}
+
 func (m *Manager) discoverSkillEntries(targets []*Target) map[string][]discoveredSkillEntry {
 	byName := map[string][]discoveredSkillEntry{}
 	for _, g := range groupSkillTargets(targets) {
@@ -290,11 +293,16 @@ func (m *Manager) discoverSkillEntries(targets []*Target) map[string][]discovere
 			if m.isManagedSkillEntry(full, name) {
 				continue
 			}
+			resolved := resolveSkillDirPath(full)
+			// Skip plain directories with no SKILL.md; keep symlinked SKILL.md so preview can explicitly reject escapes.
+			if _, lerr := os.Lstat(filepath.Join(resolved, "SKILL.md")); os.IsNotExist(lerr) {
+				continue
+			}
 			byName[name] = append(byName[name], discoveredSkillEntry{
 				name:         name,
 				group:        g,
 				path:         full,
-				resolvedPath: resolveSkillDirPath(full),
+				resolvedPath: resolved,
 			})
 		}
 	}
@@ -609,8 +617,7 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 	if sourceEntry.digest.incomplete {
 		return SkillTakeoverResult{}, fmt.Errorf("skill %q in %q exceeded comparison limits and cannot be auto-adopted", name, sourceAgent)
 	}
-	srcMD := filepath.Join(sourceEntry.resolvedPath, "SKILL.md")
-	if !isSkillFileContained(sourceEntry.resolvedPath, srcMD) {
+	if !hasValidSkillMD(sourceEntry.resolvedPath) {
 		return SkillTakeoverResult{}, fmt.Errorf("skill %q in %q is missing a valid SKILL.md", name, sourceAgent)
 	}
 
@@ -718,6 +725,9 @@ func validateDiscoveredSkillTargets(entries []discoveredSkillEntry, name string,
 		}
 		if ent.digest.incomplete {
 			return nil, fmt.Errorf("target agent %q copy of skill %q exceeded comparison limits and cannot be auto-replaced", id, name)
+		}
+		if !hasValidSkillMD(ent.resolvedPath) {
+			return nil, fmt.Errorf("target agent %q copy of skill %q is missing a valid SKILL.md", id, name)
 		}
 		gKey := procutil.PathKey(ent.group.primary.SkillsDir)
 		if !seenGroup[gKey] {

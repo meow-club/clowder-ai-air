@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileText, Plus, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   type LibraryDiscoveredSkillGroup,
@@ -88,23 +88,40 @@ export function SkillVariantDiffPanel({
     useDiffTakeoverSelection(group.agents, selectableVariants);
   const [previewMap, setPreviewMap] = useState<Record<string, LibraryDiscoveredSkillPreview | "loading">>({});
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
+  const handleTakeoverRef = useRef<() => Promise<void>>(async () => {});
+  const ownsRetryNoticeRef = useRef(false);
 
   const sourceAgent = safeSkillVariantAgents(activeVariant)[0] ?? "";
   const canSubmit = canTakeoverSkillVariant(group, activeVariant, selectedAgents, busy) && Boolean(sourceAgent);
+  const selectionKey = `${activeVariant?.id ?? ""}|${sourceAgent}|${validTargets.join(",")}`;
 
-  // Keep the top banner retry button synced with inline selection/zero-check validation.
+  // Keep the top banner retry button synced with the latest variant/target selection.
   useEffect(() => {
-    if (!failedMessage) return;
+    if (!failedMessage) {
+      ownsRetryNoticeRef.current = false;
+      return;
+    }
+    ownsRetryNoticeRef.current = true;
     setNotice({
       kind: "err",
       text: failedMessage,
       action: {
         label: L("重试接管", "Retry"),
         disabled: !canSubmit,
-        onClick: () => void handleTakeover(),
+        onClick: () => void handleTakeoverRef.current(),
       },
     });
-  }, [canSubmit, failedMessage]);
+  }, [canSubmit, failedMessage, selectionKey]);
+
+  // Clear the owned retry banner when the diff panel collapses or unmounts.
+  useEffect(() => {
+    return () => {
+      if (ownsRetryNoticeRef.current) {
+        ownsRetryNoticeRef.current = false;
+        setNotice(null);
+      }
+    };
+  }, []);
 
   const handlePreview = async (variantId: string, agent: string) => {
     if (!agent) return;
@@ -139,33 +156,22 @@ export function SkillVariantDiffPanel({
       const res = await api.takeoverDiscoveredSkill(group.name, sourceAgent, activeVariant.id, validTargets);
       applyView({ ...res.view, problems: res.sync.problems });
       const failedCount = Object.keys(res.result.failed ?? {}).length;
-      if (failedCount > 0) {
-        const backupNote = res.result.backupDir
-          ? L(` · 已备份至 ${res.result.backupDir}`, ` · Backed up to ${res.result.backupDir}`)
-          : "";
-        setFailedMessage(
-          L(
-            `「${group.name}」部分端写回失败（${failedCount} 端），请检查权限后重试${backupNote}`,
-            `"${group.name}" failed on ${failedCount} agent(s); check permissions and retry${backupNote}`,
-          ),
-        );
-      } else {
-        setTakeoverNotice({
-          name: group.name,
-          failedCount: 0,
-          adoptedCount: (res.result.agents ?? validTargets).length,
-          backupPath: res.result.backupDir,
-          setNotice,
-          onDone,
-          L,
-        });
-      }
+      setTakeoverNotice({
+        name: group.name,
+        failedCount,
+        adoptedCount: (res.result.agents ?? validTargets).length,
+        backupPath: res.result.backupDir,
+        setNotice,
+        onDone,
+        L,
+      });
     } catch (e) {
       setFailedMessage(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+  handleTakeoverRef.current = handleTakeover;
 
   return (
     <div className="lib-detail">

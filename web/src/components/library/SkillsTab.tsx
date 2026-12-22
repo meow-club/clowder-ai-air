@@ -22,7 +22,11 @@ import { SearchField } from "../../ui/SearchField";
 import { SelectField } from "../../ui/SelectField";
 import { SkillImportPanel } from "./SkillImportPanel";
 import { DiscoveredSkillsSection, SkillVariantDiffPanel } from "./DiscoveredSkillsSection";
-import { collectFailedSkillAgents, filterDiscoveredSkillGroups } from "./skillsDedupHelpers";
+import {
+  collectFailedSkillAgents,
+  collectUnmanagedSkillAgents,
+  filterDiscoveredSkillGroups,
+} from "./skillsDedupHelpers";
 import {
   ERR_CODE_SKILL_EXISTS,
   libraryBackupHint,
@@ -212,6 +216,7 @@ function SkillRow({
   setNotice,
   applyView,
   onPreview,
+  onRetrySync,
   onDelete,
   onChangeAgents,
 }: {
@@ -384,7 +389,7 @@ function SkillListSection({
   setNotice: (n: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   onPreview: (name: string) => void;
-  onRetrySync: () => void;
+  onRetrySync: (name: string) => void;
   onDelete: (name: string) => void;
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
 }) {
@@ -417,7 +422,7 @@ function SkillListSection({
           setNotice={setNotice}
           applyView={applyView}
           onPreview={onPreview}
-          onRetrySync={onRetrySync}
+          onRetrySync={() => onRetrySync(sk.name)}
           onDelete={onDelete}
           onChangeAgents={onChangeAgents}
         />
@@ -544,7 +549,20 @@ export function SkillsTab({
         setNotice={setNotice}
         applyView={applyView}
         onPreview={(name) => void handlePreviewSkill(name)}
-        onRetrySync={() => void runMutation(() => api.syncLibrary(), L("已重试同步", "Retry sync complete"))}
+        onRetrySync={(name) => {
+          const unmanaged = [...collectUnmanagedSkillAgents(data.problems, data.targets, name)];
+          if (unmanaged.length > 0) {
+            void runMutation(
+              () => api.takeoverLibrarySkill(name, unmanaged),
+              L(
+                `已重试接管「${name}」（${unmanaged.length} 端）`,
+                `Retried takeover for "${name}" (${unmanaged.length})`,
+              ),
+            );
+            return;
+          }
+          void runMutation(() => api.syncLibrary(), L("已重试同步", "Retry sync complete"));
+        }}
         onDelete={(name) =>
           void runMutation(
             () => api.deleteLibrarySkill(name),

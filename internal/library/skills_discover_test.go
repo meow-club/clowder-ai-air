@@ -324,7 +324,7 @@ func TestSkillsDiscoverTargetScopeValidation(t *testing.T) {
 	codexSkills := filepath.Join(home, ".codex", "skills")
 	_ = os.MkdirAll(codexSkills, 0o755)
 
-	// 1. Plain directory without SKILL.md cannot be adopted
+	// 1. Plain directory without SKILL.md must not be discovered or adopted
 	writeTestSkillDir(t, filepath.Join(claudeSkills, "no-md-skill"), "", map[string]string{
 		"readme.txt": "not a skill",
 	})
@@ -337,17 +337,22 @@ func TestSkillsDiscoverTargetScopeValidation(t *testing.T) {
 		hugeExtras[fmt.Sprintf("h%03d.txt", i)] = "x"
 	}
 	writeTestSkillDir(t, filepath.Join(codexSkills, "mixed-size"), "---\nname: mixed-size\n---\nhuge\n", hugeExtras)
+	// 4. Valid source in claude, same-name plain directory (no SKILL.md) in codex
+	writeTestSkillDir(t, filepath.Join(claudeSkills, "valid-vs-plain"), "---\nname: valid-vs-plain\n---\nvalid\n", nil)
+	writeTestSkillDir(t, filepath.Join(codexSkills, "valid-vs-plain"), "", map[string]string{
+		"unrelated.txt": "must-not-be-overwritten",
+	})
 
 	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
 	view, err := mgr.View()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var noMDVar, onlyClaudeVar, mixedClaudeVar string
+	var onlyClaudeVar, mixedClaudeVar, validVsPlainVar string
 	for _, g := range view.DiscoveredSkillGroups {
 		switch g.Name {
 		case "no-md-skill":
-			noMDVar = g.Variants[0].ID
+			t.Fatalf("plain directory without SKILL.md must not be discovered: %+v", g)
 		case "only-claude":
 			onlyClaudeVar = g.Variants[0].ID
 		case "mixed-size":
@@ -356,10 +361,15 @@ func TestSkillsDiscoverTargetScopeValidation(t *testing.T) {
 					mixedClaudeVar = v.ID
 				}
 			}
+		case "valid-vs-plain":
+			if slices.Contains(g.Agents, "codex") {
+				t.Fatalf("plain directory target in codex must not be discovered: %+v", g)
+			}
+			validVsPlainVar = g.Variants[0].ID
 		}
 	}
 
-	if _, err := mgr.TakeoverDiscoveredSkill("no-md-skill", "claude", noMDVar, []string{"claude"}); err == nil {
+	if _, err := mgr.TakeoverDiscoveredSkill("no-md-skill", "claude", "sd_fake", []string{"claude"}); err == nil {
 		t.Fatalf("expected plain directory without SKILL.md rejected")
 	}
 	if _, err := mgr.TakeoverDiscoveredSkill("only-claude", "claude", onlyClaudeVar, []string{"nonexistent-agent"}); err == nil {
@@ -370,6 +380,13 @@ func TestSkillsDiscoverTargetScopeValidation(t *testing.T) {
 	}
 	if _, err := mgr.TakeoverDiscoveredSkill("mixed-size", "claude", mixedClaudeVar, []string{"claude", "codex"}); err == nil {
 		t.Fatalf("expected oversized incomplete target rejected before overwriting")
+	}
+	if _, err := mgr.TakeoverDiscoveredSkill("valid-vs-plain", "claude", validVsPlainVar, []string{"claude", "codex"}); err == nil {
+		t.Fatalf("expected plain directory target without SKILL.md rejected before overwriting")
+	}
+	gotUnrelated, err := os.ReadFile(filepath.Join(codexSkills, "valid-vs-plain", "unrelated.txt"))
+	if err != nil || string(gotUnrelated) != "must-not-be-overwritten" {
+		t.Fatalf("plain directory in codex was modified: err=%v got=%q", err, string(gotUnrelated))
 	}
 }
 

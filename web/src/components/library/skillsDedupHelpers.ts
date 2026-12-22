@@ -52,6 +52,16 @@ export function collectFailedSkillAgents(
   return failed;
 }
 
+export function collectUnmanagedSkillAgents(
+  problems: LibraryProblem[] | undefined,
+  targets: LibraryTargetInfo[],
+  skillName: string,
+  candidateAgents?: string[],
+): Set<string> {
+  const unmanaged = problems?.filter((p) => p.code === "skill_unmanaged");
+  return collectFailedSkillAgents(unmanaged, targets, skillName, candidateAgents);
+}
+
 export function formatSkillSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
