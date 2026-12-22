@@ -636,7 +636,7 @@ export function ChatPane(props: ChatPaneProps) {
 
   const chatRightInset = useSceneOverlayInset(chatColRef, sceneOpen, topic.id);
   const scroll = useChatTimelineScroll({
-    topicId: topic.id, topicIdRef, messages, messagesLoaded,
+    topicId: topic.id, topicExternalKey: topic.externalKey, topicIdRef, messages, messagesLoaded,
     hasMoreOnServer: props.hasMoreMessages,
     loadingOlderMessages: props.loadingOlderMessages,
     onLoadOlderMessages: props.onLoadOlderMessages,

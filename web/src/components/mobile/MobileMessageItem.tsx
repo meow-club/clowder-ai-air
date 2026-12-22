@@ -1,3 +1,4 @@
+import { FriendGlassBoxRow, FriendPeerTopicChip, resolveDmGroupSummary } from "../FriendTimelineRows";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import {
@@ -10,6 +11,10 @@ import {
   type Work,
 } from "../../lib/api";
 import { resolveAgentLastEventMs } from "../../lib/agentSilence";
+import {
+  isFlatFriendTopicMessage,
+  isFriendDMMessage,
+} from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";
 import { copyUserMessageToClipboard, writeTextToClipboard } from "../../lib/messageCopy";
 import { useAgentSilenceHint } from "../../lib/useAgentSilenceHint";
@@ -35,10 +40,15 @@ export type MobileTimelineItem =
   | { kind: "message"; message: Message }
   | { kind: "dm_group"; id: string; messages: Message[] };
 
-export function groupMobileTimelineItems(messages: Message[]): MobileTimelineItem[] {
+export function groupMobileTimelineItems(
+  messages: Message[],
+  topicExternalKey?: string,
+): MobileTimelineItem[] {
   const items: MobileTimelineItem[] = [];
   for (const m of messages) {
-    if (m.channel === "dm") {
+    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
+      items.push({ kind: "message", message: m });
+    } else if (m.channel === "dm") {
       const prev = items[items.length - 1];
       if (prev && prev.kind === "dm_group") {
         prev.messages.push(m);
@@ -65,6 +75,7 @@ export interface MobileMessageItemProps {
   runtimeMeta?: AgentRuntimeBadgeMeta;
   agentRuntimeState?: ActiveAgentState;
   topicId: string;
+  topicExternalKey?: string;
   agents: Agent[];
   agentById: Map<string, Agent>;
   worksById?: Map<string, Work>;
@@ -118,7 +129,7 @@ function MobileWorkPreviewModal({
 
 export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMessageItemProps) {
   const {
-    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, agents, agentById,
+    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, topicExternalKey, agents, agentById,
     worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
@@ -134,6 +145,18 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
     () => (worksById ? Array.from(worksById.values()) : undefined),
     [worksById],
   );
+  if (isFlatFriendTopicMessage(msg, topicExternalKey)) {
+    return (
+      <FriendGlassBoxRow
+        m={msg}
+        topicId={topicId}
+        agents={agents}
+        agentMap={agentById}
+        onOpenFile={onOpenFile}
+        onFillComposer={onFillComposer}
+      />
+    );
+  }
   const openWork: OpenWork = (id, version, ref) => {
     const matched = worksById?.get(id) ?? worksList?.find((w) => w.slug === id);
     setPreview({
@@ -223,44 +246,6 @@ export interface MobileDmGroupRowProps {
   onSelectTopic: (topicId: string) => void;
 }
 
-function buildDmGroupSummary(
-  messages: Message[],
-  agentById: Map<string, Agent>,
-  L: (zh: string, en: string) => string,
-) {
-  const pairNames: string[] = [];
-  const seenIds = new Set<string>();
-  const peerTopicLabels: string[] = [];
-  const seenPeerTopics = new Set<string>();
-  for (const dm of messages) {
-    for (const id of [dm.agentId, dm.recipientAgentId]) {
-      if (id && !seenIds.has(id)) {
-        seenIds.add(id);
-        pairNames.push(agentById.get(id)?.displayName ?? id);
-      }
-    }
-    if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
-      seenPeerTopics.add(dm.peerTopicId);
-      peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
-    }
-  }
-  const streaming = messages.some((dm) => dm.status === "streaming");
-  const lastDM = messages[messages.length - 1];
-  const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
-  const foldTitle =
-    peerTopicLabels.length > 0
-      ? peerTopicLabels.length === 1
-        ? L(
-            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
-          )
-        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
-      : L(
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} ${messages.length === 1 ? "DM" : "DMs"}`,
-        );
-  return { foldTitle, streaming, preview };
-}
 
 function MobileDmEntryCard({
   dm,
@@ -289,24 +274,30 @@ function MobileDmEntryCard({
     ? (agentById.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId)
     : "";
   const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+  const isFriendDM = isFriendDMMessage(dm);
+  const peerChip = dm.peerTopicId ? (
+    isFriendDM ? (
+      <FriendPeerTopicChip className="m-dm-peer-btn"
+        peerTopicId={dm.peerTopicId}
+        peerLabel={peerLabel}
+        onSelectTopic={onSelectTopic}
+      />
+    ) : (
+      <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
+        {peerLabel}
+      </button>
+    )
+  ) : null;
   return (
     <div className="m-dm-item">
       <div className="m-dm-item-head">
         <span className="m-dm-item-who">
-          {dm.peerDirection === "in" && dm.peerTopicId && (
-            <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
-              {peerLabel}
-            </button>
-          )}
+          {dm.peerDirection === "in" && peerChip}
           <span>
             {fromName}
             {toName ? ` → ${toName}` : ""}
           </span>
-          {dm.peerDirection === "out" && dm.peerTopicId && (
-            <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
-              {peerLabel}
-            </button>
-          )}
+          {dm.peerDirection === "out" && peerChip}
         </span>
         <span className="m-msg-agent-time">{formatMsgTime(dm.createdAt)}</span>
       </div>
@@ -338,7 +329,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
   onSelectTopic,
 }: MobileDmGroupRowProps) {
   const { L } = useI18n();
-  const { foldTitle, streaming, preview } = buildDmGroupSummary(messages, agentById, L);
+  const { foldTitle, streaming, preview } = resolveDmGroupSummary(messages, agentById, L, summarizeDMPreview);
 
   return (
     <details className="m-dm-fold">

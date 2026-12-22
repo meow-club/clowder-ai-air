@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Message } from "../../lib/api.ts";
+import { isFlatFriendTopicMessage } from "../../lib/friendPrivacy.ts";
 import type { TopicScrollSnapshot } from "../../lib/scrollMemory.ts";
 import { collectTimelineWorkRefs } from "../../lib/works.ts";
 import type { TimelineItem } from "../ChatTimelineRow.tsx";
@@ -41,11 +42,13 @@ export interface TimelineScrollRefs {
   activeWindowCountRef: MutableRefObject<number>;
 }
 
-export function groupTimelineItems(messages: Message[]) {
+export function groupTimelineItems(messages: Message[], topicExternalKey?: string) {
   const items: TimelineItem[] = [];
   const { byMessage, redirects } = collectTimelineWorkRefs(messages);
   for (const m of messages) {
-    if (m.channel === "dm") {
+    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
+      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
+    } else if (m.channel === "dm") {
       const prev = items[items.length - 1];
       if (prev && prev.kind === "dm_group") {
         prev.messages.push(m);

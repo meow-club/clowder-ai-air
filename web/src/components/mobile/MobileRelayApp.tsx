@@ -320,9 +320,9 @@ function useMobileRelayDerived(
   const timelineItems = useMemo(
     () =>
       session.messagesTopicId === session.activeTopic?.id
-        ? groupMobileTimelineItems(session.messages)
+        ? groupMobileTimelineItems(session.messages, session.activeTopic?.externalKey)
         : [],
-    [session.messages, session.messagesTopicId, session.activeTopic?.id],
+    [session.messages, session.messagesTopicId, session.activeTopic?.id, session.activeTopic?.externalKey],
   );
   const status = deriveMobileShellStatus(host, session, timelineItems.length);
   return { resolvedLightbox, leadAgent, agentRuntimeMetaById, timelineItems, status };

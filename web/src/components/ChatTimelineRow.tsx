@@ -1,3 +1,4 @@
+import { FriendGlassBoxRow, FriendPeerTopicChip, resolveDmGroupSummary } from "./FriendTimelineRows";
 import {
   Check,
   ChevronRight,
@@ -8,15 +9,19 @@ import {
   Users,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type {
-  ActiveAgentState,
-  Agent,
-  Approval,
-  Message,
-  Topic,
-  Work,
-  WorkCardRef,
+import {
+  type ActiveAgentState,
+  type Agent,
+  type Approval,
+  type Message,
+  type Topic,
+  type Work,
+  type WorkCardRef,
 } from "../lib/api";
+import {
+  isFlatFriendTopicMessage,
+  isFriendDMMessage,
+} from "../lib/friendPrivacy";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import { useI18n } from "../lib/i18n";
 import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
@@ -42,7 +47,6 @@ import "./ChatTimelineRow.css";
 import {
   formatTime,
   resolveReplyRefInfo,
-  summarizeDMPreview,
   UserMessageRow,
 } from "./ChatTimelineRowParts";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
@@ -91,54 +95,6 @@ function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boole
   return true;
 }
 
-function resolveDmGroupSummary(
-  messages: Message[],
-  agentMap: Map<string, Agent>,
-  L: (zh: string, en: string) => string,
-) {
-  const pairNames: string[] = [];
-  const seenIds = new Set<string>();
-  const peerTopicLabels: string[] = [];
-  const seenPeerTopics = new Set<string>();
-  for (const dm of messages) {
-    for (const id of [dm.agentId, dm.recipientAgentId]) {
-      if (id && !seenIds.has(id)) {
-        seenIds.add(id);
-        pairNames.push(agentMap.get(id)?.displayName ?? id);
-      }
-    }
-    if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
-      seenPeerTopics.add(dm.peerTopicId);
-      peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
-    }
-  }
-  const streaming = messages.some((dm) => dm.status === "streaming");
-  const lastDM = messages[messages.length - 1];
-  const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
-  const hasCrossTopic = peerTopicLabels.length > 0;
-  const isFriendGroup = messages.some(
-    (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
-  );
-  const foldTitle = isFriendGroup
-    ? peerTopicLabels.length === 1
-      ? L(
-          `猫猫好友串门 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-          `Cat Friend · ${peerTopicLabels[0]} · ${messages.length}`,
-        )
-      : L(`猫猫好友串门 · ${messages.length} 条`, `Cat Friends · ${messages.length}`)
-    : hasCrossTopic
-      ? peerTopicLabels.length === 1
-        ? L(
-            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
-          )
-        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
-      : L(
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
-        );
-  return { streaming, preview, isFriendGroup, foldTitle };
-}
 
 function TimelineDmItem({
   dm,
@@ -173,10 +129,16 @@ function TimelineDmItem({
     ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
     : "";
   const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
-  const isFriendDM = dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
+  const isFriendDM = isFriendDMMessage(dm);
   const peerChip =
     dm.peerTopicId && peerLabel ? (
-      onSelectTopic && !isFriendDM ? (
+      isFriendDM ? (
+        <FriendPeerTopicChip
+          peerTopicId={dm.peerTopicId}
+          peerLabel={peerLabel}
+          onSelectTopic={onSelectTopic}
+        />
+      ) : onSelectTopic ? (
         <button
           type="button"
           className="dm-peer-topic"
@@ -427,6 +389,7 @@ interface TimelineMessageRowProps {
   message: Message;
   workRefs?: WorkCardRef[];
   topicId: string;
+  topicExternalKey?: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
   runtimeModelLine?: string;
@@ -648,11 +611,27 @@ function AgentMessageRow({
 
 export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
   const m = props.message;
-  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const isFlatFriend = isFlatFriendTopicMessage(m, props.topicExternalKey);
+  const isAgentStreaming = !isFlatFriend && m.senderType === "agent" && m.status === "streaming";
   const agentLastEventMs = isAgentStreaming
     ? resolveAgentLastEventMs(props.agentRuntimeState, m)
     : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
+
+  if (isFlatFriend) {
+    return (
+      <FriendGlassBoxRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        agentMap={props.agentMap}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onFillComposer={props.onFillComposer}
+      />
+    );
+  }
 
   if (m.senderType === "user") {
     return (

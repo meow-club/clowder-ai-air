@@ -224,3 +224,81 @@
   overflow-x: hidden;
   overflow-y: auto;
 }
+
+/* Dedicated friend topic glass-box row (flat, quiet, zero fold/usage/retry chrome) */
+.friend-glass-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--subtle);
+  border: 1px solid var(--hairline);
+  min-width: 0;
+}
+
+.friend-glass-row.is-in {
+  background: var(--canvas);
+}
+
+.friend-glass-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.85714rem;
+  color: var(--ink-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.friend-glass-dir {
+  font-size: 0.78571rem;
+  font-weight: 550;
+  padding: 1px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.friend-glass-dir.is-out {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.friend-glass-dir.is-in {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.friend-glass-who {
+  font-weight: 550;
+  color: var(--ink-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.friend-incoming-text {
+  white-space: pre-wrap;
+}
+
+.friend-glass-time {
+  margin-left: auto;
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.friend-glass-body {
+  font-size: 0.92857rem;
+  line-height: 1.5;
+  color: var(--ink);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.dm-peer-topic.is-removed {
+  color: var(--ink-3);
+  background: var(--selected);
+  cursor: default;
+}
