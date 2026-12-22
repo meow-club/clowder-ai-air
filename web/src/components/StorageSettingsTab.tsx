@@ -4,7 +4,7 @@ import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useR
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type StorageScanScope, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { activeCleanableStorageCount, applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
 import { SearchField } from "../ui/SearchField";
@@ -641,7 +641,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     return { ...g, bytes, display: groupSize(items, bytes, L("未统计", "Unknown")) };
   });
   const incompleteWorktrees = entries.filter(e => e.group === "worktrees" && e.sizeState !== "complete").length;
-  const cleanableCount = cleanableStorageCount(entries);
+  const activeCleanableCount = activeCleanableStorageCount(entries, snapshot);
   const shellCounts = shellCleanupCounts(entries, snapshot);
   const rows = storageRows(entries, group, query, only, retained);
   const scanning = snapshot?.status === "scanning";
@@ -697,7 +697,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {hasSummary && snapshot && <StorageSummaryCard
           snapshot={snapshot} groups={groups} group={group} scanning={scanning} busy={busy} progress={progress}
           showRescan={showRescan} showErrorBanner={showErrorBanner} scanButton={scanButton}
-          incompleteWorktrees={incompleteWorktrees} cleanableCount={cleanableCount} shellCounts={shellCounts} L={L}
+          incompleteWorktrees={incompleteWorktrees} cleanableCount={activeCleanableCount} shellCounts={shellCounts} L={L}
           onScan={() => triggerScan()}
           onFullScan={() => triggerScan(undefined, "all", true)}
           onFullWorktrees={() => triggerScan(undefined, "worktrees", true)}

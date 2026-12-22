@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -130,6 +130,10 @@ test("shellCleanupCounts distinguishes live removable shells from cached shells"
   assert.deepEqual(shellCleanupCounts([cachedShell]), { removable: 0, cached: 1 });
   assert.deepEqual(shellCleanupCounts([liveShell]), { removable: 1, cached: 0 });
   assert.deepEqual(shellCleanupCounts([]), { removable: 0, cached: 0 });
+  assert.equal(activeCleanableStorageCount([staleNoToken]), 0);
+  assert.equal(activeCleanableStorageCount([cachedShell]), 0);
+  assert.equal(activeCleanableStorageCount([liveShell, cachedShell, staleNoToken]), 1);
+  assert.equal(cleanableStorageCount([staleNoToken]), 1);
 });
 
 test("unmeasured CLI entries disable prioritize and reveal actions", () => {

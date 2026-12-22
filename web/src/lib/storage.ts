@@ -60,6 +60,10 @@ export function cleanableStorageCount(entries: StorageEntry[]) {
   return entries.filter(e => Boolean(e.cleanKind)).length;
 }
 
+export function activeCleanableStorageCount(entries: StorageEntry[], snapshot?: StorageSnapshot): number {
+  return entries.filter(e => Boolean(e.cleanTargetId) && !isEntryCached(e, snapshot)).length;
+}
+
 export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSnapshot): { removable: number; cached: number } {
   let removable = 0;
   let cached = 0;
