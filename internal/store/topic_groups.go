@@ -7,7 +7,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -39,6 +38,7 @@ type GroupChanges struct {
 	ExpectedOrder *[]string    `json:"expectedOrder,omitempty"`
 }
 type GroupResult struct {
+	Source   string       `json:"source,omitempty"`
 	Project  Project      `json:"project"`
 	Updated  []Assignment `json:"updatedTopics"`
 	Previous GroupChanges `json:"previous"`
@@ -59,14 +59,10 @@ func (s *Store) ChangeGroups(ctx context.Context, id string, op GroupOperation) 
 	defer tx.Rollback()
 
 	p := &out.Project
-	var created string
-	if err = tx.QueryRowContext(ctx, "SELECT id,name,path,created_at,topic_groups_json FROM projects WHERE id=?", id).Scan(&p.ID, &p.Name, &p.Path, &created, groupList{&p.TopicGroups}); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return out, ErrNotFound
-		}
+	*p, err = scanGroupProject(tx.QueryRowContext(ctx, groupProjectByID, id))
+	if err != nil {
 		return out, err
 	}
-	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 
 	before := slices.Clone(p.TopicGroups)
 	noop, err := applyGroupListOperation(p, &op, &out.Previous, before)

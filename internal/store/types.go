@@ -220,11 +220,12 @@ type Agent struct {
 }
 
 type Project struct {
-	TopicGroups []string  `json:"topicGroups"`
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Path        string    `json:"path"`
-	CreatedAt   time.Time `json:"createdAt"`
+	AutoGroupEnabled bool      `json:"autoGroupEnabled,omitempty"`
+	TopicGroups      []string  `json:"topicGroups"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Path             string    `json:"path"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 const (

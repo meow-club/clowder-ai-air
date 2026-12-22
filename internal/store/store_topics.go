@@ -31,19 +31,17 @@ const topicActiveOrderClause = `ORDER BY t.pinned DESC, CASE WHEN t.pinned = 1 T
 // --- Projects ---
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, path, created_at, topic_groups_json FROM projects ORDER BY name ASC, created_at ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+groupProjectColumns+groupProjectFrom+` ORDER BY p.name ASC, p.created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Project{}
 	for rows.Next() {
-		var p Project
-		var createdRaw string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw, groupList{&p.TopicGroups}); err != nil {
+		p, err := scanGroupProject(rows)
+		if err != nil {
 			return nil, err
 		}
-		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -97,6 +95,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE ingress_sources SET default_project_id = '' WHERE default_project_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, autoGroupPrefix+id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
