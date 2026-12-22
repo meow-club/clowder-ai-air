@@ -673,6 +673,7 @@ func TestSpawnThenWaitsPastParallelGroupAndActionApproval(t *testing.T) {
 		}
 	})
 
+	eng.RegisterApprovalHandler(stubApprovalActionHandler{actionType: "custom.deploy"})
 	src, _ := st.CreateTopic(ctx, store.Topic{Title: "并行主话题", LeadAgentID: "claude"}, nil)
 	res, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
 		SourceTopicID: src.ID,

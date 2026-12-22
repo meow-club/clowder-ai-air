@@ -382,8 +382,6 @@ export interface CLIUpdateStatus {
   path?: string;
   realPath?: string;
   version?: string;
-  minVersion?: string;
-  belowMinVersion?: boolean;
   latest?: string;
   updateAvailable: boolean;
   via?: string;

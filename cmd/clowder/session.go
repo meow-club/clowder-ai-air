@@ -489,13 +489,39 @@ func parseSinceFlag(raw string, now time.Time) (time.Time, error) {
 	return time.Time{}, errors.New("expected duration like 24h, 7d, or date 2026-12-01")
 }
 
+func isDashWhitespaceText(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	switch s[1] {
+	case ' ', '\t', '\n', '\r':
+		return true
+	default:
+		return false
+	}
+}
+
+func looksLikeFlagToken(s string) bool {
+	if len(s) < 2 || s[0] != '-' {
+		return false
+	}
+	// Quoted prose starting with "- " / "-\t" / "-\n" / "-\r" (e.g. Markdown bullets
+	// like "- 已完成：A") is never a valid CLI flag name.
+	return !isDashWhitespaceText(s)
+}
+
 // reorderFlagsFirst allows callers (and Agents) to place flags either before or after positional arguments.
+// When "--" appears, it is preserved between hoisted flags and positional arguments so flag.FlagSet.Parse
+// treats everything after "--" as positional args (even if starting with "-" or "--help"), while still
+// letting flag.FlagSet.Parse reject unknown flags placed before "--".
 func reorderFlagsFirst(args []string, valueFlags, boolFlags map[string]bool) []string {
-	var flags, pos []string
+	var flags, pos, afterDD []string
+	seenDD := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			pos = append(pos, args[i+1:]...)
+			seenDD = true
+			afterDD = args[i+1:]
 			break
 		}
 		if boolFlags[a] || (isHelpFlag(a) && !valueFlags[a]) {
@@ -510,13 +536,27 @@ func reorderFlagsFirst(args []string, valueFlags, boolFlags map[string]bool) []s
 			}
 			continue
 		}
-		if eq := strings.IndexByte(a, '='); eq > 0 && valueFlags[a[:eq]] {
+		if eq := strings.IndexByte(a, '='); eq > 0 && (valueFlags[a[:eq]] || boolFlags[a[:eq]]) {
 			flags = append(flags, a)
 			continue
 		}
 		pos = append(pos, a)
 	}
-	return append(flags, pos...)
+	out := make([]string, 0, len(flags)+len(pos)+len(afterDD)+1)
+	out = append(out, flags...)
+	if seenDD {
+		if len(pos) == 0 || !looksLikeFlagToken(pos[0]) {
+			out = append(out, "--")
+		}
+		out = append(out, pos...)
+		out = append(out, afterDD...)
+		return out
+	}
+	if len(pos) > 0 && isDashWhitespaceText(pos[0]) {
+		out = append(out, "--")
+	}
+	out = append(out, pos...)
+	return out
 }
 
 func sortUnifiedHits(hits []unifiedSessionHit) {

@@ -121,56 +121,26 @@ func checkClaudeAuth(ctx context.Context, binPath string) AuthStatus {
 	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 }
 
-func checkCodexAuth(_ context.Context, _ string) AuthStatus {
+func checkCodexAuth(ctx context.Context, binPath string) AuthStatus {
 	if strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
 	}
-	codexHome := CodexHomeDir()
-	if codexHome == "" {
-		return AuthStatus{State: AuthStateUnknown}
+	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+	defer cancel()
+	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "status")
+	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(string(out), ""))
+	lower := strings.ToLower(txt)
+	if strings.Contains(lower, "logged in") {
+		acct := strings.TrimSpace(strings.TrimPrefix(txt, "Logged in using "))
+		if acct == txt {
+			acct = ""
+		}
+		return AuthStatus{State: AuthStateLoggedIn, Account: acct}
 	}
-	// Respect Codex's configured credential store mode (matches internal/accounts/codex.go).
-	var credMode string
-	if cfgRaw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
-		credMode = ReadCodexCredStoreMode(string(cfgRaw))
-	}
-	if credMode == "keyring" {
-		// Keychain credentials are owned by accounts.Manager; do not falsely mark logged_out.
-		return AuthStatus{State: AuthStateUnknown}
-	}
-	authPath := filepath.Join(codexHome, "auth.json")
-	if raw, err := os.ReadFile(authPath); err == nil {
-		var payload struct {
-			AuthMode     string `json:"auth_mode"`
-			OpenAIAPIKey string `json:"OPENAI_API_KEY"`
-			Tokens       struct {
-				AccessToken string `json:"access_token"`
-			} `json:"tokens"`
-		}
-		if json.Unmarshal(bytes.TrimSpace(raw), &payload) != nil {
-			if len(bytes.TrimSpace(raw)) > 0 {
-				return AuthStatus{State: AuthStateUnknown}
-			}
-			return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-		}
-		if strings.TrimSpace(payload.Tokens.AccessToken) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
-		}
-		if strings.EqualFold(strings.TrimSpace(payload.AuthMode), "apikey") && strings.TrimSpace(payload.OpenAIAPIKey) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
-		}
-		if strings.TrimSpace(payload.OpenAIAPIKey) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
-		}
+	if strings.Contains(lower, "not logged in") || (!ok && txt != "") {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-	} else if !os.IsNotExist(err) {
-		return AuthStatus{State: AuthStateUnknown}
 	}
-	if goruntime.GOOS == "darwin" && credMode == "auto" {
-		// On macOS "auto" mode may store credentials in Keychain without auth.json.
-		return AuthStatus{State: AuthStateUnknown}
-	}
-	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	return AuthStatus{State: AuthStateUnknown}
 }
 
 func checkDevinAuth(ctx context.Context, binPath string) AuthStatus {
@@ -274,24 +244,14 @@ func parseDevinAuthStatusOutput(raw string, ok bool) (AuthStatus, bool) {
 	return AuthStatus{}, false
 }
 
-func checkAntigravityAuth(_ context.Context, _ string) AuthStatus {
-	tokenPath := AgyTokenPath()
-	if tokenPath == "" {
+func checkAntigravityAuth(ctx context.Context, binPath string) AuthStatus {
+	if strings.TrimSpace(binPath) == "" {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	// Check both unified and legacy plaintext token files using the real JSON payload parser.
-	// Do not blindly run `agy login --status` in background probes: old builds may trigger OS ShellExecuteW popups.
-	candidates := []string{filepath.Join(filepath.Dir(tokenPath), "antigravity-oauth-token-unified"), tokenPath}
-	for _, cand := range candidates {
-		raw, err := os.ReadFile(cand)
-		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		if ExtractAntigravityAccessToken(raw) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
-		}
-	}
-	return AuthStatus{State: AuthStateUnknown}
+	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+	defer cancel()
+	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "--status")
+	return parseAntigravityAuthOutput(string(out), ok)
 }
 
 func parseAntigravityAuthOutput(raw string, ok bool) AuthStatus {
@@ -300,16 +260,13 @@ func parseAntigravityAuthOutput(raw string, ok bool) AuthStatus {
 	if strings.Contains(lower, "unknown flag") || strings.Contains(lower, "unknown command") || strings.Contains(lower, "unrecognized") {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no credentials") {
-		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
-	}
 	if m := agySignedInRe.FindStringSubmatch(txt); len(m) == 2 {
 		return AuthStatus{State: AuthStateLoggedIn, Account: strings.TrimRight(m[1], ".,;:")}
 	}
 	if ok && (strings.Contains(lower, "signed in") || strings.Contains(lower, "logged in")) {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
 	}
-	if !ok && txt != "" {
+	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no credentials") || (!ok && txt != "") {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	return AuthStatus{State: AuthStateUnknown}

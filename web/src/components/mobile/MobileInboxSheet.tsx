@@ -38,7 +38,7 @@ function formatApprovalStateLabel(apr: Approval, L: (zh: string, en: string) => 
     if (fd === "delivered") return L("已送达", "Delivered");
     if (fd === "offline") return L("好友离线", "Offline");
     if (fd === "unknown") return L("结果未知", "Unknown");
-    return L("已通过", "Approved");
+    return apr.execStatus === "failed" ? L("执行失败", "Failed") : L("已通过", "Approved");
   }
   if (st === "custom_reply") return L("已回复", "Responded");
   if (st === "skipped") return L("已跳过", "Skipped");
@@ -51,7 +51,14 @@ function formatResolveToast(
   apr: Approval,
   body: InboxResolveBody,
   L: (zh: string, en: string) => string,
+  settled?: Approval,
 ): string {
+  if (settled && resolveFriendApprovalDeliveryState(settled)) return formatApprovalStateLabel(settled, L);
+  if (settled?.execStatus === "failed") {
+    return settled.execError
+      ? L(`已批准，但执行失败：${settled.execError}`, `Approved, but execution failed: ${settled.execError}`)
+      : L("已批准，但执行失败", "Approved, but execution failed");
+  }
   const selected = apr.options?.find((opt) => opt.id === body.option)?.label;
   if (selected) return L(`已选：${selected}`, `Selected: ${selected}`);
   if (body.decision === "approve") return L("已批准", "Approved");
@@ -65,7 +72,7 @@ async function resolveRemoteApproval(
   hostId: string,
   approvalId: string,
   payload: InboxResolveBody & { decidedBy: string },
-): Promise<void> {
+): Promise<Approval | undefined> {
   const res = await relayClient.request(
     `/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`,
     {
@@ -75,7 +82,13 @@ async function resolveRemoteApproval(
     },
     hostId,
   );
-  if (res.ok) return;
+  if (res.ok) {
+    try {
+      return res.json<Approval>();
+    } catch {
+      return undefined;
+    }
+  }
   let message: string | undefined;
   try {
     message = res.json<{ error?: string }>()?.error;
@@ -173,7 +186,9 @@ function MobileInboxHistoryList({
                 {apr.topicTitle || L("未命名话题", "Untitled topic")}
               </span>
             </span>
-            <span className="m-inbox-kind is-done">{formatApprovalStateLabel(apr, L)}</span>
+            <span className={`m-inbox-kind ${apr.execStatus === "failed" ? "is-err" : "is-done"}`}>
+              {formatApprovalStateLabel(apr, L)}
+            </span>
           </button>
           <ApprovalHistoryWorks approval={apr} agents={agents} hostId={activeHostId} />
         </div>
@@ -290,13 +305,14 @@ export function MobileInboxSheet({
     if (!apr) return;
     try {
       const payload = { ...body, decidedBy: L("手机端", "Mobile") };
+      let settled: Approval | undefined;
       if (entry.hostId === activeHost?.deviceId) {
-        const updated = await api.resolveApproval(apr.id, payload);
-        setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
+        settled = await api.resolveApproval(apr.id, payload);
+        setTopicApprovals((prev) => ({ ...prev, [settled!.id]: settled! }));
       } else {
-        await resolveRemoteApproval(entry.hostId, apr.id, payload);
+        settled = await resolveRemoteApproval(entry.hostId, apr.id, payload);
       }
-      showToast(formatResolveToast(apr, body, L));
+      showToast(formatResolveToast(apr, body, L, settled));
       await refreshAllHostsInbox();
     } catch (e) {
       showToast(e instanceof Error ? e.message : L("操作失败", "Action failed"));

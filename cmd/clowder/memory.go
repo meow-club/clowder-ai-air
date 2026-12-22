@@ -158,8 +158,23 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 	topicFlag := global.String("topic", "", "")
 	agentFlag := global.String("agent", "", "")
 	_ = global.Bool("json", false, "")
-	if err := global.Parse(reorderFlagsFirst(args,
-		map[string]bool{"--api": true, "-api": true, "--data": true, "-data": true, "--topic": true, "-topic": true, "--agent": true, "-agent": true},
+	globalValueFlags := map[string]bool{"--api": true, "-api": true, "--data": true, "-data": true, "--topic": true, "-topic": true, "--agent": true, "-agent": true}
+	beforeDD := args
+	var afterDD []string
+	hasDD := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			beforeDD = args[:i]
+			afterDD = args[i+1:]
+			hasDD = true
+			break
+		}
+		if globalValueFlags[args[i]] && i+1 < len(args) {
+			i++
+		}
+	}
+	if err := global.Parse(reorderFlagsFirst(beforeDD,
+		globalValueFlags,
 		map[string]bool{"--json": true, "-json": true})); err != nil {
 		if err == flag.ErrHelp {
 			fmt.Fprintln(out, memoryHelp)
@@ -168,6 +183,17 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 		return err
 	}
 	rest := global.Args()
+	if hasDD {
+		if len(rest) == 0 {
+			rest = afterDD
+		} else {
+			merged := make([]string, 0, len(rest)+1+len(afterDD))
+			merged = append(merged, rest...)
+			merged = append(merged, "--")
+			merged = append(merged, afterDD...)
+			rest = merged
+		}
+	}
 	if len(rest) == 0 {
 		fmt.Fprintln(out, memoryHelp)
 		return nil

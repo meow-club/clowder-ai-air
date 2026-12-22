@@ -275,6 +275,11 @@ func (m *Manager) dispatchPacket(
 		}
 		var httpErr *lanHTTPError
 		if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
+			if uncertain {
+				// An earlier candidate may already have processed the packet; a later
+				// explicit rejection cannot turn that into a certain failure.
+				return nil, ViaLAN, dur, addr, fmt.Errorf("%w: %v", ErrDeliveryUnknown, err)
+			}
 			return nil, ViaLAN, dur, addr, err
 		}
 		if uncertain {

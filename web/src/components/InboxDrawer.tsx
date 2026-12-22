@@ -289,10 +289,10 @@ function InboxHandledRow({
   const friendDelivery = resolveFriendApprovalDeliveryState(a);
   const isPositive =
     settledState === "custom_reply" ||
-    (settledState === "approved" && friendDelivery !== "offline" && friendDelivery !== "unknown");
+    (settledState === "approved" && a.execStatus !== "failed" && friendDelivery !== "offline" && friendDelivery !== "unknown");
   const isSkipped = settledState === "skipped";
   const chipClass =
-    friendDelivery === "unknown"
+    friendDelivery === "unknown" || a.execStatus === "failed"
       ? "is-error"
       : friendDelivery === "offline"
         ? "is-error"
@@ -307,7 +307,7 @@ function InboxHandledRow({
           ? L("好友离线", "Offline")
           : friendDelivery === "unknown"
             ? L("结果未知", "Unknown")
-            : a.kind === "decision"
+            : a.execStatus === "failed" ? L("执行失败", "Failed") : a.kind === "decision"
               ? L("已拍板", "Decided")
               : L("已批准", "Approved")
       : settledState === "custom_reply"

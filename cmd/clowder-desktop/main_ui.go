@@ -4,11 +4,42 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"sync/atomic"
+	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
+
+const defaultStartupUIReadyTimeout = 15 * time.Second
+
+func watchStartupUIReady(
+	startHidden bool,
+	timeout time.Duration,
+	stopCh <-chan struct{},
+	quitting, uiReady, navCompleted *atomic.Bool,
+	onTimeout func(navDone bool),
+) {
+	if startHidden || timeout <= 0 || onTimeout == nil {
+		return
+	}
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-stopCh:
+			return
+		case <-timer.C:
+		}
+		if (quitting != nil && quitting.Load()) || (uiReady != nil && uiReady.Load()) {
+			return
+		}
+		navDone := navCompleted != nil && navCompleted.Load()
+		onTimeout(navDone)
+	}()
+}
 
 func (s *desktopShell) showMainWindow() {
 	if s.handedOver.Load() {
@@ -116,8 +147,23 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 
 	winOpts := buildMainWindowOptions(windowURL)
 	winOpts.Hidden = s.startHidden
+	startedAt := time.Now()
 	newWin := app.Window.NewWithOptions(winOpts)
-	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { s.uiReady.Store(true) })
+	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		if s.uiReady.CompareAndSwap(false, true) {
+			applog.Info("desktop", "ui.ready", "url", backendURL, "elapsedMs", time.Since(startedAt).Milliseconds())
+		}
+	})
+	if runtime.GOOS == "windows" {
+		newWin.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			if s.navCompleted.CompareAndSwap(false, true) {
+				applog.Info("desktop", "webview.nav_completed", "url", backendURL, "elapsedMs", time.Since(startedAt).Milliseconds())
+			}
+		})
+	}
+	watchStartupUIReady(s.startHidden, defaultStartupUIReadyTimeout, s.watchdogStop, &s.quitting, &s.uiReady, &s.navCompleted, func(navDone bool) {
+		applog.Warn("desktop", "ui.ready_timeout", "url", backendURL, "navCompleted", navDone, "timeout", defaultStartupUIReadyTimeout.String())
+	})
 	newQB := newQuickBrowserController(
 		app,
 		newWin,

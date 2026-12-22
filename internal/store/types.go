@@ -214,7 +214,6 @@ type Agent struct {
 	Profile                  AgentProfile `json:"profile"`
 	Available                bool         `json:"available"`
 	RuntimeUnavailable       bool         `json:"runtimeUnavailable,omitempty"`
-	RuntimeUnavailableKind   string       `json:"runtimeUnavailableKind,omitempty"` // "missing_cli" | "outdated_cli" | "auth"
 	RuntimeUnavailableReason string       `json:"runtimeUnavailableReason,omitempty"`
 	SortOrder                int          `json:"sortOrder"`
 	Truncated                bool         `json:"truncated,omitempty"`

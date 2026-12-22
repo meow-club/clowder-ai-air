@@ -477,7 +477,7 @@ function ApprovalSettledSummary({
                 ? L("送达结果未知 · 切勿自动重发", "Delivery outcome unknown · Do not auto-resend")
                 : approval.chosenOption
                   ? L(`已拍板：${approval.chosenOption}`, `Decided: ${approval.chosenOption}`)
-                  : L("已批准", "Approved")
+                  : approval.execStatus === "failed" ? L("已批准 · 执行失败", "Approved · Execution failed") : L("已批准", "Approved")
           : approvalState === "custom_reply"
             ? L("自定义回复", "Custom response")
             : approvalState === "skipped"
@@ -502,9 +502,9 @@ function ApprovalSettledSummary({
           {approval.execStatus === "succeeded" && approval.execSummary && (
             <div className="inline-apr-settled-sub">{approval.execSummary}</div>
           )}
-          {approval.execStatus === "failed" && approval.execError && (
+          {approval.execStatus === "failed" && (
             <div className="inline-apr-settled-err">
-              {L(`执行失败：${approval.execError}`, `Execution failed: ${approval.execError}`)}
+              {approval.execError ? L(`执行失败：${approval.execError}`, `Execution failed: ${approval.execError}`) : L("执行失败", "Execution failed")}
             </div>
           )}
         </>

@@ -417,7 +417,6 @@ function AppNewTopicDraftSlot({
       projects={workspace.projects}
       agents={workspace.agents}
       harnesses={extras.harnesses}
-      harnessesLoading={extras.harnessesLoading}
       harnessesError={extras.harnessesError}
       onRefreshHarnesses={extras.refreshHarnesses}
       topics={workspace.topics}

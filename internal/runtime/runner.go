@@ -319,30 +319,7 @@ func sanitizeEnvForOS(baseEnv []string, cwd string, stripKeys []string, extra ma
 	if binDir := clowderBinDirForOS(clowderBin, goos); binDir != "" {
 		env = ensureDirOnPathForOS(env, binDir, goos)
 	}
-	_, noopPath := ensureNoopBrowserShim()
-	if !overriddenKeys[normKey("BROWSER")] && noopPath != "" {
-		env = setOrReplaceEnv(env, "BROWSER", noopPath, caseInsensitive)
-	}
-	if !overriddenKeys[normKey("NO_BROWSER")] {
-		env = setOrReplaceEnv(env, "NO_BROWSER", "1", caseInsensitive)
-	}
 	return env
-}
-
-func setOrReplaceEnv(env []string, key, val string, caseInsensitive bool) []string {
-	match := func(k string) bool {
-		if caseInsensitive {
-			return strings.EqualFold(k, key)
-		}
-		return k == key
-	}
-	for i, kv := range env {
-		if k, _, ok := strings.Cut(kv, "="); ok && match(k) {
-			env[i] = key + "=" + val
-			return env
-		}
-	}
-	return append(env, key+"="+val)
 }
 
 func clowderBinDirForOS(binPath, goos string) string {

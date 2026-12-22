@@ -288,14 +288,67 @@ func TestHandParsedSubcommandsHelp(t *testing.T) {
 		}
 	})
 
-	t.Run("reorderFlagsFirst hoists help before double dash", func(t *testing.T) {
+	t.Run("reorderFlagsFirst preserves double dash and rejects unknown flags", func(t *testing.T) {
 		got := reorderFlagsFirst([]string{"pos1", "--help"}, nil, nil)
 		if len(got) != 2 || got[0] != "--help" || got[1] != "pos1" {
 			t.Fatalf("unexpected reordered args: %v", got)
 		}
+
 		gotAfterDD := reorderFlagsFirst([]string{"pos1", "--", "--help"}, nil, nil)
-		if len(gotAfterDD) != 2 || gotAfterDD[0] != "pos1" || gotAfterDD[1] != "--help" {
+		if len(gotAfterDD) != 3 || gotAfterDD[0] != "--" || gotAfterDD[1] != "pos1" || gotAfterDD[2] != "--help" {
 			t.Fatalf("unexpected reordered args after --: %v", gotAfterDD)
+		}
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		if err := fs.Parse(gotAfterDD); err != nil {
+			t.Fatalf("fs.Parse(%v) unexpected err: %v", gotAfterDD, err)
+		}
+		if args := fs.Args(); len(args) != 2 || args[0] != "pos1" || args[1] != "--help" {
+			t.Fatalf("fs.Args() after -- = %v, want [pos1 --help]", args)
+		}
+
+		// Trailing bool flag with =value and -- before -x.
+		bf := map[string]bool{"--json": true, "-json": true}
+		gotBoolEq := reorderFlagsFirst([]string{"--json=true", "--", "-x"}, nil, bf)
+		fsBool := flag.NewFlagSet("test-bool", flag.ContinueOnError)
+		fsBool.SetOutput(io.Discard)
+		asJSON := fsBool.Bool("json", false, "")
+		if err := fsBool.Parse(gotBoolEq); err != nil {
+			t.Fatalf("fsBool.Parse(%v) err: %v", gotBoolEq, err)
+		}
+		if !*asJSON || len(fsBool.Args()) != 1 || fsBool.Args()[0] != "-x" {
+			t.Fatalf("got json=%v args=%v", *asJSON, fsBool.Args())
+		}
+
+		// Unknown flag before -- must NOT be swallowed behind --.
+		gotUnknownBeforeDD := reorderFlagsFirst([]string{"--typo", "--", "-x"}, nil, bf)
+		fsTypo := flag.NewFlagSet("test-typo", flag.ContinueOnError)
+		fsTypo.SetOutput(io.Discard)
+		_ = fsTypo.Bool("json", false, "")
+		if err := fsTypo.Parse(gotUnknownBeforeDD); err == nil {
+			t.Fatalf("expected unknown flag error for %v, got nil", gotUnknownBeforeDD)
+		}
+
+		// Unknown flag without -- must still fail.
+		for _, bad := range [][]string{{"--json", "--typo"}, {"--json", "-x"}} {
+			fsBad := flag.NewFlagSet("test-bad", flag.ContinueOnError)
+			fsBad.SetOutput(io.Discard)
+			_ = fsBad.Bool("json", false, "")
+			if err := fsBad.Parse(reorderFlagsFirst(bad, nil, bf)); err == nil {
+				t.Fatalf("expected unknown flag error for %v, got nil", bad)
+			}
+		}
+
+		// Dash-whitespace text (Markdown bullet) without -- is treated as positional text.
+		gotBullet := reorderFlagsFirst([]string{"--json", "- 已完成：A"}, nil, bf)
+		fsBullet := flag.NewFlagSet("test-bullet", flag.ContinueOnError)
+		fsBullet.SetOutput(io.Discard)
+		bulletJSON := fsBullet.Bool("json", false, "")
+		if err := fsBullet.Parse(gotBullet); err != nil {
+			t.Fatalf("fsBullet.Parse(%v) err: %v", gotBullet, err)
+		}
+		if !*bulletJSON || len(fsBullet.Args()) != 1 || fsBullet.Args()[0] != "- 已完成：A" {
+			t.Fatalf("got bullet json=%v args=%v", *bulletJSON, fsBullet.Args())
 		}
 	})
 }

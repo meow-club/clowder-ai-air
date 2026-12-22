@@ -220,7 +220,9 @@ func sendLANPacket(ctx context.Context, hostPort string, rawPacket []byte) ([]by
 	isClowder := strings.TrimSpace(resp.Header.Get(lanHeaderMarker)) == "1"
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWirePacketBytes))
 	if err != nil {
-		return nil, 0, err
+		// Response headers already arrived, so the peer may have processed the
+		// packet even though the ACK body could not be read completely.
+		return nil, 0, &lanAckReadError{err: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(body))
@@ -239,6 +241,14 @@ type lanHTTPError struct {
 }
 
 func (e *lanHTTPError) Error() string { return e.msg }
+
+// lanAckReadError marks a failure reading the ACK body after HTTP response
+// headers arrived: the packet may already have been processed by the peer.
+type lanAckReadError struct{ err error }
+
+func (e *lanAckReadError) Error() string { return e.err.Error() }
+
+func (e *lanAckReadError) Unwrap() error { return e.err }
 
 // rankReachableLANAddrs probes TCP reachability in parallel with a tight timeout
 // without sending any application payload, returning reachable addresses fastest-first.
@@ -305,7 +315,9 @@ func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyRe
 			var httpErr *lanHTTPError
 			// Only abort fallback on explicit protocol rejections emitted by a real Clowder friend endpoint.
 			if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
-				return nil, dur, addr, false, err
+				// Preserve uncertainty from any earlier attempt that may already
+				// have reached a peer; a later explicit rejection cannot undo it.
+				return nil, dur, addr, uncertain, err
 			}
 			if lanSendMayHaveReachedPeer(err) {
 				uncertain = true
@@ -334,6 +346,10 @@ func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyRe
 // failures after the connection was established or after an HTTP response that
 // could not be verified.
 func lanSendMayHaveReachedPeer(err error) bool {
+	var ackErr *lanAckReadError
+	if errors.As(err, &ackErr) {
+		return true
+	}
 	var httpErr *lanHTTPError
 	if errors.As(err, &httpErr) {
 		return true

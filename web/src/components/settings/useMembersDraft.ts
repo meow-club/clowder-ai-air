@@ -15,7 +15,6 @@ import {
   resolvePostDeleteSelectedId,
   type MemberDeleteErrorState,
 } from "../../lib/memberDraft";
-import { isHarnessOutdated, isHarnessReadyForAutoAdd } from "../../lib/onboardingState";
 import { findCatCafePreset } from "../../lib/uiStyle";
 import { getHarnessInfo, resizeImageToAvatarDataURL } from "../../ui/AgentAvatar";
 import type { AgentProfileSaveFeedback } from "./AgentProfilePane";
@@ -281,7 +280,7 @@ function useMemberCrudActions({
       await refs.onAgentsChangedRef.current();
       if (res.created.length > 0 && (!selectedId || agents.length === 0)) setSelectedId(res.created[0].id);
       setScanFeedback(formatSyncDetectedMessage(res, L));
-      void loadHarnesses(Boolean(adapters && adapters.length > 0));
+      void loadHarnesses(true);
     } catch (e) { setMemberErr(e instanceof Error ? e.message : String(e)); }
     finally { setSyncingDetected(false); }
   };
@@ -450,36 +449,14 @@ function useMemberDraftSyncEffects(params: {
 
 function useMemberHarnessBuckets(harnesses: DetectedHarness[], agents: Agent[]) {
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
-  const readyInstalledHarnesses = useMemo(
-    () => installedHarnesses.filter((h) => isHarnessReadyForAutoAdd(h)),
-    [installedHarnesses],
-  );
-  const outdatedInstalledHarnesses = useMemo(
-    () => installedHarnesses.filter((h) => isHarnessOutdated(h)),
-    [installedHarnesses],
-  );
-  const unauthInstalledHarnesses = useMemo(
-    () => installedHarnesses.filter((h) => !isHarnessOutdated(h) && h.authStatus === "logged_out"),
-    [installedHarnesses],
-  );
-  const unknownInstalledHarnesses = useMemo(
-    () => installedHarnesses.filter((h) => !isHarnessOutdated(h) && h.authStatus !== "logged_out" && !isHarnessReadyForAutoAdd(h)),
-    [installedHarnesses],
-  );
+  const readyInstalledHarnesses = useMemo(() => installedHarnesses.filter((h) => h.authStatus !== "logged_out"), [installedHarnesses]);
+  const unauthInstalledHarnesses = useMemo(() => installedHarnesses.filter((h) => h.authStatus === "logged_out"), [installedHarnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
   const unaddedInstalledHarnesses = useMemo(
     () => readyInstalledHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),
     [readyInstalledHarnesses, agents],
   );
-  return {
-    installedHarnesses,
-    readyInstalledHarnesses,
-    outdatedInstalledHarnesses,
-    unauthInstalledHarnesses,
-    unknownInstalledHarnesses,
-    missingHarnesses,
-    unaddedInstalledHarnesses,
-  };
+  return { installedHarnesses, readyInstalledHarnesses, unauthInstalledHarnesses, missingHarnesses, unaddedInstalledHarnesses };
 }
 
 export function useMembersDraft({

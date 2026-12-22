@@ -262,5 +262,21 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 		t.Fatalf("expected invalid --then member to fail")
 	}
 
+	// 8. topic title preserves dash-leading title after --
+	dashTopic, err := st.CreateTopic(ctx, store.Topic{Title: ""}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"- dash title", "-x", "--help"} {
+		var out bytes.Buffer
+		if err := runTopicCLI([]string{"title", "--topic", dashTopic.ID, "--api", ts.URL, "--", want}, "", nil, &out); err != nil {
+			t.Fatalf("topic title -- %q failed: %v", want, err)
+		}
+		got, _ := st.GetTopic(ctx, dashTopic.ID)
+		if got.Title != want {
+			t.Fatalf("topic title = %q, want %q", got.Title, want)
+		}
+	}
+
 	eng.Wait()
 }

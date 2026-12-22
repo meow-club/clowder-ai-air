@@ -14,7 +14,6 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
-	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -113,10 +112,6 @@ func (s *Server) WarmHarnesses(ctx context.Context) {
 }
 
 func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.DetectedHarness, error) {
-	return s.getHarnessesWithOptions(ctx, refresh, true)
-}
-
-func (s *Server) getHarnessesWithOptions(ctx context.Context, refresh bool, autoProvision bool) ([]runtime.DetectedHarness, error) {
 	for {
 		s.harnessesMu.Lock()
 		if !refresh && len(s.harnessesCache) > 0 {
@@ -139,11 +134,11 @@ func (s *Server) getHarnessesWithOptions(ctx context.Context, refresh bool, auto
 		s.harnessesInFlight = ch
 		s.harnessesMu.Unlock()
 
-		return s.probeAndCacheHarnesses(refresh, autoProvision, ch)
+		return s.probeAndCacheHarnesses(refresh, ch)
 	}
 }
 
-func (s *Server) probeAndCacheHarnesses(refresh bool, autoProvision bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
+func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
 	finishInFlight := func() {
 		s.harnessesInFlight = nil
 		close(inFlightCh)
@@ -191,10 +186,8 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, autoProvision bool, inFlig
 		}
 	}
 	s.syncNewLibraryTargets()
-	if autoProvision {
-		s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
-		s.publishAgentsChanged(context.Background(), nil)
-	}
+	s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
+	s.publishAgentsChanged(context.Background(), nil)
 	return detected, nil
 }
 
@@ -206,30 +199,38 @@ func (s *Server) lifeCtxOrBg() context.Context {
 }
 
 func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
-	ready := make([]string, 0, len(detected))
+	loggedIn := make([]string, 0, len(detected))
+	unknown := make([]string, 0, len(detected))
 	for _, h := range detected {
-		if !h.Installed || h.AuthStatus != runtime.AuthStateLoggedIn {
+		if !h.Installed || h.AuthStatus == runtime.AuthStateLoggedOut {
 			continue
 		}
-		if h.CompatStatus != runtime.CompatStatusCompatible {
-			continue
+		if h.AuthStatus == runtime.AuthStateLoggedIn {
+			loggedIn = append(loggedIn, h.ID)
+		} else {
+			unknown = append(unknown, h.ID)
 		}
-		ready = append(ready, h.ID)
 	}
-	return ready
+	return append(loggedIn, unknown...)
 }
 
-func (s *Server) isAdapterCompatibleForProvision(adapter string) bool {
+func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
 	if adp == "" {
 		return false
 	}
 	if hm := s.snapshotHarnessesMap(); hm != nil {
 		if h, ok := hm[adp]; ok {
-			return h.Installed && h.CompatStatus == runtime.CompatStatusCompatible
+			return h.Installed
 		}
+		return false
 	}
-	return false
+	sp, ok := runtime.FindSpec(adp)
+	if !ok {
+		return false
+	}
+	_, found := runtime.ResolveSpecBinary(sp)
+	return found
 }
 
 // maybeAutoProvisionAgents idempotently seeds starter agents on a blank install
@@ -283,7 +284,7 @@ func (s *Server) maybeAutoProvisionForAdaptersWithAccounts(ctx context.Context, 
 			continue
 		}
 		seen[adp] = true
-		if s.isAdapterCompatibleForProvision(adp) {
+		if s.isAdapterInstalledForProvision(adp) {
 			installed = append(installed, adp)
 		}
 	}
@@ -303,11 +304,7 @@ func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {
 		if cur.ModelsSource == "live" || !cur.Installed {
 			continue
 		}
-		if cur.CompatStatus == runtime.CompatStatusOutdated || cur.CompatStatus == runtime.CompatStatusIncompatible {
-			continue
-		}
-		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" &&
-			procutil.SamePath(prev.Path, cur.Path) && prev.Version == cur.Version {
+		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" {
 			detected[i].Models = prev.Models
 			detected[i].ModelOptions = prev.ModelOptions
 			detected[i].ModelsSource = prev.ModelsSource
