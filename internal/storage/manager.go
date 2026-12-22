@@ -18,6 +18,10 @@ type Manager struct {
 	cleanupEvents sync.Mutex // Serialize stop notifications with phase and terminal events.
 	scan          func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
 	notify        func(Snapshot)
+	cachePath     func() string
+	loadedPath    string
+	lastScanAt    time.Time
+	now           func() time.Time
 	last, current Snapshot
 	cancel        context.CancelFunc
 	stopCancel    context.CancelFunc
@@ -26,49 +30,147 @@ type Manager struct {
 }
 
 func New(scan func(context.Context, string, bool, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
-	return &Manager{scan: scan, notify: notify, current: Snapshot{Status: "idle"}}
+	return &Manager{scan: scan, notify: notify, now: time.Now, current: Snapshot{Status: "idle"}}
+}
+
+// SetCachePath configures a lazy resolver for the database path. Empty paths and
+// ":memory:" disable disk persistence without consuming the one-time load.
+func (m *Manager) SetCachePath(fn func() string) {
+	m.mu.Lock()
+	m.cachePath = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) currentNow() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *Manager) resolveCachePath() string {
+	m.mu.Lock()
+	fn := m.cachePath
+	m.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return resolveCacheFile(fn())
+}
+
+func (m *Manager) ensureLoaded() string {
+	m.mu.Lock()
+	fn := m.cachePath
+	loaded := m.loadedPath
+	m.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	path := resolveCacheFile(fn())
+	if path == "" || path == loaded {
+		return path
+	}
+	cached, ok := loadCache(path)
+	m.mu.Lock()
+	if m.loadedPath != path {
+		m.loadedPath = path
+		if ok && m.last.ScannedAt == nil && m.current.Status == "idle" && m.cancel == nil && m.stopCancel == nil {
+			m.last = cached
+			m.current = cached
+		}
+	}
+	m.mu.Unlock()
+	return path
 }
 
 func (m *Manager) Snapshot() Snapshot {
+	m.ensureLoaded()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current
 }
 
 func (m *Manager) StartScan(priority string, local bool) Snapshot {
+	return m.StartScanAuto(priority, local, false)
+}
+
+func (m *Manager) StartScanAuto(priority string, local bool, auto bool) Snapshot {
+	path := m.ensureLoaded()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil || m.closed || m.stopCancel != nil {
 		return m.current
 	}
+	if auto && priority == "" && !m.lastScanAt.IsZero() && !m.last.Cached && m.last.ScannedAt != nil && m.currentNow().Sub(m.lastScanAt) < AutoScanCooldown {
+		return m.current
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	m.current = Snapshot{Status: "scanning"}
+	hasPrev := m.last.ScannedAt != nil || len(m.last.Entries) > 0
+	if hasPrev {
+		m.current = m.last
+		m.current.Status = "scanning"
+		m.current.Error = ""
+		m.current.Scan = &ScanProgress{}
+	} else {
+		m.current = Snapshot{Status: "scanning"}
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
 		result, err := m.scan(ctx, priority, local, func(p Snapshot) {
 			m.mu.Lock()
+			if m.last.ScannedAt != nil || len(m.last.Entries) > 0 {
+				m.current.Status = "scanning"
+				m.current.Scan = &ScanProgress{Current: p.Current, Files: p.Files, Bytes: p.Bytes}
+				emit := m.current
+				emit.Entries = nil
+				emit.Volumes = nil
+				m.mu.Unlock()
+				m.notify(emit)
+				return
+			}
 			entries := m.current.Entries
 			m.current = p
 			if p.Entries == nil {
 				m.current.Entries = entries
 			}
+			m.current.Scan = &ScanProgress{Current: p.Current, Files: p.Files, Bytes: p.Bytes}
 			m.mu.Unlock()
 			m.notify(p)
 		})
+		if ctx.Err() == nil && err == nil {
+			now := m.currentNow().UTC()
+			result.ScannedAt = &now
+			result.Cached = false
+			result.Scan = nil
+			// Persist while holding the scan exclusivity (m.cancel != nil) and without m.mu,
+			// so a subsequent cleanup cannot race ahead and get overwritten by an older scan.
+			if path != "" {
+				if saveErr := saveCache(path, result); saveErr != nil {
+					log.Printf("storage save cache failed: %v", saveErr)
+				}
+			}
+		}
 		m.mu.Lock()
 		switch {
 		case ctx.Err() != nil:
-			result = m.last
-			result.Status = "canceled"
+			if m.last.ScannedAt != nil || len(m.last.Entries) > 0 {
+				result = m.last
+				result.Status = "canceled"
+				result.Scan = nil
+			} else {
+				result = Snapshot{Status: "canceled"}
+			}
 		case err != nil:
 			result = m.last
 			result.Status = "error"
 			result.Error = err.Error()
+			result.Scan = nil
 		default:
 			m.last = result
+			m.lastScanAt = *result.ScannedAt
 		}
 		m.current = result
 		m.cancel = nil
@@ -98,7 +200,11 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
-	entries := m.Snapshot().Entries
+	snap := m.Snapshot()
+	if snap.Cached {
+		return ErrUnsafe
+	}
+	entries := snap.Entries
 	// Reveal the containing folder only. Even resolving a dangling shell is unsafe.
 	for _, e := range entries {
 		if e.Group == "untracked" && e.original != nil && link(e.original) && procutil.SamePath(p, e.Path) {
@@ -332,6 +438,11 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	}
 	if changed {
 		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
+		if path := m.resolveCachePath(); path != "" && v.ScannedAt != nil {
+			if saveErr := saveCache(path, v); saveErr != nil {
+				log.Printf("storage save cache after cleanup failed: %v", saveErr)
+			}
+		}
 	}
 	m.cleanupEvents.Lock()
 	defer m.cleanupEvents.Unlock()

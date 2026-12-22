@@ -138,16 +138,23 @@ func (s *Server) registerStorage() {
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "storage_scan_updated", Data: v})
 		}
 	})
+	s.storage.SetCachePath(s.commonsDataPath)
 	s.mux.HandleFunc("GET /api/v1/storage/snapshot", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.storage.Snapshot()) })
 	s.mux.HandleFunc("POST /api/v1/storage/scan", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			PriorityPath string `json:"priorityPath"`
+			Auto         bool   `json:"auto"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			writeErr(w, 400, err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, s.storage.StartScan(req.PriorityPath, localStorageRequest(r)))
+		snap := s.storage.StartScanAuto(req.PriorityPath, localStorageRequest(r), req.Auto)
+		status := http.StatusAccepted
+		if snap.Status != "scanning" {
+			status = http.StatusOK
+		}
+		writeJSON(w, status, snap)
 	})
 	s.mux.HandleFunc("POST /api/v1/storage/scan/cancel", func(w http.ResponseWriter, r *http.Request) {
 		s.storage.CancelScan()

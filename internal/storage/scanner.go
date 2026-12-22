@@ -47,7 +47,7 @@ func (s Sources) dataEntries(ctx context.Context) ([]Entry, error) {
 	}
 	cats := map[string]string{
 		"memory.db": "memory", "memory.db-wal": "memory", "memory.db-shm": "memory",
-		"feedback.json": "config", "friends.json": "config", "relay.json": "config", "server.json": "config",
+		"feedback.json": "config", "friends.json": "config", "relay.json": "config", "server.json": "config", "storage-cache.json": "config",
 		db:                  "database",
 		db + "-wal":         "database",
 		db + "-shm":         "database",

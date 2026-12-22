@@ -531,6 +531,12 @@ export interface CleanupProgress {
   currentPath?: string;
 }
 
+export interface StorageScanProgress {
+  current?: string;
+  files: number;
+  bytes: number;
+}
+
 export interface StorageSnapshot extends PRHint {
   cleanup?: CleanupProgress;
   cleanupResults?: WorktreeCleanupResult[];
@@ -545,6 +551,9 @@ export interface StorageSnapshot extends PRHint {
   unreadableCount: number;
   truncated: boolean;
   cleanBytes: number;
+  scannedAt?: string;
+  cached?: boolean;
+  scan?: StorageScanProgress;
   entries: StorageEntry[] | null;
   volumes: { name: string; free: number; total: number }[] | null;
 }

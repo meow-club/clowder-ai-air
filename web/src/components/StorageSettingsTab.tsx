@@ -4,7 +4,7 @@ import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useR
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { cleanupReason, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { cleanupReason, cleanableStorageCount, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
 import { SearchField } from "../ui/SearchField";
@@ -16,6 +16,20 @@ type BilingualFn = (zh: string, en: string) => string;
 type StorageGroupInfo = { value: string; label: string; color: string; bytes: number; display: string };
 type StorageOperation = "running" | "cleaning" | undefined;
 
+function formatScannedAgo(scannedAt: string | undefined, L: BilingualFn): string {
+  if (!scannedAt) return "";
+  const ms = Date.parse(scannedAt);
+  if (!Number.isFinite(ms)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60) return L("刚刚", "just now");
+  const min = Math.floor(sec / 60);
+  if (min < 60) return L(`${min} 分钟前`, `${min}m ago`);
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return L(`${hr} 小时前`, `${hr}h ago`);
+  const day = Math.floor(hr / 24);
+  return L(`${day} 天前`, `${day}d ago`);
+}
+
 function ScanProgress({ snapshot, update }: {
   snapshot: StorageSnapshot;
   update: React.Ref<(next: StorageSnapshot) => void>;
@@ -23,7 +37,9 @@ function ScanProgress({ snapshot, update }: {
   const { L } = useI18n();
   const [progress, setProgress] = useState(snapshot);
   useImperativeHandle(update, () => setProgress, []);
-  return <span>{progress.files.toLocaleString()} {L("个文件", "files")} · {size(progress.bytes)}</span>;
+  const files = progress.scan ? progress.scan.files : progress.files;
+  const bytes = progress.scan ? progress.scan.bytes : progress.bytes;
+  return <span>{files.toLocaleString()} {L("个文件", "files")} · {size(bytes)}</span>;
 }
 
 function cleanupReceipt(targets: StorageEntry[], results: WorktreeCleanupResult[]): Receipt {
@@ -100,17 +116,22 @@ function useStorageSnapshot(setError: (err: string) => void) {
       onStorageScanUpdated: next => {
         store.set(next.cleanup);
         if (next.cleanup && !next.entries) return;
-        if (next.status === "scanning" && !next.entries && progress.current) {
+        if (next.status === "scanning" && (!next.entries || next.scan) && progress.current) {
           progress.current(next);
-          return;
+          if (!next.entries) return;
         }
         revision.current++;
         setSnapshot(prev => storageUpdate(prev, next));
       },
     });
-    void refresh();
+    const request = ++revision.current;
+    void api.scanStorage(undefined, true).then(next => {
+      if (request === revision.current) { store.set(next.cleanup); setSnapshot(prev => storageUpdate(prev, next)); }
+    }).catch(err => {
+      if (request === revision.current) setError(String(err));
+    });
     return () => { revision.current++; unsubscribe(); };
-  }, [refresh, store]);
+  }, [refresh, setError, store]);
 
   return { snapshot, progress, refresh, store };
 }
@@ -258,10 +279,11 @@ function StorageCleanupDialog({
 }
 
 function StorageStatusFeedback({
-  toast, snapshot, scanning, busy, progress, L, onCancelScan,
+  toast, snapshot, hasResults, scanning, busy, progress, L, onCancelScan,
 }: {
   toast: string;
   snapshot: StorageSnapshot | undefined;
+  hasResults: boolean;
   scanning: boolean;
   busy: boolean;
   progress: React.RefObject<((next: StorageSnapshot) => void) | null>;
@@ -270,9 +292,9 @@ function StorageStatusFeedback({
 }) {
   return <>
     {toast && <div className="storage-toast" role="status">{toast}</div>}
-    {snapshot?.error && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
-    {snapshot?.status === "canceled" && <small>{L("已取消扫描", "Scan canceled")}</small>}
-    {scanning && snapshot && <div className="storage-line" role="status">
+    {snapshot?.error && !hasResults && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
+    {snapshot?.status === "canceled" && !hasResults && <small>{L("已取消扫描", "Scan canceled")}</small>}
+    {scanning && snapshot && !hasResults && <div className="storage-line" role="status">
       <progress aria-label={L("正在扫描", "Scanning")} />
       <strong>{L("正在扫描", "Scanning")}</strong>
       <ScanProgress snapshot={snapshot} update={progress} />
@@ -282,19 +304,59 @@ function StorageStatusFeedback({
 }
 
 function StorageSummaryCard({
-  snapshot, groups, group, busy, scanButton, L, onScan, onSelectGroup,
+  snapshot, groups, group, scanning, busy, progress, showRescan, showErrorBanner, scanButton, L, onScan, onCancelScan, onDismissError, onSelectGroup,
 }: {
   snapshot: StorageSnapshot;
   groups: StorageGroupInfo[];
   group: string;
+  scanning: boolean;
   busy: boolean;
+  progress: React.RefObject<((next: StorageSnapshot) => void) | null>;
+  showRescan: boolean;
+  showErrorBanner: boolean;
   scanButton: React.ReactNode;
   L: BilingualFn;
   onScan: () => void;
+  onCancelScan: () => void;
+  onDismissError: () => void;
   onSelectGroup: (next: string) => void;
 }) {
+  const ago = formatScannedAgo(snapshot.scannedAt, L);
+  const scanFiles = snapshot.scan ? snapshot.scan.files : snapshot.files;
+  const fillPct = scanning ? Math.min(92, Math.max(12, Math.round((scanFiles / 50000) * 100))) : 0;
   return <>
-    <div className="storage-line"><small>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</small>{!snapshot.worktreeCheckFailed && scanButton}</div>
+    <div className="storage-meta-bar">
+      <div className="storage-meta-left" role={scanning ? "status" : undefined}>
+        {scanning ? <>
+          <span className="is-live"><RefreshCw size={13} />{L("正在后台更新", "Updating in background")}</span>
+          <span>·</span>
+          <ScanProgress snapshot={snapshot} update={progress} />
+          {ago && <><span>·</span><span>{L("上次扫描 ", "Last scanned ")}{ago}</span></>}
+        </> : ago ? (
+          <span>{L("上次扫描 ", "Last scanned ")}{ago} · {L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</span>
+        ) : (
+          <span>{L("按文件大小统计，实际占用以磁盘为准", "File sizes may differ from disk usage")}</span>
+        )}
+      </div>
+      {scanning ? (
+        <button className="btn btn-sm" disabled={busy} onClick={onCancelScan}>{L("取消", "Cancel")}</button>
+      ) : (showRescan && !snapshot.worktreeCheckFailed && !showErrorBanner) ? scanButton : null}
+    </div>
+    {snapshot.cached && !scanning && snapshot.status === "canceled" && (
+      <div className="storage-cache-notice" role="status">
+        <span>{L("当前展示上次扫描的本地缓存，清理与打开文件夹前需重新扫描核验", "Showing local cache from the last scan. Rescan to verify before cleaning or opening folders.")}</span>
+        <button className="btn primary btn-sm" disabled={busy} onClick={onScan}>{L("立即扫描核验", "Rescan to verify")}</button>
+      </div>
+    )}
+    {showErrorBanner && (
+      <div className="storage-error-inline" role="alert">
+        <span>{L("后台刷新失败，当前保留上次扫描结果", "Refresh failed. Showing the previous scan result.")}{snapshot.error ? ` · ${snapshot.error}` : ""}</span>
+        <div className="storage-error-actions">
+          <button className="storage-link" disabled={busy} onClick={onScan}>{L("重试", "Retry")}</button>
+          <button className="icon-btn" aria-label={L("关闭提示", "Dismiss")} onClick={onDismissError}><X size={14} /></button>
+        </div>
+      </div>
+    )}
     {snapshot.worktreeCheckFailed && <div className="storage-line" role="alert">
       <span>{L("部分项目或 Git 仓库无法读取，工作树清单可能不完整。", "Some projects or Git repositories could not be read. The worktree list may be incomplete.")}</span>
       <button className="storage-link" disabled={busy} onClick={onScan}>{L("重新扫描", "Rescan")}</button>
@@ -302,12 +364,13 @@ function StorageSummaryCard({
     {snapshot.truncated && <div role="alert">{L("大小统计已达上限（最多 500,000 个文件或 30 秒），可优先统计未完成的项目。", "Partial results. Reached 500,000 files or 30 seconds.")}</div>}
     {!!snapshot.unreadableCount && <div role="alert">{L("无法读取的项目", "Unreadable items")} · {snapshot.unreadableCount}</div>}
     <div className="storage-card">
+      {scanning && <div className="storage-card-progress" aria-hidden="true"><div className="storage-card-progress-fill" style={{ width: `${fillPct}%` }} /></div>}
       <div className="storage-line">
         <div><small>{L("已统计文件大小", "Total file size")}</small><strong className="storage-total">{size(snapshot.bytes)}</strong></div>
-        {snapshot.cleanBytes ? <small>{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small> : <small>{L("暂无可清理项", "Nothing to clean")}</small>}
+        {snapshot.cleanBytes ? <small className="storage-cleanable-sum">{L("可清理 ", "Cleanable ") + size(snapshot.cleanBytes)}</small> : <small className="storage-cleanable-sum">{L("暂无可清理项", "Nothing to clean")}</small>}
       </div>
       <div className="storage-meter">{groups.map(g => <span key={g.value} style={{ flex: g.bytes, background: g.color }} />)}</div>
-      <div className="storage-line">{groups.map(g => <button key={g.value} aria-pressed={group === g.value}
+      <div className="storage-line storage-legend">{groups.map(g => <button key={g.value} aria-pressed={group === g.value}
         onClick={() => onSelectGroup(group === g.value ? "" : g.value)}><i style={{ background: g.color }} />{g.label} {g.display}</button>)}</div>
       <div className="storage-volumes"><span><HardDrive size={13} /> {L("磁盘可用 / 总容量", "Free / total")}</span>
         {snapshot.volumes?.map(v => <span key={v.name}>{v.name} {size(v.free)} / {size(v.total)}</span>)}
@@ -317,12 +380,13 @@ function StorageSummaryCard({
 }
 
 function StorageEntryRow({
-  entry: e, open, agents, scanning, busy, reveal, reasons, L, onToggle, onReveal, onPrioritize, onClean, onTopic, onWorks, onPlugins,
+  entry: e, open, agents, scanning, cached, busy, reveal, reasons, L, onToggle, onReveal, onPrioritize, onClean, onTopic, onWorks, onPlugins,
 }: {
   entry: StorageEntry;
   open: boolean;
   agents: Agent[];
   scanning: boolean;
+  cached: boolean;
   busy: boolean;
   reveal: string;
   reasons: Record<string, string>;
@@ -337,6 +401,10 @@ function StorageEntryRow({
 }) {
   const { failure, label } = useCleanupRow(e.path);
   const active = open ? agents.filter(a => e.agentIds?.includes(a.id)) : [];
+  const revealDisabled = busy || cached || !!label || failure?.pathExists === false || !canRevealStorage(e, cached);
+  const revealTitle = cached ? L("重启后需重新扫描核验才能打开文件夹", "Rescan to verify before opening folder") : reveal;
+  const canClean = Boolean(e.cleanTargetId) && !cached && !scanning;
+  const showLockedClean = Boolean(e.cleanKind) && !e.cleanTargetId && cached;
   return (
     <div className="storage-item" data-storage-path={e.path}>
       <div className="storage-line storage-main">
@@ -345,9 +413,11 @@ function StorageEntryRow({
           <span><b className={e.prNumber ? "storage-pr" : undefined}>{e.prNumber ? <strong title={e.name}>{e.name}</strong> : e.name}{!failure && e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}</b><small title={e.path}>{e.path}</small></span>
           <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
         </button>
-        <button className="icon-btn" title={reveal} aria-label={reveal} disabled={busy || scanning || !!label || failure?.pathExists === false || !canRevealStorage(e)}
+        <button className="icon-btn" title={revealTitle} aria-label={revealTitle} disabled={revealDisabled}
           onClick={onReveal}><FolderOpen size={15} /></button>
-        {label ? <small role="status">{label}</small> : failure || scanning ? null : canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={onPrioritize}>{L("优先统计", "Prioritize")}</button> : e.cleanTargetId && <button className="storage-clean" disabled={busy} onClick={onClean}>{L("清理", "Clean")}</button>}
+        {label ? <small role="status">{label}</small> : failure ? null : showLockedClean ? (
+          <button className="storage-clean" disabled title={L("重启后需重新扫描核验才能清理", "Rescan to verify before cleaning")}>{L("清理", "Clean")}</button>
+        ) : scanning ? null : canPrioritize(e) ? <button className="storage-link" disabled={busy} onClick={onPrioritize}>{L("优先统计", "Prioritize")}</button> : canClean && <button className="storage-clean" disabled={busy} onClick={onClean}>{L("清理", "Clean")}</button>}
       </div>
       {failure && <CleanupFailure failure={failure} entry={e} reasons={reasons} agents={agents} busy={busy || scanning} onTopic={onTopic} onReveal={onReveal} />}
       {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
@@ -368,7 +438,7 @@ function StorageEntryRow({
 }
 
 function StorageGroupSection({
-  groupInfo: g, items, snapshot, hasProjects, query, only, scanning, busy, expanded, agents, reveal, reasons, L,
+  groupInfo: g, items, snapshot, hasProjects, query, only, scanning, cached, busy, expanded, agents, reveal, reasons, L,
   onPickProject, onSetTargets, onScan, onToggleExpand, onReveal, onTopic, onWorks, onPlugins,
 }: {
   groupInfo: StorageGroupInfo;
@@ -378,6 +448,7 @@ function StorageGroupSection({
   query: string;
   only: boolean;
   scanning: boolean;
+  cached: boolean;
   busy: boolean;
   expanded: string[];
   agents: Agent[];
@@ -400,7 +471,7 @@ function StorageGroupSection({
           <button className="storage-link" onClick={onPickProject}>{hasProjects ? L("重新选择目录", "Choose another folder") : L("关联项目", "Link project")}</button>
         </div> : null;
   }
-  const merged = scanning ? [] : mergedWorktrees(items);
+  const merged = (scanning || cached) ? [] : mergedWorktrees(items);
   return (
     <section>
       <div className="storage-line">
@@ -421,6 +492,7 @@ function StorageGroupSection({
             open={expanded.includes(e.path)}
             agents={agents}
             scanning={scanning}
+            cached={cached}
             busy={busy}
             reveal={reveal}
             reasons={reasons}
@@ -456,6 +528,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const [only, setOnly] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [dismissedError, setDismissedError] = useState("");
   const [picking, setPicking] = useState(false);
   const { snapshot: latest, progress, refresh, store } = useStorageSnapshot(setError);
   const { toast, operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean } =
@@ -487,12 +560,18 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   });
   const rows = storageRows(entries, group, query, only, retained);
   const scanning = snapshot?.status === "scanning";
-  const hasResults = snapshot && (snapshot.status === "done" || entries.length > 0);
-  const scanButton = <button className={hasResults ? "btn" : "btn primary"} disabled={busy} onClick={() => scan()}>
-    <RefreshCw size={14} />{L("扫描占用", "Scan storage")}
+  const cached = Boolean(snapshot?.cached);
+  const hasResults = Boolean(snapshot && (snapshot.status === "done" || snapshot.scannedAt || entries.length > 0));
+  const hasSummary = Boolean(snapshot && (snapshot.status === "done" || snapshot.scannedAt || (!scanning && entries.length > 0)));
+  const errKey = snapshot?.error ? `${snapshot.status}:${snapshot.error}` : "";
+  const showErrorBanner = Boolean(hasSummary && snapshot?.status === "error" && errKey !== dismissedError);
+  const showRescan = !(cached && snapshot?.status === "canceled");
+  const scanButton = <button className={hasSummary ? "btn btn-sm" : "btn primary"} disabled={busy} onClick={() => scan()}>
+    <RefreshCw size={14} />{hasSummary ? L("重新扫描", "Rescan") : L("扫描占用", "Scan storage")}
   </button>;
   const reveal = L("在文件夹中显示", "Show in folder");
   const toggleExpand = (path: string) => setExpanded(prev => prev.includes(path) ? prev.filter(p => p !== path) : [...prev, path]);
+  const cancelScan = () => void run(async () => { await api.cancelStorage(); await refresh(); });
 
   return <>
     <SettingsHeader title={t("settings.tab.storage")} onClose={onClose} />
@@ -510,8 +589,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     <div className="settings-body storage-body">
       <CleanupBar receipt={receipt} busy={busy || scanning} onLocate={locate} />
       <StorageStatusFeedback
-        toast={toast} snapshot={snapshot} scanning={scanning} busy={busy} progress={progress} L={L}
-        onCancelScan={() => void run(async () => { await api.cancelStorage(); await refresh(); })}
+        toast={toast} snapshot={snapshot} hasResults={hasSummary} scanning={scanning} busy={busy} progress={progress} L={L}
+        onCancelScan={cancelScan}
       />
       {!hasResults ? scanning ? null : <div className="storage-empty">
         <HardDrive size={32} />
@@ -519,16 +598,18 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         <small>{L("按需扫描猫咖数据、项目工作树和 CLI 本地目录。扫描不会删除文件。", "Scan Clowder, worktrees and CLI folders on demand. Scanning never deletes files.")}</small>
         {scanButton}
       </div> : <>
-        {!scanning && <StorageSummaryCard
-          snapshot={snapshot} groups={groups} group={group} busy={busy} scanButton={scanButton} L={L}
-          onScan={() => scan()} onSelectGroup={setGroup}
+        {hasSummary && snapshot && <StorageSummaryCard
+          snapshot={snapshot} groups={groups} group={group} scanning={scanning} busy={busy} progress={progress}
+          showRescan={showRescan} showErrorBanner={showErrorBanner} scanButton={scanButton} L={L}
+          onScan={() => { setDismissedError(""); scan(); }} onCancelScan={cancelScan}
+          onDismissError={() => setDismissedError(errKey)} onSelectGroup={setGroup}
         />}
         <div className="storage-filter-bar">
           <SearchField variant="card" size="md" fullWidth className="storage-search"
             value={query} onChange={setQuery} placeholder={L("搜索名称或路径", "Search name or path")} />
           <div className="storage-segment">
             <button aria-pressed={!only} onClick={() => setOnly(false)}>{L("全部", "All")}</button>
-            <button aria-pressed={only} onClick={() => setOnly(true)}>{L("仅可清理", "Cleanable")} ({entries.filter(e => e.cleanTargetId).length})</button>
+            <button aria-pressed={only} onClick={() => setOnly(true)}>{L("仅可清理", "Cleanable")} ({cleanableStorageCount(entries)})</button>
           </div>
           <SelectField variant="filter" defaultValue="" align="right" ariaLabel={L("按分类筛选", "Filter by category")}
             className="storage-filter-select" value={group} onChange={setGroup}
@@ -536,8 +617,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         </div>
         {groups.map(g => (group && group !== g.value) ? null : (
           <StorageGroupSection
-            key={g.value} groupInfo={g} items={rows.filter(e => e.group === g.value)} snapshot={snapshot}
-            hasProjects={hasProjects} query={query} only={only} scanning={scanning} busy={busy} expanded={expanded}
+            key={g.value} groupInfo={g} items={rows.filter(e => e.group === g.value)} snapshot={snapshot!}
+            hasProjects={hasProjects} query={query} only={only} scanning={scanning} cached={cached} busy={busy} expanded={expanded}
             agents={agents} reveal={reveal} reasons={reasons} L={L}
             onPickProject={() => setPicking(true)} onSetTargets={setTargets} onScan={scan}
             onToggleExpand={toggleExpand} onReveal={path => void run(() => api.revealStorage(path))}
