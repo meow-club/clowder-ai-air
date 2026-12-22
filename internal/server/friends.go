@@ -200,6 +200,7 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name           *string   `json:"name"`
 		ManualLANAddrs *[]string `json:"manualLanAddrs"`
+		ReplyPolicy    *string   `json:"replyPolicy"`
 		ShareNote      *string   `json:"shareNote"`
 		ExposedCatIDs  *[]string `json:"exposedCatIds"`
 	}
@@ -213,7 +214,7 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	snap, err := s.friends.UpdateFriendFields(r.Context(), id, body.Name, body.ManualLANAddrs, body.ShareNote, body.ExposedCatIDs)
+	snap, err := s.friends.UpdateFriendFields(r.Context(), id, body.Name, body.ManualLANAddrs, body.ReplyPolicy, body.ShareNote, body.ExposedCatIDs)
 	if err != nil {
 		if errors.Is(err, friends.ErrFriendNotFound) {
 			writeErr(w, http.StatusNotFound, err)
@@ -312,54 +313,17 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var fromCatName string
-	if body.AgentID != "" && s.store != nil {
-		if agents, err := s.store.ListAgents(r.Context()); err == nil {
-			for _, a := range agents {
-				if a.ID == body.AgentID {
-					fromCatName = a.DisplayName
-					if strings.TrimSpace(fromCatName) == "" {
-						fromCatName = a.Name
-					}
-					break
-				}
-			}
-		}
+	f, ok := s.friends.FindFriend(body.Friend)
+	if !ok {
+		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
+		return
 	}
-
-	isFriendTopic := false
-	if strings.TrimSpace(body.TopicID) != "" && s.store != nil {
-		if tp, terr := s.store.GetTopic(r.Context(), body.TopicID); terr == nil {
-			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
-		}
+	p := friendSendPayload{FriendDeviceID: f.DeviceID, TargetCat: body.Cat, Text: strings.TrimSpace(body.Text), ThreadID: body.ThreadID}
+	if friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAskBeforeSend {
+		s.requestFriendApproval(w, r, f, p, strings.TrimSpace(body.TopicID), body.AgentID)
+		return
 	}
-
-	res, err := s.friends.SendMessage(r.Context(), friends.SendRequest{
-		FriendQuery:   body.Friend,
-		TargetCat:     body.Cat,
-		Text:          body.Text,
-		ThreadID:      body.ThreadID,
-		LocalTopicID:  body.TopicID,
-		LocalAgentID:  body.AgentID,
-		LocalCatName:  fromCatName,
-		IsFriendTopic: isFriendTopic,
-	})
-	if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && (err == nil || errors.Is(err, friends.ErrFriendOffline)) {
-		_, _ = s.engine.RecordFriendOutbound(r.Context(), engine.FriendOutboundRecord{
-			TopicID:        body.TopicID,
-			FromAgentID:    body.AgentID,
-			FromCatName:    fromCatName,
-			FriendDeviceID: res.FriendDeviceID,
-			FriendName:     res.FriendName,
-			TargetCatName:  res.TargetCat,
-			Via:            string(res.Via),
-			LatencyMS:      res.LatencyMS,
-			ThreadID:       res.ThreadID,
-			Text:           body.Text,
-			Offline:        res.Offline,
-			ErrorText:      res.Error,
-		})
-	}
+	res, err := s.sendFriendMessage(r.Context(), p, body.TopicID, body.AgentID, false)
 	if err != nil {
 		if errors.Is(err, friends.ErrFriendOffline) {
 			writeJSON(w, http.StatusConflict, res)
@@ -377,4 +341,56 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) sendFriendMessage(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool) (friends.SendResult, error) {
+	var fromCatName string
+	if agentID != "" && s.store != nil {
+		if agents, err := s.store.ListAgents(ctx); err == nil {
+			for _, a := range agents {
+				if a.ID == agentID {
+					fromCatName = a.DisplayName
+					if strings.TrimSpace(fromCatName) == "" {
+						fromCatName = a.Name
+					}
+					break
+				}
+			}
+		}
+	}
+
+	isFriendTopic := false
+	if strings.TrimSpace(topicID) != "" && s.store != nil {
+		if tp, terr := s.store.GetTopic(ctx, topicID); terr == nil {
+			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
+		}
+	}
+
+	res, err := s.friends.SendMessage(ctx, friends.SendRequest{
+		FriendDeviceID: p.FriendDeviceID,
+		TargetCat:      p.TargetCat,
+		Text:           p.Text,
+		ThreadID:       p.ThreadID,
+		LocalTopicID:   topicID,
+		LocalAgentID:   agentID,
+		LocalCatName:   fromCatName,
+		IsFriendTopic:  isFriendTopic,
+	})
+	if s.engine != nil && strings.TrimSpace(topicID) != "" && (err == nil || !approved && errors.Is(err, friends.ErrFriendOffline)) {
+		_, _ = s.engine.RecordFriendOutbound(ctx, engine.FriendOutboundRecord{
+			TopicID:        topicID,
+			FromAgentID:    agentID,
+			FromCatName:    fromCatName,
+			FriendDeviceID: res.FriendDeviceID,
+			FriendName:     res.FriendName,
+			TargetCatName:  res.TargetCat,
+			Via:            string(res.Via),
+			LatencyMS:      res.LatencyMS,
+			ThreadID:       res.ThreadID,
+			Text:           p.Text,
+			Offline:        res.Offline,
+			ErrorText:      res.Error,
+		})
+	}
+	return res, err
 }

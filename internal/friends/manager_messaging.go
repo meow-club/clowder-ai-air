@@ -23,7 +23,13 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	if text == "" {
 		return SendResult{}, errors.New("消息内容不能为空")
 	}
-	f, ok := m.store.findFriend(req.FriendQuery)
+	var f Friend
+	var ok bool
+	if req.FriendDeviceID != "" {
+		f, ok = m.store.getFriend(req.FriendDeviceID)
+	} else {
+		f, ok = m.store.findFriend(req.FriendQuery)
+	}
 	if !ok {
 		return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
 	}

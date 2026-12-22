@@ -68,6 +68,7 @@
 - **影响与约束**：插件 ID 严禁覆盖内置 CLI 与 `mock`；静态资产托管严格校验图片扩展名与符号链接防目录穿越；单个损坏插件仅标 `error` 隔离，绝不阻塞主服务启动或其他 CLI；官方与推荐插件应优先提供应用内一键下载安装、装卸生命周期与真实用量管理能力，而非仅放置官网下载外链。
 
 ### 017a：统一结构化审批底座与常驻收件箱（`approvals` 单表 + 侧栏轻抽屉 + 话题原位审批）
+好友外发 `friend.send` 沿用本机 API 与标准审批。旧好友缺省自动发送，新好友或未知非空策略先询问。服务端从规范化载荷生成预览，正文最多 2,000 个 Unicode 码点。批准后核对来源话题仍可用，按完整设备 ID 发送，仅成功时写外发记录。
 将「结构化拍板（`decision`）」与「服务端副作用门禁（`action`）」收敛到 SQLite 单表 `approvals` 与 `Engine.RegisterApprovalHandler` 注册表；CLI 提供 `clowder ask`、`clowder approve`、`clowder schedule propose` 异步落单（不阻塞 CLI 进程）。人类批准时通过 SQLite CAS 原子结算防重复执行，批准后执行服务端副作用并将简洁结构化回执写回原话题（运行中走 `Steer`，空闲按 `wakePolicy` 唤醒）。左栏顶置常驻「收件箱（Inbox）」，采用推入式轻抽屉 + 话题原位审批卡并通过 `approval_updated` SSE 双边同步。
 - **曾考虑的方案**：按业务自建多张 proposal 表 + Outbox，或另增独立「审批中心」整岛与「待我回复」并存。因单 SQLite 下拆表徒增双写债、双收件口割裂心智而否决。
 - **影响与约束**：收件箱不另建聚合表，`GET /api/v1/inbox` 直接组合 `approvals` 与 `needs_reply`/`error` 话题避免双写；严禁将高危/持久副作用改为纯 prompt 口头确认绕过 `approvals` 门禁。

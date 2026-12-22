@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Agent, type FriendsSnapshot, type FriendView } from "../../lib/api";
 import {
   MAX_SHARE_NOTE_RUNES,
+  effectiveReplyPolicy,
   countUnicodeRunes,
   normalizeShareNoteForSave,
   sanitizeShareNoteInput,
@@ -181,6 +182,7 @@ function FriendDetailHero({
 function FriendPrivacyCard({ friend, agents, globalExposedCatIds, onSnapshotChange, onFlashNotice, onGoToMyProfile }:
   Pick<FriendDetailPaneProps, "friend" | "agents" | "globalExposedCatIds" | "onSnapshotChange" | "onFlashNotice" | "onGoToMyProfile">) {
   const { L } = useI18n();
+  const policy = effectiveReplyPolicy(friend.replyPolicy);
   const [draft, setDraft] = useState(friend.shareNote ?? "");
   const [saving, setSaving] = useState(false);
   useEffect(() => setDraft(friend.shareNote ?? ""), [friend.shareNote]);
@@ -191,7 +193,7 @@ function FriendPrivacyCard({ friend, agents, globalExposedCatIds, onSnapshotChan
   const inherit = !friend.exposedCatIds?.length;
   const selected = cats.filter(a => inherit || friend.exposedCatIds?.includes(a.id)).map(a => a.id);
 
-  async function save(patch: { shareNote?: string; exposedCatIds?: string[] }) {
+  async function save(patch: Parameters<typeof api.updateFriend>[1]) {
     setSaving(true);
     try {
       onSnapshotChange(await api.updateFriend(friend.deviceId, patch));
@@ -212,6 +214,21 @@ function FriendPrivacyCard({ friend, agents, globalExposedCatIds, onSnapshotChan
 
   return (
     <div className="friends-card">
+      <div className="friends-row-item">
+        <div>
+          <div className="friends-row-label">{L("外发消息方式", "Outgoing messages")}</div>
+          <div className="friends-row-sub-text">{L("老好友默认自动放行，新好友默认发送前问我", "Existing friends default to automatic, new friends require confirmation.")}</div>
+        </div>
+        <div className="seg seg-sm">
+          {(["auto", "ask_before_send"] as const).map((replyPolicy) => (
+            <button key={replyPolicy} type="button" disabled={saving} aria-pressed={policy === replyPolicy}
+              className={policy === replyPolicy ? "seg-btn is-active" : "seg-btn"}
+              onClick={() => policy !== replyPolicy && void save({ replyPolicy })}>
+              {replyPolicy === "auto" ? L("自动放行", "Automatic") : L("发送前问我", "Ask before sending")}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="friends-row-item">
         <div>
           <div className="friends-row-label">{L("分享提醒", "Sharing reminder")}</div>

@@ -583,6 +583,7 @@ func buildFriendViews(friends []Friend, liveCopy map[string]LivePeerState) []Fri
 			TopicID:        f.TopicID,
 			AddedAt:        f.AddedAt,
 			LastContactAt:  f.LastContactAt,
+			ReplyPolicy:    EffectiveReplyPolicy(f),
 			ShareNote:      f.ShareNote,
 			ExposedCatIDs:  exposedCatIDs,
 			Status:         status,
@@ -613,7 +614,7 @@ func (m *Manager) GetFriend(deviceID string) (Friend, bool) {
 
 // BindFriendTopic stores the dedicated friend topic ID on the friend record.
 func (m *Manager) BindFriendTopic(deviceID, topicID string) error {
-	_, _, err := m.store.updateFriendMeta(deviceID, nil, nil, &topicID, nil, nil)
+	_, _, err := m.store.updateFriendMeta(deviceID, nil, nil, &topicID, nil, nil, nil)
 	if err == nil {
 		m.notifyUpdated()
 	}

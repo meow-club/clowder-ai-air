@@ -278,12 +278,12 @@ func buildFriendFromHandshake(inv InvitePayload, verifiedResp handshakeRespPaylo
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
 func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string) (SnapshotView, error) {
-	return m.UpdateFriendFields(ctx, deviceID, name, manualLANAddrs, nil, nil)
+	return m.UpdateFriendFields(ctx, deviceID, name, manualLANAddrs, nil, nil, nil)
 }
 
 // UpdateFriendFields validates and updates a friend's local metadata and privacy
 // policy in one atomic write and one update broadcast.
-func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
+func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string, replyPolicy, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
 	cleanID := strings.TrimSpace(deviceID)
 	if _, ok := m.store.getFriend(cleanID); !ok {
 		return SnapshotView{}, ErrFriendNotFound
@@ -295,6 +295,9 @@ func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name 
 		cleanName = &v
 	}
 
+	if replyPolicy != nil && *replyPolicy != ReplyPolicyAuto && *replyPolicy != ReplyPolicyAskBeforeSend {
+		return SnapshotView{}, fmt.Errorf("invalid replyPolicy %q", *replyPolicy)
+	}
 	var nextNote *string
 	if shareNote != nil {
 		v, err := NormalizeShareNote(*shareNote)
@@ -333,7 +336,7 @@ func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name 
 		nextExposed = &clean
 	}
 
-	_, ok, err := m.store.updateFriendMeta(cleanID, cleanName, manualLANAddrs, nil, nextNote, nextExposed)
+	_, ok, err := m.store.updateFriendMeta(cleanID, cleanName, manualLANAddrs, nil, replyPolicy, nextNote, nextExposed)
 	if err != nil {
 		return SnapshotView{}, err
 	}

@@ -228,6 +228,10 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 		return nil
 	}
 
+	if resp.StatusCode == http.StatusAccepted {
+		_, err := fmt.Fprintln(out, "已提交给主人确认，消息尚未发送，请等待审批结果，勿重复发送。")
+		return err
+	}
 	var res friends.SendResult
 	if json.Unmarshal(raw, &res) == nil && res.Offline {
 		return fmt.Errorf("对方离线，消息未送达：%s（请等对方上线后重试）", res.Error)

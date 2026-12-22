@@ -11,3 +11,7 @@ export function sanitizeShareNoteInput(raw: string): string {
 export function normalizeShareNoteForSave(raw: string): string {
   return sanitizeShareNoteInput(raw).trim();
 }
+
+export function effectiveReplyPolicy(value?: string) {
+  return !value || value === "auto" ? "auto" : "ask_before_send";
+}

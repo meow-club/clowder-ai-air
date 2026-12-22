@@ -27,6 +27,20 @@ const (
 	MaxShareNoteRunes = 200
 )
 
+const (
+	ReplyPolicyAskBeforeSend = "ask_before_send"
+	ReplyPolicyAuto          = "auto"
+)
+
+func EffectiveReplyPolicy(f Friend) string {
+	switch f.ReplyPolicy {
+	case "", ReplyPolicyAuto:
+		return ReplyPolicyAuto
+	default:
+		return ReplyPolicyAskBeforeSend
+	}
+}
+
 // NormalizeShareNote trims edges, converts line breaks to spaces, drops control
 // characters, and rejects notes longer than MaxShareNoteRunes Unicode runes.
 func NormalizeShareNote(raw string) (string, error) {
@@ -71,6 +85,7 @@ type ProfileConfig struct {
 
 // Friend represents one trusted remote Clowder peer stored in <dataDir>/friends.json.
 type Friend struct {
+	ReplyPolicy    string      `json:"replyPolicy,omitempty"`
 	DeviceID       string      `json:"deviceId"`
 	SignPub        string      `json:"signPub"`
 	Name           string      `json:"name"`
@@ -467,6 +482,7 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 				f.LastContactAt = existing.LastContactAt
 			}
 			// Local-only privacy policy must survive repeated handshakes; remote payloads never own it.
+			f.ReplyPolicy = existing.ReplyPolicy
 			f.ShareNote = existing.ShareNote
 			f.ExposedCatIDs = append([]string(nil), existing.ExposedCatIDs...)
 			fs.state.Friends[i] = f
@@ -476,11 +492,12 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 	if f.AddedAt == "" {
 		f.AddedAt = now
 	}
+	f.ReplyPolicy = ReplyPolicyAskBeforeSend
 	fs.state.Friends = append([]Friend{f}, fs.state.Friends...)
 	return fs.saveLocked()
 }
 
-func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAddrs *[]string, topicID, shareNote *string, exposedCatIDs *[]string) (Friend, bool, error) {
+func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAddrs *[]string, topicID, replyPolicy, shareNote *string, exposedCatIDs *[]string) (Friend, bool, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	for i := range fs.state.Friends {
@@ -498,6 +515,9 @@ func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAd
 		}
 		if topicID != nil {
 			fs.state.Friends[i].TopicID = strings.TrimSpace(*topicID)
+		}
+		if replyPolicy != nil {
+			fs.state.Friends[i].ReplyPolicy = *replyPolicy
 		}
 		if shareNote != nil {
 			fs.state.Friends[i].ShareNote = *shareNote

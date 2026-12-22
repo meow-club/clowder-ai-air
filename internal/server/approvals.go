@@ -16,6 +16,7 @@ func (s *Server) registerBuiltinApprovalHandlers() {
 		return
 	}
 	s.engine.RegisterApprovalHandler(providerImport{s})
+	s.engine.RegisterApprovalHandler(friendSendHandler{s})
 	s.engine.RegisterApprovalHandler(&scheduleCreateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleUpdateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleDeleteApprovalHandler{server: s})
@@ -107,6 +108,9 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	actionType := strings.TrimSpace(body.ActionType)
 	switch actionType {
+	case friendSendAction:
+		body.WakePolicy = ""
+		fallthrough
 	case (providerImport{}).ActionType():
 		body.Kind = store.ApprovalKindAction
 		body.Title, body.Summary, body.ActionLabel = "", "", ""

@@ -51,6 +51,7 @@ type LivePeerState struct {
 
 // FriendView is the public view returned to the UI and CLI.
 type FriendView struct {
+	ReplyPolicy    string       `json:"replyPolicy"`
 	DeviceID       string       `json:"deviceId"`
 	Fingerprint    string       `json:"fingerprint"`
 	ShareNote      string       `json:"shareNote,omitempty"`
@@ -88,15 +89,16 @@ type SnapshotView struct {
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.
 type SendRequest struct {
-	FriendQuery   string `json:"friend"`
-	TargetCat     string `json:"cat,omitempty"`
-	Text          string `json:"text"`
-	ThreadID      string `json:"threadId,omitempty"`
-	LocalTopicID  string `json:"topicId,omitempty"`
-	LocalAgentID  string `json:"agentId,omitempty"`
-	LocalCatName  string `json:"catName,omitempty"`
-	IsFriendTopic bool   `json:"isFriendTopic,omitempty"`
-	Hop           int    `json:"hop,omitempty"`
+	FriendDeviceID string `json:"-"`
+	FriendQuery    string `json:"friend"`
+	TargetCat      string `json:"cat,omitempty"`
+	Text           string `json:"text"`
+	ThreadID       string `json:"threadId,omitempty"`
+	LocalTopicID   string `json:"topicId,omitempty"`
+	LocalAgentID   string `json:"agentId,omitempty"`
+	LocalCatName   string `json:"catName,omitempty"`
+	IsFriendTopic  bool   `json:"isFriendTopic,omitempty"`
+	Hop            int    `json:"hop,omitempty"`
 }
 
 // SendResult reports synchronous delivery outcome.

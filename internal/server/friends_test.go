@@ -107,7 +107,7 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 	}
 
 	patch := httptest.NewRecorder()
-	srvA.Handler().ServeHTTP(patch, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+rmB.Identity().DeviceID(), strings.NewReader(`{"shareNote":" 公开接口 ","exposedCatIds":["banban"]}`)))
+	srvA.Handler().ServeHTTP(patch, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+rmB.Identity().DeviceID(), strings.NewReader(`{"replyPolicy":"auto","shareNote":" 公开接口 ","exposedCatIds":["banban"]}`)))
 	var snap friends.SnapshotView
 	if patch.Code != 200 || json.Unmarshal(patch.Body.Bytes(), &snap) != nil || len(snap.Friends) != 1 || snap.Friends[0].ShareNote != "公开接口" || len(snap.Friends[0].ExposedCatIDs) != 1 {
 		t.Fatalf("patch: %d %s", patch.Code, patch.Body.String())

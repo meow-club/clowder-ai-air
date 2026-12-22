@@ -32,7 +32,7 @@ func TestFriendPrivacySettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := func(note string, ids ...string) error {
-		_, err := fm.UpdateFriendFields(ctx, peer.DeviceID, nil, nil, &note, &ids)
+		_, err := fm.UpdateFriendFields(ctx, peer.DeviceID, nil, nil, nil, &note, &ids)
 		return err
 	}
 	if update(strings.Repeat("猫", 201)) == nil || update("", "hidden") == nil {
@@ -115,7 +115,7 @@ func TestExposedCatsForFriendSingleDefaultWhenGlobalDefaultUncallable(t *testing
 		t.Fatalf("seed friend: %v", err)
 	}
 	override := []string{"hidden", "yanyan"}
-	if _, err := fm.UpdateFriendFields(ctx, "peer-def", nil, nil, nil, &override); err != nil {
+	if _, err := fm.UpdateFriendFields(ctx, "peer-def", nil, nil, nil, nil, &override); err != nil {
 		t.Fatalf("set override: %v", err)
 	}
 	exposed, defID := fm.ExposedCatsForFriend(ctx, "peer-def")
@@ -124,5 +124,34 @@ func TestExposedCatsForFriendSingleDefaultWhenGlobalDefaultUncallable(t *testing
 	}
 	if !exposed[0].IsDefault || exposed[0].ID != defID || exposed[1].IsDefault {
 		t.Fatalf("ambiguous default: %+v", exposed)
+	}
+}
+
+func TestFriendReplyPolicy(t *testing.T) {
+	for raw, want := range map[string]string{"": "auto", "auto": "auto", "ask_before_send": "ask_before_send", "future": "ask_before_send", " ": "ask_before_send"} {
+		if got := EffectiveReplyPolicy(Friend{ReplyPolicy: raw}); got != want {
+			t.Errorf("%q: got %q", raw, got)
+		}
+	}
+	fm, _ := setupPrivacyTestHost(t)
+	f := Friend{DeviceID: "device-full", Name: "peer"}
+	if err := fm.store.upsertFriend(f); err != nil {
+		t.Fatal(err)
+	}
+	if fm.Snapshot(context.Background()).Friends[0].ReplyPolicy != ReplyPolicyAskBeforeSend {
+		t.Fatal("new friend did not require approval")
+	}
+	policy := ReplyPolicyAuto
+	if _, err := fm.UpdateFriendFields(context.Background(), f.DeviceID, nil, nil, &policy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fm.store.upsertFriend(f); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := fm.GetFriend(f.DeviceID); got.ReplyPolicy != policy {
+		t.Fatal("handshake reset policy")
+	}
+	if _, err := fm.SendMessage(context.Background(), SendRequest{FriendDeviceID: "device", FriendQuery: "peer", Text: "hi"}); !errors.Is(err, ErrFriendNotFound) {
+		t.Fatalf("prefix accepted: %v", err)
 	}
 }
