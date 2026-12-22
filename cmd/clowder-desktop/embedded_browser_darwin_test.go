@@ -283,3 +283,35 @@ func TestDarwinManagedSession(t *testing.T) {
 		t.Fatal("lost kept tab")
 	}
 }
+
+func (f *fakeDarwinBrowserNative) Show(string, string) {}
+
+func TestDarwinDialogAndSameDocumentNavigation(t *testing.T) {
+	h := &browserHost{native: newFakeDarwinBrowserNative(), tabs: map[string]*browserTab{}}
+	tab := &browserTab{host: h, browserState: browserState{TabID: "a", Owner: "s", URL: "https://example.org/"}}
+	h.addTab(tab)
+	defer h.shutdown()
+	for _, kind := range []string{"nav_start", "terminated", "expired", "answer"} {
+		h.handleEvent(darwinEBEvent{Kind: "dialog", TabID: "a", ErrDesc: `{"type":"confirm","message":"Continue?"}`})
+		if len(tab.engine.Dialog()) == 0 {
+			t.Fatal("missing dialog")
+		}
+		switch kind {
+		case "expired":
+			tab.expireDialog()
+		case "answer":
+			_ = tab.answerDialog(true, "")
+		default:
+			h.handleEvent(darwinEBEvent{Kind: kind, TabID: "a"})
+		}
+		if len(tab.engine.Dialog()) != 0 || len(tab.modal) != 0 {
+			t.Fatal(kind)
+		}
+	}
+	tab.Error = ""
+	tab.Loading = true
+	h.handleEvent(darwinEBEvent{Kind: "cancelled", TabID: "a", URL: "https://example.org/#part"})
+	if tab.Loading || tab.Error != "" {
+		t.Fatal(tab.browserState)
+	}
+}

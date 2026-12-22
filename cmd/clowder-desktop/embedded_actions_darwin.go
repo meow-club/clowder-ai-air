@@ -5,6 +5,7 @@ package main
 /*
 #include <stdlib.h>
 #include <stdint.h>
+void clowderEBShow(void*,const char*,const char*);
 void clowderEBRun(void*,const char*,const char*,uint64_t);
 int clowderEBAnswer(void*,const char*,int,const char*);
 */
@@ -49,15 +50,18 @@ func (t *browserTab) create() error {
 }
 func (t *browserTab) prepare(ctx context.Context) error { return t.ready(ctx) }
 func (t *browserTab) answerDialog(accept bool, text string) error {
+	defer t.clearDialog()
 	if !t.host.native.Answer(t.TabID, accept, text) {
 		return errors.New("no pending dialog")
 	}
+	return nil
+}
+func (t *browserTab) clearDialog() {
 	t.engine.Record("Page.javascriptDialogClosed", nil)
 	select {
 	case <-t.modal:
 	default:
 	}
-	return nil
 }
 func (t *browserTab) execute(ctx context.Context, r browserRequest, created bool, out browserMap) error {
 	if r.Tool == "browser_navigate" && !created {
@@ -79,9 +83,6 @@ func (t *browserTab) execute(ctx context.Context, r browserRequest, created bool
 				return errors.New("no history entry")
 			}
 			_, err := t.host.command(browserCommand{TabID: t.TabID, Action: action, URL: raw, Pinned: t.pinned})
-			if err == nil {
-				t.Loading = true
-			}
 			return err
 		})
 		if err != nil {
@@ -177,4 +178,17 @@ func (n *cgoDarwinBrowserNative) Answer(tab string, accept bool, text string) bo
 		yes = 1
 	}
 	return C.clowderEBAnswer(n.ptr, k, yes, s) != 0
+}
+
+func (n *cgoDarwinBrowserNative) Show(tab, info string) {
+	k := C.CString(tab)
+	defer C.free(unsafe.Pointer(k))
+	s := C.CString(info)
+	defer C.free(unsafe.Pointer(s))
+	C.clowderEBShow(n.ptr, k, s)
+}
+func (t *browserTab) expireDialog() {
+	if len(t.engine.Dialog()) > 0 {
+		_ = t.answerDialog(false, "")
+	}
 }

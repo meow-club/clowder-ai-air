@@ -15,13 +15,63 @@ static void clowderEBConsole(WKWebViewConfiguration *cfg) {
     [script release];
 }
 
+static void clowderEBClearDialog(ClowderEBTab *tab) {
+    if (!tab.answer) return;
+    void (^answer)(BOOL, NSString *) = [tab.answer copy];
+    tab.answer = nil;
+    NSWindow *sheet = tab.sheet.window;
+    if (sheet.sheetParent) [sheet.sheetParent endSheet:sheet];
+    tab.sheet = nil;
+    answer(NO, nil);
+    [answer release];
+}
+
+static void clowderEBCheckLoad(ClowderEBHost *host, ClowderEBTab *tab, WKNavigation *nav, NSURL *dest) {
+    NSString *old = [tab.lastURL componentsSeparatedByString:@"#"].firstObject;
+    NSString *next = [dest.absoluteString componentsSeparatedByString:@"#"].firstObject;
+    if (!nav || ([old isEqualToString:next] && ![tab.lastURL isEqualToString:dest.absoluteString])) {
+        tab.pendingURL = nil;
+        clowderEBEmitTabEvent(host,tab,"cancelled",nil,1,0,nil,nil);
+    }
+}
+
+void clowderEBShow(void *ptr, const char *key, const char *json) {
+    clowderEBRunOnMainSync(^{
+        ClowderEBHost *host = ptr;
+        if (!host || host->closed || !key || !json) return;
+        ClowderEBTab *tab = host->tabs[[NSString stringWithUTF8String:key]];
+        if (!tab.answer || tab.sheet) return;
+        NSDictionary *info = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:nil];
+        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+        tab.sheet = alert;
+        alert.messageText = tab.webView.URL.host ?: @"Website";
+        alert.informativeText = info[@"message"] ?: @"";
+        [alert addButtonWithTitle:@"OK"];
+        if (![info[@"type"] isEqual:@"alert"]) [alert addButtonWithTitle:@"Cancel"];
+        NSTextField *field = nil;
+        if ([info[@"type"] isEqual:@"prompt"]) {
+            field = [[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,300,24)] autorelease];
+            field.stringValue = info[@"initial"] ?: @"";
+            alert.accessoryView = field;
+        }
+        [alert beginSheetModalForWindow:host->nsWindow completionHandler:^(NSModalResponse response){
+            if (tab.sheet != alert || !tab.answer) return;
+            void (^answer)(BOOL, NSString *) = [tab.answer copy];
+            tab.answer = nil;
+            tab.sheet = nil;
+            answer(response == NSAlertFirstButtonReturn, field.stringValue);
+            [answer release];
+        }];
+    });
+}
+
 int clowderEBAnswer(void *ptr, const char *key, int accepted, const char *text) {
     __block int answered = 0;
     clowderEBRunOnMainSync(^{
         ClowderEBHost *host = ptr;
         if (!host || host->closed || !key) return;
         ClowderEBTab *tab = host->tabs[[NSString stringWithUTF8String:key]];
-        if (!tab.answer) return;
+        if (!tab.answer || tab.sheet) return;
         void (^answer)(BOOL, NSString *) = [tab.answer copy];
         tab.answer = nil;
         answer(accepted != 0, text ? [NSString stringWithUTF8String:text] : @"");
@@ -45,7 +95,9 @@ void clowderEBRun(void *ptr, const char *key, const char *script, uint64_t ticke
                 clowderEBResult(ticket, value.UTF8String, error ? error.localizedDescription.UTF8String : (value ? NULL : "missing script result"));
             }];
         } else {
-            [tab.webView takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+            WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
+            if (@available(macOS 10.15, *)) config.afterScreenUpdates = !tab.webView.hidden;
+            [tab.webView takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
                 @autoreleasepool {
                     NSData *tiff = image.TIFFRepresentation;
                     NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;

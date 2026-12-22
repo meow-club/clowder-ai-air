@@ -425,6 +425,7 @@ func (t *browserTab) finish() {
 				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
 					return
 				}
+				t.expireDialog()
 				t.Operator = ""
 				t.collabHold = nil
 				t.emit()

@@ -1,17 +1,21 @@
 ((tool, a) => {
   const result = value => JSON.stringify({value: String(value)})
   try {
-    const state = window.__clowderRefs ||= {next: 1, ids: new WeakMap(), nodes: new Map()}
+    const state = window.__clowderRefs ||= {prefix: crypto.getRandomValues(new Uint32Array(2)).join(""), next: 1, ids: new WeakMap(), nodes: new Map()}
     const el = a.Ref ? state.nodes.get(a.Ref) : null
     if (a.Ref && !el?.isConnected) throw Error('STALE_REF: take another snapshot')
     const text = () => document.body?.innerText || ''
     const press = (target, key) => {
       const parts = key.split('+'), k = parts.pop()
+      if (parts.length || k !== 'Enter') throw Error('UNSUPPORTED: native key actions require the external Chrome extension')
+      target.focus()
       const event = {key: k === 'Space' ? ' ' : k, bubbles: true, cancelable: true,
         ctrlKey: parts.includes('Control'), metaKey: parts.includes('Meta'),
         shiftKey: parts.includes('Shift'), altKey: parts.includes('Alt')}
       const allowed = target.dispatchEvent(new KeyboardEvent('keydown', event))
-      if (allowed && k === 'Enter' && target.form) target.form.requestSubmit()
+      if (allowed && target.matches('button,a[href]')) target.click()
+      else if (allowed && target.matches('input') && target.form) target.form.requestSubmit()
+      else if (allowed) throw Error('UNSUPPORTED: native Enter requires the external Chrome extension')
       target.dispatchEvent(new KeyboardEvent('keyup', event))
     }
     switch (tool) {
@@ -25,15 +29,17 @@
           if (size >= limit || !node || node.hidden || node.matches('style,script,noscript,[aria-hidden=true]')) return
           const style = getComputedStyle(node)
           if (style.display === 'none' || style.visibility === 'hidden') return
-          const interactive = node.matches('button,a[href],input,textarea,select,[tabindex],[contenteditable],[role=button],[role=link],[onclick]')
-          const role = node.getAttribute('role') || ({A:'link', INPUT:node.type==='checkbox'?'checkbox':'textbox', TEXTAREA:'textbox', SELECT:'combobox'})[node.tagName] || node.localName
-          const label = node.getAttribute('aria-label') || node.alt || node.placeholder ||
+          const interactive = node.matches('h1,h2,h3,h4,h5,h6,button,a[href],input,textarea,select,[tabindex],[contenteditable],[role=button],[role=link],[onclick]')
+          const role = node.getAttribute('role') || ({A:'link', INPUT:['checkbox','radio'].includes(node.type)?node.type:'textbox', TEXTAREA:'textbox', SELECT:'combobox'})[node.tagName] || (/^H[1-6]$/.test(node.tagName)?'heading':node.localName)
+          const label = node.getAttribute('aria-label') || Array.from(node.labels||[],l=>l.innerText).join(' ') || node.alt || node.placeholder ||
             (interactive ? node.innerText : Array.from(node.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join(' '))
           if (interactive || (!a.Interactive && label?.trim())) {
-            if (!state.ids.has(node)) state.ids.set(node, 'e'+state.next++)
+            if (!state.ids.has(node)) state.ids.set(node, 'e'+state.prefix+'0'+state.next++)
             const id = state.ids.get(node)
             state.nodes.set(id,node)
-            const line = '  '.repeat(Math.min(depth,20))+'- '+role+' '+JSON.stringify((label||'').trim().slice(0,500))+' [ref='+id+']'
+            const detail = node.matches('input[type=checkbox],input[type=radio]') ? ' checked='+node.checked :
+              node.matches('input:not([type=password]):not([type=file]),textarea,select') ? ' value='+JSON.stringify(node.value.slice(0,500)) : ''
+            const line = '  '.repeat(Math.min(depth,20))+'- '+role+' '+JSON.stringify((label||'').trim().slice(0,500))+detail+' [ref='+id+']'
             lines.push(line); size += line.length+1
           }
           for (const child of node.children) { if(size>=limit) break; walk(child,depth+1) }
@@ -67,7 +73,7 @@
         el.scrollIntoView({block:'center'})
         for (const name of ['mouseover','mouseenter','mousemove']) el.dispatchEvent(new MouseEvent(name,{bubbles:true}))
         break
-      case 'browser_press': press(el||document.activeElement,a.Key); break
+      case 'browser_press': press(el||document.activeElement||document.body,a.Key); break
       case 'browser_scroll': {
         const n = a.Amount || 560, d = a.Direction
         if (el && !d && !a.Amount) el.scrollIntoView({block:'center'})

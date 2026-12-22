@@ -55,6 +55,7 @@ type darwinEBEvent struct {
 }
 
 type darwinBrowserNative interface {
+	Show(tab, info string)
 	Run(tab, script string, id uint64)
 	Answer(tab string, accept bool, text string) bool
 	Install(nsWindow unsafe.Pointer, handleID uintptr) bool
@@ -343,8 +344,8 @@ func (t *browserTab) emit() {
 }
 
 func (t *browserTab) dispose() {
-	t.detachRelay()
 	delete(t.host.tabs, t.TabID)
+	t.detachRelay()
 	if t.suspend != nil {
 		t.suspend.Stop()
 		t.suspend = nil
@@ -529,7 +530,7 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 	switch ev.Kind {
 	case "dialog":
 		if t.Paused || t.Owner == "" && t.Operation == "" && t.collabHold == nil {
-			h.native.Answer(t.TabID, false, "")
+			h.native.Show(t.TabID, ev.ErrDesc)
 			return
 		}
 		t.engine.Record("Page.javascriptDialogOpening", []byte(ev.ErrDesc))
@@ -538,6 +539,14 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		default:
 		}
 		t.changed()
+	case "cancelled", "terminated":
+		t.Loading = false
+		if ev.Kind == "terminated" {
+			t.clearDialog()
+			t.reset.Store(true)
+			t.Error = "Web content process terminated"
+		}
+		t.emit()
 	case "blocked":
 		t.Loading = false
 		t.Error = "Blocked desktop origin"
@@ -551,6 +560,7 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 			h.bridge.emitSSE("browser_key", map[string]any{"tabId": t.TabID, "key": ev.Title})
 		}
 	case "nav_start":
+		t.clearDialog()
 		if ev.NavID > 0 {
 			t.NavigationID = ev.NavID
 		}
@@ -596,6 +606,8 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		t.CanBack = ev.CanBack
 		t.CanForward = ev.CanForward
 		t.Loading = false
+		t.reset.Store(true)
+		t.scheduleSuspend()
 		if ev.OK {
 			t.Error = ""
 		} else {
@@ -665,6 +677,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			}
 			_ = h.layout()
 		} else {
+			t.clearDialog()
 			h.native.Navigate(t.TabID, t.URL)
 		}
 		return t.browserState, nil
@@ -678,6 +691,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		if t == nil || !t.created {
 			return empty, nil
 		}
+		t.clearDialog()
+		t.Loading = false
 		h.native.Action(t.TabID, darwinEBActionStop)
 		return t.browserState, nil
 	case "destroy":
@@ -704,6 +719,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	if !ok || t == nil || !t.created {
 		return empty, fmt.Errorf("invalid browser command or missing tab")
 	}
+	t.clearDialog()
+	t.Loading = true
 	h.native.Action(t.TabID, kind)
 	return t.browserState, nil
 }

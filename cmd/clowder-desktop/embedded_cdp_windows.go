@@ -269,3 +269,5 @@ func (t *browserTab) answerDialog(accept bool, text string) (err error) {
 	}
 	return nil
 }
+
+func (t *browserTab) expireDialog() {}

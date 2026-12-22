@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -33,5 +34,58 @@ func TestWKViewportAndWait(t *testing.T) {
 	r.Args.Seconds = 1
 	if err := wkExecute(ctx, r, out, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestWKToolResults(t *testing.T) {
+	for _, tool := range []string{"browser_snapshot", "browser_evaluate", "browser_console", "browser_click", "browser_wait"} {
+		r := browserRequest{Tool: tool}
+		r.Args.Screenshot = tool == "browser_click"
+		r.Args.Text = "ready"
+		out := browserMap{}
+		ready := false
+		err := wkExecute(t.Context(), r, out, func(ctx context.Context, script string) (string, error) {
+			if script == "" {
+				return "iVBORw0KGgo=", nil
+			}
+			var args []json.RawMessage
+			if err := json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(script, wkScript+"(..."), ")")), &args); err != nil {
+				return "", err
+			}
+			switch string(args[0]) {
+			case `"browser_snapshot"`:
+				return `{"value":"- button [ref=e1]"}`, nil
+			case `"browser_wait"`:
+				if !ready {
+					ready = true
+					return `{"value":"false"}`, nil
+				}
+				return `{"value":"true"}`, nil
+			case `"browser_console"`:
+				return `{"value":"[]"}`, nil
+			case `"browser_evaluate"`:
+				return `{"value":"42"}`, nil
+			case `"browser_click"`:
+				return `{"value":"ok"}`, nil
+			}
+			return "", errors.New("unexpected script")
+		})
+		if err != nil {
+			t.Fatal(tool, err)
+		}
+		switch tool {
+		case "browser_evaluate":
+			if out["text"] != "42" {
+				t.Fatal(out)
+			}
+		case "browser_console":
+			if out["text"] != "[]" {
+				t.Fatal(out)
+			}
+		default:
+			if out["snapshot"] != "- button [ref=e1]" || r.Args.Screenshot && out["image"] == nil {
+				t.Fatal(tool, out)
+			}
+		}
 	}
 }
