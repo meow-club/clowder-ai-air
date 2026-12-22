@@ -298,6 +298,44 @@ export interface LibrarySkill {
   updatedAt?: string;
 }
 
+export interface LibraryDiscoveredSkillVariant {
+  id: string;
+  agents: string[];
+  description?: string;
+  hasSkillMd: boolean;
+  fileCount: number;
+  totalBytes: number;
+  compareIncomplete?: boolean;
+  sameAsLibrary?: boolean;
+}
+
+export interface LibraryDiscoveredSkillGroup {
+  name: string;
+  agents: string[];
+  hasDiff?: boolean;
+  compareIncomplete?: boolean;
+  inLibrary?: boolean;
+  variants: LibraryDiscoveredSkillVariant[];
+}
+
+export interface LibraryDiscoveredSkillPreview {
+  name: string;
+  agent: string;
+  variantId: string;
+  content: string;
+  hasSkillMd: boolean;
+  truncated?: boolean;
+  files: string[];
+}
+
+export interface LibrarySkillTakeoverResult {
+  name: string;
+  backupDir?: string;
+  agents?: string[];
+  failed?: Record<string, string>;
+  sync: LibrarySyncResult;
+}
+
 export interface LibraryProject {
   dir: string;
   name: string;
@@ -366,6 +404,7 @@ export interface LibraryViewData {
   discoveredMcpGroups?: LibraryDiscoveredMCPGroup[];
   builtinMcpResiduals?: LibraryBuiltinMCPResidual[];
   skills: LibrarySkill[];
+  discoveredSkillGroups?: LibraryDiscoveredSkillGroup[];
   projects: LibraryProject[];
   magpieDir?: string;
   magpieDetected: boolean;
@@ -528,6 +567,18 @@ export const libraryApi = {
   getLibrarySkillContent: (name: string) =>
     req<{ name: string; content: string }>(
       `/api/v1/library/skills/${encodeURIComponent(name)}/content`,
+    ),
+  previewDiscoveredSkill: (name: string, agent: string, variantId: string) =>
+    req<LibraryDiscoveredSkillPreview>(
+      `/api/v1/library/skills/discovered/${encodeURIComponent(name)}/preview?agent=${encodeURIComponent(agent)}&variantId=${encodeURIComponent(variantId)}`,
+    ),
+  takeoverDiscoveredSkill: (name: string, sourceAgent: string, variantId: string, targetAgents: string[]) =>
+    req<LibraryMutationResponse & { result: LibrarySkillTakeoverResult }>(
+      `/api/v1/library/skills/discovered/${encodeURIComponent(name)}/takeover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ sourceAgent, variantId, targetAgents }),
+      },
     ),
   addLibraryProject: (dir: string) =>
     req<LibraryMutationResponse>("/api/v1/library/projects", {

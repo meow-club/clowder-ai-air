@@ -378,6 +378,49 @@ type MCPRouterView struct {
 	ServerTools map[string]MCPRouterServerInfo `json:"serverTools,omitempty"`
 }
 
+// SkillTakeoverResult reports the outcome of taking over a discovered external skill directory.
+type SkillTakeoverResult struct {
+	Name      string            `json:"name"`
+	BackupDir string            `json:"backupDir,omitempty"`
+	Agents    []string          `json:"agents,omitempty"`
+	Failed    map[string]string `json:"failed,omitempty"`
+	Sync      SyncResult        `json:"sync"`
+}
+
+// DiscoveredSkillVariant represents one distinct directory variant for a discovered skill.
+type DiscoveredSkillVariant struct {
+	ID                string   `json:"id"`
+	Agents            []string `json:"agents"`
+	Description       string   `json:"description,omitempty"`
+	HasSkillMD        bool     `json:"hasSkillMd"`
+	FileCount         int      `json:"fileCount"`
+	TotalBytes        int64    `json:"totalBytes"`
+	CompareIncomplete bool     `json:"compareIncomplete,omitempty"`
+	SameAsLibrary     bool     `json:"sameAsLibrary,omitempty"`
+}
+
+// DiscoveredSkillGroup aggregates same-named unmanaged skill directories across local agent SkillsDir roots.
+// When InLibrary is true, it captures unmanaged external directories that differ from the library entry (read-only).
+type DiscoveredSkillGroup struct {
+	Name              string                   `json:"name"`
+	Agents            []string                 `json:"agents"`
+	HasDiff           bool                     `json:"hasDiff,omitempty"`
+	CompareIncomplete bool                     `json:"compareIncomplete,omitempty"`
+	InLibrary         bool                     `json:"inLibrary,omitempty"`
+	Variants          []DiscoveredSkillVariant `json:"variants"`
+}
+
+// DiscoveredSkillPreview is returned on demand for inline SKILL.md inspection.
+type DiscoveredSkillPreview struct {
+	Name       string   `json:"name"`
+	Agent      string   `json:"agent"`
+	VariantID  string   `json:"variantId"`
+	Content    string   `json:"content"`
+	HasSkillMD bool     `json:"hasSkillMd"`
+	Truncated  bool     `json:"truncated,omitempty"`
+	Files      []string `json:"files"`
+}
+
 // View is the full snapshot returned by GET /api/v1/library and `clowder library status --json`.
 type View struct {
 	Dir                   string                 `json:"dir"`
@@ -393,6 +436,7 @@ type View struct {
 	DiscoveredMCPGroups   []DiscoveredMCPGroup   `json:"discoveredMcpGroups,omitempty"`
 	BuiltinMCPResiduals   []BuiltinMCPResidual   `json:"builtinMcpResiduals,omitempty"`
 	Skills                []SkillView            `json:"skills"`
+	DiscoveredSkillGroups []DiscoveredSkillGroup `json:"discoveredSkillGroups,omitempty"`
 	Projects              []ProjectView          `json:"projects"`
 	MagpieDir             string                 `json:"magpieDir,omitempty"`
 	MagpieDetected        bool                   `json:"magpieDetected"`

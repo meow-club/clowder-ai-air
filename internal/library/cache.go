@@ -559,6 +559,22 @@ func cloneView(src View) View {
 			out.Skills[i] = sk
 		}
 	}
+	if src.DiscoveredSkillGroups != nil {
+		out.DiscoveredSkillGroups = make([]DiscoveredSkillGroup, len(src.DiscoveredSkillGroups))
+		for i, g := range src.DiscoveredSkillGroups {
+			g.Agents = nonNilStrings(g.Agents)
+			if g.Variants != nil {
+				g.Variants = make([]DiscoveredSkillVariant, len(g.Variants))
+				for j, v := range src.DiscoveredSkillGroups[i].Variants {
+					v.Agents = nonNilStrings(v.Agents)
+					g.Variants[j] = v
+				}
+			} else {
+				g.Variants = []DiscoveredSkillVariant{}
+			}
+			out.DiscoveredSkillGroups[i] = g
+		}
+	}
 	if src.Projects != nil {
 		out.Projects = make([]ProjectView, len(src.Projects))
 		for i, p := range src.Projects {

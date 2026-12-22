@@ -69,6 +69,180 @@ export function DetectedAgentBadges({
   );
 }
 
+export function setTakeoverNotice({
+  name,
+  failedCount,
+  adoptedCount,
+  backupPath,
+  setNotice,
+  onDone,
+  L,
+}: {
+  name: string;
+  failedCount: number;
+  adoptedCount: number;
+  backupPath?: string;
+  setNotice: (n: LibraryNotice | null) => void;
+  onDone?: () => void;
+  L: (zh: string, en: string) => string;
+}) {
+  const backupNote = backupPath
+    ? L(` · 已备份至 ${backupPath}`, ` · Backed up to ${backupPath}`)
+    : "";
+  if (failedCount > 0) {
+    setNotice({
+      kind: "err",
+      text: L(
+        `「${name}」部分端写回失败（${failedCount} 端），请检查权限后重试${backupNote}`,
+        `"${name}" failed on ${failedCount} agent(s); check permissions and retry${backupNote}`,
+      ),
+    });
+  } else {
+    setNotice({
+      kind: "ok",
+      text: L(
+        `已接管「${name}」（${adoptedCount} 端）${backupNote}`,
+        `Adopted "${name}" (${adoptedCount} agent(s))${backupNote}`,
+      ),
+    });
+    onDone?.();
+  }
+}
+
+export function DiffPanelHeader({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="lib-diff-head">
+      <span className="lib-diff-title">{title}</span>
+      <span className="lib-diff-hint">{hint}</span>
+    </div>
+  );
+}
+
+export function DiffVariantRadioLabel({
+  showRadio,
+  radioName,
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  showRadio: boolean;
+  radioName: string;
+  checked: boolean;
+  disabled: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  return (
+    <label className="lib-diff-radio">
+      {showRadio && (
+        <input
+          type="radio"
+          name={radioName}
+          checked={checked}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )}
+      <span>{label}</span>
+    </label>
+  );
+}
+
+export function variantBadgeLabel(
+  isRef: boolean,
+  isReadOnly: boolean,
+  idx: number,
+  refLabel: string,
+  L: (zh: string, en: string) => string,
+): string {
+  return isRef ? refLabel : L(`版本 ${idx + (isReadOnly ? 0 : 1)}`, `Variant ${idx + (isReadOnly ? 0 : 1)}`);
+}
+
+export function useDiffTakeoverSelection<T extends { id: string }>(
+  groupAgents: string[] | undefined,
+  selectableVariants: T[],
+) {
+  const [selectedVariantId, setSelectedVariantId] = useState<string>(
+    () => selectableVariants[0]?.id ?? "",
+  );
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(() => [...(groupAgents ?? [])]);
+  const activeVariant =
+    selectableVariants.find((v) => v.id === selectedVariantId) ?? selectableVariants[0];
+  const validTargets = selectedAgents.filter((id) => (groupAgents ?? []).includes(id));
+  const toggleAgent = (id: string) => {
+    setSelectedAgents((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+  return { setSelectedVariantId, selectedAgents, activeVariant, validTargets, toggleAgent };
+}
+
+export function DiffTargetFooter({
+  agents,
+  validTargets,
+  targetById,
+  backupRoot,
+  canSubmit,
+  backupLabel,
+  onToggleAgent,
+  onSubmit,
+}: {
+  agents: string[];
+  validTargets: string[];
+  targetById: Map<string, LibraryTargetInfo>;
+  backupRoot: string;
+  canSubmit: boolean;
+  backupLabel: string;
+  onToggleAgent: (id: string) => void;
+  onSubmit: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="lib-diff-targets">
+        <div className="lib-diff-title">
+          {L("要接管并同步的 Agent（未勾选端保持原样）", "Agents to adopt & sync (unchecked stay untouched)")}
+        </div>
+        <div className="lib-diff-checks">
+          {agents.map((id) => {
+            const t = targetById.get(id);
+            const name = t?.name ?? id;
+            const checked = validTargets.includes(id);
+            return (
+              <label key={id} className={`lib-diff-pill${checked ? " is-checked" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => onToggleAgent(id)}
+                />
+                <AgentBrandIcon id={id} name={name} iconUrl={t?.iconUrl} size={14} />
+                <span>{name}</span>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="lib-diff-footer">
+        <span className="lib-diff-backup">
+          {backupLabel}
+          <code>{backupRoot}</code>
+        </span>
+        <button
+          type="button"
+          className="btn primary btn-sm"
+          disabled={!canSubmit}
+          onClick={onSubmit}
+        >
+          <Plus size={12} />
+          <span>{L(`以所选版本接管（${validTargets.length} 端）`, `Adopt selected (${validTargets.length})`)}</span>
+        </button>
+      </div>
+    </>
+  );
+}
+
 interface McpVariantDiffPanelProps {
   group: LibraryDiscoveredMCPGroup;
   targetById: Map<string, LibraryTargetInfo>;
@@ -95,22 +269,10 @@ export function McpVariantDiffPanel({
   const selectableVariants = isReadOnly
     ? []
     : group.variants.filter((v) => !v.parseIncomplete && !v.sameAsLibrary);
-  const [selectedVariantId, setSelectedVariantId] = useState<string>(
-    () => selectableVariants[0]?.id ?? "",
-  );
-  const [selectedAgents, setSelectedAgents] = useState<string[]>(() => [...(group.agents ?? [])]);
-
-  const activeVariant =
-    selectableVariants.find((v) => v.id === selectedVariantId) ?? selectableVariants[0];
+  const { setSelectedVariantId, selectedAgents, activeVariant, validTargets, toggleAgent } =
+    useDiffTakeoverSelection(group.agents, selectableVariants);
   const sourceAgentId = safeVariantAgents(activeVariant)[0] ?? "";
-  const validTargets = selectedAgents.filter((id) => (group.agents ?? []).includes(id));
   const canSubmit = canTakeoverVariant(group, activeVariant, selectedAgents, busy) && Boolean(sourceAgentId);
-
-  const toggleAgent = (id: string) => {
-    setSelectedAgents((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  };
 
   const handleTakeover = async () => {
     if (!canSubmit || !activeVariant || !sourceAgentId) return;
@@ -119,28 +281,15 @@ export function McpVariantDiffPanel({
     try {
       const res = await api.takeoverDiscoveredMCP(group.name, sourceAgentId, validTargets, activeVariant.id);
       applyView(res.view);
-      const failedCount = Object.keys(res.result.failed ?? {}).length;
-      const backupNote = res.result.backupPaths?.length
-        ? L(` · 已备份至 ${res.result.backupPaths[0]}`, ` · Backed up to ${res.result.backupPaths[0]}`)
-        : "";
-      if (failedCount > 0) {
-        setNotice({
-          kind: "err",
-          text: L(
-            `「${group.name}」部分端写回失败（${failedCount} 端），请检查权限后重试${backupNote}`,
-            `"${group.name}" failed on ${failedCount} agent(s); check permissions and retry${backupNote}`,
-          ),
-        });
-      } else {
-        setNotice({
-          kind: "ok",
-          text: L(
-            `已接管「${group.name}」（${(res.result.agents ?? validTargets).length} 端）${backupNote}`,
-            `Adopted "${group.name}" (${(res.result.agents ?? validTargets).length} agent(s))${backupNote}`,
-          ),
-        });
-        onDone?.();
-      }
+      setTakeoverNotice({
+        name: group.name,
+        failedCount: Object.keys(res.result.failed ?? {}).length,
+        adoptedCount: (res.result.agents ?? validTargets).length,
+        backupPath: res.result.backupPaths?.[0],
+        setNotice,
+        onDone,
+        L,
+      });
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -150,18 +299,18 @@ export function McpVariantDiffPanel({
 
   return (
     <div className="lib-detail">
-      <div className="lib-diff-head">
-        <span className="lib-diff-title">
-          {isReadOnly
+      <DiffPanelHeader
+        title={
+          isReadOnly
             ? L("已入库配置与本地其他端差异（只读）", "Differences between library and local agents (read-only)")
-            : L("选择基准配置并接管范围", "Select baseline config and target agents")}
-        </span>
-        <span className="lib-diff-hint">
-          {isReadOnly
+            : L("选择基准配置并接管范围", "Select baseline config and target agents")
+        }
+        hint={
+          isReadOnly
             ? L("凭据已脱敏；如需统一覆盖请在上方库内行编辑或调整分配端", "Credentials redacted; edit or reassign the library entry above to unify")
-            : L("凭据已脱敏；服务端直读原文件入库", "Credentials redacted; server reads original file directly")}
-        </span>
-      </div>
+            : L("凭据已脱敏；服务端直读原文件入库", "Credentials redacted; server reads original file directly")
+        }
+      />
 
       <div className="lib-diff-variants">
         {group.variants.map((v, idx) => {
@@ -175,22 +324,7 @@ export function McpVariantDiffPanel({
           return (
             <div key={v.id} className={`lib-diff-card${isSelected ? " is-selected" : ""}`}>
               <div className="lib-diff-card-top">
-                <label className="lib-diff-radio">
-                  {!isReadOnly && !isRef && (
-                    <input
-                      type="radio"
-                      name={`mcp-baseline-${group.name}`}
-                      checked={isSelected}
-                      disabled={isDisabled}
-                      onChange={() => setSelectedVariantId(v.id)}
-                    />
-                  )}
-                  <span>
-                    {isRef
-                      ? L("库内当前配置", "Current library config")
-                      : L(`版本 ${idx + (isReadOnly ? 0 : 1)}`, `Variant ${idx + (isReadOnly ? 0 : 1)}`)}
-                  </span>
-                </label>
+                <DiffVariantRadioLabel showRadio={!isReadOnly && !isRef} radioName={`mcp-baseline-${group.name}`} checked={isSelected} disabled={isDisabled} label={variantBadgeLabel(isRef, isReadOnly, idx, L("库内当前配置", "Current library config"), L)} onChange={() => setSelectedVariantId(v.id)} />
                 {v.parseIncomplete && (
                   <span className="lib-tag is-warn">{L("解析不完整 · 不可自动覆盖", "Incomplete parse · manual review")}</span>
                 )}
@@ -209,49 +343,7 @@ export function McpVariantDiffPanel({
       </div>
 
       {!isReadOnly && selectableVariants.length > 0 && (
-        <>
-          <div className="lib-diff-targets">
-            <div className="lib-diff-title">
-              {L("要接管并同步的 Agent（未勾选端保持原样）", "Agents to adopt & sync (unchecked stay untouched)")}
-            </div>
-            <div className="lib-diff-checks">
-              {(group.agents ?? []).map((id) => {
-                const t = targetById.get(id);
-                const name = t?.name ?? id;
-                const checked = validTargets.includes(id);
-                return (
-                  <label key={id} className={`lib-diff-pill${checked ? " is-checked" : ""}`}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleAgent(id)}
-                    />
-                    <AgentBrandIcon id={id} name={name} iconUrl={t?.iconUrl} size={14} />
-                    <span>{name}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="lib-diff-footer">
-            <span className="lib-diff-backup">
-              {L("写回前自动备份至 ", "Backed up before write to ")}
-              <code>{backupRoot}</code>
-            </span>
-            <button
-              type="button"
-              className="btn primary btn-sm"
-              disabled={!canSubmit}
-              onClick={() => void handleTakeover()}
-            >
-              <Plus size={12} />
-              <span>
-                {L(`以所选版本接管（${validTargets.length} 端）`, `Adopt selected (${validTargets.length})`)}
-              </span>
-            </button>
-          </div>
-        </>
+        <DiffTargetFooter agents={group.agents ?? []} validTargets={validTargets} targetById={targetById} backupRoot={backupRoot} canSubmit={canSubmit} backupLabel={L("写回前自动备份至 ", "Backed up before write to ")} onToggleAgent={toggleAgent} onSubmit={() => void handleTakeover()} />
       )}
     </div>
   );

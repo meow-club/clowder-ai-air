@@ -1,4 +1,6 @@
 import {
+  ChevronDown,
+  ChevronRight,
   FileText,
   Plus,
   Sparkles,
@@ -6,12 +8,21 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { ApiError, api, type LibrarySkill, type LibraryTargetInfo, type LibraryViewData } from "../../lib/api";
+import {
+  ApiError,
+  api,
+  type LibraryDiscoveredSkillGroup,
+  type LibrarySkill,
+  type LibraryTargetInfo,
+  type LibraryViewData,
+} from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AgentHandChips } from "./LibraryAgentIcons";
 import { SearchField } from "../../ui/SearchField";
 import { SelectField } from "../../ui/SelectField";
 import { SkillImportPanel } from "./SkillImportPanel";
+import { DiscoveredSkillsSection, SkillVariantDiffPanel } from "./DiscoveredSkillsSection";
+import { collectFailedSkillAgents } from "./skillsDedupHelpers";
 import {
   ERR_CODE_SKILL_EXISTS,
   libraryBackupHint,
@@ -192,74 +203,118 @@ function SkillsToolbar({
 function SkillRow({
   skill: sk,
   skillTargets,
+  diffGroup,
+  targetById,
+  failedAgents,
+  backupRoot,
   busy,
+  setBusy,
+  setNotice,
+  applyView,
   onPreview,
   onDelete,
   onChangeAgents,
 }: {
   skill: LibrarySkill;
   skillTargets: LibraryTargetInfo[];
+  diffGroup?: LibraryDiscoveredSkillGroup;
+  targetById: Map<string, LibraryTargetInfo>;
+  failedAgents: Set<string>;
+  backupRoot: string;
   busy: boolean;
+  setBusy: (b: boolean) => void;
+  setNotice: (n: LibraryNotice | null) => void;
+  applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   onPreview: (name: string) => void;
   onDelete: (name: string) => void;
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
 }) {
   const { L } = useI18n();
+  const [showDiff, setShowDiff] = useState(false);
   return (
-    <div className="lib-row is-stacked lib-skill-row">
-      <div className="lib-row-main">
-        <span className="lib-glyph">
-          <Sparkles size={13} />
-        </span>
-        <div className="lib-who">
-          <div className="lib-name-line">
-            <button
-              type="button"
-              className="lib-name-btn"
-              title={sk.name}
-              onClick={() => onPreview(sk.name)}
-            >
-              {sk.name}
-            </button>
-            {sk.source && <span className="lib-tag">{sk.source}</span>}
+    <div className="lib-group-item">
+      <div className="lib-row is-stacked lib-skill-row">
+        <div className="lib-row-main">
+          <span className="lib-glyph">
+            <Sparkles size={13} />
+          </span>
+          <div className="lib-who">
+            <div className="lib-name-line">
+              <button
+                type="button"
+                className="lib-name-btn"
+                title={sk.name}
+                onClick={() => onPreview(sk.name)}
+              >
+                {sk.name}
+              </button>
+              {sk.source && <span className="lib-tag">{sk.source}</span>}
+              {diffGroup && (
+                <span className="lib-tag is-warn">
+                  {L(`${diffGroup.agents.length} 端有差异`, `${diffGroup.agents.length} agent diff`)}
+                </span>
+              )}
+            </div>
+            {sk.description && <div className="lib-sub is-clamp2">{sk.description}</div>}
           </div>
-          {sk.description && <div className="lib-sub is-clamp2">{sk.description}</div>}
+
+          <div className="lib-row-end">
+            <div className="lib-rowacts">
+              {diffGroup && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowDiff((v) => !v)}
+                >
+                  <span>{showDiff ? L("收起", "Collapse") : L("查看差异", "Compare")}</span>
+                  {showDiff ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className="lib-icon-btn"
+                title={L("查看 SKILL.md", "View SKILL.md")}
+                aria-label={L(`查看 ${sk.name} 的 SKILL.md`, `View SKILL.md for ${sk.name}`)}
+                onClick={() => onPreview(sk.name)}
+              >
+                <FileText size={13} />
+              </button>
+              <button
+                type="button"
+                className="lib-icon-btn is-danger"
+                title={L("删除技能（自动备份）", "Delete skill (auto-backed up)")}
+                aria-label={L(`删除技能 ${sk.name}`, `Delete skill ${sk.name}`)}
+                disabled={busy}
+                onClick={() => onDelete(sk.name)}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="lib-row-end">
-          <div className="lib-rowacts">
-            <button
-              type="button"
-              className="lib-icon-btn"
-              title={L("查看 SKILL.md", "View SKILL.md")}
-              aria-label={L(`查看 ${sk.name} 的 SKILL.md`, `View SKILL.md for ${sk.name}`)}
-              onClick={() => onPreview(sk.name)}
-            >
-              <FileText size={13} />
-            </button>
-            <button
-              type="button"
-              className="lib-icon-btn is-danger"
-              title={L("删除技能（自动备份）", "Delete skill (auto-backed up)")}
-              aria-label={L(`删除技能 ${sk.name}`, `Delete skill ${sk.name}`)}
-              disabled={busy}
-              onClick={() => onDelete(sk.name)}
-            >
-              <Trash2 size={13} />
-            </button>
-          </div>
+        <div className="lib-row-foot">
+          <AgentHandChips
+            targets={skillTargets}
+            selected={sk.agents}
+            allAgents={Boolean(sk.allAgents)}
+            failedAgents={failedAgents}
+            disabled={busy}
+            onChange={(next, all) => onChangeAgents(sk.name, next, all)}
+          />
         </div>
       </div>
-
-      <div className="lib-row-foot">
-        <AgentHandChips
-          targets={skillTargets}
-          selected={sk.agents}
-          allAgents={Boolean(sk.allAgents)}
-          disabled={busy}
-          onChange={(next, all) => onChangeAgents(sk.name, next, all)}
+      {diffGroup && showDiff && (
+        <SkillVariantDiffPanel
+          group={diffGroup}
+          targetById={targetById}
+          backupRoot={backupRoot}
+          busy={busy}
+          setBusy={setBusy}
+          setNotice={setNotice}
+          applyView={(v) => applyView(v)}
         />
-      </div>
+      )}
     </div>
   );
 }
@@ -293,7 +348,14 @@ function SkillListSection({
   totalSkills,
   filteredSkills,
   skillTargets,
+  diffGroupsByName,
+  targetById,
+  data,
+  backupRoot,
   busy,
+  setBusy,
+  setNotice,
+  applyView,
   onPreview,
   onDelete,
   onChangeAgents,
@@ -301,7 +363,14 @@ function SkillListSection({
   totalSkills: number;
   filteredSkills: LibrarySkill[];
   skillTargets: LibraryTargetInfo[];
+  diffGroupsByName: Map<string, LibraryDiscoveredSkillGroup>;
+  targetById: Map<string, LibraryTargetInfo>;
+  data: LibraryViewData;
+  backupRoot: string;
   busy: boolean;
+  setBusy: (b: boolean) => void;
+  setNotice: (n: LibraryNotice | null) => void;
+  applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   onPreview: (name: string) => void;
   onDelete: (name: string) => void;
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
@@ -326,7 +395,14 @@ function SkillListSection({
           key={sk.name}
           skill={sk}
           skillTargets={skillTargets}
+          diffGroup={diffGroupsByName.get(sk.name)}
+          targetById={targetById}
+          failedAgents={collectFailedSkillAgents(data.problems, data.targets, sk.name)}
+          backupRoot={backupRoot}
           busy={busy}
+          setBusy={setBusy}
+          setNotice={setNotice}
+          applyView={applyView}
           onPreview={onPreview}
           onDelete={onDelete}
           onChangeAgents={onChangeAgents}
@@ -354,6 +430,13 @@ export function SkillsTab({
 
   const skillTargets = useMemo(() => data.targets.filter((t) => t.canSkills), [data]);
   const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
+  const diffGroupsByName = useMemo(() => {
+    const map = new Map<string, LibraryDiscoveredSkillGroup>();
+    for (const g of data.discoveredSkillGroups ?? []) {
+      if (g.inLibrary) map.set(g.name, g);
+    }
+    return map;
+  }, [data.discoveredSkillGroups]);
   const backupPath = libraryBackupHint(data.dir);
 
   const handleImportSkills = (source: string, replaceNames?: string[]) =>
@@ -433,7 +516,14 @@ export function SkillsTab({
         totalSkills={data.skills.length}
         filteredSkills={filteredSkills}
         skillTargets={skillTargets}
+        diffGroupsByName={diffGroupsByName}
+        targetById={targetById}
+        data={data}
+        backupRoot={backupPath}
         busy={busy}
+        setBusy={setBusy}
+        setNotice={setNotice}
+        applyView={applyView}
         onPreview={(name) => void handlePreviewSkill(name)}
         onDelete={(name) =>
           void runMutation(
@@ -444,6 +534,15 @@ export function SkillsTab({
         onChangeAgents={(name, next, all) =>
           void runMutation(() => api.setLibrarySkillAgents(name, next, all))
         }
+      />
+
+      <DiscoveredSkillsSection
+        data={data}
+        backupRoot={backupPath}
+        busy={busy}
+        setBusy={setBusy}
+        setNotice={setNotice}
+        applyView={(v) => applyView(v)}
       />
 
       <SkillPreviewModal skillPreview={skillPreview} onClose={() => setSkillPreview(null)} />

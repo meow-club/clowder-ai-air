@@ -271,6 +271,8 @@ func (s *Server) registerDeliverableAndLibraryRoutes() {
 	s.mux.HandleFunc("POST /api/v1/mcp/router/{agent}", s.handleMCPRouter)
 	s.mux.HandleFunc("POST /api/v1/library/skills/import", s.handleImportLibrarySkills)
 	s.mux.HandleFunc("POST /api/v1/library/skills/resolve-conflicts", s.handleResolveLibrarySkillConflicts)
+	s.mux.HandleFunc("GET /api/v1/library/skills/discovered/{name}/preview", s.handlePreviewDiscoveredSkill)
+	s.mux.HandleFunc("POST /api/v1/library/skills/discovered/{name}/takeover", s.handleTakeoverDiscoveredSkill)
 	s.mux.HandleFunc("POST /api/v1/library/skills/{name}/takeover", s.handleTakeoverLibrarySkill)
 	s.mux.HandleFunc("POST /api/v1/library/skills/{name}/agents", s.handleSetLibrarySkillAgents)
 	s.mux.HandleFunc("PUT /api/v1/library/skills/mode", s.handleSetLibrarySkillMode)
