@@ -44,10 +44,21 @@ func (m *Manager) skillPath(name string) string {
 	return filepath.Join(m.skillsRoot(), name)
 }
 
+const maxSkillMetaBytes = 16 << 10
+
 // readSkillMeta parses YAML frontmatter name and description from SKILL.md if present.
+// It rejects symlinks pointing outside skillDir and bounds reads to maxSkillMetaBytes.
 func readSkillMeta(skillDir string) (name, description string, hasSkillMD bool) {
 	p := filepath.Join(skillDir, "SKILL.md")
-	b, err := os.ReadFile(p)
+	if !isSkillFileContained(skillDir, p) {
+		return "", "", false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", "", false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxSkillMetaBytes))
 	if err != nil {
 		return "", "", false
 	}

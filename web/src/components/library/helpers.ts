@@ -6,6 +6,11 @@ export type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 export interface LibraryNotice {
   kind: "ok" | "warn" | "err";
   text: string;
+  action?: {
+    label: string;
+    onClick: () => void;
+    disabled?: boolean;
+  };
 }
 
 export interface BrowserUninstallState {

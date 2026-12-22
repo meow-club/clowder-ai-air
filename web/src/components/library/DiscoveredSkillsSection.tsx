@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileText, Plus, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   type LibraryDiscoveredSkillGroup,
@@ -40,7 +40,7 @@ function SkillPreviewBox({ preview }: { preview: LibraryDiscoveredSkillPreview }
           {preview.files.length > 12 && <span>+{preview.files.length - 12}</span>}
         </div>
       )}
-      {preview.hasSkillMD ? (
+      {preview.hasSkillMd ? (
         <>
           <pre className="lib-pre lib-skill-preview-pre">{preview.content}</pre>
           {preview.truncated && (
@@ -87,9 +87,24 @@ export function SkillVariantDiffPanel({
   const { setSelectedVariantId, selectedAgents, activeVariant, validTargets, toggleAgent } =
     useDiffTakeoverSelection(group.agents, selectableVariants);
   const [previewMap, setPreviewMap] = useState<Record<string, LibraryDiscoveredSkillPreview | "loading">>({});
+  const [failedMessage, setFailedMessage] = useState<string | null>(null);
 
   const sourceAgent = safeSkillVariantAgents(activeVariant)[0] ?? "";
   const canSubmit = canTakeoverSkillVariant(group, activeVariant, selectedAgents, busy) && Boolean(sourceAgent);
+
+  // Keep the top banner retry button synced with inline selection/zero-check validation.
+  useEffect(() => {
+    if (!failedMessage) return;
+    setNotice({
+      kind: "err",
+      text: failedMessage,
+      action: {
+        label: L("重试接管", "Retry"),
+        disabled: !canSubmit,
+        onClick: () => void handleTakeover(),
+      },
+    });
+  }, [canSubmit, failedMessage]);
 
   const handlePreview = async (variantId: string, agent: string) => {
     if (!agent) return;
@@ -119,20 +134,34 @@ export function SkillVariantDiffPanel({
     if (!canSubmit || !activeVariant || !sourceAgent) return;
     setBusy(true);
     setNotice(null);
+    setFailedMessage(null);
     try {
       const res = await api.takeoverDiscoveredSkill(group.name, sourceAgent, activeVariant.id, validTargets);
       applyView({ ...res.view, problems: res.sync.problems });
-      setTakeoverNotice({
-        name: group.name,
-        failedCount: Object.keys(res.result.failed ?? {}).length,
-        adoptedCount: (res.result.agents ?? validTargets).length,
-        backupPath: res.result.backupDir,
-        setNotice,
-        onDone,
-        L,
-      });
+      const failedCount = Object.keys(res.result.failed ?? {}).length;
+      if (failedCount > 0) {
+        const backupNote = res.result.backupDir
+          ? L(` · 已备份至 ${res.result.backupDir}`, ` · Backed up to ${res.result.backupDir}`)
+          : "";
+        setFailedMessage(
+          L(
+            `「${group.name}」部分端写回失败（${failedCount} 端），请检查权限后重试${backupNote}`,
+            `"${group.name}" failed on ${failedCount} agent(s); check permissions and retry${backupNote}`,
+          ),
+        );
+      } else {
+        setTakeoverNotice({
+          name: group.name,
+          failedCount: 0,
+          adoptedCount: (res.result.agents ?? validTargets).length,
+          backupPath: res.result.backupDir,
+          setNotice,
+          onDone,
+          L,
+        });
+      }
     } catch (e) {
-      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+      setFailedMessage(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -206,6 +235,7 @@ export function SkillVariantDiffPanel({
 }
 
 interface DiscoveredSkillsSectionProps {
+  groups: LibraryDiscoveredSkillGroup[];
   data: LibraryViewData;
   backupRoot: string;
   busy: boolean;
@@ -215,6 +245,7 @@ interface DiscoveredSkillsSectionProps {
 }
 
 export function DiscoveredSkillsSection({
+  groups,
   data,
   backupRoot,
   busy,
@@ -224,7 +255,6 @@ export function DiscoveredSkillsSection({
 }: DiscoveredSkillsSectionProps) {
   const { L } = useI18n();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const groups = (data.discoveredSkillGroups ?? []).filter((g) => !g.inLibrary);
   if (groups.length === 0) return null;
 
   const targetById = new Map(data.targets.map((t) => [t.id, t]));

@@ -32,13 +32,13 @@ type Manager struct {
 	localeMu       sync.RWMutex
 	localeFn       func() i18n.Locale
 
-	metaCache      *libraryMetaCache
-	targetCache    *targetDetectCache
+	metaCache        *libraryMetaCache
+	targetCache      *targetDetectCache
 	mcpFileCache     *statCache[[]parsedMCPServer]
 	skillMetaCache   *statCache[skillMetaEntry]
-	skillDigestCache *statCache[skillDigestResult]
+	skillDigestCache *skillDigestCache
 	instrFileCache   *statCache[string]
-	viewFlight     viewFlightGroup
+	viewFlight       viewFlightGroup
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
@@ -110,15 +110,15 @@ func NewManager(dir string, opts ...Options) *Manager {
 		magpieDir = filepath.Join(home, ".config", "magpie")
 	}
 	return &Manager{
-		dir:            filepath.Clean(dir),
-		homeDir:        filepath.Clean(home),
-		magpieDir:      filepath.Clean(magpieDir),
-		usePATH:        !opt.DisablePATH,
-		metaCache:      newLibraryMetaCache(),
-		targetCache:    newTargetDetectCache(opt.TargetCacheTTL),
+		dir:              filepath.Clean(dir),
+		homeDir:          filepath.Clean(home),
+		magpieDir:        filepath.Clean(magpieDir),
+		usePATH:          !opt.DisablePATH,
+		metaCache:        newLibraryMetaCache(),
+		targetCache:      newTargetDetectCache(opt.TargetCacheTTL),
 		mcpFileCache:     newStatCache[[]parsedMCPServer](),
 		skillMetaCache:   newStatCache[skillMetaEntry](),
-		skillDigestCache: newStatCache[skillDigestResult](),
+		skillDigestCache: newSkillDigestCache(),
 		instrFileCache:   newStatCache[string](),
 	}
 }

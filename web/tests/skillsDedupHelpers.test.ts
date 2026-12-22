@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   canTakeoverSkillVariant,
   collectFailedSkillAgents,
+  filterDiscoveredSkillGroups,
   formatSkillSize,
   safeSkillVariantAgents,
 } from "../src/components/library/skillsDedupHelpers.ts";
@@ -46,4 +49,25 @@ test("formatSkillSize formats bytes cleanly", () => {
   assert.equal(formatSkillSize(512), "512 B");
   assert.equal(formatSkillSize(2048), "2.0 KB");
   assert.equal(formatSkillSize(2 * 1024 * 1024), "2.0 MB");
+});
+
+test("filterDiscoveredSkillGroups filters by query and agent while excluding library diffs", () => {
+  const groups = [
+    { name: "visual-design", agents: ["claude", "codex"], variants: [{ id: "v1", agents: ["claude", "codex"], description: "UI layout rules", hasSkillMd: true, fileCount: 2, totalBytes: 120 }] },
+    { name: "db-tools", agents: ["codex"], variants: [{ id: "v2", agents: ["codex"], description: "SQLite helper", hasSkillMd: true, fileCount: 1, totalBytes: 60 }] },
+    { name: "in-lib-diff", inLibrary: true, agents: ["claude"], variants: [{ id: "v3", agents: ["claude"], description: "visual-design mirror", hasSkillMd: true, fileCount: 1, totalBytes: 40 }] },
+  ];
+  assert.deepEqual(filterDiscoveredSkillGroups(groups, "visual-design", "all").map((g) => g.name), ["visual-design"]);
+  assert.deepEqual(filterDiscoveredSkillGroups(groups, "sqlite", "all").map((g) => g.name), ["db-tools"]);
+  assert.deepEqual(filterDiscoveredSkillGroups(groups, "", "claude").map((g) => g.name), ["visual-design"]);
+  assert.deepEqual(filterDiscoveredSkillGroups(groups, "", "codex").map((g) => g.name), ["visual-design", "db-tools"]);
+});
+
+test("DiscoveredSkillsSection uses preview.hasSkillMd matching API contract", () => {
+  const src = fs.readFileSync(
+    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
+    "utf8",
+  );
+  assert.equal(src.includes("preview.hasSkillMD"), false);
+  assert.equal(src.includes("preview.hasSkillMd"), true);
 });

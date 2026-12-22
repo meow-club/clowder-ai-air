@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -30,6 +31,25 @@ type skillDigestResult struct {
 	fileCount  int
 	totalBytes int64
 	incomplete bool
+}
+
+type skillTreeStamp struct {
+	stamp      string
+	incomplete bool
+}
+
+type skillDigestCacheEntry struct {
+	stamp  skillTreeStamp
+	digest skillDigestResult
+}
+
+type skillDigestCache struct {
+	mu      sync.RWMutex
+	entries map[string]skillDigestCacheEntry
+}
+
+func newSkillDigestCache() *skillDigestCache {
+	return &skillDigestCache{entries: make(map[string]skillDigestCacheEntry)}
 }
 
 type discoveredSkillEntry struct {
@@ -70,24 +90,105 @@ func resolveSkillDirPath(path string) string {
 	return cur
 }
 
+// isSkillFileContained checks that filePath (after resolving any symlink) stays strictly inside rootDir.
+func isSkillFileContained(rootDir, filePath string) bool {
+	fi, err := os.Lstat(filePath)
+	if err != nil {
+		return false
+	}
+	resolvedRoot := resolveSkillDirPath(rootDir)
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return true
+	}
+	resolvedFile, err := filepath.EvalSymlinks(filePath)
+	if err != nil || resolvedFile == "" {
+		return false
+	}
+	rel, err := filepath.Rel(resolvedRoot, filepath.Clean(resolvedFile))
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	return true
+}
+
+// computeSkillTreeStamp walks only directory metadata (no file reads) so changes to
+// helper scripts like run.js invalidate the cached content digest immediately.
+func computeSkillTreeStamp(root string) skillTreeStamp {
+	h := sha256.New()
+	count := 0
+	incomplete := false
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			incomplete = true
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		base := d.Name()
+		if d.IsDir() {
+			if shouldSkipSkillWalkDir(base) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if shouldSkipSkillMarker(base) {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			incomplete = true
+			return nil
+		}
+		count++
+		if count > maxSkillDigestFiles {
+			incomplete = true
+			return fs.SkipAll
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			incomplete = true
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			incomplete = true
+			return nil
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\n", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano())
+		return nil
+	})
+	return skillTreeStamp{
+		stamp:      hex.EncodeToString(h.Sum(nil)[:8]),
+		incomplete: incomplete,
+	}
+}
+
 func (m *Manager) skillDirDigestCached(dir string) skillDigestResult {
 	resolved := resolveSkillDirPath(dir)
-	if m.skillDigestCache != nil {
-		key := procutil.PathKey(resolved)
-		skillMD := filepath.Join(resolved, "SKILL.md")
-		stampTarget := skillMD
-		if _, err := os.Stat(skillMD); err != nil {
-			stampTarget = ""
-		}
-		if stampTarget != "" {
-			if cached, ok := m.skillDigestCache.getOrLoad(key, stampTarget, func() (skillDigestResult, bool) {
-				return computeSkillDirDigest(resolved), true
-			}); ok {
-				return cached
-			}
+	if m.skillDigestCache == nil {
+		return computeSkillDirDigest(resolved)
+	}
+	stamp := computeSkillTreeStamp(resolved)
+	key := procutil.PathKey(resolved)
+	if !stamp.incomplete {
+		m.skillDigestCache.mu.RLock()
+		ent, ok := m.skillDigestCache.entries[key]
+		m.skillDigestCache.mu.RUnlock()
+		if ok && ent.stamp == stamp {
+			return ent.digest
 		}
 	}
-	return computeSkillDirDigest(resolved)
+	d := computeSkillDirDigest(resolved)
+	m.skillDigestCache.mu.Lock()
+	if len(m.skillDigestCache.entries) >= maxStatCacheEntries {
+		clear(m.skillDigestCache.entries)
+	}
+	m.skillDigestCache.entries[key] = skillDigestCacheEntry{stamp: stamp, digest: d}
+	m.skillDigestCache.mu.Unlock()
+	return d
 }
 
 func computeSkillDirDigest(root string) skillDigestResult {
@@ -182,7 +283,6 @@ func (m *Manager) discoverSkillEntries(targets []*Target) map[string][]discovere
 				continue
 			}
 			full := filepath.Join(g.primary.SkillsDir, name)
-			// Follow symlinks/junctions to verify it points to a directory.
 			fi, serr := os.Stat(full)
 			if serr != nil || !fi.IsDir() {
 				continue
@@ -217,7 +317,6 @@ func (m *Manager) discoverSkillGroups(lib *Library, targets []*Target) []Discove
 			libResolved := resolveSkillDirPath(libDir)
 			var differing []discoveredSkillEntry
 			for _, e := range entries {
-				// Zero-IO fast path: symlink/junction pointing at the exact same physical dir.
 				if procutil.SamePath(e.resolvedPath, libResolved) {
 					continue
 				}
@@ -241,8 +340,7 @@ func (m *Manager) discoverSkillGroups(lib *Library, targets []*Target) []Discove
 			continue
 		}
 
-		// External-only skill: compute digests across shared physical dirs once.
-		m.populateEntryDigests(entries)
+		m.populateEntryDigests(entries, false)
 		groups = append(groups, m.buildDiscoveredSkillGroup(name, entries, "", nil))
 	}
 
@@ -255,7 +353,7 @@ func (m *Manager) discoverSkillGroups(lib *Library, targets []*Target) []Discove
 	return groups
 }
 
-func (m *Manager) populateEntryDigests(entries []discoveredSkillEntry) {
+func (m *Manager) populateEntryDigests(entries []discoveredSkillEntry, bypassCache bool) {
 	if len(entries) == 0 {
 		return
 	}
@@ -266,7 +364,12 @@ func (m *Manager) populateEntryDigests(entries []discoveredSkillEntry) {
 			entries[i].digest = d
 			continue
 		}
-		d := m.skillDirDigestCached(entries[i].resolvedPath)
+		var d skillDigestResult
+		if bypassCache {
+			d = computeSkillDirDigest(entries[i].resolvedPath)
+		} else {
+			d = m.skillDirDigestCached(entries[i].resolvedPath)
+		}
 		byPhysical[key] = d
 		entries[i].digest = d
 	}
@@ -349,13 +452,17 @@ func (m *Manager) buildDiscoveredSkillGroup(name string, entries []discoveredSki
 	return grp
 }
 
-func (m *Manager) findDiscoveredSkillEntry(targets []*Target, name, agentID, variantID string) (*discoveredSkillEntry, error) {
+func (m *Manager) findDiscoveredSkillEntries(targets []*Target, name string, bypassCache bool) ([]discoveredSkillEntry, error) {
 	byName := m.discoverSkillEntries(targets)
 	entries := byName[name]
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("discovered skill %q not found", name)
 	}
-	m.populateEntryDigests(entries)
+	m.populateEntryDigests(entries, bypassCache)
+	return entries, nil
+}
+
+func matchSkillEntry(entries []discoveredSkillEntry, agentID, variantID string) (*discoveredSkillEntry, error) {
 	for i := range entries {
 		e := &entries[i]
 		matchesAgent := e.group.primary.ID == agentID || slices.ContainsFunc(e.group.members, func(t *Target) bool { return t.ID == agentID })
@@ -364,11 +471,11 @@ func (m *Manager) findDiscoveredSkillEntry(targets []*Target, name, agentID, var
 			return &cp, nil
 		}
 	}
-	return nil, fmt.Errorf("selected variant %q for skill %q not found in agent %q (config may have changed; refresh and retry)", variantID, name, agentID)
+	return nil, fmt.Errorf("selected variant %q for skill not found in agent %q (config may have changed; refresh and retry)", variantID, agentID)
 }
 
 // GetDiscoveredSkillPreview reads SKILL.md and a bounded file list for an external discovered skill.
-// It resolves the directory strictly from a fresh local scan and never accepts caller-supplied paths.
+// It resolves the directory strictly from a fresh scan and rejects symlinks escaping the skill root.
 func (m *Manager) GetDiscoveredSkillPreview(name, agentID, variantID string) (DiscoveredSkillPreview, error) {
 	name = strings.TrimSpace(name)
 	agentID = strings.TrimSpace(agentID)
@@ -380,7 +487,11 @@ func (m *Manager) GetDiscoveredSkillPreview(name, agentID, variantID string) (Di
 		return DiscoveredSkillPreview{}, errors.New("agent and variantId are required")
 	}
 
-	entry, err := m.findDiscoveredSkillEntry(m.targets(), name, agentID, variantID)
+	entries, err := m.findDiscoveredSkillEntries(m.targets(), name, true)
+	if err != nil {
+		return DiscoveredSkillPreview{}, err
+	}
+	entry, err := matchSkillEntry(entries, agentID, variantID)
 	if err != nil {
 		return DiscoveredSkillPreview{}, err
 	}
@@ -393,11 +504,17 @@ func (m *Manager) GetDiscoveredSkillPreview(name, agentID, variantID string) (Di
 		Files:     files,
 	}
 	mdPath := filepath.Join(entry.resolvedPath, "SKILL.md")
-	f, ferr := os.Open(mdPath)
-	if ferr != nil {
-		if os.IsNotExist(ferr) {
+	if _, lerr := os.Lstat(mdPath); lerr != nil {
+		if os.IsNotExist(lerr) {
 			return preview, nil
 		}
+		return DiscoveredSkillPreview{}, lerr
+	}
+	if !isSkillFileContained(entry.resolvedPath, mdPath) {
+		return DiscoveredSkillPreview{}, errors.New("SKILL.md symlink points outside skill directory")
+	}
+	f, ferr := os.Open(mdPath)
+	if ferr != nil {
 		return DiscoveredSkillPreview{}, ferr
 	}
 	defer f.Close()
@@ -451,9 +568,9 @@ func listSkillPreviewFiles(root string) []string {
 }
 
 // TakeoverDiscoveredSkill imports an unregistered external skill directory from sourceAgent
-// (verifying variantID against a fresh disk scan), backs up existing unmanaged directories on
-// checked targets using backupTreeRaw, and atomically replaces them while leaving unchecked
-// agents untouched. Never calls bare ImportSkills.
+// (verifying variantID against a fresh uncached disk scan), validates every selected target
+// belongs to the discovered scope and is within comparison limits, reuses takeoverSkillGroup
+// for lossless backup + atomic swap, and rolls back on library.json save failure.
 func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, targetAgents []string) (SkillTakeoverResult, error) {
 	name = strings.TrimSpace(name)
 	sourceAgent = strings.TrimSpace(sourceAgent)
@@ -481,12 +598,26 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 	}
 
 	targets := m.targets()
-	entry, err := m.findDiscoveredSkillEntry(targets, name, sourceAgent, variantID)
+	entries, err := m.findDiscoveredSkillEntries(targets, name, true)
 	if err != nil {
 		return SkillTakeoverResult{}, err
 	}
-	if entry.digest.incomplete {
+	sourceEntry, err := matchSkillEntry(entries, sourceAgent, variantID)
+	if err != nil {
+		return SkillTakeoverResult{}, err
+	}
+	if sourceEntry.digest.incomplete {
 		return SkillTakeoverResult{}, fmt.Errorf("skill %q in %q exceeded comparison limits and cannot be auto-adopted", name, sourceAgent)
+	}
+	srcMD := filepath.Join(sourceEntry.resolvedPath, "SKILL.md")
+	if !isSkillFileContained(sourceEntry.resolvedPath, srcMD) {
+		return SkillTakeoverResult{}, fmt.Errorf("skill %q in %q is missing a valid SKILL.md", name, sourceAgent)
+	}
+
+	// Validate every selected target belongs to the real discovered scope and is within limits.
+	targetGroups, err := validateDiscoveredSkillTargets(entries, name, selected)
+	if err != nil {
+		return SkillTakeoverResult{}, err
 	}
 
 	// Copy chosen variant into library root atomically.
@@ -495,7 +626,7 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 	}
 	libDst := m.skillPath(name)
 	tmpLib := libDst + ".tmp-" + generateShortID()
-	if err := copyDirContents(entry.resolvedPath, tmpLib); err != nil {
+	if err := copyDirContents(sourceEntry.resolvedPath, tmpLib); err != nil {
 		_ = removeAllForce(tmpLib)
 		return SkillTakeoverResult{}, fmt.Errorf("copy skill to library: %w", err)
 	}
@@ -514,6 +645,7 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
 	})
 	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
+		_ = removeAllForce(libDst)
 		return SkillTakeoverResult{}, err
 	}
 
@@ -521,58 +653,25 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 		Name: name,
 		Sync: SyncResult{SyncedAt: time.Now().UTC()},
 	}
-	selectedSet := map[string]bool{}
-	for _, id := range selected {
-		selectedSet[id] = true
-	}
 	copyMode := lib.SkillMode == "copy"
-	backupRoot := ""
+	backupRoot := m.backupRootDir()
+	var backedUp []*SkillBackup
 
-	for _, g := range groupSkillTargets(targets) {
-		targeted := slices.ContainsFunc(g.members, func(t *Target) bool { return selectedSet[t.ID] })
-		if !targeted {
-			continue
-		}
-		dst := filepath.Join(g.primary.SkillsDir, name)
-		fi, lerr := os.Lstat(dst)
-		var gerr error
-		if lerr == nil && !m.isManagedSkillEntry(dst, name) {
-			if backupRoot == "" {
-				backupRoot = m.backupRootDir()
-			}
-			bDst := filepath.Join(backupRoot, g.primary.ID, name)
-			if berr := backupTreeRaw(dst, bDst); berr != nil {
-				gerr = fmt.Errorf("backup %s: %w", dst, berr)
-			} else if perr := m.replaceUnmanagedSkillAtomic(libDst, dst, name, copyMode, fi); perr != nil {
-				gerr = perr
-			} else {
-				res.Sync.Changed++
-			}
-		} else {
-			changed, perr := m.placeSkill(libDst, dst, name, copyMode)
-			if perr != nil {
-				gerr = perr
-			} else if changed {
-				res.Sync.Changed++
-			}
-		}
-
-		if gerr != nil {
+	for _, g := range targetGroups {
+		backup, prob := m.takeoverSkillGroup(g, name, libDst, backupRoot, copyMode)
+		if prob != nil {
 			if res.Failed == nil {
 				res.Failed = map[string]string{}
 			}
-			res.Failed[g.primary.ID] = gerr.Error()
-			res.Sync.Problems = append(res.Sync.Problems, Problem{
-				Scope:  g.primary.ID,
-				Kind:   "skill",
-				Item:   name,
-				Path:   dst,
-				Agents: g.memberIDs(),
-				Error:  gerr.Error(),
-			})
+			res.Failed[g.primary.ID] = prob.Error
+			res.Sync.Problems = append(res.Sync.Problems, *prob)
 			continue
 		}
+		res.Sync.Changed++
 		res.Agents = append(res.Agents, g.primary.ID)
+		if backup != nil {
+			backedUp = append(backedUp, backup)
+		}
 		for _, member := range g.members {
 			if lib.Applied == nil {
 				lib.Applied = map[string]Applied{}
@@ -587,45 +686,100 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 	}
 
 	sort.Strings(res.Agents)
-	res.BackupDir = backupRoot
+	if len(backedUp) > 0 {
+		res.BackupDir = backupRoot
+	}
 	if err := m.saveLocked(lib); err != nil {
-		return res, err
+		rollbackErr := rollbackSkillTakeover(libDst, backedUp, targetGroups, name)
+		if rollbackErr != nil {
+			return res, fmt.Errorf("save library failed: %w (rollback partial: %v; backups kept at %s)", err, rollbackErr, backupRoot)
+		}
+		return res, fmt.Errorf("save library failed (rolled back): %w", err)
 	}
 	m.problems = res.Sync.Problems
 	m.writeSeq++
 	return res, nil
 }
 
-func (m *Manager) replaceUnmanagedSkillAtomic(src, dst, name string, asCopy bool, _ os.FileInfo) error {
-	if err := ensureWritableSkillsDir(filepath.Dir(dst)); err != nil {
-		return err
-	}
-	tmp := filepath.Join(filepath.Dir(dst), ".clowder-takeover-"+name+"-"+generateShortID())
-	linked := false
-	if !asCopy {
-		if err := linkSkillDirFn(src, tmp); err == nil {
-			linked = true
+func validateDiscoveredSkillTargets(entries []discoveredSkillEntry, name string, selected []string) ([]*skillDirGroup, error) {
+	byAgent := map[string]discoveredSkillEntry{}
+	for _, e := range entries {
+		byAgent[e.group.primary.ID] = e
+		for _, m := range e.group.members {
+			byAgent[m.ID] = e
 		}
 	}
-	if !linked {
-		if err := copyDirContents(src, tmp); err != nil {
-			_ = removeAllForce(tmp)
-			return err
+	seenGroup := map[string]bool{}
+	var groups []*skillDirGroup
+	for _, id := range selected {
+		ent, ok := byAgent[id]
+		if !ok {
+			return nil, fmt.Errorf("target agent %q does not have discovered skill %q", id, name)
 		}
-		h, _ := hashDir(src)
-		marker := fmt.Sprintf("copied from %s\nhash %s\n", src, h)
-		if err := os.WriteFile(filepath.Join(tmp, skillCopyMarker), []byte(marker), 0o644); err != nil {
-			_ = removeAllForce(tmp)
-			return err
+		if ent.digest.incomplete {
+			return nil, fmt.Errorf("target agent %q copy of skill %q exceeded comparison limits and cannot be auto-replaced", id, name)
+		}
+		gKey := procutil.PathKey(ent.group.primary.SkillsDir)
+		if !seenGroup[gKey] {
+			seenGroup[gKey] = true
+			groups = append(groups, ent.group)
 		}
 	}
-	if err := removeSkillEntry(dst); err != nil {
-		_ = removeAllForce(tmp)
-		return err
+	if len(groups) == 0 {
+		return nil, errors.New("at least one valid target agent must be selected")
 	}
-	if err := procutil.RenameWithRetry(tmp, dst); err != nil {
-		_ = removeAllForce(tmp)
-		return err
+	return groups, nil
+}
+
+func rollbackSkillTakeover(libDst string, backedUp []*SkillBackup, targetGroups []*skillDirGroup, name string) error {
+	var errs []string
+	groupByID := map[string]*skillDirGroup{}
+	for _, g := range targetGroups {
+		groupByID[g.primary.ID] = g
+	}
+	for _, b := range backedUp {
+		g := groupByID[b.Agent]
+		if g == nil {
+			continue
+		}
+		dst := filepath.Join(g.primary.SkillsDir, name)
+		contentSrc := filepath.Join(b.Path, skillBackupContentDir)
+		linkFile := filepath.Join(b.Path, skillBackupLinkFile)
+		if rawLink, err := os.ReadFile(linkFile); err == nil {
+			target := strings.TrimSpace(string(rawLink))
+			_ = removeSkillEntry(dst)
+			if lerr := linkSkillDirFn(target, dst); lerr != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", b.Agent, lerr))
+			}
+			continue
+		}
+		if _, err := os.Stat(contentSrc); err == nil {
+			tmp := filepath.Join(filepath.Dir(dst), ".clowder-restore-"+name+"-"+generateShortID())
+			if cerr := copyTreeRaw(contentSrc, tmp); cerr != nil {
+				_ = removeAllForce(tmp)
+				errs = append(errs, fmt.Sprintf("%s: %v", b.Agent, cerr))
+				continue
+			}
+			_ = removeSkillEntry(dst)
+			if rerr := procutil.RenameWithRetry(tmp, dst); rerr != nil {
+				_ = removeAllForce(tmp)
+				errs = append(errs, fmt.Sprintf("%s: %v", b.Agent, rerr))
+			}
+		}
+	}
+	if err := removeAllForce(libDst); err != nil {
+		errs = append(errs, fmt.Sprintf("library: %v", err))
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func copyTreeRaw(src, dst string) error {
+	var links []backupLinkRecord
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	return copyTreeRawRecursive(src, src, dst, &links)
 }

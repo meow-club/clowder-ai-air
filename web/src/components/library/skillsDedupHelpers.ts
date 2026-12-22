@@ -58,3 +58,20 @@ export function formatSkillSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+export function filterDiscoveredSkillGroups(
+  groups: LibraryDiscoveredSkillGroup[] | undefined,
+  query: string,
+  agentFilter: string,
+): LibraryDiscoveredSkillGroup[] {
+  const q = query.trim().toLowerCase();
+  return (groups ?? []).filter((g) => {
+    if (g.inLibrary) return false;
+    if (agentFilter !== "all" && !(g.agents ?? []).includes(agentFilter)) {
+      return false;
+    }
+    if (!q) return true;
+    if ((g.name ?? "").toLowerCase().includes(q)) return true;
+    return (g.variants ?? []).some((v) => (v.description ?? "").toLowerCase().includes(q));
+  });
+}

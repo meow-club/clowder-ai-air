@@ -467,6 +467,16 @@ export function LibraryView({
           {notice && (
             <div ref={noticeRef} className={`lib-banner is-${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
               <span>{notice.text}</span>
+              {notice.action && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={notice.action.disabled}
+                  onClick={notice.action.onClick}
+                >
+                  {notice.action.label}
+                </button>
+              )}
               <button type="button" onClick={() => setNotice(null)} aria-label={L("关闭提示", "Dismiss notice")}>
                 <X size={13} />
               </button>

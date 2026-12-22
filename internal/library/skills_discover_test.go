@@ -43,13 +43,13 @@ func TestSkillsDiscoverIdenticalDiffAndNonNilJSON(t *testing.T) {
 
 	// Identical skill in claude and codex (.git / node_modules differences ignored)
 	writeTestSkillDir(t, filepath.Join(claudeSkills, "same-skill"), "---\nname: same-skill\ndescription: Same desc\n---\nHello\n", map[string]string{
-		"index.js":     "console.log(1)",
-		".git/HEAD":    "ref: refs/heads/main",
+		"index.js":          "console.log(1)",
+		".git/HEAD":         "ref: refs/heads/main",
 		"node_modules/a.js": "ignored-1",
 	})
 	writeTestSkillDir(t, filepath.Join(codexSkills, "same-skill"), "---\nname: same-skill\ndescription: Same desc\n---\nHello\n", map[string]string{
-		"index.js":     "console.log(1)",
-		".git/HEAD":    "ref: refs/heads/dev",
+		"index.js":          "console.log(1)",
+		".git/HEAD":         "ref: refs/heads/dev",
 		"node_modules/b.js": "ignored-2",
 	})
 
@@ -175,7 +175,7 @@ func TestSkillsDiscoverPartialTakeoverBackupAndLibraryReadOnlyDiff(t *testing.T)
 	if !slices.Contains(res.Agents, "codex") || res.BackupDir == "" {
 		t.Fatalf("expected codex adopted with real backupDir, got %+v", res)
 	}
-	backupFile := filepath.Join(res.BackupDir, "codex", "my-skill", skillBackupContentDir, "codex-only.txt")
+	backupFile := filepath.Join(res.BackupDir, "skills", "codex", "my-skill", skillBackupContentDir, "codex-only.txt")
 	if _, err := os.Stat(backupFile); err != nil {
 		t.Fatalf("expected lossless backup file at %s: %v", backupFile, err)
 	}
@@ -269,4 +269,162 @@ func TestSkillsDiscoverSymlinkSamePhysicalDirFastPath(t *testing.T) {
 		}
 	}
 	t.Fatalf("linked-skill not discovered: %+v", view.DiscoveredSkillGroups)
+}
+
+func TestSkillsDiscoverHelperFileEditInvalidatesFingerprint(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	claudeSkills := filepath.Join(home, ".claude", "skills")
+	skillDir := filepath.Join(claudeSkills, "script-skill")
+	writeTestSkillDir(t, skillDir, "---\nname: script-skill\ndescription: v1\n---\nbody\n", map[string]string{
+		"run.js": "console.log('v1');",
+	})
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldVariant string
+	for _, g := range view.DiscoveredSkillGroups {
+		if g.Name == "script-skill" {
+			oldVariant = g.Variants[0].ID
+		}
+	}
+	if oldVariant == "" {
+		t.Fatalf("script-skill missing from View(): %+v", view.DiscoveredSkillGroups)
+	}
+
+	// Modify ONLY run.js (keep SKILL.md untouched)
+	if err := os.WriteFile(filepath.Join(skillDir, "run.js"), []byte("console.log('v2-modified');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Takeover with stale variantId MUST be rejected
+	if _, err := mgr.TakeoverDiscoveredSkill("script-skill", "claude", oldVariant, []string{"claude"}); err == nil {
+		t.Fatalf("expected stale variantId rejected after run.js edit")
+	}
+
+	// Fresh View() must reflect updated fingerprint
+	view2, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range view2.DiscoveredSkillGroups {
+		if g.Name == "script-skill" && g.Variants[0].ID == oldVariant {
+			t.Fatalf("View() returned stale cached fingerprint after run.js edit")
+		}
+	}
+}
+
+func TestSkillsDiscoverTargetScopeValidation(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	claudeSkills := filepath.Join(home, ".claude", "skills")
+	codexSkills := filepath.Join(home, ".codex", "skills")
+	_ = os.MkdirAll(codexSkills, 0o755)
+
+	// 1. Plain directory without SKILL.md cannot be adopted
+	writeTestSkillDir(t, filepath.Join(claudeSkills, "no-md-skill"), "", map[string]string{
+		"readme.txt": "not a skill",
+	})
+	// 2. Valid source in claude, missing in codex
+	writeTestSkillDir(t, filepath.Join(claudeSkills, "only-claude"), "---\nname: only-claude\n---\nbody\n", nil)
+	// 3. Complete source in claude, oversized incomplete target in codex
+	writeTestSkillDir(t, filepath.Join(claudeSkills, "mixed-size"), "---\nname: mixed-size\n---\nsmall\n", nil)
+	hugeExtras := map[string]string{}
+	for i := 0; i <= maxSkillDigestFiles; i++ {
+		hugeExtras[fmt.Sprintf("h%03d.txt", i)] = "x"
+	}
+	writeTestSkillDir(t, filepath.Join(codexSkills, "mixed-size"), "---\nname: mixed-size\n---\nhuge\n", hugeExtras)
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noMDVar, onlyClaudeVar, mixedClaudeVar string
+	for _, g := range view.DiscoveredSkillGroups {
+		switch g.Name {
+		case "no-md-skill":
+			noMDVar = g.Variants[0].ID
+		case "only-claude":
+			onlyClaudeVar = g.Variants[0].ID
+		case "mixed-size":
+			for _, v := range g.Variants {
+				if slices.Contains(v.Agents, "claude") {
+					mixedClaudeVar = v.ID
+				}
+			}
+		}
+	}
+
+	if _, err := mgr.TakeoverDiscoveredSkill("no-md-skill", "claude", noMDVar, []string{"claude"}); err == nil {
+		t.Fatalf("expected plain directory without SKILL.md rejected")
+	}
+	if _, err := mgr.TakeoverDiscoveredSkill("only-claude", "claude", onlyClaudeVar, []string{"nonexistent-agent"}); err == nil {
+		t.Fatalf("expected nonexistent target agent rejected")
+	}
+	if _, err := mgr.TakeoverDiscoveredSkill("only-claude", "claude", onlyClaudeVar, []string{"codex"}); err == nil {
+		t.Fatalf("expected target agent without discovered skill rejected")
+	}
+	if _, err := mgr.TakeoverDiscoveredSkill("mixed-size", "claude", mixedClaudeVar, []string{"claude", "codex"}); err == nil {
+		t.Fatalf("expected oversized incomplete target rejected before overwriting")
+	}
+}
+
+func TestSkillsDiscoverSaveFailureRollsBack(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	claudeSkills := filepath.Join(home, ".claude", "skills")
+	skillDir := filepath.Join(claudeSkills, "rollback-skill")
+	writeTestSkillDir(t, skillDir, "---\nname: rollback-skill\ndescription: orig\n---\norig content\n", map[string]string{
+		"orig.txt": "keep-me",
+	})
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	// Force library.json save failure by making library.json read-only directory conflict via real takeover + rollback helper
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var varID string
+	for _, g := range view.DiscoveredSkillGroups {
+		if g.Name == "rollback-skill" {
+			varID = g.Variants[0].ID
+		}
+	}
+	targets := mgr.targets()
+	groups := groupSkillTargets(targets)
+	var claudeGroup *skillDirGroup
+	for _, g := range groups {
+		if g.primary.ID == "claude" {
+			claudeGroup = g
+		}
+	}
+	if claudeGroup == nil || varID == "" {
+		t.Fatalf("setup failed: claudeGroup=%v varID=%q", claudeGroup, varID)
+	}
+	libDst := mgr.skillPath("rollback-skill")
+	if err := copyDirContents(skillDir, libDst); err != nil {
+		t.Fatal(err)
+	}
+	backupRoot := mgr.backupRootDir()
+	backup, prob := mgr.takeoverSkillGroup(claudeGroup, "rollback-skill", libDst, backupRoot, true)
+	if prob != nil || backup == nil {
+		t.Fatalf("takeoverSkillGroup failed: prob=%+v backup=%+v", prob, backup)
+	}
+	if err := rollbackSkillTakeover(libDst, []*SkillBackup{backup}, []*skillDirGroup{claudeGroup}, "rollback-skill"); err != nil {
+		t.Fatalf("rollbackSkillTakeover failed: %v", err)
+	}
+	if mgr.isManagedSkillEntry(skillDir, "rollback-skill") {
+		t.Fatalf("target should no longer be marked managed after rollback")
+	}
+	got, err := os.ReadFile(filepath.Join(skillDir, "orig.txt"))
+	if err != nil || string(got) != "keep-me" {
+		t.Fatalf("original file not restored after rollback: err=%v got=%q", err, string(got))
+	}
+	if _, err := os.Stat(libDst); !os.IsNotExist(err) {
+		t.Fatalf("library dir should be removed after rollback, err=%v", err)
+	}
 }

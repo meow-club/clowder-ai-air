@@ -22,7 +22,7 @@ import { SearchField } from "../../ui/SearchField";
 import { SelectField } from "../../ui/SelectField";
 import { SkillImportPanel } from "./SkillImportPanel";
 import { DiscoveredSkillsSection, SkillVariantDiffPanel } from "./DiscoveredSkillsSection";
-import { collectFailedSkillAgents } from "./skillsDedupHelpers";
+import { collectFailedSkillAgents, filterDiscoveredSkillGroups } from "./skillsDedupHelpers";
 import {
   ERR_CODE_SKILL_EXISTS,
   libraryBackupHint,
@@ -226,6 +226,7 @@ function SkillRow({
   setNotice: (n: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   onPreview: (name: string) => void;
+  onRetrySync: () => void;
   onDelete: (name: string) => void;
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
 }) {
@@ -260,6 +261,16 @@ function SkillRow({
 
           <div className="lib-row-end">
             <div className="lib-rowacts">
+              {failedAgents.size > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={onRetrySync}
+                >
+                  {L("重试", "Retry")}
+                </button>
+              )}
               {diffGroup && (
                 <button
                   type="button"
@@ -357,6 +368,7 @@ function SkillListSection({
   setNotice,
   applyView,
   onPreview,
+  onRetrySync,
   onDelete,
   onChangeAgents,
 }: {
@@ -372,6 +384,7 @@ function SkillListSection({
   setNotice: (n: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData, resetDrafts?: boolean) => void;
   onPreview: (name: string) => void;
+  onRetrySync: () => void;
   onDelete: (name: string) => void;
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
 }) {
@@ -404,6 +417,7 @@ function SkillListSection({
           setNotice={setNotice}
           applyView={applyView}
           onPreview={onPreview}
+          onRetrySync={onRetrySync}
           onDelete={onDelete}
           onChangeAgents={onChangeAgents}
         />
@@ -462,6 +476,11 @@ export function SkillsTab({
       return (sk.name ?? "").toLowerCase().includes(q) || (sk.description ?? "").toLowerCase().includes(q);
     });
   }, [data, skillQuery, skillAgentFilter]);
+
+  const filteredDiscoveredGroups = useMemo(
+    () => filterDiscoveredSkillGroups(data.discoveredSkillGroups, skillQuery, skillAgentFilter),
+    [data.discoveredSkillGroups, skillQuery, skillAgentFilter],
+  );
 
   return (
     <>
@@ -525,6 +544,7 @@ export function SkillsTab({
         setNotice={setNotice}
         applyView={applyView}
         onPreview={(name) => void handlePreviewSkill(name)}
+        onRetrySync={() => void runMutation(() => api.syncLibrary(), L("已重试同步", "Retry sync complete"))}
         onDelete={(name) =>
           void runMutation(
             () => api.deleteLibrarySkill(name),
@@ -537,6 +557,7 @@ export function SkillsTab({
       />
 
       <DiscoveredSkillsSection
+        groups={filteredDiscoveredGroups}
         data={data}
         backupRoot={backupPath}
         busy={busy}
