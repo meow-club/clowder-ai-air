@@ -72,7 +72,7 @@ node scripts/verify-public-release.mjs
 
 ## 5. 按需更新官方中继
 
-若本次发版（含 Beta）包含以下任一改动，须保持协议向后兼容当前正式版，并在发版后同步更新官方中继（`shanghaigo` / `clowder.shrc.babelgo.cn`）：
+若本次发版（含 Beta）包含以下任一改动，须保持协议向后兼容当前正式版，并在发版后同步更新官方中继（`clowder.shrc.babelgo.cn`）：
 - 中继服务端（`internal/relay/`）
 - 手机端远程界面或协议（`MobileRelayApp` / `relayClient`）
 - 跨机猫猫好友中继盲转 op（`peer_send` / `peer_recv` / `peer_ack`）

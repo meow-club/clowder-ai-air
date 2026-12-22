@@ -85,7 +85,7 @@ const KPI_METRICS = [
       const goStr = latestMeasured.goTestSec != null ? fmtSec(latestMeasured.goTestSec) : "未采集";
       const webStr = latestMeasured.webTestSec != null ? fmtSec(latestMeasured.webTestSec) : "未采集";
       const note = latestMeasured.goTestSec != null && latestMeasured.webTestSec != null ? " · 两步累计" : "";
-      const repoSlug = DATA.repo || "meow-club/clowder-ai-air";
+      const repoSlug = DATA.repo || "zts212653/clowder-ai";
       const runLink = latestMeasured.ciRunId
         ? ` · <a class="perf-cov-link" href="https://github.com/${repoSlug}/actions/runs/${latestMeasured.ciRunId}" target="_blank" rel="noopener">Run ↗</a>`
         : "";
@@ -758,12 +758,10 @@ function renderPerfCabin() {
   const host = document.getElementById("perfCabin");
   const records = Array.isArray(DATA.benchHistory) ? DATA.benchHistory : [];
   if (records.length === 0) {
-    const repoSlug = DATA.repo || "meow-club/clowder-ai-air";
-    const workflowUrl = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
     host.innerHTML = `
       <div class="card perf-empty-card">
         <div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">尚未采集到性能基准历史</div>
-        <div style="font-size:13px">前往 <a class="perf-cov-link" href="${workflowUrl}" target="_blank" rel="noopener">Health Dashboard 工作流 ↗</a> 手动触发采集，或在仓库执行 <code>make bench-record</code>。</div>
+        <div style="font-size:13px">在仓库执行 <code>make bench-record</code>。</div>
       </div>`;
     return;
   }
@@ -815,7 +813,6 @@ function renderPerfCabin() {
 
   const goMeasuredCount = records.filter(r => r.go && Object.keys(r.go).length > 0).length;
   const webMeasuredCount = records.filter(r => r.web && Object.keys(r.web).length > 0).length;
-  const workflowUrl = `https://github.com/${DATA.repo || "meow-club/clowder-ai-air"}/actions/workflows/health-dashboard.yml`;
   const webIsCarried = hasWeb && toWebRec && toWebRec.hash !== toC.hash;
 
   const kpiCards = [
@@ -933,7 +930,7 @@ function renderPerfCabin() {
           <span class="mono" style="font-size:12.5px;font-weight:600;color:var(--ink-strong)">${valStr}</span>
           ${renderPerfDeltaPill(typeof ov === "number" ? ov : null, typeof nv === "number" ? nv : null)}
         </div>`).join("")
-    : `<div class="perf-empty-card" style="padding:18px 8px">尚未采集前端基准（Web ${webMeasuredCount}/${records.length}）。可前往 <a class="perf-cov-link" href="${workflowUrl}" target="_blank" rel="noopener">Health Dashboard 工作流</a> 启用低频 Web 基准，或在本地运行 <code>make bench-record RUN_WEB=1</code>。</div>`;
+    : `<div class="perf-empty-card" style="padding:18px 8px">尚未采集前端基准（Web ${webMeasuredCount}/${records.length}）。可在本地运行 <code>make bench-record RUN_WEB=1</code>。</div>`;
 
   const curActiveVal = activeItem.read(toC);
   host.innerHTML = `
@@ -1045,14 +1042,12 @@ function renderEvoCabin() {
   const rsi = DATA.rsi;
   const commits = Array.isArray(DATA.commits) ? DATA.commits : [];
   const latest = commits[commits.length - 1] || {};
-  const repoSlug = DATA.repo || "meow-club/clowder-ai-air";
+  const repoSlug = DATA.repo || "zts212653/clowder-ai";
   const commitRef = latest.hash || "main";
   const blobBase = `https://github.com/${repoSlug}/blob/${commitRef}`;
-  const workflowUrl = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
 
   if (!rsi) {
-    const workflowUrlFallback = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
-    host.innerHTML = `<div class="card perf-empty-card"><div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">进化闭环摘要尚未生成</div><div style="font-size:13px">前往 <a class="perf-cov-link" href="${workflowUrlFallback}" target="_blank" rel="noopener">Health Dashboard 工作流 ↗</a> 更新快照，或在本地运行 <code>node scripts/health/collect.mjs</code>。</div></div>`;
+    host.innerHTML = `<div class="card perf-empty-card"><div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">进化闭环摘要尚未生成</div><div style="font-size:13px">在本地运行 <code>node scripts/health/collect.mjs</code>。</div></div>`;
     return;
   }
 
@@ -1143,7 +1138,7 @@ function renderEvoCabin() {
       <div class="evo-stat-card">
         <div class="evo-stat-label">Web 基准覆盖率</div>
         <div class="evo-stat-val">${meta.webBenchCoverage ?? 0}%</div>
-        <div class="evo-stat-sub"><a class="perf-cov-link" href="${workflowUrl}" target="_blank" rel="noopener">${webCovStr} · 工作流</a></div>
+        <div class="evo-stat-sub">${webCovStr}</div>
       </div>
     </div>
 

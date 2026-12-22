@@ -65,7 +65,7 @@ test("public feedback markdown redacts secrets and local paths without touching 
     String.raw`路径 C:\Users\alice\app.log then normal prose 仍保留`,
     String.raw`路径 C:\Users\alice\app 后点击崩溃仍保留`,
     "路径 C:\\Users\\alice\\app.log\n下一行描述保持完整",
-    "参考 https://github.com/meow-club/clowder-ai-air/issues/19",
+    "参考 https://github.com/zts212653/clowder-ai/issues/19",
     "联系 user@example.com",
   ].join("\n");
 
@@ -104,7 +104,7 @@ test("public feedback markdown redacts secrets and local paths without touching 
   assert.ok(redacted.includes("then normal prose 仍保留"));
   assert.ok(redacted.includes("后点击崩溃仍保留"));
   assert.ok(redacted.includes("下一行描述保持完整"));
-  assert.ok(redacted.includes("https://github.com/meow-club/clowder-ai-air/issues/19"));
+  assert.ok(redacted.includes("https://github.com/zts212653/clowder-ai/issues/19"));
   assert.ok(redacted.includes("user@example.com"));
 });
 
@@ -150,7 +150,7 @@ test("prefilled GitHub URL encodes safely and keeps title when body exceeds the 
     os: "darwin",
   });
   assert.equal(short.bodyIncluded, true);
-  assert.ok(short.url.startsWith("https://github.com/meow-club/clowder-ai-air/issues/new?title="));
+  assert.ok(short.url.startsWith("https://github.com/zts212653/clowder-ai/issues/new?title="));
   assert.ok(short.url.length <= 4096);
   const parsed = new URL(short.url);
   assert.equal(parsed.searchParams.get("title"), "崩溃 & 复现?");

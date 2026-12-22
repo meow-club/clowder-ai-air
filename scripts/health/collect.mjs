@@ -55,7 +55,7 @@ function parseArgs(argv) {
     skipCI: false,
     ciLimit: 100,
     inline: false,
-    repoSlug: "meow-club/clowder-ai-air",
+    repoSlug: "zts212653/clowder-ai",
   };
   for (let i = 2; i < argv.length; i++) {
     const k = argv[i];

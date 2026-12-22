@@ -15,7 +15,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-export const REPO = "meow-club/clowder-ai-air";
+export const REPO = "zts212653/clowder-ai";
 const USER_AGENT = "clowder-public-release-verify";
 const TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 const BLOCKED_ENV = new Set(["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]);
@@ -127,7 +127,7 @@ export function parseTagFromReleaseLocation(location) {
   if (!location) return "";
   try {
     const u = new URL(String(location), `https://github.com/${REPO}/releases`); if (u.protocol !== "https:" || u.hostname !== "github.com") return "";
-    const m = u.pathname.match(/^\/meow-club\/clowder-ai-air\/releases\/tag\/([^/]+)\/?$/);
+    const m = u.pathname.match(/^\/zts212653\/clowder-ai\/releases\/tag\/([^/]+)\/?$/);
     return m ? decodeURIComponent(m[1]) : "";
   } catch { return ""; }
 }

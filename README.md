@@ -9,11 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-b85f2e" alt="License: MITNC-1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b85f2e" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-b85f2e" alt="Platform: macOS | Windows | Linux" />
   <img src="https://img.shields.io/badge/local--first-Go%20%2B%20SQLite-b85f2e" alt="Local-First: Go + SQLite" />
   <a href="https://linux.do/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/LINUX%20DO-Community-b85f2e" alt="LINUX DO Community" /></a>
-  <a href="https://meow-club.github.io/clowder-ai-air/health/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/anti--rot-live%20dashboard-b85f2e" alt="Anti-Rot Live Dashboard" /></a>
 </p>
 
 <p align="center">
@@ -76,13 +75,13 @@
 - **统一用量与订阅额度看板**：实时汇总各 CLI 的订阅额度窗口、消耗曲线、用尽时间估算与 Token 账单，一屏掌握全队预算。
 - **原生定时任务与外部事件收件口**：内置纯 Go Cron 调度器，支持零 Token **前置条件脚本**（命中条件才唤醒成员）；同时提供标准 Webhook 收件口（`/api/v1/ingest/{id}` 与本机 `clowder emit`），将 CI 失败、监控告警自动送入对应话题。
 - **手机端随时掌控**：支持局域网与端到端加密中继远程访问，手机浏览器打开即用（PWA），出门在外也能实时看进展、点拍板、发指令。
-- **单机极简与零中断热重启**：纯 **Go + SQLite（WAL）** 单二进制内嵌前端，无 Docker / Redis 负担；更新或重载支持平滑热交接，不打断正在干活的猫；支持通过 [外部插件合集仓](https://github.com/meow-club/clowder-ai-air-plugin) 与 `clowder plugin` 按需扩展社区 CLI。
+- **单机极简与零中断热重启**：纯 **Go + SQLite（WAL）** 单二进制内嵌前端，无 Docker / Redis 负担；更新或重载支持平滑热交接，不打断正在干活的猫；支持通过 [外部插件合集仓](https://github.com/zts212653/clowder-ai-plugins) 与 `clowder plugin` 按需扩展社区 CLI。
 
 ## 快速开始
 
 ### 桌面客户端（推荐，Windows / macOS）
 
-前往 [GitHub Releases](https://github.com/meow-club/clowder-ai-air/releases) 下载对应系统的安装包：
+前往 [GitHub Releases](https://github.com/zts212653/clowder-ai/releases) 下载对应系统的安装包：
 
 - **Windows**：`Clowder-AI_v<版本>_windows_amd64-installer.exe`（含桌面客户端与内置 `clowder` CLI；无管理员权限可选便携版 `.zip`）
 - **macOS**：`Clowder-AI_v<版本>_darwin_arm64.dmg`（Apple Silicon，M1–M4），拖入「应用程序」即可
@@ -96,7 +95,7 @@
 ### 命令行一键安装（macOS / Linux）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/meow-club/clowder-ai-air/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zts212653/clowder-ai/main/scripts/install.sh | sh
 ```
 
 日常启停与更新：
@@ -167,10 +166,10 @@ cd web && pnpm install && pnpm dev
 
 ## 反馈与社区
 
-- **功能建议与问题反馈**：欢迎前往 [GitHub Issues](https://github.com/meow-club/clowder-ai-air/issues) 提交。
-- **外部 CLI 插件生态**：见 [clowder-ai-air-plugin](https://github.com/meow-club/clowder-ai-air-plugin)。
+- **功能建议与问题反馈**：欢迎前往 [GitHub Issues](https://github.com/zts212653/clowder-ai/issues) 提交。
+- **外部 CLI 插件生态**：见 [clowder-ai-plugins](https://github.com/zts212653/clowder-ai-plugins)。
 - **社区与致谢**：本项目认可并支持 [LINUX DO](https://linux.do/) 社区的真诚、友善、团结、专业精神，感谢社区为开源开发者提供交流与分享的平台。
 
 ## 许可协议
 
-本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`LicenseRef-MITNC-1.0`）：面向除 Anthropic, PBC 及其关联方以外的所有个人与组织按 MIT 风格宽松条款开放，明确排除 Anthropic 及其产品、爬虫、训练与评测管线的任何使用权。详情见根目录 [LICENSE](LICENSE)。
+本项目采用 [MIT License](LICENSE)。

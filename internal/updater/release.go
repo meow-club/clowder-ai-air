@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	DefaultRepo    = "meow-club/clowder-ai-air"
+	DefaultRepo    = "zts212653/clowder-ai"
 	DefaultAPIBase = "https://api.github.com"
 	defaultWebBase = "https://github.com"
 )

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_PATH = join(ROOT, "changelog.json");
-const DEFAULT_REPO_URL = "https://github.com/meow-club/clowder-ai-air";
+const DEFAULT_REPO_URL = "https://github.com/zts212653/clowder-ai";
 const VALID_CATEGORIES = new Set(["feature", "improvement", "fix"]);
 
 export function normalizeVersion(raw) {

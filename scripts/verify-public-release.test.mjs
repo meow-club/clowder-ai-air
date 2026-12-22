@@ -265,15 +265,15 @@ test("temp root cleanup runs on success and error paths", async () => {
 
 test("latest-tag resolution prefers HTTPS redirect and falls back to anonymous API", async () => {
   assert.equal(
-    parseTagFromReleaseLocation("https://github.com/meow-club/clowder-ai-air/releases/tag/v2.0.47"),
+    parseTagFromReleaseLocation("https://github.com/zts212653/clowder-ai/releases/tag/v2.0.47"),
     "v2.0.47",
   );
   assert.equal(
-    parseTagFromReleaseLocation("https://github.com/meow-club/clowder-ai-air/releases/tag/v2.1.0-beta.1"),
+    parseTagFromReleaseLocation("https://github.com/zts212653/clowder-ai/releases/tag/v2.1.0-beta.1"),
     "v2.1.0-beta.1",
   );
   assert.equal(parseTagFromReleaseLocation("https://github.com/other/repo/releases/tag/v2.0.47"), "");
-  assert.equal(parseTagFromReleaseLocation("https://evil.example/meow-club/clowder-ai-air/releases/tag/v2.0.47"), "");
+  assert.equal(parseTagFromReleaseLocation("https://evil.example/zts212653/clowder-ai/releases/tag/v2.0.47"), "");
   assert.equal(parseTagFromReleaseLocation(""), "");
 
   const calls = [];
@@ -282,7 +282,7 @@ test("latest-tag resolution prefers HTTPS redirect and falls back to anonymous A
       calls.push({ url, headers: opts.headers });
       return {
         status: 302,
-        headers: { location: "https://github.com/meow-club/clowder-ai-air/releases/tag/v2.0.47" },
+        headers: { location: "https://github.com/zts212653/clowder-ai/releases/tag/v2.0.47" },
         body: Buffer.alloc(0),
       };
     },
@@ -407,11 +407,11 @@ try {
 });
 
 test("download policy enforces HTTPS, GitHub host allowlist, credential ban and deadline", async () => {
-  assert.throws(() => validateDownloadUrl("http://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt"), /must use HTTPS/);
-  assert.throws(() => validateDownloadUrl("https://user:pass@github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt"), /credentials/);
+  assert.throws(() => validateDownloadUrl("http://github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt"), /must use HTTPS/);
+  assert.throws(() => validateDownloadUrl("https://user:pass@github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt"), /credentials/);
   assert.throws(() => validateDownloadUrl("https://evil.example/checksums.txt"), /not allowed/);
   assert.throws(() => validateDownloadUrl("https://githubusercontent.com.evil.example/checksums.txt"), /not allowed/);
-  assert.equal(validateDownloadUrl("https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt").hostname, "github.com");
+  assert.equal(validateDownloadUrl("https://github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt").hostname, "github.com");
   assert.equal(validateDownloadUrl("https://release-assets.githubusercontent.com/blob/1?sig=x").hostname, "release-assets.githubusercontent.com");
 
   function fakeGet(handler) {
@@ -440,12 +440,12 @@ test("download policy enforces HTTPS, GitHub host allowlist, credential ban and 
         cb(res); res.write("hello"); res.end(" world");
       }
     });
-    const out = await downloadHttps("https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt", dest, { request: okFake.request });
+    const out = await downloadHttps("https://github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt", dest, { request: okFake.request });
     assert.equal(out.bytes, 11);
     assert.equal(out.sha256, crypto.createHash("sha256").update("hello world").digest("hex"));
     assert.equal(fs.readFileSync(dest, "utf8"), "hello world");
     assert.deepEqual(okFake.calls, [
-      "https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt",
+      "https://github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt",
       "https://release-assets.githubusercontent.com/blob/1",
     ]);
 
@@ -455,7 +455,7 @@ test("download policy enforces HTTPS, GitHub host allowlist, credential ban and 
       cb(res); res.end();
     });
     await assert.rejects(
-      downloadHttps("https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/checksums.txt", path.join(root, "bad.bin"), { request: badRedirect.request }),
+      downloadHttps("https://github.com/zts212653/clowder-ai/releases/download/v2.0.47/checksums.txt", path.join(root, "bad.bin"), { request: badRedirect.request }),
       /not allowed/,
     );
     assert.equal(badRedirect.calls.length, 1, "redirect to non-GitHub host must not be requested");
@@ -469,7 +469,7 @@ test("download policy enforces HTTPS, GitHub host allowlist, credential ban and 
     });
     const started = Date.now();
     await assert.rejects(
-      downloadHttps("https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.47/slow.bin", path.join(root, "slow.bin"), {
+      downloadHttps("https://github.com/zts212653/clowder-ai/releases/download/v2.0.47/slow.bin", path.join(root, "slow.bin"), {
         request: slow.request, deadline: started + 250,
       }),
       /deadline exceeded/i,

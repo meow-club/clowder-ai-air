@@ -135,9 +135,9 @@ func TestGitHubReleasePrimaryUpdateContract(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/repos/meow-club/clowder-ai-air/releases/latest":
+		case "/repos/zts212653/clowder-ai/releases/latest":
 			_, _ = w.Write([]byte(realGitHubReleasePayload))
-		case "/repos/meow-club/clowder-ai-air/releases":
+		case "/repos/zts212653/clowder-ai/releases":
 			_, _ = w.Write([]byte("[" + realGitHubNullableReleasePayload + "," + realGitHubReleasePayload + "]"))
 		default:
 			http.NotFound(w, r)

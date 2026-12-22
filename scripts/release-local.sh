@@ -38,8 +38,8 @@ Options:
   --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
   --repo <owner/repo>        GitHub repository (default: derived from git remote 'origin')
   --upload-jobs <N>          Parallel GitHub Release asset upload concurrency (default: 6)
-  --win-smoke-host <host>    Optional SSH Windows host (e.g. ggb) to run live static-UI smoke test on clowder.exe
-  --win-smoke-jump <host>    Optional SSH ProxyJump host (e.g. shanghaigo) for --win-smoke-host
+  --win-smoke-host <host>    Optional SSH Windows host (e.g. windows-host) to run live static-UI smoke test on clowder.exe
+  --win-smoke-jump <host>    Optional SSH ProxyJump host (e.g. relay-host) for --win-smoke-host
   -h, --help                 Show this help
 EOF
 }
@@ -183,7 +183,7 @@ if [ -z "${REPO}" ]; then
   REPO="$(echo "${ORIGIN_URL}" | sed -E 's#^(https?://github\.com/|git@github\.com:)##; s#\.git$##')"
 fi
 if [ -z "${REPO}" ]; then
-  REPO="meow-club/clowder-ai-air"
+  REPO="zts212653/clowder-ai"
 fi
 
 # Assemble and strictly validate user-facing Chinese release notes (HeiNote style:
@@ -442,7 +442,7 @@ wait "${MAC_PID}"
 wait "${WIN_PID}"
 rm -rf "${CLI_STAGE_DIR}"
 
-# 8. Optional Windows live smoke test on a remote Windows host (e.g. ggb)
+# 8. Optional Windows live smoke test on a remote Windows host (e.g. windows-host)
 if [ -n "${WIN_SMOKE_HOST}" ]; then
   log_step "Running live Windows static-UI smoke test on ${WIN_SMOKE_HOST}"
   SSH_ARGS=()
@@ -451,14 +451,14 @@ if [ -n "${WIN_SMOKE_HOST}" ]; then
     SSH_ARGS+=(-J "${WIN_SMOKE_JUMP}")
     SCP_ARGS+=(-o "ProxyJump=${WIN_SMOKE_JUMP}")
   fi
-  REMOTE_EXE="C:/Users/CPCli/AppData/Local/Temp/clowder-smoke-${TAG}.exe"
+  REMOTE_EXE="clowder-smoke-${TAG}.exe"
   scp "${SCP_ARGS[@]}" "bin/windows-amd64/clowder.exe" "${WIN_SMOKE_HOST}:${REMOTE_EXE}"
   PS_SMOKE='
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$exe = "C:\Users\CPCli\AppData\Local\Temp\clowder-smoke-'"${TAG}"'.exe"
-$smokeDir = "C:\Users\CPCli\AppData\Local\Temp\clowder-smoke-'"${TAG}"'"
+$exe = "$HOME\clowder-smoke-'"${TAG}"'.exe"
+$smokeDir = "$HOME\clowder-smoke-'"${TAG}"'"
 Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
 $db = Join-Path $smokeDir "smoke.db"

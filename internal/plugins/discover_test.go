@@ -104,13 +104,13 @@ func TestDiscoverDirectGitHubFallbackSingleAndCollection(t *testing.T) {
 					"license": {"spdx_id": "MIT"}
 				},
 				{
-					"full_name": "meow-club/clowder-ai-air-plugin",
-					"html_url": "https://github.com/meow-club/clowder-ai-air-plugin",
+					"full_name": "zts212653/clowder-ai-plugins",
+					"html_url": "https://github.com/zts212653/clowder-ai-plugins",
 					"description": "Official collection",
 					"stargazers_count": 5,
 					"default_branch": "main",
 					"pushed_at": "2026-01-01T00:00:00Z",
-					"owner": {"login": "meow-club"},
+					"owner": {"login": "zts212653"},
 					"license": {"spdx_id": "MIT"}
 				}
 			]
@@ -126,13 +126,13 @@ func TestDiscoverDirectGitHubFallbackSingleAndCollection(t *testing.T) {
 			"runtime": {"protocol": "acp"}
 		}`))
 	})
-	mux.HandleFunc("/meow-club/clowder-ai-air-plugin/main/clowder-plugins.json", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/zts212653/clowder-ai-plugins/main/clowder-plugins.json", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{
 			"schemaVersion": 1,
 			"plugins": [{"id": "icode", "path": "plugins/icode"}]
 		}`))
 	})
-	mux.HandleFunc("/meow-club/clowder-ai-air-plugin/main/plugins/icode/clowder-plugin.json", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/zts212653/clowder-ai-plugins/main/plugins/icode/clowder-plugin.json", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{
 			"schemaVersion": 1,
 			"id": "icode",

@@ -198,7 +198,7 @@ desktop-linux: $(WEB_BUILD_DEP)
 
 # Fast single-machine local multi-platform release (macOS + Windows + Linux + 6 CLI binaries -> GitHub Release).
 # Reads release notes from changelog.json automatically. Tags with '-' suffix (e.g. v2.1.0-beta.1) publish as Pre-release.
-# Usage: make release-local TAG=v2.1.0 | TAG=v2.1.0-beta.1 [FLAGS="--win-smoke-host ggb --win-smoke-jump shanghaigo"]
+# Usage: make release-local TAG=v2.1.0 | TAG=v2.1.0-beta.1 [FLAGS="--win-smoke-host windows-host --win-smoke-jump relay-host"]
 release-local:
 	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 [FLAGS='--dry-run']" >&2; exit 1)
 	bash scripts/release-local.sh "$(TAG)" $(if $(NOTES_FILE),--notes-file "$(NOTES_FILE)") $(FLAGS)
@@ -209,9 +209,10 @@ verify-release:
 	node scripts/verify-public-release.mjs $(if $(TAG),--tag "$(TAG)")
 
 # Cross-compile linux/amd64 clowder (with embedded webdist) and deploy to the official relay host.
-# Usage: make deploy-relay [RELAY_HOST=shanghaigo] [SKIP_WEB_BUILD=1]
-RELAY_HOST ?= shanghaigo
+# Usage: make deploy-relay [RELAY_HOST=relay-host] [SKIP_WEB_BUILD=1]
+RELAY_HOST ?=
 deploy-relay: $(WEB_BUILD_DEP)
+	@test -n "$(RELAY_HOST)" || (echo "Set RELAY_HOST to the relay SSH host" >&2; exit 1)
 	@test -f internal/server/webdist/index.html || (echo "missing internal/server/webdist/index.html (run build-web first)" >&2; exit 1)
 	mkdir -p bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/clowder-linux-amd64 ./cmd/clowder

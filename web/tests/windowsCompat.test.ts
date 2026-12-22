@@ -16,8 +16,8 @@ test("formatFileChipLabel extracts basename for both POSIX and Windows paths", (
   );
   assert.equal(
     formatFileChipLabel({
-      raw: "`C:\\Users\\CPCli\\repo\\src\\App.tsx:10-20`",
-      path: "C:\\Users\\CPCli\\repo\\src\\App.tsx",
+      raw: "`C:\\Users\\dev\\repo\\src\\App.tsx:10-20`",
+      path: "C:\\Users\\dev\\repo\\src\\App.tsx",
       startLine: 10,
       endLine: 20,
     }),

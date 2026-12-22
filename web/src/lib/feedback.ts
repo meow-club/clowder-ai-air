@@ -99,7 +99,7 @@ interface FeedbackInput {
   newIssueUrl?: string;
 }
 
-const FEEDBACK_REPO = "meow-club/clowder-ai-air";
+const FEEDBACK_REPO = "zts212653/clowder-ai";
 const FEEDBACK_GITHUB_BASE = `https://github.com/${FEEDBACK_REPO}`;
 const FEEDBACK_ISSUE_NEW_URL = `${FEEDBACK_GITHUB_BASE}/issues/new`;
 const FEEDBACK_MAX_EXTERNAL_URL = 4096;

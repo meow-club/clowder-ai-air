@@ -3,7 +3,7 @@ package procutil
 import "testing"
 
 func TestPathHelpersCrossPlatform(t *testing.T) {
-	if !samePathForOS(`C:\Users\CPCli\repo`, `c:/users/cpcli/repo/`, "windows") {
+	if !samePathForOS(`C:\Users\dev\repo`, `c:/users/dev/repo/`, "windows") {
 		t.Fatal("expected Windows paths with different drive/letter case and slashes to match")
 	}
 	for _, variant := range []string{
@@ -58,10 +58,10 @@ func TestPathHelpersCrossPlatform(t *testing.T) {
 		t.Fatal("expected linux paths to preserve trailing dot")
 	}
 
-	if !hasPathPrefixForOS(`c:\users\cpcli\repo\sub\file.go`, `C:\Users\CPCli\repo`, "windows") {
+	if !hasPathPrefixForOS(`c:\users\dev\repo\sub\file.go`, `C:\Users\dev\repo`, "windows") {
 		t.Fatal("expected Windows subpath with lowercase drive to match root prefix")
 	}
-	if hasPathPrefixForOS(`C:\Users\CPCli\repo2`, `C:\Users\CPCli\repo`, "windows") {
+	if hasPathPrefixForOS(`C:\Users\dev\repo2`, `C:\Users\dev\repo`, "windows") {
 		t.Fatal("expected sibling directory not to match root prefix")
 	}
 	if !hasPathPrefixForOS(`C:\foo`, `C:\`, "windows") {

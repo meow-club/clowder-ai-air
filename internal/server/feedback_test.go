@@ -63,7 +63,7 @@ func runFakeGH() int {
 	title := get("--title")
 	repo := get("-R")
 	bodyFile := get("--body-file")
-	if repo != "meow-club/clowder-ai-air" || title == "" || bodyFile == "" {
+	if repo != "zts212653/clowder-ai" || title == "" || bodyFile == "" {
 		return 4
 	}
 	data, err := os.ReadFile(bodyFile)
@@ -84,7 +84,7 @@ func runFakeGH() int {
 		fmt.Fprintln(os.Stdout, "https://github.com/wrong/repo/issues/123")
 		return 0
 	default:
-		fmt.Fprintln(os.Stdout, "https://github.com/meow-club/clowder-ai-air/issues/987654")
+		fmt.Fprintln(os.Stdout, "https://github.com/zts212653/clowder-ai/issues/987654")
 		return 0
 	}
 }
@@ -302,7 +302,7 @@ func TestFeedbackStatusAndSubmitWithFakeGH(t *testing.T) {
 		t.Fatalf("expected historySaved=true: %v", submit)
 	}
 	record := feedbackRecordFromResponse(t, submit)
-	if record["url"] != "https://github.com/meow-club/clowder-ai-air/issues/987654" {
+	if record["url"] != "https://github.com/zts212653/clowder-ai/issues/987654" {
 		t.Fatalf("unexpected submit url: %v", submit)
 	}
 	if n, ok := record["number"].(float64); !ok || int(n) != 987654 {
@@ -319,7 +319,7 @@ func TestFeedbackStatusAndSubmitWithFakeGH(t *testing.T) {
 	args, _ := call["args"].([]any)
 	joinedArgs := fmt.Sprint(args)
 	if !strings.Contains(joinedArgs, "issue") || !strings.Contains(joinedArgs, "create") ||
-		!strings.Contains(joinedArgs, "meow-club/clowder-ai-air") {
+		!strings.Contains(joinedArgs, "zts212653/clowder-ai") {
 		t.Fatalf("unexpected gh args: %v", args)
 	}
 	bodyText, _ := call["body"].(string)
@@ -600,7 +600,7 @@ func TestFeedbackHistoryIsCappedAtLimit(t *testing.T) {
 	for i := 0; i < feedbackRecordsLimit+10; i++ {
 		records = append(records, feedbackRecord{
 			Number:    100 + i,
-			URL:       fmt.Sprintf("https://github.com/meow-club/clowder-ai-air/issues/%d", 100+i),
+			URL:       fmt.Sprintf("https://github.com/zts212653/clowder-ai/issues/%d", 100+i),
 			Title:     fmt.Sprintf("record %d", i),
 			Type:      "bug",
 			CreatedAt: "2026-12-18T00:00:00Z",
@@ -663,7 +663,7 @@ func TestFeedbackHistoryWriteFailureStillReturnsIssueLink(t *testing.T) {
 		t.Fatalf("expected historySaved=false: %v", resp)
 	}
 	record := feedbackRecordFromResponse(t, resp)
-	if record["url"] != "https://github.com/meow-club/clowder-ai-air/issues/987654" {
+	if record["url"] != "https://github.com/zts212653/clowder-ai/issues/987654" {
 		t.Fatalf("expected real issue link despite history failure: %v", record)
 	}
 	text := fmt.Sprint(resp)
