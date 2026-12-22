@@ -727,13 +727,21 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 	if wt.PRNumber > 0 {
 		_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
 	} else {
-		var head []byte
-		head, err = runGit(ctx, mainPath, "rev-parse", "--verify", ref)
-		if err == nil && strings.TrimSpace(string(head)) != wt.Head {
-			err = storage.ErrUnsafe
+		// Align deletion with the local-main ancestry check used for removability.
+		// `git branch -d` consults the branch upstream and wrongly refuses branches
+		// already merged into local main but not yet pushed to their remote.
+		mainTarget := "HEAD"
+		if mainBranch != "" {
+			mainTarget = "refs/heads/" + mainBranch
+		}
+		_, err = runGit(ctx, mainPath, "merge-base", "--is-ancestor", wt.Head, mainTarget)
+		if err == nil {
+			_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
 		}
 		if err == nil {
-			_, err = runGit(ctx, mainPath, "branch", "-d", "--", wt.Branch)
+			// `git branch -d` also drops branch.<name>.* config; keep that side
+			// effect after CAS ref deletion. Most branches have no config section.
+			_, _ = runGit(ctx, mainPath, "config", "--remove-section", "branch."+wt.Branch)
 		}
 	}
 	if err != nil {

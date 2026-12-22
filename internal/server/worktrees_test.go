@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -33,6 +35,15 @@ func mustRunGit(t *testing.T, dir string, args ...string) {
 	if err != nil {
 		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
 	}
+}
+
+func mustRunGitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := runGit(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v", args, dir, err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
@@ -326,5 +337,131 @@ func TestCanonicalPathSkipsEvalSymlinksForUNC(t *testing.T) {
 		case <-time.After(1 * time.Second):
 			t.Fatalf("canonicalPath(%q) blocked (likely called EvalSymlinks on UNC path)", raw)
 		}
+	}
+}
+
+func TestFinishBranchMergedIntoLocalMainDespiteUpstream(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := t.TempDir()
+	upstream := t.TempDir()
+	mustRunGit(t, upstream, "init", "--bare", "-b", "main")
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+	base := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
+	mustRunGit(t, repo, "remote", "add", "origin", upstream)
+	mustRunGit(t, repo, "update-ref", "refs/remotes/origin/main", base)
+
+	featurePath := filepath.Join(t.TempDir(), "feature")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", featurePath)
+	mustRunGit(t, featurePath, "commit", "--allow-empty", "-m", "feature")
+	head := mustRunGitOutput(t, featurePath, "rev-parse", "HEAD")
+	mustRunGit(t, repo, "config", "branch.feature.remote", "origin")
+	mustRunGit(t, repo, "config", "branch.feature.merge", "refs/heads/main")
+	mustRunGit(t, repo, "merge", "--ff-only", "feature")
+	// The branch tracks origin/main, which still lags behind the merged local main.
+	mustRunGit(t, repo, "worktree", "remove", featurePath)
+
+	var result storage.BranchResult
+	finishBranch(ctx, repo, "main", worktreeEntryView{Head: head, Branch: "feature"}, &result)
+	if result.BranchStatus != "deleted" || result.BranchReason != "" {
+		t.Fatalf("expected merged branch deleted despite stale upstream, got %+v", result)
+	}
+	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
+		t.Fatal("feature branch survived")
+	}
+}
+
+func TestFinishBranchKeepsUnmergedBranch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+
+	featurePath := filepath.Join(t.TempDir(), "feature")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", featurePath)
+	mustRunGit(t, featurePath, "commit", "--allow-empty", "-m", "feature")
+	head := mustRunGitOutput(t, featurePath, "rev-parse", "HEAD")
+	mustRunGit(t, repo, "worktree", "remove", featurePath)
+
+	var result storage.BranchResult
+	finishBranch(ctx, repo, "main", worktreeEntryView{Head: head, Branch: "feature"}, &result)
+	if result.BranchStatus != "kept" || result.BranchReason == "" {
+		t.Fatalf("expected unmerged branch kept, got %+v", result)
+	}
+	if got := mustRunGitOutput(t, repo, "rev-parse", "--verify", "refs/heads/feature"); got != head {
+		t.Fatalf("feature ref moved: got %s want %s", got, head)
+	}
+}
+
+func TestFinishBranchRejectsMovedRef(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "first")
+	first := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "second")
+	mustRunGit(t, repo, "branch", "feature")
+	featureHead := mustRunGitOutput(t, repo, "rev-parse", "refs/heads/feature")
+
+	// wt.Head is still an ancestor of main, but the branch ref has moved past it.
+	var result storage.BranchResult
+	finishBranch(ctx, repo, "main", worktreeEntryView{Head: first, Branch: "feature"}, &result)
+	if result.BranchStatus != "kept" || result.BranchReason == "" {
+		t.Fatalf("expected moved branch ref kept, got %+v", result)
+	}
+	if got := mustRunGitOutput(t, repo, "rev-parse", "--verify", "refs/heads/feature"); got != featureHead {
+		t.Fatalf("feature ref changed: got %s want %s", got, featureHead)
+	}
+}
+
+func TestFinishBranchWithDetachedMain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+	mustRunGit(t, repo, "checkout", "--detach", "HEAD")
+	head := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
+	mustRunGit(t, repo, "branch", "feature", head)
+
+	var result storage.BranchResult
+	finishBranch(ctx, repo, "", worktreeEntryView{Head: head, Branch: "feature"}, &result)
+	if result.BranchStatus != "deleted" || result.BranchReason != "" {
+		t.Fatalf("expected branch merged into detached main HEAD deleted, got %+v", result)
+	}
+	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
+		t.Fatal("feature branch survived")
+	}
+}
+
+func TestFinishBranchProtectsMainAndInUseBranches(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := t.TempDir()
+	mustRunGit(t, repo, "init", "-b", "main")
+	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+	head := mustRunGitOutput(t, repo, "rev-parse", "HEAD")
+
+	var mainResult storage.BranchResult
+	finishBranch(ctx, repo, "main", worktreeEntryView{Head: head, Branch: "main"}, &mainResult)
+	if mainResult.BranchStatus != "kept" || mainResult.BranchReason != "protected" {
+		t.Fatalf("expected main branch protected, got %+v", mainResult)
+	}
+	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/main"); err != nil {
+		t.Fatal("main branch missing")
+	}
+
+	featurePath := filepath.Join(t.TempDir(), "feature")
+	mustRunGit(t, repo, "worktree", "add", "-b", "feature", featurePath)
+	var inUse storage.BranchResult
+	finishBranch(ctx, repo, "main", worktreeEntryView{Head: head, Branch: "feature"}, &inUse)
+	if inUse.BranchStatus != "kept" || inUse.BranchReason != "in_use" {
+		t.Fatalf("expected in-use branch kept, got %+v", inUse)
+	}
+	if got := mustRunGitOutput(t, repo, "rev-parse", "--verify", "refs/heads/feature"); got != head {
+		t.Fatalf("in-use feature ref changed: got %s want %s", got, head)
 	}
 }
