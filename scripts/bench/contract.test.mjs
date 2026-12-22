@@ -48,6 +48,18 @@ test("failed Chrome can preserve Go results but cannot create an empty snapshot"
   const [entry] = JSON.parse(fs.readFileSync(history)).records;
   assert.equal(entry.go.ListMessagesPageHeavyTools.ns, 8895868);
   assert.deepEqual(entry.web, {});
+  const records = [entry, { web: {} }];
+  for (const commitsSinceLast of [0, 1, 2, 3, 4, 5]) {
+    assert.equal(shouldRunWebBench({ records }, { commitsSinceLast }), commitsSinceLast === 5);
+  }
+  assert.equal(shouldRunWebBench({ records }, { force: true, commitsSinceLast: 1 }), true);
+  const gate = (...args) => record("--should-run-web", ...args);
+  assert.equal(gate().stdout.trim(), "false");
+  fs.writeFileSync(history, JSON.stringify({ records: [{ hash: "missing-ref", web: { idleCpuPct: 0 } }] }));
+  const missing = gate();
+  assert.equal(missing.status, 0);
+  assert.equal(missing.stdout.trim(), "false");
+  assert.equal(gate("--force").stdout.trim(), "true");
 });
 
 test("CIM tree excludes unrelated, exited and reused PID counters", () => {

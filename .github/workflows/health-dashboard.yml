@@ -85,16 +85,19 @@ jobs:
         continue-on-error: true
         run: |
           pnpm --dir web install --frozen-lockfile
-          make build-web
+          pnpm --dir web build
 
       - name: Record Go and selected Web benchmarks
         env:
+          WEB_REQUESTED: ${{ steps.web_gate.outputs.run_web }}
           WEB_READY: ${{ steps.web_build.outcome == 'success' }}
         run: |
           set -euo pipefail
           flags=(--skip-if-present)
           if [[ "$WEB_READY" == true ]]; then
             flags=(--run-web --web-soft-fail)
+          elif [[ "$WEB_REQUESTED" == true ]]; then
+            flags=(--web-build-failed)
           fi
           node scripts/bench/record.mjs \
             --history /tmp/gh-pages/health/bench-history.json \
