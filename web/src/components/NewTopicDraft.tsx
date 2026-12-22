@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { shouldShowDraftCollabGuide } from "../lib/agentTemplates";
 import {
   isAgentReady,
@@ -28,7 +28,9 @@ import { DraftNoAgentsBanner } from "./DraftNoAgentsBanner";
 import { FolderPickerPopover, shortenHomePath } from "../ui/FolderPickerPopover";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { LeadRoster } from "../ui/LeadRoster";
-import { LegacyMigration } from "../ui/LegacyMigration";
+const LegacyMigration = lazy(() =>
+  import("../ui/LegacyMigration").then((m) => ({ default: m.LegacyMigration })),
+);
 import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 
@@ -502,13 +504,15 @@ function DraftStageContent({
     <div className="draft-stage">
       <div className="draft-stage-inner">
         <h1 className="draft-heading">{heading}</h1>
-        <LegacyMigration
-          variant="banner"
-          agents={agents}
-          hideWhenNoReadyAgents
-          onStarted={onMigrationStarted}
-          onConfigure={onOpenMemberSettings}
-        />
+        <Suspense fallback={null}>
+          <LegacyMigration
+            variant="banner"
+            agents={agents}
+            hideWhenNoReadyAgents
+            onStarted={onMigrationStarted}
+            onConfigure={onOpenMemberSettings}
+          />
+        </Suspense>
         {readyAgentsCount === 0 && (
           <DraftNoAgentsBanner
             agents={agents}

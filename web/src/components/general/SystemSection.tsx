@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useState, useSyncExternalStore } from "react";
 import type { Agent, Locale, LocalePref, Topic, UpdateChannel } from "../../lib/api";
 import {
   applyAppUpdate,
@@ -14,7 +14,9 @@ import {
 import { getDesktopPlatform, isDesktopApp, supportsDesktopSystemControls } from "../../lib/desktopBridge";
 import { formatUpdateProgressHeadline } from "../../lib/updateProgress";
 import { useI18n } from "../../lib/i18n";
-import { LegacyMigration } from "../../ui/LegacyMigration";
+const LegacyMigration = lazy(() =>
+  import("../../ui/LegacyMigration").then((m) => ({ default: m.LegacyMigration })),
+);
 import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { DeveloperOptionsSection } from "./DeveloperOptionsSection";
 import { SystemRuntimeControls, useSystemRuntimeState } from "./SystemRuntimeControls";
@@ -438,13 +440,15 @@ export function SystemSection({
           {L("只读扫描，在话题里确认后再迁移", "Read-only scan; confirm scope in a topic before migrating")}
         </span>
       </div>
-      <LegacyMigration
-        variant="settings"
-        agents={migrationAgents}
-        onStarted={onMigrationStarted}
-        onOpenTopic={onOpenMigrationTopic}
-        onConfigure={onConfigureMembers}
-      />
+      <Suspense fallback={null}>
+        <LegacyMigration
+          variant="settings"
+          agents={migrationAgents}
+          onStarted={onMigrationStarted}
+          onOpenTopic={onOpenMigrationTopic}
+          onConfigure={onConfigureMembers}
+        />
+      </Suspense>
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { ArrowDown } from "lucide-react";
-import type { RefObject } from "react";
+import { lazy, Suspense, type RefObject } from "react";
 import {
   isAgentReady,
   type ActiveAgentState,
@@ -21,7 +21,9 @@ import {
   type TimelineItem,
 } from "../ChatTimelineRow";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
-import { LegacyMigration } from "../../ui/LegacyMigration";
+const LegacyMigration = lazy(() =>
+  import("../../ui/LegacyMigration").then((m) => ({ default: m.LegacyMigration })),
+);
 import type { OpenWork } from "../../ui/MessageWorkCard";
 import { ChatTurnRail } from "./ChatTurnRail";
 import "./ChatTimelineTransition.css";
@@ -135,17 +137,19 @@ function TimelineEmptyState({
         {styleCopy.emptyTopicHintSuffix}
       </p>
       {isCompanionTopic && onMigrationStarted && (
-        <LegacyMigration
-          variant="banner"
-          agents={agents}
-          configureLabel={hasInstalledCLI ? L("成员设置", "Members") : L("CLI 工具", "CLI Tools")}
-          onStarted={onMigrationStarted}
-          onConfigure={
-            onOpenMemberSettings
-              ? () => onOpenMemberSettings(hasInstalledCLI ? "members" : "cli")
-              : undefined
-          }
-        />
+        <Suspense fallback={null}>
+          <LegacyMigration
+            variant="banner"
+            agents={agents}
+            configureLabel={hasInstalledCLI ? L("成员设置", "Members") : L("CLI 工具", "CLI Tools")}
+            onStarted={onMigrationStarted}
+            onConfigure={
+              onOpenMemberSettings
+                ? () => onOpenMemberSettings(hasInstalledCLI ? "members" : "cli")
+                : undefined
+            }
+          />
+        </Suspense>
       )}
     </div>
   );
