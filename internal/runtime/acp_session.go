@@ -10,8 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type acpRunSession struct {
@@ -53,7 +51,7 @@ func (r *ACPRunner) prepareRunEnv(req RunRequest, launchEnv map[string]string) (
 	strip = append(strip, r.EnvStrip...)
 	strip = append(strip, req.StripEnv...)
 	env := sanitizeEnv(cwd, strip, mergeExtraEnv(launchEnv, req.Env))
-	return cwd, procutil.WithNonInteractiveGitEnv(env)
+	return cwd, env
 }
 
 func buildACPAgySystemPromptMeta(req RunRequest, supportsAgySysPrompt bool) map[string]any {

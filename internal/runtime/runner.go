@@ -115,6 +115,12 @@ type RunHandle interface {
 	Steer(ctx context.Context, text string, attachments ...Attachment) error
 }
 
+// ForceKiller is an optional RunHandle extension for idempotently re-triggering
+// hard process-tree termination after a reclaim timeout (stop_failed).
+type ForceKiller interface {
+	ForceKill()
+}
+
 // staticRunHandle wraps a read-only event channel for adapters without mid-turn steer.
 type staticRunHandle struct {
 	events <-chan Event

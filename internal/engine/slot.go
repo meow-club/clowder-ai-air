@@ -48,6 +48,9 @@ type parallelGroup struct {
 	outcomes                          map[string]store.MessageStatus
 	stopEpoch                         uint64
 	suppressReturn, voided, finalized bool
+	stallRecovery                     bool
+	stallAttempted                    bool
+	stallDispatched                   bool
 	stallInfos                        []stallRecoveryInfo
 }
 
@@ -109,23 +112,25 @@ type agentSlot struct {
 	busy             bool
 
 	// Pure in-memory stall watchdog state (0 new tables/columns).
-	lastProgressAt      atomic.Int64
-	stallPhase          string
-	stallDeadlineAt     time.Time
-	stallNote           string
-	stallProbeSent      bool
-	stallProbeGen       uint64
-	stallProbeResult    string
-	stallProbeNote      string
-	stallWarned         bool
-	stallStopRequested  bool
-	stallStopAt         time.Time
-	stallStopFailed     bool
-	stallAutoStopped    bool
-	stallManualCanceled bool
-	stallStopEpoch      uint64
-	turnSeq             uint64
-	handleSeq           uint64
+	stall stallState
+}
+
+type stallState struct {
+	lastProgressAt atomic.Int64
+	phase          string
+	deadline       time.Time
+	note           string
+	probeSent      bool
+	probeGen       uint64
+	probeResult    string
+	probeNote      string
+	stopRequested  bool
+	stopAt         time.Time
+	stopFailed     bool
+	manualCanceled bool
+	stopEpoch      uint64
+	turnSeq        uint64
+	handleSeq      uint64
 }
 
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
@@ -216,7 +221,7 @@ func (e *Engine) dispatchTargetsWithOptions(
 	}
 
 	singleReturnTo := ""
-	if len(targets) == 1 && thenNotify != "" && !strings.EqualFold(thenNotify, "human") && thenNotify != targets[0] {
+	if len(targets) == 1 && thenNotify != "" && thenNotify != targets[0] {
 		singleReturnTo = thenNotify
 	}
 	for _, agentID := range targets {
@@ -296,12 +301,13 @@ func (e *Engine) dispatchParallelGroupTargets(
 ) {
 	e.mu.Lock()
 	g := &parallelGroup{
-		topicID:    topicID,
-		thenNotify: thenNotify,
-		hopDepth:   hopDepth,
-		targets:    targets,
-		outcomes:   map[string]store.MessageStatus{},
-		stopEpoch:  e.topicStopEpoch[topicID],
+		topicID:       topicID,
+		thenNotify:    thenNotify,
+		hopDepth:      hopDepth,
+		targets:       targets,
+		outcomes:      map[string]store.MessageStatus{},
+		stopEpoch:     e.topicStopEpoch[topicID],
+		stallRecovery: hasStallRecoveryMarker(routingNote) || hasStallRecoveryMarker(trigger.RoutingNote),
 	}
 	e.mu.Unlock()
 	for _, id := range targets {
@@ -370,16 +376,18 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	e.mu.Lock()
 	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != g.stopEpoch
 	stalls := append([]stallRecoveryInfo(nil), g.stallInfos...)
+	stallDispatched := g.stallDispatched
+	stallRecovery := g.stallRecovery
 	e.mu.Unlock()
 	if stopped {
 		return
 	}
+	statuses := make([]store.MessageStatus, len(g.targets))
+	for i, id := range g.targets {
+		statuses[i] = g.outcomes[id]
+	}
 	if len(stalls) > 0 {
-		statuses := make([]store.MessageStatus, len(g.targets))
-		for i, id := range g.targets {
-			statuses[i] = g.outcomes[id]
-		}
-		if errMsg := e.finishParallelGroupWithStall(ctx, g, tp, stalls, statuses); errMsg != nil {
+		if errMsg := e.finishParallelGroupWithStall(ctx, g, tp, stalls, statuses, stallDispatched); errMsg != nil {
 			parallelErrMsg = errMsg
 		}
 		return
@@ -390,16 +398,16 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	} else if ag, err := e.getResolvedAgent(ctx, target); err != nil || !ag.IsCallable() {
 		target = ""
 	}
-	statuses := make([]store.MessageStatus, len(g.targets))
-	for i, id := range g.targets {
-		statuses[i] = g.outcomes[id]
-	}
 	content, hop := formatParallelSummary(g.targets, statuses), g.hopDepth
 	if target != "" {
 		content = fmt.Sprintf("%s。交由 @%s 汇总收口。", content, target)
 		hop++
 	}
-	msg, err := e.store.CreateMessage(ctx, store.Message{TopicID: topicID, SenderType: store.SenderSystem, Content: content, Status: store.StatusComplete, HopDepth: hop})
+	routingNote := ""
+	if stallRecovery {
+		routingNote = stallRecoveryMarker
+	}
+	msg, err := e.store.CreateMessage(ctx, store.Message{TopicID: topicID, SenderType: store.SenderSystem, Content: content, Status: store.StatusComplete, RoutingNote: routingNote, HopDepth: hop})
 	if err != nil || msg.ID == "" {
 		return
 	}
@@ -557,7 +565,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = task.hopDepth
-	s.resetStallLocked(e.stallNowLocked(e.stallConfigLocked()), e.stallConfigLocked(), e.topicStopEpoch[task.topicID])
+	s.resetStallLocked(e.stallNowLocked(), e.stall, e.topicStopEpoch[task.topicID])
 	e.mu.Unlock()
 	return task, runCtx, cancel, true
 }

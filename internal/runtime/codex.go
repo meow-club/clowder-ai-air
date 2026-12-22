@@ -47,6 +47,14 @@ type codexRunSession struct {
 
 func (h *codexAppServerHandle) Events() <-chan Event { return h.events }
 
+func (h *codexAppServerHandle) ForceKill() {
+	if h == nil || h.conn == nil {
+		return
+	}
+	h.conn.SnapshotTree()
+	h.conn.Kill()
+}
+
 func isCodexLocalImageMIME(mimeType string) bool {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":

@@ -62,6 +62,7 @@ type ClaudeRunner struct {
 
 type claudeRunHandle struct {
 	events <-chan Event
+	proc   *managedProcess
 
 	mu     sync.Mutex
 	stdin  io.WriteCloser
@@ -70,6 +71,14 @@ type claudeRunHandle struct {
 
 func (h *claudeRunHandle) Events() <-chan Event {
 	return h.events
+}
+
+func (h *claudeRunHandle) ForceKill() {
+	if h == nil || h.proc == nil {
+		return
+	}
+	h.proc.snapshotTree()
+	h.proc.killNow()
 }
 
 func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
@@ -245,45 +254,48 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	handle := &claudeRunHandle{
 		events: ch,
 		stdin:  proc.stdin,
+		proc:   proc,
 	}
-
-	// Send initial prompt frame while keeping stdin open for mid-turn Steer().
-	if _, err := proc.stdin.Write(initialFrame); err != nil {
-		handle.closeStdin()
-		proc.killNow()
-		procCancel()
-		_ = proc.waitAndFinish()
-		return nil, fmt.Errorf("write claude initial prompt: %w", err)
-	}
-
-	go streamClaudeOutput(ctx, proc, procCancel, handle, parser, ch)
-	return handle, nil
-}
-
-func streamClaudeOutput(ctx context.Context, proc *managedProcess, procCancel context.CancelFunc, handle *claudeRunHandle, parser *claudeStreamParser, ch chan Event) {
-	defer close(ch)
-	defer handle.closeStdin()
-	defer procCancel()
-
 	done := make(chan struct{})
-	defer close(done)
+	// Establish the cancel escape hatch BEFORE any potentially blocking write:
+	// a child that never reads stdin can fill the pipe on the initial frame.
 	go func() {
 		select {
 		case <-ctx.Done():
-			// Polite cancel: close stdin so the CLI can exit cleanly; force-kill the
-			// full process tree (bypassing handle.mu) if it has not exited in time.
+			// Snapshot descendants before closing stdin so Store/MSIX children
+			// cannot detach while the CLI tears down intermediate shells.
+			proc.snapshotTree()
 			handle.closeStdin()
 			timer := time.NewTimer(600 * time.Millisecond)
 			select {
 			case <-done:
 				timer.Stop()
 			case <-timer.C:
-				proc.snapshotTree()
 				proc.killNow()
 			}
 		case <-done:
 		}
 	}()
+
+	// Send initial prompt frame while keeping stdin open for mid-turn Steer().
+	if _, err := proc.stdin.Write(initialFrame); err != nil {
+		handle.closeStdin()
+		proc.killNow()
+		procCancel()
+		close(done)
+		_ = proc.waitAndFinish()
+		return nil, fmt.Errorf("write claude initial prompt: %w", err)
+	}
+
+	go streamClaudeOutput(ctx, proc, procCancel, handle, parser, ch, done)
+	return handle, nil
+}
+
+func streamClaudeOutput(ctx context.Context, proc *managedProcess, procCancel context.CancelFunc, handle *claudeRunHandle, parser *claudeStreamParser, ch chan Event, done chan struct{}) {
+	defer close(ch)
+	defer handle.closeStdin()
+	defer procCancel()
+	defer close(done)
 
 	emit := func(ev Event) {
 		emitEventUnlessCanceled(ctx, ch, ev)

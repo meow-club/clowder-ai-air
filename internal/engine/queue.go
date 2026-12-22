@@ -731,7 +731,8 @@ func handoffMetaFromTrigger(sourceType store.QueueSourceType, trigger store.Mess
 	}
 	effortOverride = strings.TrimSpace(trigger.Action.Effort)
 	if trigger.Action.Action == "handoff" && len(trigger.Action.Targets) == 1 && trigger.Action.Targets[0] == targetAgentID {
-		if tn := strings.TrimSpace(trigger.Action.ThenNotify); tn != "" && !strings.EqualFold(tn, "human") && tn != targetAgentID {
+		// Preserve an explicit "human" target so stall recovery never falls back to the lead.
+		if tn := strings.TrimSpace(trigger.Action.ThenNotify); tn != "" && tn != targetAgentID {
 			returnTo = tn
 		}
 	}

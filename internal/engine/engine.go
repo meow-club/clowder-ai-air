@@ -130,7 +130,7 @@ type Engine struct {
 	endlessTimerSeq       uint64
 	pendingParallelFinals map[string]int
 	topicStopEpoch        map[string]uint64
-	stall                 stallConfig
+	stall                 StallOptions
 	prompts               promptHooks
 	turns                 turnHooks
 	wg                    sync.WaitGroup
@@ -266,7 +266,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		endlessCancelEpoch:    map[string]uint64{},
 		pendingParallelFinals: map[string]int{},
 		topicStopEpoch:        map[string]uint64{},
-		stall:                 defaultStallConfig(),
+		stall:                 defaultStallOptions(),
 		streams:               map[string]*streamBuffer{},
 		topicDrainLocks:       map[string]*sync.Mutex{},
 	}
@@ -486,10 +486,10 @@ func (e *Engine) ActiveAgentStates(topicID string) map[string]ActiveAgentState {
 			ts := lp
 			st.LastProgressAt = &ts
 		}
-		st.StallPhase = s.stallPhase
-		st.StallNote = s.stallNote
-		if !s.stallDeadlineAt.IsZero() {
-			ts := s.stallDeadlineAt
+		st.StallPhase = s.stall.phase
+		st.StallNote = s.stall.note
+		if !s.stall.deadline.IsZero() {
+			ts := s.stall.deadline
 			st.StallDeadlineAt = &ts
 		}
 		out[k.agentID] = st

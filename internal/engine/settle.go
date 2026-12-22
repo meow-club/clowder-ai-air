@@ -54,10 +54,20 @@ func (e *Engine) maybeReturnSingleHandoff(topicID string, speaker store.Agent, r
 }
 
 func (e *Engine) dispatchHandoffReturn(topicID, returnTo, senderName, returnGoal string, reply store.Message, hop int) {
-	_ = e.dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal, reply, hop, "")
+	_, _ = e.dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal, reply, hop, "")
 }
 
-func (e *Engine) dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal string, reply store.Message, hop int, routingNote string) error {
+type handoffReturnOutcome string
+
+const (
+	handoffReturnDispatched handoffReturnOutcome = "dispatched"
+	handoffReturnQueued     handoffReturnOutcome = "queued"
+	handoffReturnNone       handoffReturnOutcome = "none"
+)
+
+// dispatchHandoffReturnWithNote reports whether the target was woken now, queued
+// behind a busy/paused slot, or failed, so callers need not parse message text.
+func (e *Engine) dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal string, reply store.Message, hop int, routingNote string) (handoffReturnOutcome, error) {
 	routingNote = inheritStallRecoveryMarker(routingNote, reply.RoutingNote)
 	qs, qErr := e.store.GetTopicQueueState(context.Background(), topicID)
 	if e.isAgentActive(topicID, returnTo) || (qErr == nil && qs.Paused) {
@@ -73,9 +83,15 @@ func (e *Engine) dispatchHandoffReturnWithNote(topicID, returnTo, senderName, re
 			RoutingNote:     routingNote,
 			HopDepth:        hop,
 		})
-		return err
+		if err != nil {
+			return handoffReturnNone, err
+		}
+		return handoffReturnQueued, nil
 	}
-	return e.dispatchTargets(topicID, []string{returnTo}, ModeExecute, reply, false, returnGoal, routingNote, hop, "")
+	if err := e.dispatchTargets(topicID, []string{returnTo}, ModeExecute, reply, false, returnGoal, routingNote, hop, ""); err != nil {
+		return handoffReturnNone, err
+	}
+	return handoffReturnDispatched, nil
 }
 
 func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent, returnToAgentID string, suppressReturn bool) {

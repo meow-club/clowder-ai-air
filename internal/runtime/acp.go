@@ -165,6 +165,14 @@ func (o *acpConfigOption) flatChoices() []acpSelectChoice {
 
 func (h *acpRunHandle) Events() <-chan Event { return h.events }
 
+func (h *acpRunHandle) ForceKill() {
+	if h == nil || h.conn == nil {
+		return
+	}
+	h.conn.SnapshotTree()
+	h.conn.Kill()
+}
+
 func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
 	if err := ctx.Err(); err != nil {
 		return err

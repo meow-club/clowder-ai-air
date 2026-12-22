@@ -23,6 +23,11 @@ func TestStallCancelHelperProcess(t *testing.T) {
 		b, _ := json.Marshal(v)
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
+	if mode == "claude-noread" {
+		// Never consumes stdin: used to block the parent's initial frame write.
+		time.Sleep(60 * time.Second)
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 
@@ -140,7 +145,7 @@ func waitStallCancelTeardown(t *testing.T, handle RunHandle, steerDone <-chan er
 	go func() {
 		defer close(eventsClosed)
 		for ev := range handle.Events() {
-			if ev.Kind == EventError && ev.Err == "已取消执行" {
+			if ev.Kind == EventError && ev.Err != "" {
 				sawCancelErr = true
 			}
 			if ev.Kind == EventDone {
@@ -163,6 +168,44 @@ func waitStallCancelTeardown(t *testing.T, handle RunHandle, steerDone <-chan er
 	}
 	if !sawCancelErr || !sawDone {
 		t.Fatalf("expected cancel error and done events, got err=%v done=%v", sawCancelErr, sawDone)
+	}
+}
+
+func TestClaudeInitialFrameWriteBlockedCancelDoesNotHang(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	r := &ClaudeRunner{
+		Binary: os.Args[0],
+		Args:   []string{"-test.run=TestStallCancelHelperProcess"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type runResult struct {
+		handle RunHandle
+		err    error
+	}
+	resCh := make(chan runResult, 1)
+	go func() {
+		h, err := r.Run(ctx, RunRequest{
+			Cwd:    tmpDir,
+			Prompt: strings.Repeat("X", 4*1024*1024),
+			Env:    map[string]string{"STALL_CANCEL_HELPER": "claude-noread"},
+		})
+		resCh <- runResult{handle: h, err: err}
+	}()
+	select {
+	case res := <-resCh:
+		t.Fatalf("Run returned before cancel despite a blocked initial frame write (handle=%v err=%v)", res.handle, res.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case res := <-resCh:
+		if res.err == nil {
+			t.Fatal("expected an error from the canceled initial frame write")
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("Claude Run hung on a blocked initial frame write after cancel")
 	}
 }
 

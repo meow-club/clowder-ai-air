@@ -144,7 +144,7 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 	interrupted := false
 	e.mu.Lock()
 	if s := e.slots[slotKey{topicID: topicID, agentID: agentID}]; s != nil && s.busy && s.active != nil {
-		s.stallManualCanceled = true
+		s.stall.manualCanceled = true
 		s.active()
 		interrupted = true
 	}
@@ -163,6 +163,7 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 // It returns true if at least one matching busy/queued slot was canceled.
 func (e *Engine) cancelSlots(topicID, agentID string) bool {
 	matched := false
+	var forceKills []runtime.RunHandle
 	e.mu.Lock()
 	if agentID == "" {
 		if e.topicStopEpoch == nil {
@@ -181,7 +182,10 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 			matched = true
 		}
 		if s.busy || s.active != nil {
-			s.stallManualCanceled = true
+			s.stall.manualCanceled = true
+		}
+		if s.stall.phase == stallPhaseStopFailed && s.handle != nil {
+			forceKills = append(forceKills, s.handle)
 		}
 		for _, pending := range s.queue {
 			e.finishLocked(pending, store.StatusInterrupted, false)
@@ -192,6 +196,11 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 		}
 	}
 	e.mu.Unlock()
+	for _, h := range forceKills {
+		if fk, ok := h.(runtime.ForceKiller); ok {
+			fk.ForceKill()
+		}
+	}
 	return matched
 }
 
@@ -226,6 +235,9 @@ func (e *Engine) OnAgentDeleted(ctx context.Context, agentID string, cleanup sto
 			e.finishLocked(pending, store.StatusInterrupted, false)
 		}
 		s.queue = nil
+		if s.busy || s.active != nil {
+			s.stall.manualCanceled = true
+		}
 		if s.active != nil {
 			s.active()
 		}
@@ -318,7 +330,7 @@ func (e *Engine) CancelForDrainTimeout(topicID, agentID string, timeout time.Dur
 		s.queue = nil
 		s.cancelReason = msgReason
 		s.cancelTopicNote = topicNote
-		s.stallManualCanceled = true
+		s.stall.manualCanceled = true
 		if s.active != nil {
 			cancels = append(cancels, s.active)
 		}

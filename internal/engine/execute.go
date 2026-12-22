@@ -157,7 +157,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		errPhase: "执行出错",
 	}
 	e.mu.Lock()
-	tr.turnSeq = slot.turnSeq
+	tr.turnSeq = slot.stall.turnSeq
 	e.mu.Unlock()
 	defer tr.runCleanups()
 
@@ -623,7 +623,7 @@ func (tr *turnRunner) runAttempts() {
 func (tr *turnRunner) bindActiveHandle(handle runtime.RunHandle) {
 	tr.e.mu.Lock()
 	tr.slot.handle = handle
-	tr.slot.handleSeq++
+	tr.slot.stall.handleSeq++
 	if tr.slot.handleReady != nil {
 		select {
 		case <-tr.slot.handleReady:

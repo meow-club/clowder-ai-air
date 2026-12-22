@@ -11,19 +11,6 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-type stallSnapshot struct {
-	AutoStopped    bool
-	ManualCanceled bool
-	StopRequested  bool
-	StopFailed     bool
-	StopEpoch      uint64
-	LastProgressAt time.Time
-	SilentFor      time.Duration
-	LastActivity   string
-	ProbeResult    string
-	ProbeNote      string
-}
-
 type stallRecoveryInfo struct {
 	AgentID           string
 	AgentName         string
@@ -33,99 +20,149 @@ type stallRecoveryInfo struct {
 	LastActivity      string
 	ProbeResult       string
 	ProbeNote         string
-	StopRequested     bool
 	StopFailed        bool
 	StopEpoch         uint64
 	BudgetUsed        bool
 }
 
-func (tr *turnRunner) captureStallSnapshot() stallSnapshot {
+type stallRecoveryOutcome string
+
+const (
+	stallRecoveryDispatched stallRecoveryOutcome = "dispatched"
+	stallRecoveryQueued     stallRecoveryOutcome = "queued"
+	stallRecoveryNone       stallRecoveryOutcome = "none"
+)
+
+type stallRecoveryRequest struct {
+	topicID          string
+	preferred        string
+	infos            []stallRecoveryInfo
+	hop              int
+	baseLine         string
+	finishingAgentID string
+	errMsg           store.Message
+}
+
+func (tr *turnRunner) captureStallRecoveryInfo(msgID string) (stallRecoveryInfo, bool) {
 	e := tr.e
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := tr.slot
 	if s == nil {
-		return stallSnapshot{}
+		return stallRecoveryInfo{}, false
 	}
-	cfg := e.stallConfigLocked()
-	now := e.stallNowLocked(cfg)
+	st := &s.stall
+	// stopRequested is only set by the stall watchdog; manual stops mark manualCanceled.
+	if !st.stopRequested || st.manualCanceled {
+		return stallRecoveryInfo{}, false
+	}
+	now := e.stallNowLocked()
 	last := s.lastProgressTime()
 	if last.IsZero() {
 		last = s.startedAt
 	}
-	snap := stallSnapshot{
-		AutoStopped:    s.stallStopRequested && s.stallAutoStopped,
-		ManualCanceled: s.stallManualCanceled,
-		StopRequested:  s.stallStopRequested,
-		StopFailed:     s.stallStopFailed,
-		StopEpoch:      s.stallStopEpoch,
-		LastProgressAt: last,
-		LastActivity:   s.lastActivity,
-		ProbeResult:    s.stallProbeResult,
-		ProbeNote:      s.stallProbeNote,
-	}
-	if snap.ProbeResult == "" && s.stallProbeSent {
-		snap.ProbeResult = stallPhaseProbing
-	}
-	if !last.IsZero() {
-		snap.SilentFor = now.Sub(last)
-		if snap.SilentFor < 0 {
-			snap.SilentFor = 0
-		}
-	}
-	return snap
-}
-
-func (tr *turnRunner) buildStallRecoveryInfo(snap stallSnapshot, msgID string) stallRecoveryInfo {
-	used := hasStallRecoveryMarker(tr.task.routingNote) || hasStallRecoveryMarker(tr.task.trigger.RoutingNote)
 	name := strings.TrimSpace(tr.agent.DisplayName)
 	if name == "" {
 		name = tr.agent.ID
 	}
-	return stallRecoveryInfo{
+	info := stallRecoveryInfo{
 		AgentID:           tr.agent.ID,
 		AgentName:         name,
 		OriginalMessageID: msgID,
-		SilentFor:         snap.SilentFor,
-		LastProgressAt:    snap.LastProgressAt,
-		LastActivity:      snap.LastActivity,
-		ProbeResult:       snap.ProbeResult,
-		ProbeNote:         snap.ProbeNote,
-		StopRequested:     snap.StopRequested,
-		StopFailed:        snap.StopFailed,
-		StopEpoch:         snap.StopEpoch,
-		BudgetUsed:        used,
+		LastProgressAt:    last,
+		LastActivity:      s.lastActivity,
+		ProbeResult:       st.probeResult,
+		ProbeNote:         st.probeNote,
+		StopFailed:        st.stopFailed,
+		StopEpoch:         st.stopEpoch,
+		BudgetUsed:        hasStallRecoveryMarker(tr.task.routingNote) || hasStallRecoveryMarker(tr.task.trigger.RoutingNote),
 	}
+	if info.ProbeResult == "" && st.probeSent {
+		info.ProbeResult = stallPhaseProbing
+	}
+	if !last.IsZero() {
+		info.SilentFor = now.Sub(last)
+		if info.SilentFor < 0 {
+			info.SilentFor = 0
+		}
+	}
+	return info, true
 }
 
 func (tr *turnRunner) handleStallAfterFinalize(msg store.Message) {
 	if tr == nil || tr.e == nil || tr.slot == nil {
 		return
 	}
-	snap := tr.captureStallSnapshot()
-	if !snap.AutoStopped || snap.ManualCanceled {
+	info, ok := tr.captureStallRecoveryInfo(msg.ID)
+	if !ok {
 		return
 	}
-	info := tr.buildStallRecoveryInfo(snap, msg.ID)
 	if tr.task.parallel != nil {
-		e := tr.e
-		e.mu.Lock()
-		if tr.task.parallel != nil {
-			tr.task.parallel.stallInfos = append(tr.task.parallel.stallInfos, info)
-		}
-		e.mu.Unlock()
+		tr.handleParallelStallAfterFinalize(info)
 		return
 	}
 	if tr.channel == store.ChannelDM {
 		return
 	}
-	tr.e.recoverFromStall(tr.task.topicID, tr.task.returnToAgentID, []stallRecoveryInfo{info}, msg.HopDepth)
+	tr.e.recoverFromStall(stallRecoveryRequest{
+		topicID:          tr.task.topicID,
+		preferred:        tr.task.returnToAgentID,
+		infos:            []stallRecoveryInfo{info},
+		hop:              msg.HopDepth,
+		finishingAgentID: tr.agent.ID,
+		errMsg:           msg,
+	})
+}
+
+// handleParallelStallAfterFinalize dispatches the takeover as soon as the first
+// member is auto-stopped, without waiting for long-running siblings. The final
+// group summary reuses the recovery marker and never dispatches a second wake.
+func (tr *turnRunner) handleParallelStallAfterFinalize(info stallRecoveryInfo) {
+	e := tr.e
+	g := tr.task.parallel
+	e.mu.Lock()
+	g.stallInfos = append(g.stallInfos, info)
+	if g.stallAttempted {
+		e.mu.Unlock()
+		return
+	}
+	g.stallAttempted = true
+	parts := make([]string, 0, len(g.targets))
+	for _, id := range g.targets {
+		label := "进行中"
+		if id == tr.agent.ID {
+			label = "自动止损"
+		} else if st, ok := g.outcomes[id]; ok {
+			label = parallelStatusLabel(st)
+		}
+		parts = append(parts, "@"+id+" "+label)
+	}
+	baseLine := "并行结果：" + strings.Join(parts, "；")
+	preferred, hop := g.thenNotify, g.hopDepth
+	e.mu.Unlock()
+
+	outcome := e.recoverFromStall(stallRecoveryRequest{
+		topicID:   tr.task.topicID,
+		preferred: preferred,
+		infos:     []stallRecoveryInfo{info},
+		hop:       hop,
+		baseLine:  baseLine,
+	})
+	if outcome != stallRecoveryNone {
+		e.mu.Lock()
+		g.stallDispatched = true
+		e.mu.Unlock()
+	}
 }
 
 func (e *Engine) resolveStallRecoveryTarget(ctx context.Context, tp store.Topic, preferred string, excluded map[string]bool) string {
-	candidates := []string{strings.TrimSpace(preferred), strings.TrimSpace(tp.LeadAgentID)}
-	for _, id := range candidates {
-		if id == "" || strings.EqualFold(id, "human") || excluded[id] {
+	preferred = strings.TrimSpace(preferred)
+	if strings.EqualFold(preferred, "human") {
+		// An explicit human target means manual takeover: never fall back to the lead.
+		return ""
+	}
+	for _, id := range []string{preferred, strings.TrimSpace(tp.LeadAgentID)} {
+		if id == "" || excluded[id] {
 			continue
 		}
 		ag, err := e.getResolvedAgent(ctx, id)
@@ -137,7 +174,10 @@ func (e *Engine) resolveStallRecoveryTarget(ctx context.Context, tp store.Topic,
 	return ""
 }
 
-func (e *Engine) markStallErrorInbox(topicID, agentName, reason string, loc i18n.Locale) {
+func (e *Engine) markStallErrorInbox(ctx context.Context, topicID, agentID, agentName, reason string, loc i18n.Locale, errMsg store.Message) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	note := i18n.Pick(
 		loc,
 		fmt.Sprintf("%s 长时间无真实进展已自动停止：%s，请人工检查后继续", agentName, reason),
@@ -148,30 +188,44 @@ func (e *Engine) markStallErrorInbox(topicID, agentName, reason string, loc i18n
 	}
 	e.updateTopicStatus(topicID, store.TopicError, note)
 	applog.Warn("engine", "stall.error_inbox", "topic", applog.ShortID(topicID), "agent", agentName, "reason", reason)
+	e.maybeNotifySpawnReturnOnError(ctx, topicID, agentID, errMsg, note)
 }
 
-func (e *Engine) recoverFromStall(topicID, preferredReturn string, infos []stallRecoveryInfo, memberHop int) {
-	if len(infos) == 0 {
-		return
+// publishStallRecovery emits the structured live takeover result. Reconnect
+// recovery is rebuilt from persisted state: summary message (routing marker),
+// target reply triggerMessageId / queue entry sourceMessageId, or topic error.
+func (e *Engine) publishStallRecovery(topicID, summaryMsgID, target string, outcome stallRecoveryOutcome, reason string) {
+	e.broker.Publish(topicID, SSEEvent{Type: "stall_recovery", Data: map[string]any{
+		"topicId":          topicID,
+		"outcome":          string(outcome),
+		"targetAgentId":    target,
+		"summaryMessageId": summaryMsgID,
+		"reason":           reason,
+	}})
+}
+
+func (e *Engine) recoverFromStall(req stallRecoveryRequest) stallRecoveryOutcome {
+	if len(req.infos) == 0 {
+		return stallRecoveryNone
 	}
 	ctx := context.Background()
-	tp, err := e.store.GetTopic(ctx, topicID)
+	tp, err := e.store.GetTopic(ctx, req.topicID)
 	if err != nil || tp.Archived {
-		return
+		return stallRecoveryNone
 	}
-	stopEpoch := infos[0].StopEpoch
+	stopEpoch := req.infos[0].StopEpoch
 	e.mu.Lock()
-	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != stopEpoch
+	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[req.topicID] != stopEpoch
 	e.mu.Unlock()
 	if stopped {
-		return
+		return stallRecoveryNone
 	}
 
 	loc := e.resolvedLocale(ctx)
 	excluded := map[string]bool{}
-	names := make([]string, 0, len(infos))
+	names := make([]string, 0, len(req.infos))
 	budgetUsed := false
-	for _, info := range infos {
+	for _, info := range req.infos {
 		excluded[info.AgentID] = true
 		names = append(names, info.AgentName)
 		if info.BudgetUsed {
@@ -180,173 +234,134 @@ func (e *Engine) recoverFromStall(topicID, preferredReturn string, infos []stall
 	}
 	agentLabel := strings.Join(names, "、")
 
-	if budgetUsed {
-		e.markStallErrorInbox(topicID, agentLabel, i18n.Pick(loc, "同一任务链已自动异常接管过 1 次，不再自动派发", "automatic stall recovery was already used once for this task chain"), loc)
-		return
-	}
-	if qs, qErr := e.store.GetTopicQueueState(ctx, topicID); qErr == nil && qs.Paused {
-		e.markStallErrorInbox(topicID, agentLabel, i18n.Pick(loc, "待发队列已被人工暂停，未自动派发", "pending queue is paused; no auto-dispatch"), loc)
-		return
-	}
-	target := e.resolveStallRecoveryTarget(ctx, tp, preferredReturn, excluded)
-	if target == "" {
-		e.markStallErrorInbox(topicID, agentLabel, i18n.Pick(loc, "无可用接管人，已交人类收件箱", "no valid takeover target; delivered to human inbox"), loc)
-		return
+	preferred := strings.TrimSpace(req.preferred)
+	blockedReason, target := "", ""
+	switch {
+	case budgetUsed:
+		blockedReason = i18n.Pick(loc, "同一任务链已自动异常接管过 1 次，不再自动派发", "automatic stall recovery was already used once for this task chain")
+	case strings.EqualFold(preferred, "human"):
+		blockedReason = i18n.Pick(loc, "已显式交回人工处理，未自动唤醒成员", "explicitly handed back to human; no automatic wake")
+	case e.topicQueuePaused(ctx, req.topicID):
+		blockedReason = i18n.Pick(loc, "待发队列已被人工暂停，未自动派发", "pending queue is paused; no auto-dispatch")
+	default:
+		target = e.resolveStallRecoveryTarget(ctx, tp, preferred, excluded)
+		if target == "" {
+			blockedReason = i18n.Pick(loc, "无可用接管人，已交人类收件箱", "no valid takeover target; delivered to human inbox")
+		}
 	}
 
-	summary := formatStallRecoverySummary(infos, loc)
-	goal := formatStallRecoveryGoal(infos, loc)
+	if blockedReason != "" {
+		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, blockedReason, loc, req.errMsg)
+		e.publishStallRecovery(req.topicID, "", "", stallRecoveryNone, blockedReason)
+		return stallRecoveryNone
+	}
+
+	summary := formatStallRecoverySummary(req.infos, loc)
+	if req.baseLine != "" {
+		summary = req.baseLine + "。\n\n" + summary
+	}
 	summaryMsg, cErr := e.store.CreateMessage(ctx, store.Message{
-		TopicID:     topicID,
+		TopicID:     req.topicID,
 		Channel:     store.ChannelPublic,
 		SenderType:  store.SenderSystem,
 		SenderName:  i18n.Pick(loc, "自动止损", "Auto-stop"),
 		Content:     summary,
 		RoutingNote: stallRecoveryMarker,
 		Status:      store.StatusComplete,
-		HopDepth:    memberHop,
+		HopDepth:    req.hop,
 	})
 	if cErr != nil || summaryMsg.ID == "" {
-		e.markStallErrorInbox(topicID, agentLabel, i18n.Pick(loc, "生成异常摘要失败", "failed to create recovery summary"), loc)
-		return
+		reason := i18n.Pick(loc, "生成异常摘要失败", "failed to create recovery summary")
+		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, reason, loc, req.errMsg)
+		e.publishStallRecovery(req.topicID, "", target, stallRecoveryNone, reason)
+		return stallRecoveryNone
 	}
-	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: summaryMsg})
-	hop := memberHop + 1
-	if dErr := e.dispatchHandoffReturnWithNote(topicID, target, i18n.Pick(loc, "自动止损", "Auto-stop"), goal, summaryMsg, hop, stallRecoveryMarker); dErr != nil {
-		e.markStallErrorInbox(topicID, agentLabel, i18n.Pick(loc, "异常交回派发失败", "failed to dispatch recovery handoff"), loc)
-		return
+	e.broker.Publish(req.topicID, SSEEvent{Type: "message_created", Data: summaryMsg})
+	goal := formatStallRecoveryGoal(req.infos, loc)
+	outcome, dErr := e.dispatchHandoffReturnWithNote(req.topicID, target, i18n.Pick(loc, "自动止损", "Auto-stop"), goal, summaryMsg, req.hop+1, stallRecoveryMarker)
+	if dErr != nil {
+		reason := i18n.Pick(loc, "异常交回派发失败", "failed to dispatch recovery handoff")
+		e.markStallErrorInbox(ctx, req.topicID, req.finishingAgentID, agentLabel, reason, loc, summaryMsg)
+		e.publishStallRecovery(req.topicID, summaryMsg.ID, target, stallRecoveryNone, reason)
+		return stallRecoveryNone
 	}
-	applog.Info("engine", "stall.recovery", "topic", applog.ShortID(topicID), "members", agentLabel, "to", target, "msg", applog.ShortID(summaryMsg.ID))
+	res := stallRecoveryDispatched
+	if outcome == handoffReturnQueued {
+		res = stallRecoveryQueued
+	}
+	e.publishStallRecovery(req.topicID, summaryMsg.ID, target, res, "")
+	applog.Info("engine", "stall.recovery", "topic", applog.ShortID(req.topicID), "members", agentLabel, "to", target, "outcome", string(res), "msg", applog.ShortID(summaryMsg.ID))
+	return res
 }
 
-// finishParallelGroupWithStall handles a completed parallel group that contains
-// one or more stall-stopped members. It emits one combined summary and at most
-// one takeover dispatch (deduped with the normal parallel return).
-func (e *Engine) finishParallelGroupWithStall(ctx context.Context, g *parallelGroup, tp store.Topic, stalls []stallRecoveryInfo, statuses []store.MessageStatus) *store.Message {
+func (e *Engine) topicQueuePaused(ctx context.Context, topicID string) bool {
+	qs, err := e.store.GetTopicQueueState(ctx, topicID)
+	return err == nil && qs.Paused
+}
+
+// finishParallelGroupWithStall emits the final parallel archive summary. When a
+// takeover was already dispatched early it only archives (with the marker) and
+// never issues a second wake; otherwise it records the combined stall summary.
+func (e *Engine) finishParallelGroupWithStall(ctx context.Context, g *parallelGroup, tp store.Topic, stalls []stallRecoveryInfo, statuses []store.MessageStatus, stallDispatched bool) *store.Message {
 	baseContent, hop := formatParallelSummary(g.targets, statuses), g.hopDepth
 	loc := e.resolvedLocale(ctx)
-	excluded := map[string]bool{}
-	names := make([]string, 0, len(stalls))
-	budgetUsed := false
-	for _, info := range stalls {
-		excluded[info.AgentID] = true
-		names = append(names, info.AgentName)
-		if info.BudgetUsed {
-			budgetUsed = true
-		}
-	}
-	agentLabel := strings.Join(names, "、")
-
-	target := e.resolveStallRecoveryTarget(ctx, tp, g.thenNotify, excluded)
-	paused := false
-	if qs, qErr := e.store.GetTopicQueueState(ctx, tp.ID); qErr == nil && qs.Paused {
-		paused = true
-	}
-	dispatch := target != "" && !budgetUsed && !paused
-	abnormal := formatStallRecoverySummary(stalls, loc)
 	content := baseContent
-	routingNote := ""
-	if dispatch {
-		content = fmt.Sprintf("%s。交由 @%s 汇总收口并核查异常成员。\n\n%s", baseContent, target, abnormal)
-		routingNote = stallRecoveryMarker
+	if stallDispatched {
+		names := make([]string, 0, len(stalls))
+		for _, info := range stalls {
+			names = append(names, "@"+info.AgentName)
+		}
+		content = fmt.Sprintf("%s。异常成员（%s）已自动止损并交回接管，详见上方异常接管记录。", baseContent, strings.Join(names, "、"))
 	} else {
-		content = baseContent + "\n\n" + abnormal
+		content = baseContent + "\n\n" + formatStallRecoverySummary(stalls, loc)
 	}
 	msg, err := e.store.CreateMessage(ctx, store.Message{
 		TopicID:     tp.ID,
 		SenderType:  store.SenderSystem,
 		Content:     content,
 		Status:      store.StatusComplete,
-		RoutingNote: routingNote,
+		RoutingNote: stallRecoveryMarker,
 		HopDepth:    hop,
 	})
 	if err != nil || msg.ID == "" {
 		return nil
 	}
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: msg})
-	if !dispatch {
-		reason := i18n.Pick(loc, "无可用接管人，已交人类收件箱", "no valid takeover target; delivered to human inbox")
-		if budgetUsed {
-			reason = i18n.Pick(loc, "同一任务链已自动异常接管过 1 次，不再自动派发", "automatic stall recovery was already used once for this task chain")
-		} else if paused {
-			reason = i18n.Pick(loc, "待发队列已被人工暂停，未自动派发", "pending queue is paused; no auto-dispatch")
-		}
-		e.markStallErrorInbox(tp.ID, agentLabel, reason, loc)
-		m := msg
-		return &m
+	if stallDispatched {
+		return nil
 	}
-	goal := formatStallRecoveryGoal(stalls, loc)
-	hop++
-	if dErr := e.dispatchHandoffReturnWithNote(tp.ID, target, i18n.Pick(loc, "自动止损", "Auto-stop"), goal, msg, hop, stallRecoveryMarker); dErr != nil {
-		e.markStallErrorInbox(tp.ID, agentLabel, i18n.Pick(loc, "异常交回派发失败", "failed to dispatch recovery handoff"), loc)
-		m := msg
-		return &m
-	}
-	applog.Info("engine", "stall.recovery_parallel", "topic", applog.ShortID(tp.ID), "members", agentLabel, "to", target, "msg", applog.ShortID(msg.ID))
-	return nil
+	m := msg
+	return &m
 }
 
-func describeStallProbe(info stallRecoveryInfo, en bool) string {
-	note := strings.TrimSpace(info.ProbeNote)
-	switch info.ProbeResult {
-	case stallPhaseProbing, stallPhaseProbed:
-		if en {
-			if note != "" {
-				return note
-			}
-			return "probe sent, no real progress observed yet"
-		}
-		if note != "" {
-			return note
-		}
-		return "已发送探活提示，仍未观察到真实进展"
-	case stallPhaseProbeUnsupported:
-		if en {
-			return "adapter does not support mid-turn probing"
-		}
-		return "当前适配器不支持回合中探活"
-	case stallPhaseProbeFailed:
-		if en {
-			if note != "" {
-				return "probe failed: " + note
-			}
-			return "probe failed"
-		}
-		if note != "" {
-			return "探活发送失败：" + note
-		}
-		return "探活发送失败"
-	case "":
-		if en {
-			return "not triggered before stop"
-		}
-		return "止损前未触发探活"
+func parallelStatusLabel(status store.MessageStatus) string {
+	switch status {
+	case store.StatusComplete:
+		return "成功"
+	case store.StatusInterrupted:
+		return "取消"
 	default:
-		return info.ProbeResult
+		return "失败"
 	}
 }
 
 func describeStallStop(info stallRecoveryInfo, en bool) string {
 	if info.StopFailed {
 		if en {
-			return "process reclamation timed out and only finished later; check for leftover child processes"
+			return "process cleanup timed out and only finished later; check for leftover child processes"
 		}
 		return "进程回收曾超时，之后才完成回收，请检查是否有残留子进程"
 	}
 	if en {
-		return "original turn cancelled and process tree reclaimed"
+		return "original turn stopped and process-tree cleanup requested"
 	}
-	return "已取消原回合并回收进程树"
+	return "已中止原回合并请求清理进程树"
 }
 
 func formatStallRecoverySummary(infos []stallRecoveryInfo, loc i18n.Locale) string {
 	en := i18n.IsEnglish(loc)
 	var b strings.Builder
-	if en {
-		b.WriteString("[Stall Auto-stop Summary]\n")
-	} else {
-		b.WriteString("[自动止损异常摘要]\n")
-	}
+	b.WriteString(i18n.Pick(loc, "[自动止损异常摘要]\n", "[Stall Auto-stop Summary]\n"))
 	for _, info := range infos {
 		lastProgress := "—"
 		if !info.LastProgressAt.IsZero() {
@@ -354,41 +369,28 @@ func formatStallRecoverySummary(infos []stallRecoveryInfo, loc i18n.Locale) stri
 		}
 		activity := strings.TrimSpace(info.LastActivity)
 		if activity == "" {
-			if en {
-				activity = "unknown"
-			} else {
-				activity = "未知"
-			}
+			activity = i18n.Pick(loc, "未知", "unknown")
 		}
+		probe := formatStallPhaseNote(info.ProbeResult, info.ProbeNote, 0, en)
+		stop := describeStallStop(info, en)
 		if en {
-			fmt.Fprintf(&b, "- Member: %s (@%s)\n", info.AgentName, info.AgentID)
-			fmt.Fprintf(&b, "  - Silent for: %s (last real progress: %s)\n", formatStallSilence(info.SilentFor), lastProgress)
-			fmt.Fprintf(&b, "  - Last activity: %s\n", activity)
-			fmt.Fprintf(&b, "  - Probe result: %s\n", describeStallProbe(info, true))
-			fmt.Fprintf(&b, "  - Stop result: %s\n", describeStallStop(info, true))
-			fmt.Fprintf(&b, "  - Original message ID: %s\n", info.OriginalMessageID)
+			fmt.Fprintf(&b, "- Member: %s (@%s)\n  - Silent for: %s (last real progress: %s)\n  - Last activity: %s\n  - Probe result: %s\n  - Stop result: %s\n  - Original message ID: %s\n",
+				info.AgentName, info.AgentID, formatStallSilence(info.SilentFor), lastProgress, activity, probe, stop, info.OriginalMessageID)
 		} else {
-			fmt.Fprintf(&b, "- 成员：%s (@%s)\n", info.AgentName, info.AgentID)
-			fmt.Fprintf(&b, "  - 连续静默：%s（最后真实进展：%s）\n", formatStallSilence(info.SilentFor), lastProgress)
-			fmt.Fprintf(&b, "  - 最后活动：%s\n", activity)
-			fmt.Fprintf(&b, "  - 探活结果：%s\n", describeStallProbe(info, false))
-			fmt.Fprintf(&b, "  - 终止结果：%s\n", describeStallStop(info, false))
-			fmt.Fprintf(&b, "  - 原消息 ID：%s\n", info.OriginalMessageID)
+			fmt.Fprintf(&b, "- 成员：%s (@%s)\n  - 连续静默：%s（最后真实进展：%s）\n  - 最后活动：%s\n  - 探活结果：%s\n  - 终止结果：%s\n  - 原消息 ID：%s\n",
+				info.AgentName, info.AgentID, formatStallSilence(info.SilentFor), lastProgress, activity, probe, stop, info.OriginalMessageID)
 		}
 	}
-	if en {
-		b.WriteString("\nBefore deciding next steps, inspect the member's worktree, Git state, and any side effects already produced (background processes, file edits, commits). Do NOT copy the original task and rerun it blindly.")
-	} else {
-		b.WriteString("\n要求：请先核查该成员工位、Git 状态与已执行的副作用（后台进程、文件改动、提交等），确认现状后再决定下一步；严禁直接复制原任务重跑。")
-	}
+	b.WriteString(i18n.Pick(loc,
+		"\n要求：请先核查该成员工位、Git 状态与已执行的副作用（后台进程、文件改动、提交等），确认现状后再决定下一步；严禁直接复制原任务重跑。",
+		"\nBefore deciding next steps, inspect the member's worktree, Git state, and any side effects already produced (background processes, file edits, commits). Do NOT copy the original task and rerun it blindly."))
 	return strings.TrimSpace(b.String())
 }
 
 func formatStallRecoveryGoal(infos []stallRecoveryInfo, loc i18n.Locale) string {
-	en := i18n.IsEnglish(loc)
 	summary := formatStallRecoverySummary(infos, loc)
-	if en {
-		return fmt.Sprintf("A member stalled without real progress and was auto-stopped. Take over and verify:\n\n%s\n\nBefore deciding next steps, inspect the member's worktree, Git state, and any side effects already produced (background processes, file edits, commits). Do NOT copy the original task and rerun it blindly.", summary)
+	if i18n.IsEnglish(loc) {
+		return "A member stalled without real progress and was auto-stopped. Take over and verify:\n\n" + summary
 	}
-	return fmt.Sprintf("成员长时间无真实进展并已自动止损，请接管核查：\n\n%s\n\n请先核查该成员工位、Git 状态与已执行的副作用（后台进程、文件改动、提交等），确认现状后再决定下一步；严禁直接复制原任务重跑。", summary)
+	return "成员长时间无真实进展并已自动止损，请接管核查：\n\n" + summary
 }

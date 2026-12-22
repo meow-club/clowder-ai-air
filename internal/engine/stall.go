@@ -41,7 +41,7 @@ var (
 )
 
 // StallOptions tunes the per-turn stall watchdog. Zero fields keep defaults;
-// Now is injectable for deterministic tests.
+// Now is injectable for deterministic tests (set once before turns start).
 type StallOptions struct {
 	ProbeDelay     time.Duration
 	WarnLead       time.Duration
@@ -51,17 +51,8 @@ type StallOptions struct {
 	Now            func() time.Time
 }
 
-type stallConfig struct {
-	ProbeDelay     time.Duration
-	WarnLead       time.Duration
-	StopAfter      time.Duration
-	ReclaimTimeout time.Duration
-	Tick           time.Duration
-	Now            func() time.Time
-}
-
-func defaultStallConfig() stallConfig {
-	return stallConfig{
+func defaultStallOptions() StallOptions {
+	return StallOptions{
 		ProbeDelay:     defaultStallProbeDelay,
 		WarnLead:       defaultStallWarnLead,
 		StopAfter:      defaultStallStopAfter,
@@ -69,58 +60,52 @@ func defaultStallConfig() stallConfig {
 	}
 }
 
-func (c stallConfig) normalized() stallConfig {
-	if c.ProbeDelay <= 0 {
-		c.ProbeDelay = defaultStallProbeDelay
+func (o StallOptions) normalized() StallOptions {
+	if o.ProbeDelay <= 0 {
+		o.ProbeDelay = defaultStallProbeDelay
 	}
-	if c.WarnLead <= 0 {
-		c.WarnLead = defaultStallWarnLead
+	if o.WarnLead <= 0 {
+		o.WarnLead = defaultStallWarnLead
 	}
-	if c.StopAfter <= 0 {
-		c.StopAfter = defaultStallStopAfter
+	if o.StopAfter <= 0 {
+		o.StopAfter = defaultStallStopAfter
 	}
-	if c.ReclaimTimeout <= 0 {
-		c.ReclaimTimeout = defaultStallReclaim
+	if o.ReclaimTimeout <= 0 {
+		o.ReclaimTimeout = defaultStallReclaim
 	}
-	return c
+	return o
 }
 
 // SetStallOptions overrides stall watchdog thresholds/clock (primarily for tests).
 func (e *Engine) SetStallOptions(opts StallOptions) {
 	e.mu.Lock()
-	cfg := e.stall
+	cur := e.stall
 	if opts.ProbeDelay > 0 {
-		cfg.ProbeDelay = opts.ProbeDelay
+		cur.ProbeDelay = opts.ProbeDelay
 	}
 	if opts.WarnLead > 0 {
-		cfg.WarnLead = opts.WarnLead
+		cur.WarnLead = opts.WarnLead
 	}
 	if opts.StopAfter > 0 {
-		cfg.StopAfter = opts.StopAfter
+		cur.StopAfter = opts.StopAfter
 	}
 	if opts.ReclaimTimeout > 0 {
-		cfg.ReclaimTimeout = opts.ReclaimTimeout
+		cur.ReclaimTimeout = opts.ReclaimTimeout
 	}
 	if opts.Tick > 0 {
-		cfg.Tick = opts.Tick
+		cur.Tick = opts.Tick
 	}
 	if opts.Now != nil {
-		cfg.Now = opts.Now
+		cur.Now = opts.Now
 	}
-	e.stall = cfg.normalized()
+	e.stall = cur.normalized()
 	e.mu.Unlock()
 }
 
-func (e *Engine) stallConfigLocked() stallConfig {
-	return e.stall.normalized()
-}
-
-func (e *Engine) stallNowLocked(cfg stallConfig) time.Time {
-	var now time.Time
+func stallTimeFrom(cfg StallOptions) time.Time {
+	now := time.Now()
 	if cfg.Now != nil {
 		now = cfg.Now()
-	} else {
-		now = time.Now()
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -128,17 +113,13 @@ func (e *Engine) stallNowLocked(cfg stallConfig) time.Time {
 	return now.UTC()
 }
 
-func (e *Engine) stallNow() time.Time {
-	e.mu.Lock()
-	cfg := e.stallConfigLocked()
-	now := e.stallNowLocked(cfg)
-	e.mu.Unlock()
-	return now
+func (e *Engine) stallNowLocked() time.Time {
+	return stallTimeFrom(e.stall)
 }
 
 func (e *Engine) stallTickInterval() time.Duration {
 	e.mu.Lock()
-	tick := e.stallConfigLocked().Tick
+	tick := e.stall.Tick
 	e.mu.Unlock()
 	if tick <= 0 {
 		return streamPersistInterval
@@ -200,49 +181,41 @@ func (s *agentSlot) lastProgressTime() time.Time {
 	if s == nil {
 		return time.Time{}
 	}
-	nano := s.lastProgressAt.Load()
+	nano := s.stall.lastProgressAt.Load()
 	if nano <= 0 {
 		return time.Time{}
 	}
 	return time.Unix(0, nano).UTC()
 }
 
-func (s *agentSlot) resetStallLocked(now time.Time, cfg stallConfig, stopEpoch uint64) {
-	s.turnSeq++
-	s.handleSeq = 0
-	s.lastProgressAt.Store(now.UnixNano())
-	s.stallPhase = ""
-	s.stallDeadlineAt = now.Add(cfg.StopAfter)
-	s.stallNote = ""
-	s.stallProbeSent = false
-	s.stallProbeGen++
-	s.stallProbeResult = ""
-	s.stallProbeNote = ""
-	s.stallWarned = false
-	s.stallStopRequested = false
-	s.stallStopAt = time.Time{}
-	s.stallStopFailed = false
-	s.stallAutoStopped = false
-	s.stallManualCanceled = false
-	s.stallStopEpoch = stopEpoch
+func (s *agentSlot) resetStallLocked(now time.Time, opts StallOptions, stopEpoch uint64) {
+	s.resetStallFields(now, now.Add(opts.StopAfter), stopEpoch)
 }
 
 func (s *agentSlot) clearStallLocked() {
-	s.lastProgressAt.Store(0)
-	s.stallPhase = ""
-	s.stallDeadlineAt = time.Time{}
-	s.stallNote = ""
-	s.stallProbeSent = false
-	s.stallProbeGen++
-	s.stallProbeResult = ""
-	s.stallProbeNote = ""
-	s.stallWarned = false
-	s.stallStopRequested = false
-	s.stallStopAt = time.Time{}
-	s.stallStopFailed = false
-	s.stallAutoStopped = false
-	s.stallManualCanceled = false
-	s.stallStopEpoch = 0
+	s.resetStallFields(time.Time{}, time.Time{}, 0)
+}
+
+func (s *agentSlot) resetStallFields(now, deadline time.Time, stopEpoch uint64) {
+	st := &s.stall
+	st.turnSeq++
+	st.handleSeq = 0
+	st.lastProgressAt.Store(0)
+	if !now.IsZero() {
+		st.lastProgressAt.Store(now.UnixNano())
+	}
+	st.phase = ""
+	st.deadline = deadline
+	st.note = ""
+	st.probeSent = false
+	st.probeGen++
+	st.probeResult = ""
+	st.probeNote = ""
+	st.stopRequested = false
+	st.stopAt = time.Time{}
+	st.stopFailed = false
+	st.manualCanceled = false
+	st.stopEpoch = stopEpoch
 }
 
 // agentStatusPayloadLocked builds a unified active-agent SSE payload carrying
@@ -266,10 +239,10 @@ func (e *Engine) agentStatusPayloadLocked(topicID, agentID, status, messageID st
 			if lp := s.lastProgressTime(); !lp.IsZero() {
 				data["lastProgressAt"] = lp.Format(time.RFC3339Nano)
 			}
-			data["stallPhase"] = s.stallPhase
-			data["stallNote"] = s.stallNote
-			if !s.stallDeadlineAt.IsZero() {
-				data["stallDeadlineAt"] = s.stallDeadlineAt.Format(time.RFC3339Nano)
+			data["stallPhase"] = s.stall.phase
+			data["stallNote"] = s.stall.note
+			if !s.stall.deadline.IsZero() {
+				data["stallDeadlineAt"] = s.stall.deadline.Format(time.RFC3339Nano)
 			}
 		}
 	}
@@ -279,45 +252,32 @@ func (e *Engine) agentStatusPayloadLocked(topicID, agentID, status, messageID st
 	return data
 }
 
-// noteStallProgressLocked records genuine progress against the stall clock and
-// clears any active stall state. Caller must hold e.mu. The returned payload is
-// a non-nil edge recovery broadcast when stall state was previously active.
+// noteStallProgressLocked records genuine progress against the stall clock.
+// The hot stream path only advances the atomic timestamp and rolling deadline;
+// full stall-state clearing runs only when the turn was actually stalled.
+// Caller must hold e.mu. Returns a non-nil edge recovery payload when needed.
 func (tr *turnRunner) noteStallProgressLocked(s *agentSlot) map[string]any {
 	if s == nil || !s.busy || tr.ctx.Err() != nil {
 		return nil
 	}
-	e := tr.e
-	cfg := e.stallConfigLocked()
-	now := e.stallNowLocked(cfg)
-	s.lastProgressAt.Store(now.UnixNano())
-	if s.stallStopRequested {
+	st := &s.stall
+	now := tr.e.stallNowLocked()
+	st.lastProgressAt.Store(now.UnixNano())
+	if st.stopRequested {
 		return nil
 	}
-	wasStalled := s.stallPhase != "" || s.stallProbeSent || s.stallWarned || s.stallProbeResult != ""
-	s.stallDeadlineAt = now.Add(cfg.StopAfter)
-	s.stallPhase = ""
-	s.stallNote = ""
-	s.stallProbeSent = false
-	s.stallProbeResult = ""
-	s.stallProbeNote = ""
-	s.stallWarned = false
-	s.stallProbeGen++
+	wasStalled := st.phase != "" || st.probeSent || st.probeResult != ""
+	st.deadline = now.Add(tr.e.stall.StopAfter)
 	if !wasStalled {
 		return nil
 	}
-	return e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
-}
-
-func (tr *turnRunner) noteRealProgress() {
-	if tr == nil || tr.e == nil || tr.slot == nil {
-		return
-	}
-	tr.e.mu.Lock()
-	payload := tr.noteStallProgressLocked(tr.slot)
-	tr.e.mu.Unlock()
-	if payload != nil {
-		tr.e.broker.Publish(tr.task.topicID, SSEEvent{Type: "agent_status", Data: payload})
-	}
+	st.phase = ""
+	st.note = ""
+	st.probeSent = false
+	st.probeResult = ""
+	st.probeNote = ""
+	st.probeGen++
+	return tr.e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
 }
 
 func (tr *turnRunner) publishStallStatus(payload map[string]any) {
@@ -327,15 +287,8 @@ func (tr *turnRunner) publishStallStatus(payload map[string]any) {
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{Type: "agent_status", Data: payload})
 }
 
-func (tr *turnRunner) stallProbePrompt() string {
-	if i18n.IsEnglish(tr.turnLocale) {
-		return stallProbePromptEN
-	}
-	return stallProbePromptZH
-}
-
-func (tr *turnRunner) stallStopReason(cfg stallConfig, silent time.Duration) string {
-	limit := formatStallSilence(cfg.StopAfter)
+func (tr *turnRunner) stallStopReason(opts StallOptions, silent time.Duration) string {
+	limit := formatStallSilence(opts.StopAfter)
 	silence := formatStallSilence(silent)
 	if i18n.IsEnglish(tr.turnLocale) {
 		return fmt.Sprintf("No real progress for %s (limit %s); stopped automatically", silence, limit)
@@ -343,57 +296,47 @@ func (tr *turnRunner) stallStopReason(cfg stallConfig, silent time.Duration) str
 	return fmt.Sprintf("长时间无真实进展（已连续静默 %s，超过自动止损时限 %s），已自动停止执行", silence, limit)
 }
 
-func (tr *turnRunner) stallNoteForPhase(phase string, cfg stallConfig, deadline time.Time, silent time.Duration, probeResult string, probeNote string) string {
-	en := i18n.IsEnglish(tr.turnLocale)
+// formatStallPhaseNote is the single formatter for live stall telemetry and
+// recovery summaries (zh/en). Clock times are never hardcoded here; the UI
+// localizes stallDeadlineAt (RFC3339) itself.
+func formatStallPhaseNote(phase, probeNote string, silent time.Duration, en bool) string {
+	loc := i18n.LocaleZhCN
+	if en {
+		loc = i18n.LocaleEn
+	}
 	switch phase {
 	case stallPhaseProbing:
-		if en {
-			return "Sent a mid-turn probe; waiting for a response"
-		}
-		return "已发送主动探活提示，等待回应"
+		return i18n.Pick(loc, "已发送主动探活提示，等待回应", "Sent a mid-turn probe; waiting for a response")
 	case stallPhaseProbed:
-		if en {
-			return "Probe sent; no real progress yet"
-		}
-		return "已发送探活提示，暂未收到真实进展"
+		return i18n.Pick(loc, "已发送探活提示，暂未收到真实进展", "Probe sent; no real progress yet")
 	case stallPhaseProbeUnsupported:
-		if en {
-			return "This adapter cannot be probed mid-turn; automatic stop still applies"
-		}
-		return "当前适配器不支持回合中探活，仍会按止损时限自动停止"
+		return i18n.Pick(loc, "当前适配器不支持回合中探活，仍会按止损时限自动停止", "This adapter cannot be probed mid-turn; automatic stop still applies")
 	case stallPhaseProbeFailed:
-		if en {
-			if strings.TrimSpace(probeNote) != "" {
-				return "Probe failed: " + probeNote
-			}
-			return "Probe send failed"
+		note := strings.TrimSpace(probeNote)
+		if note != "" {
+			return i18n.Pick(loc, "主动唤醒发送失败："+note, "Probe failed: "+note)
 		}
-		if strings.TrimSpace(probeNote) != "" {
-			return "主动唤醒发送失败：" + probeNote
-		}
-		return "主动唤醒发送失败"
+		return i18n.Pick(loc, "主动唤醒发送失败", "Probe send failed")
 	case stallPhaseWarning:
-		silence := formatStallSilence(silent)
-		at := deadline.Format("15:04")
-		if en {
-			return fmt.Sprintf("No real progress for %s; auto-stop scheduled around %s", silence, at)
-		}
-		return fmt.Sprintf("已连续 %s 无真实进展，预计 %s 自动停止，可延长等待", silence, at)
+		label := formatStallSilence(silent)
+		return fmt.Sprintf(i18n.Pick(loc,
+			"已连续 %s 无真实进展，即将自动停止，可延长等待",
+			"No real progress for %s; auto-stop is approaching, extend the wait if still working"), label)
 	case stallPhaseStopping:
-		if en {
-			return "Stall deadline reached; stopping the turn and reclaiming its process tree"
-		}
-		return "已到达自动止损时限，正在停止原回合并回收进程"
+		return i18n.Pick(loc, "已到达自动止损时限，正在停止原回合并请求清理进程", "Stall deadline reached; stopping the turn and requesting process-tree cleanup")
 	case stallPhaseStopFailed:
-		if en {
-			return "Auto-stop requested but process reclamation did not finish in time; manual check required"
-		}
-		return "已请求自动停止，但进程未在时限内完成回收，请人工检查"
+		// Terminal honest state: retry via /cancel is an idempotent force-kill retry;
+		// PR 2 keeps manual-check guidance instead of a fake retry button.
+		return i18n.Pick(loc, "已请求自动停止，但进程未在时限内完成回收，请人工检查", "Auto-stop requested but process cleanup did not finish in time; inspect manually")
+	case "":
+		return i18n.Pick(loc, "止损前未触发探活", "not triggered before stop")
+	default:
+		return i18n.Pick(loc, "已发送探活提示，暂未收到真实进展", "Probe sent; no real progress yet")
 	}
-	if en {
-		return "Probe sent; no real progress yet"
-	}
-	return "已发送探活提示，暂未收到真实进展"
+}
+
+func (tr *turnRunner) phaseNote(phase string, silent time.Duration, probeNote string) string {
+	return formatStallPhaseNote(phase, probeNote, silent, i18n.IsEnglish(tr.turnLocale))
 }
 
 // checkStall runs from the existing per-turn flush ticker (no extra poller).
@@ -404,158 +347,157 @@ func (tr *turnRunner) checkStall() {
 	e := tr.e
 	key := slotKey{topicID: tr.task.topicID, agentID: tr.task.agentID}
 
-	// First pass: gather state and decide whether an archived-topic recheck is needed.
-	e.mu.Lock()
-	cfg := e.stallConfigLocked()
-	now := e.stallNowLocked(cfg)
-	s := e.slots[key]
-	if s == nil || s != tr.slot || !s.busy || s.turnSeq != tr.turnSeq {
-		e.mu.Unlock()
-		return
+	// Lock-free fast path: options are fixed before turns start, and only the
+	// atomic progress timestamp is read. Active streaming turns return here.
+	cfg := e.stall
+	now := stallTimeFrom(cfg)
+	if lastNano := tr.slot.stall.lastProgressAt.Load(); lastNano > 0 {
+		silence := now.Sub(time.Unix(0, lastNano).UTC())
+		trigger := cfg.ProbeDelay
+		if cfg.StopAfter < trigger {
+			trigger = cfg.StopAfter
+		}
+		if warnAt := cfg.StopAfter - cfg.WarnLead; warnAt < trigger {
+			if warnAt < 0 {
+				warnAt = 0
+			}
+			trigger = warnAt
+		}
+		if silence >= 0 && silence < trigger {
+			return
+		}
 	}
-	if s.stallManualCanceled {
-		e.mu.Unlock()
-		return
-	}
-	if s.stallStopRequested {
-		if !s.stallStopFailed && now.Sub(s.stallStopAt) >= cfg.ReclaimTimeout {
-			s.stallStopFailed = true
-			s.stallPhase = stallPhaseStopFailed
-			s.stallNote = tr.stallNoteForPhase(stallPhaseStopFailed, cfg, s.stallDeadlineAt, 0, s.stallProbeResult, s.stallProbeNote)
+
+	archiveChecked := false
+	stopEpoch := uint64(0)
+	for {
+		e.mu.Lock()
+		cfg = e.stall
+		now = e.stallNowLocked()
+		s := e.slots[key]
+		if s == nil || s != tr.slot || !s.busy || s.stall.turnSeq != tr.turnSeq {
+			e.mu.Unlock()
+			return
+		}
+		st := &s.stall
+		if st.manualCanceled {
+			e.mu.Unlock()
+			return
+		}
+		if st.stopRequested {
+			if !st.stopFailed && now.Sub(st.stopAt) >= cfg.ReclaimTimeout {
+				st.stopFailed = true
+				st.phase = stallPhaseStopFailed
+				st.note = tr.phaseNote(stallPhaseStopFailed, 0, "")
+				payload := e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
+				e.mu.Unlock()
+				tr.publishStallStatus(payload)
+				return
+			}
+			e.mu.Unlock()
+			return
+		}
+		if tr.ctx.Err() != nil || e.draining || e.shuttingDown {
+			e.mu.Unlock()
+			return
+		}
+		lastProg := s.lastProgressTime()
+		if lastProg.IsZero() {
+			lastProg = s.startedAt
+		}
+		if st.deadline.IsZero() {
+			st.deadline = lastProg.Add(cfg.StopAfter)
+		}
+		if !now.Before(st.deadline) {
+			if !archiveChecked {
+				// Recheck archive outside e.mu before committing auto-stop.
+				archiveChecked = true
+				stopEpoch = st.stopEpoch
+				topicID := tr.task.topicID
+				e.mu.Unlock()
+				tp, err := e.store.GetTopic(context.Background(), topicID)
+				if err != nil || tp.Archived {
+					return
+				}
+				continue
+			}
+			if stopEpoch != e.topicStopEpoch[tr.task.topicID] || st.stopEpoch != e.topicStopEpoch[tr.task.topicID] {
+				st.manualCanceled = true
+				e.mu.Unlock()
+				return
+			}
+			silentFor := now.Sub(lastProg)
+			if silentFor < 0 {
+				silentFor = 0
+			}
+			st.stopRequested = true
+			st.stopAt = now
+			st.phase = stallPhaseStopping
+			st.note = tr.phaseNote(stallPhaseStopping, silentFor, st.probeNote)
+			s.cancelReason = tr.stallStopReason(cfg, silentFor)
+			st.probeGen++
+			stopCancel := s.active
 			payload := e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
 			e.mu.Unlock()
 			tr.publishStallStatus(payload)
+			if stopCancel != nil {
+				stopCancel()
+			}
+			applog.Info("engine", "stall.stop", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "silent", silentFor.String())
 			return
 		}
-		e.mu.Unlock()
-		return
-	}
-	if tr.ctx.Err() != nil {
-		e.mu.Unlock()
-		return
-	}
-	if e.draining || e.shuttingDown {
-		e.mu.Unlock()
-		return
-	}
-	lastProg := s.lastProgressTime()
-	if lastProg.IsZero() {
-		lastProg = s.startedAt
-	}
-	if s.stallDeadlineAt.IsZero() {
-		s.stallDeadlineAt = lastProg.Add(cfg.StopAfter)
-	}
-	deadlinePassed := !now.Before(s.stallDeadlineAt)
-	epoch := s.stallStopEpoch
-	e.mu.Unlock()
 
-	if deadlinePassed {
-		// Recheck archive outside e.mu before committing auto-stop.
-		tp, err := e.store.GetTopic(context.Background(), tr.task.topicID)
-		if err != nil || tp.Archived {
-			return
+		silentFor := now.Sub(lastProg)
+		if silentFor < 0 {
+			silentFor = 0
 		}
-	}
+		var (
+			publishData map[string]any
+			launchProbe bool
+			probeHandle runtime.RunHandle
+			probeGen    uint64
+		)
 
-	e.mu.Lock()
-	cfg = e.stallConfigLocked()
-	now = e.stallNowLocked(cfg)
-	s = e.slots[key]
-	if s == nil || s != tr.slot || !s.busy || s.turnSeq != tr.turnSeq || tr.ctx.Err() != nil ||
-		s.stallManualCanceled || s.stallStopRequested || e.draining || e.shuttingDown {
-		e.mu.Unlock()
-		return
-	}
-	lastProg = s.lastProgressTime()
-	if lastProg.IsZero() {
-		lastProg = s.startedAt
-	}
-	if s.stallDeadlineAt.IsZero() {
-		s.stallDeadlineAt = lastProg.Add(cfg.StopAfter)
-	}
-	silentFor := now.Sub(lastProg)
-	if silentFor < 0 {
-		silentFor = 0
-	}
-
-	var (
-		publishData    map[string]any
-		launchProbe    bool
-		probeHandle    runtime.RunHandle
-		probeMsgID     string
-		probeGen       uint64
-		probeTurnSeq   uint64
-		probeHandleSeq uint64
-		stopCancel     context.CancelFunc
-	)
-
-	if !now.Before(s.stallDeadlineAt) {
-		if epoch != e.topicStopEpoch[tr.task.topicID] || s.stallStopEpoch != e.topicStopEpoch[tr.task.topicID] {
-			s.stallManualCanceled = true
-			e.mu.Unlock()
-			return
+		// Probe once per silence segment at ProbeDelay.
+		changed := false
+		if !st.probeSent && silentFor >= cfg.ProbeDelay {
+			st.probeSent = true
+			st.probeGen++
+			st.phase = stallPhaseProbing
+			st.note = tr.phaseNote(stallPhaseProbing, silentFor, "")
+			st.probeResult = stallPhaseProbing
+			st.probeNote = ""
+			probeGen = st.probeGen
+			probeHandle = s.handle
+			if probeHandle == nil {
+				st.phase = stallPhaseProbeFailed
+				st.probeResult = stallPhaseProbeFailed
+				st.probeNote = "尚未绑定运行句柄"
+				st.note = tr.phaseNote(stallPhaseProbeFailed, silentFor, st.probeNote)
+			} else {
+				launchProbe = true
+				e.wg.Add(1)
+			}
+			changed = true
 		}
-		s.stallStopRequested = true
-		s.stallStopAt = now
-		s.stallAutoStopped = true
-		s.stallPhase = stallPhaseStopping
-		s.stallNote = tr.stallNoteForPhase(stallPhaseStopping, cfg, s.stallDeadlineAt, silentFor, s.stallProbeResult, s.stallProbeNote)
-		s.cancelReason = tr.stallStopReason(cfg, silentFor)
-		s.stallProbeGen++
-		stopCancel = s.active
-		publishData = e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
+
+		// Warning when within WarnLead of the deadline; re-arms after extend-wait.
+		if !now.Before(st.deadline.Add(-cfg.WarnLead)) && st.phase != stallPhaseWarning {
+			st.phase = stallPhaseWarning
+			st.note = tr.phaseNote(stallPhaseWarning, silentFor, st.probeNote)
+			changed = true
+		}
+
+		if changed {
+			publishData = e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
+		}
+		if launchProbe {
+			go e.runStallProbe(key, st.turnSeq, st.handleSeq, probeHandle, s.activeMsgID, probeGen, tr.turnLocale)
+		}
 		e.mu.Unlock()
+
 		tr.publishStallStatus(publishData)
-		if stopCancel != nil {
-			stopCancel()
-		}
-		applog.Info("engine", "stall.stop", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "silent", silentFor.String())
 		return
-	}
-
-	// Probe once per silence segment at ProbeDelay.
-	changed := false
-	if !s.stallProbeSent && silentFor >= cfg.ProbeDelay {
-		s.stallProbeSent = true
-		s.stallProbeGen++
-		s.stallPhase = stallPhaseProbing
-		s.stallNote = tr.stallNoteForPhase(stallPhaseProbing, cfg, s.stallDeadlineAt, silentFor, "", "")
-		s.stallProbeResult = stallPhaseProbing
-		s.stallProbeNote = ""
-		probeGen = s.stallProbeGen
-		probeTurnSeq = s.turnSeq
-		probeHandleSeq = s.handleSeq
-		probeMsgID = s.activeMsgID
-		probeHandle = s.handle
-		if probeHandle == nil {
-			s.stallPhase = stallPhaseProbeFailed
-			s.stallProbeResult = stallPhaseProbeFailed
-			s.stallProbeNote = "尚未绑定运行句柄"
-			s.stallNote = tr.stallNoteForPhase(stallPhaseProbeFailed, cfg, s.stallDeadlineAt, silentFor, s.stallProbeResult, s.stallProbeNote)
-			launchProbe = false
-		} else {
-			launchProbe = true
-			e.wg.Add(1)
-		}
-		changed = true
-	}
-
-	// Warning when within WarnLead of the deadline; re-arms after extend-wait.
-	if !now.Before(s.stallDeadlineAt.Add(-cfg.WarnLead)) && s.stallPhase != stallPhaseWarning {
-		s.stallPhase = stallPhaseWarning
-		s.stallWarned = true
-		s.stallNote = tr.stallNoteForPhase(stallPhaseWarning, cfg, s.stallDeadlineAt, silentFor, s.stallProbeResult, s.stallProbeNote)
-		changed = true
-	}
-
-	if changed {
-		publishData = e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", s.activeMsgID, nil)
-	}
-	e.mu.Unlock()
-
-	tr.publishStallStatus(publishData)
-	if launchProbe {
-		go e.runStallProbe(key, probeTurnSeq, probeHandleSeq, probeHandle, probeMsgID, probeGen, tr.turnLocale)
 	}
 }
 
@@ -563,9 +505,10 @@ func (e *Engine) runStallProbe(key slotKey, turnSeq, handleSeq uint64, handle ru
 	defer e.wg.Done()
 	e.mu.Lock()
 	s := e.slots[key]
-	allowed := s != nil && s.busy && s.turnSeq == turnSeq && s.handleSeq == handleSeq && s.handle == handle &&
-		s.activeMsgID == msgID && s.stallProbeGen == gen && s.stallPhase == stallPhaseProbing &&
-		!s.stallManualCanceled && !s.stallStopRequested
+	allowed := s != nil && s.busy && s.stall.turnSeq == turnSeq && s.stall.handleSeq == handleSeq && s.handle == handle &&
+		s.activeMsgID == msgID && s.stall.probeGen == gen &&
+		(s.stall.phase == stallPhaseProbing || s.stall.phase == stallPhaseWarning) &&
+		!s.stall.manualCanceled && !s.stall.stopRequested
 	e.mu.Unlock()
 	if !allowed {
 		return
@@ -596,50 +539,22 @@ func (e *Engine) runStallProbe(key slotKey, turnSeq, handleSeq uint64, handle ru
 
 	e.mu.Lock()
 	s = e.slots[key]
-	if s == nil || !s.busy || s.turnSeq != turnSeq || s.handleSeq != handleSeq || s.stallProbeGen != gen || s.activeMsgID != msgID {
+	if s == nil || !s.busy || s.stall.turnSeq != turnSeq || s.stall.handleSeq != handleSeq || s.stall.probeGen != gen || s.activeMsgID != msgID {
 		e.mu.Unlock()
 		return
 	}
-	s.stallProbeResult = phase
-	s.stallProbeNote = note
+	st := &s.stall
+	st.probeResult = phase
+	st.probeNote = note
 	var payload map[string]any
-	if s.stallPhase == stallPhaseProbing && !s.stallStopRequested && !s.stallManualCanceled {
-		s.stallPhase = phase
-		s.stallNote = formatStallProbeResultNote(phase, note, loc)
+	if st.phase == stallPhaseProbing && !st.stopRequested && !st.manualCanceled {
+		st.phase = phase
+		st.note = formatStallPhaseNote(phase, note, 0, i18n.IsEnglish(loc))
 		payload = e.agentStatusPayloadLocked(key.topicID, key.agentID, "working", s.activeMsgID, nil)
 	}
 	e.mu.Unlock()
 	if payload != nil {
 		e.broker.Publish(key.topicID, SSEEvent{Type: "agent_status", Data: payload})
-	}
-}
-
-func formatStallProbeResultNote(phase, note string, loc i18n.Locale) string {
-	en := i18n.IsEnglish(loc)
-	switch phase {
-	case stallPhaseProbed:
-		if en {
-			return "Probe sent; waiting for real progress"
-		}
-		return "已发送探活提示，暂未收到真实进展"
-	case stallPhaseProbeUnsupported:
-		if en {
-			return "This adapter cannot be probed mid-turn; automatic stop still applies"
-		}
-		return "当前适配器不支持回合中探活，仍会按止损时限自动停止"
-	case stallPhaseProbeFailed:
-		if en {
-			if note != "" {
-				return "Probe failed: " + note
-			}
-			return "Probe send failed"
-		}
-		if note != "" {
-			return "主动唤醒发送失败：" + note
-		}
-		return "主动唤醒发送失败"
-	default:
-		return ""
 	}
 }
 
@@ -685,26 +600,24 @@ func (e *Engine) ExtendAgentWait(ctx context.Context, in ExtendWaitInput) (Exten
 	e.mu.Lock()
 	s := e.slots[key]
 	if s == nil || !s.busy || s.activeMsgID == "" || s.activeMsgID != messageID ||
-		s.stallStopRequested || s.stallManualCanceled || s.stallPhase == stallPhaseStopFailed {
+		s.stall.stopRequested || s.stall.manualCanceled || s.stall.phase == stallPhaseStopFailed {
 		e.mu.Unlock()
 		return ExtendWaitResult{}, ErrStallTargetMismatch
 	}
-	cfg := e.stallConfigLocked()
-	now := e.stallNowLocked(cfg)
-	base := s.stallDeadlineAt
+	now := e.stallNowLocked()
+	base := s.stall.deadline
 	if base.Before(now) {
 		base = now
 	}
 	if base.IsZero() {
 		base = now
 	}
-	s.stallDeadlineAt = base.Add(extend)
-	s.stallWarned = false
-	if s.stallPhase == stallPhaseWarning {
-		s.stallPhase = ""
-		s.stallNote = ""
+	s.stall.deadline = base.Add(extend)
+	if s.stall.phase == stallPhaseWarning {
+		s.stall.phase = ""
+		s.stall.note = ""
 	}
-	deadline := s.stallDeadlineAt
+	deadline := s.stall.deadline
 	payload := e.agentStatusPayloadLocked(topicID, agentID, "working", messageID, nil)
 	e.mu.Unlock()
 

@@ -37,6 +37,7 @@ type piRPCResponse struct {
 
 type piRunHandle struct {
 	events <-chan Event
+	proc   *managedProcess
 
 	writeMu sync.Mutex
 	stdin   io.WriteCloser
@@ -65,6 +66,14 @@ type piRunSession struct {
 }
 
 func (h *piRunHandle) Events() <-chan Event { return h.events }
+
+func (h *piRunHandle) ForceKill() {
+	if h == nil || h.proc == nil {
+		return
+	}
+	h.proc.snapshotTree()
+	h.proc.killNow()
+}
 
 func (h *piRunHandle) writeJSON(v any) error {
 	b, err := json.Marshal(v)
@@ -265,6 +274,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	handle := &piRunHandle{
 		events:  eventsCh,
 		stdin:   proc.stdin,
+		proc:    proc,
 		pending: map[string]chan piRPCResponse{},
 	}
 	sess := &piRunSession{
