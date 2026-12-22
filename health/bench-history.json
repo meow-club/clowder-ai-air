@@ -8052,6 +8052,110 @@
         "worksIframeSteady": 16
       },
       "webAttempted": true
+    },
+    {
+      "hash": "3a36eadf",
+      "fullHash": "3a36eadf92227598cc690f5d562528886dab8312",
+      "tag": "",
+      "ts": 1797944171,
+      "msg": "fix(approvals): cancel pending approvals on agent deletion and guard schedule targets (#243)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 20101989,
+          "bytes": 5165630,
+          "allocs": 5797,
+          "mbps": 138.89
+        },
+        "ClaudeParserLongReply": {
+          "ns": 10383067,
+          "bytes": 4327852,
+          "allocs": 5583,
+          "mbps": 247.19
+        },
+        "CodexParserLongReply": {
+          "ns": 16097156,
+          "bytes": 3359775,
+          "allocs": 4070,
+          "mbps": 158.97
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1978979,
+          "bytes": 2501564,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 1144892,
+          "bytes": 368643,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 87407,
+          "bytes": 113932,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 203410,
+          "bytes": 283242,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 4966821,
+          "bytes": 1087243,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 261468,
+          "bytes": 27408,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 10320555,
+          "bytes": 11078278,
+          "allocs": 1769
+        },
+        "SearchFTS3000Messages": {
+          "ns": 3939921,
+          "bytes": 190761,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 78047,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 241269,
+          "bytes": 284072,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 30529916,
+          "bytes": 9168423,
+          "allocs": 73471
+        },
+        "HTTPListTopics300": {
+          "ns": 5216749,
+          "bytes": 1785198,
+          "allocs": 13722
+        },
+        "HTTPInbox300": {
+          "ns": 454925,
+          "bytes": 45024,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 11659413,
+          "bytes": 16086791,
+          "allocs": 956
+        },
+        "SSEStream200Deltas": {
+          "ns": 704701,
+          "bytes": 269362,
+          "allocs": 3877
+        }
+      },
+      "web": {}
     }
   ]
 }
