@@ -410,7 +410,7 @@ export function AddAPIProviderForm({
   const [makeActive, setMakeActive] = useState(true);
   const [selectedTargets, setSelectedTargets] = useState<Record<string, boolean>>(() => {
     const m: Record<string, boolean> = {};
-    for (const t of targets) { if (t.installed && !t.unavailable) m[t.id] = true; }
+    for (const t of targets) { if (t.installed && !t.unavailable && (initialPreset !== "deepseek" || t.id === "deepseek")) m[t.id] = true; }
     return m;
   });
 

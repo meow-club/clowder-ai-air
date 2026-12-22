@@ -111,7 +111,7 @@ func builtinProviderTargetSyncers() map[string]providerTargetSyncer {
 			sync:       syncPiProviders,
 		},
 		AdapterDeepSeek: {
-			configHint: "~/.dsh/.env · settings.yaml",
+			configHint: "~/.dsh/.env · cordis.patch.yml",
 			sync:       syncDSHProviders,
 		},
 		AdapterOpenCode: {

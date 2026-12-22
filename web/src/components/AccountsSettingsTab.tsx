@@ -24,6 +24,7 @@ interface AccountsSettingsTabProps {
   onOpenTrend?: (id: string) => void;
   initialProvider?: ProviderFocus;
   initialAdapter?: string;
+  onFinishSetup?: () => void;
   onOpenCLITools: (id: string) => void;
   onClose: () => void;
   onAccountsChanged?: () => void;
@@ -315,6 +316,7 @@ export function AccountsSettingsTab({
   onOpenTrend,
   initialProvider,
   initialAdapter,
+  onFinishSetup,
   onOpenCLITools,
   onClose,
   onAccountsChanged,
@@ -391,7 +393,10 @@ export function AccountsSettingsTab({
           addableAdapters={vm.addableAdapters}
           providerPresets={snap?.providerPresets ?? []}
           providerTargets={snap?.providerTargets ?? []}
-          onClose={handleCloseAddModal}
+          onClose={() => {
+            handleCloseAddModal();
+            if (initialAdapter === "deepseek" && addModal.initialPreset === "deepseek" && addModal.adapterId === "deepseek") onFinishSetup?.();
+          }}
           onOpenCLITools={onOpenCLITools}
           onApplySnap={state.applySnap}
           onSelectAdapter={(adapterId) => setSelection({ kind: "adapter", id: adapterId })}

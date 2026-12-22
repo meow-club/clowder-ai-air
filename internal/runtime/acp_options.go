@@ -195,7 +195,7 @@ func isOnlyLineBreaks(s string) bool {
 	return true
 }
 
-func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string, extraConfig ...map[string]string) string {
+func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string, strict bool, extraConfig ...map[string]string) (string, error) {
 	mode = strings.TrimSpace(mode)
 	model = strings.TrimSpace(model)
 	effort = strings.TrimSpace(effort)
@@ -213,7 +213,10 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 		}
 	}
 
-	model, effort = applyACPModelOption(ctx, conn, meta, model, effort)
+	model, effort, err := applyACPModelOption(ctx, conn, meta, model, effort)
+	if strict && err != nil {
+		return "", err
+	}
 	if effort != "" {
 		if opt := findACPConfigOption(meta.ConfigOptions, "thought_level", "reasoning_effort", "effort"); opt != nil {
 			if resolvedEffort := resolveACPEffortOption(opt, effort); resolvedEffort != "" && opt.CurrentValue != resolvedEffort {
@@ -225,7 +228,7 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 			}
 		}
 	}
-	return model
+	return model, nil
 }
 
 func applyACPModeOption(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode string) {
@@ -269,9 +272,10 @@ func applyACPExtraConfigOptions(ctx context.Context, conn *jsonrpcConn, meta acp
 	}
 }
 
-func applyACPModelOption(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, model, effort string) (string, string) {
+func applyACPModelOption(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, model, effort string) (string, string, error) {
+	var err error
 	if model == "" {
-		return model, effort
+		return model, effort, err
 	}
 	if opt := findACPConfigOption(meta.ConfigOptions, "model"); opt != nil {
 		normalizedModel, inferredEffort := resolveACPModelOption(opt, model)
@@ -282,21 +286,21 @@ func applyACPModelOption(ctx context.Context, conn *jsonrpcConn, meta acpSession
 			}
 		}
 		if opt.CurrentValue != model {
-			_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+			_, err = conn.Call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": meta.SessionID,
 				"configId":  opt.ID,
 				"value":     model,
 			})
 		}
-		return model, effort
+		return model, effort, err
 	}
 	if meta.Models == nil || strings.TrimSpace(meta.Models.CurrentModelID) != model {
-		_, _ = conn.Call(ctx, "session/set_model", map[string]any{
+		_, err = conn.Call(ctx, "session/set_model", map[string]any{
 			"sessionId": meta.SessionID,
 			"modelId":   model,
 		})
 	}
-	return model, effort
+	return model, effort, err
 }
 
 func resolveACPModelOption(opt *acpConfigOption, requested string) (model string, inferredEffort string) {

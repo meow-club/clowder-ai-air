@@ -263,7 +263,7 @@ func builtinSecondaryAdapterSpecs() []AdapterSpec {
 			ResolveBinary:    resolveDSHBinaryPath,
 			ProbeModels:      probeDSHModels,
 			Auth: &AuthSpec{
-				ManualHint: "请安装 DeepSeek Harness 桌面版（或在终端运行 dsh）完成登录，或配置 DEEPSEEK_API_KEY",
+				ManualHint: "可使用本机模型、API 服务商或 DeepSeek 桌面账号",
 				CheckAuth:  checkDeepSeekAuth,
 			},
 			NewRunner: func() Runner { return &DeepSeekRunner{} },

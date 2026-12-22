@@ -28,6 +28,8 @@ type ACPRunner struct {
 	// ConfigOptions optionally applies extra ACP session config options by ID
 	// (e.g. {"permission": "unrestricted"} for Relay ACP) when advertised.
 	ConfigOptions map[string]string
+	// RequireModelOptionSuccess prevents sending a prompt on the wrong route.
+	RequireModelOptionSuccess bool
 	// ResolveDefaultModel optionally selects a fallback model ID when req.Model is empty
 	// (e.g. routing DeepSeek DSH to `deepseek-account` when signed into Desktop without DEEPSEEK_API_KEY).
 	ResolveDefaultModel func(meta acpSessionMeta) string

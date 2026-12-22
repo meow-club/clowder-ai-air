@@ -1,3 +1,4 @@
+import { dshAuthHint } from "../lib/dshAuth";
 import {
   ArrowLeftRight,
   Clock,
@@ -273,8 +274,8 @@ function AgentErrorBanner({
   const { L } = useI18n();
   return (
     <div className="msg-error">
-      <span className="msg-error-text">{errorText}</span>
-      {canRequestLogin && onRequestHarnessLogin && ag && isAuthError && (
+      <span className="msg-error-text">{errorText.includes("DSH model switch failed") ? L("切换模型失败，本轮未发送", "Model switch failed. Message not sent.") + " · " : ""}{errorText}</span>
+      {canRequestLogin && onRequestHarnessLogin && ag && !errorText.includes("DSH model switch failed") && isAuthError && (
         <button
           type="button"
           className="msg-error-login-btn"
@@ -284,7 +285,7 @@ function AgentErrorBanner({
               topicId,
               agentId: ag.id,
               agentName: ag.displayName,
-              reason: L(
+              reason: ag.adapter === "deepseek" ? dshAuthHint(errorText, L) : L(
                 `${ag.displayName} 未登录或登录已过期`,
                 `${ag.displayName} is not signed in or credentials expired`,
               ),
@@ -294,8 +295,8 @@ function AgentErrorBanner({
           <LogIn size={12} />
           <span>
             {L(
-              `去登录 ${getHarnessInfo(ag.adapter).label}`,
-              `Sign in to ${getHarnessInfo(ag.adapter).label}`,
+              `${ag.adapter === "deepseek" ? "去配置" : "去登录"} ${getHarnessInfo(ag.adapter).label}`,
+              `${ag.adapter === "deepseek" ? "Configure" : "Sign in to"} ${getHarnessInfo(ag.adapter).label}`,
             )}
           </span>
         </button>

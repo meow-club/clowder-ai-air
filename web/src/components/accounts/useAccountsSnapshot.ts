@@ -31,6 +31,11 @@ function applyInitialAccountFocus(
   setSelection: React.Dispatch<React.SetStateAction<RailSelection>>,
   onRequestAddModal: (req: AddModalRequest) => void,
 ) {
+  if (!focus && preferAdapter === "deepseek" && !data.providers?.length) {
+    onRequestAddModal({ adapterId: preferAdapter, presetAlias: "", entityKind: "provider",
+      keyTargetProvider: null, lockAdapter: false, initialPreset: "deepseek" });
+    return;
+  }
   if (focus?.kind === "add") {
     const nativeList = platformAdapters(data.adapters, data.accounts);
     const defaultAdapter = nativeList.find((a) => a.installed)?.id ?? nativeList[0]?.id ?? "codex";

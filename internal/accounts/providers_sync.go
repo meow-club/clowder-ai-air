@@ -246,7 +246,16 @@ func syncDSHProviders(m *Manager, providers []APIProvider, prevOwned []string) (
 		return prevOwned, err
 	}
 	if len(desiredYAML) > 0 || len(prevYAMLSlugs) > 0 {
-		if err := patchDSHSettingsYAML(filepath.Join(dir, "settings.yaml"), desiredYAML); err != nil {
+		patch := filepath.Join(dir, "cordis.patch.yml")
+		_, pe := os.Stat(patch)
+		_, de := os.Stat(filepath.Join(dir, "profiles"))
+		var err error
+		if pe == nil || de == nil {
+			err = patchDSHCordis(patch, desiredYAML)
+		} else {
+			err = patchDSHSettingsYAML(filepath.Join(dir, "settings.yaml"), desiredYAML)
+		}
+		if err != nil {
 			return prevOwned, err
 		}
 	}
@@ -327,6 +336,53 @@ func renderDSHProvidersYAMLBlock(desired map[string]APIProvider) string {
 	return b.String()
 }
 
+func patchDSHCordis(path string, desired map[string]APIProvider) error {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	clean := stripMarkerBlock(string(raw), dshYAMLBeginMarker, dshYAMLEndMarker)
+	if len(desired) == 0 {
+		if clean == string(raw) {
+			return nil
+		}
+		return writeFileAtomic(path, []byte(clean), 0600)
+	}
+	lines := strings.Split(clean, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "[]" {
+			lines[i] = ""
+			break
+		}
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			break
+		}
+	}
+	var keys []string
+	for k := range desired {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var rows []any
+	for _, k := range keys {
+		p := desired[k]
+		var models []map[string]string
+		for _, id := range p.Models {
+			models = append(models, map[string]string{"id": id, "name": id})
+		}
+		cfg := map[string]any{"provider": "clowder-" + k, "displayName": p.Name, "apiKeyEnv": dshEnvKeyForProvider(p), "api": normalizeProtocol(p.Protocol), "baseURL": p.BaseURL}
+		if len(models) > 0 {
+			cfg["models"] = models
+		}
+		rows = append(rows, map[string]any{"id": "llm-pi-ai-clowder-" + k, "name": "@deepseek-ai/dsh-llm-pi-ai/provider", "config": cfg})
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	text := strings.TrimRight(strings.Join(lines, "\n"), "\r\n") + "\n" + strings.TrimSpace(dshYAMLBeginMarker) + "\n- insert: " + string(data) + "\n" + strings.TrimSpace(dshYAMLEndMarker) + "\n"
+	return writeFileAtomic(path, []byte(text), 0600)
+}
 func patchDSHSettingsYAML(path string, desired map[string]APIProvider) error {
 	rawBytes, _ := os.ReadFile(path)
 	raw := string(rawBytes)

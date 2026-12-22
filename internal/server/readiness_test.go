@@ -147,4 +147,19 @@ func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
 			t.Fatalf("expected claude to recover after ClearAgentAuthFailure, got %+v", a)
 		}
 	}
+
+	srv.harnessesMu.Lock()
+	srv.harnessesCache = []runtime.DetectedHarness{{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedIn}}
+	srv.harnessesMu.Unlock()
+	a := store.Agent{ID: "local", Adapter: "deepseek", Model: `["local","a"]`}
+	b := store.Agent{ID: "remote", Adapter: "deepseek", Model: `["remote","b"]`}
+	srv.ReportAgentAuthFailure(a, "expired")
+	agents := srv.EvaluateAgentsReadiness(ctx, []store.Agent{a, b})
+	if !agents[0].RuntimeUnavailable || agents[1].RuntimeUnavailable {
+		t.Fatalf("DSH failure leaked: %+v", agents)
+	}
+	srv.ClearAdapterAuthFailures("deepseek")
+	if srv.EvaluateAgentsReadiness(ctx, []store.Agent{a})[0].RuntimeUnavailable {
+		t.Fatal("DSH failure not cleared")
+	}
 }

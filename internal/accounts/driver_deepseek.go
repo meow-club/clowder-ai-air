@@ -38,7 +38,7 @@ func (deepseekDriver) Capability(spec clowderruntime.AdapterSpec, installed bool
 		CanTokenAdd:         true,
 		TokenLabel:          "API Key",
 		TokenPlaceholder:    "sk-...",
-		TokenHint:           "粘贴 DeepSeek API Key（sk-...），可保存多把 Key 并查询各自实时余额与一键切换。",
+		TokenHint:           "此处可保存官方 API Key。本机模型和自定义服务商也可直接使用。",
 		SupportsQuota:       true,
 		SupportsAutoSwitch:  false,
 	}

@@ -1,3 +1,4 @@
+import { dshAuthHint } from "../lib/dshAuth";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { touchActiveAgentEvent } from "../lib/agentSilence";
@@ -425,6 +426,7 @@ function buildTopicMetaEventHandlers(params: TopicEventHandlersParams) {
     },
     onAuthRequired: (ev: Parameters<NonNullable<Parameters<typeof subscribeTopicEvents>[1]["onAuthRequired"]>>[0]) => {
       if (isCancelled() || creatingNewTopicRef.current || !ev.adapter || ev.topicId !== topicId) return;
+      if (ev.adapter === "deepseek" && ev.error?.includes("DSH model switch failed")) return;
       if (ev.messageId && promptedAuthMsgIdsRef.current.has(ev.messageId)) return;
       if (ev.messageId) promptedAuthMsgIdsRef.current.add(ev.messageId);
       setLoginRequest((prev) =>
@@ -433,7 +435,7 @@ function buildTopicMetaEventHandlers(params: TopicEventHandlersParams) {
           topicId: ev.topicId,
           agentId: ev.agentId,
           agentName: ev.agentName,
-          reason: tr(
+          reason: ev.adapter === "deepseek" ? dshAuthHint(ev.error ?? "", tr) : tr(
             `${ev.agentName || ev.adapter} 未登录或登录已过期`,
             `${ev.agentName || ev.adapter} is not signed in or the session expired`,
           ),

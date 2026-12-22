@@ -55,7 +55,7 @@ func dshFileURL(path string) string {
 	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
-func writeDSHPatch(dir, scope string) (string, error) {
+func writeDSHPatch(dir, scope string, overlay []any) (string, error) {
 	dir = filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256(dshBridge)))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
@@ -64,10 +64,20 @@ func writeDSHPatch(dir, scope string) (string, error) {
 	if err := cacheDSHFile(module, dshBridge); err != nil {
 		return "", err
 	}
-	patch, err := json.Marshal([]any{
+	entries := []any{
 		map[string]any{"id": "acp", "disabled": true},
 		map[string]any{"insert": []any{map[string]any{"id": "clowder-dsh-turn", "name": dshFileURL(module), "inject": []string{"acpAppStartup"}, "config": map[string]string{"nativeScope": scope}}}},
-	})
+	}
+	if len(overlay) > 0 {
+		entries = append(entries, map[string]any{"insert": overlay})
+	}
+	return cacheDSHPatch(dir, entries)
+}
+func cacheDSHPatch(dir string, entries []any) (string, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	patch, err := json.Marshal(entries)
 	if err != nil {
 		return "", err
 	}
@@ -148,13 +158,13 @@ func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunch
 	root, err := os.UserCacheDir()
 	var patch string
 	if err == nil {
-		patch, err = writeDSHPatch(filepath.Join(root, "clowder", "dsh-bridge"), scope)
+		patch, err = writeDSHPatch(filepath.Join(root, "clowder", "dsh-bridge"), scope, plan.overlay)
 	}
 	if err != nil {
 		dir, tempErr := os.MkdirTemp("", "clowder-dsh-*")
 		if tempErr == nil {
 			defer procutil.RemoveAll(dir)
-			patch, err = writeDSHPatch(dir, scope)
+			patch, err = writeDSHPatch(dir, scope, plan.overlay)
 		} else {
 			err = errors.Join(err, tempErr)
 		}
@@ -165,7 +175,11 @@ func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunch
 	}
 	patched := *base
 	patched.ResolveLaunch = func() (string, []string, map[string]string, error) {
-		return plan.Binary, append(append([]string(nil), plan.Args...), "--patch", patch), plan.Env, nil
+		args := plan.Args
+		if len(plan.overlay) > 0 {
+			args = args[:len(args)-2]
+		}
+		return plan.Binary, append(append([]string(nil), args...), "--patch", patch), plan.Env, nil
 	}
 	patched.ProbeBridgeSteer = true
 	// Never replay a session or prompt after initialization.

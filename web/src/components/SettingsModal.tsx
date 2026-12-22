@@ -444,6 +444,7 @@ function SettingsTabContent(c: SettingsTabContentProps) {
         agents={props.agents}
         initialProvider={accountsFocusAdapter ? undefined : props.initialProvider}
         initialAdapter={accountsFocusAdapter || undefined}
+        onFinishSetup={props.initialTab === "accounts" ? handleCloseModal : () => handleSelectTab("members")}
         onClose={handleCloseModal}
         onAccountsChanged={() => {
           void loadHarnesses(true);

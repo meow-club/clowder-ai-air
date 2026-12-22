@@ -12,6 +12,8 @@ import (
 type agentAuthFailureKey struct {
 	adapter   string
 	accountID string
+	memberID  string
+	provider  string
 }
 
 func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
@@ -19,6 +21,15 @@ func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
 		adapter:   strings.ToLower(strings.TrimSpace(adapter)),
 		accountID: strings.TrimSpace(accountID),
 	}
+}
+
+func memberFailureKey(a store.Agent) agentAuthFailureKey {
+	k := makeAuthFailureKey(a.Adapter, a.AccountID)
+	if k.adapter == "deepseek" && k.accountID == "" {
+		k.memberID = a.ID
+		k.provider = runtime.DSHModelTupleProvider(a.Model)
+	}
+	return k
 }
 
 func isBuiltinAdapter(adapter string) bool {
@@ -130,7 +141,7 @@ func (s *Server) evaluateSingleAgentReadiness(
 			return a
 		}
 	}
-	if reason, failed := failures[makeAuthFailureKey(adapter, "")]; failed {
+	if reason, failed := failures[memberFailureKey(a)]; failed {
 		a.RuntimeUnavailable = true
 		a.RuntimeUnavailableReason = reason
 	}
@@ -155,7 +166,7 @@ func (s *Server) ReportAgentAuthFailure(agent store.Agent, reason string) {
 		}
 		reason = i18n.Pick(loc, "未登录或凭证无效", "Not signed in or invalid credentials")
 	}
-	key := makeAuthFailureKey(adapter, agent.AccountID)
+	key := memberFailureKey(agent)
 	s.authFailureMu.Lock()
 	if s.runtimeAuthFailures == nil {
 		s.runtimeAuthFailures = map[agentAuthFailureKey]string{}
@@ -174,7 +185,7 @@ func (s *Server) ClearAgentAuthFailure(agent store.Agent) {
 	if s == nil {
 		return
 	}
-	key := makeAuthFailureKey(agent.Adapter, agent.AccountID)
+	key := memberFailureKey(agent)
 	s.authFailureMu.Lock()
 	_, existed := s.runtimeAuthFailures[key]
 	if existed {

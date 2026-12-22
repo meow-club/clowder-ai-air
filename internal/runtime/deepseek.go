@@ -28,6 +28,7 @@ type dshLaunchPlan struct {
 	Args        []string
 	Env         map[string]string
 	IsDesktop   bool
+	overlay     []any
 }
 
 func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
@@ -41,16 +42,27 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 	} else if len(plan.Args) == 0 {
 		plan.Args = []string{"--profile", "acp"}
 	}
+	routes := loadDSHRoutes(req.Env, req.StripEnv)
+	plan, err := routes.withOverlay(plan)
+	if err != nil {
+		return nil, err
+	}
 	acp := &ACPRunner{
-		PreferSessionLoad: true,
+		PreferSessionLoad:         true,
+		RequireModelOptionSuccess: true,
 		ResolveLaunch: func() (string, []string, map[string]string, error) {
 			return plan.Binary, plan.Args, plan.Env, nil
 		},
 		ResolveDefaultModel: func(meta acpSessionMeta) string {
-			if hasDeepSeekAPIKey(req.Env, req.StripEnv) || !hasDeepSeekDesktopAccount(req.Env) {
+			opt := findACPConfigOption(meta.ConfigOptions, "model")
+			if opt == nil {
 				return ""
 			}
-			return pickDSHAccountDefaultModel(meta)
+			var ids []string
+			for _, c := range opt.flatChoices() {
+				ids = append(ids, c.Value)
+			}
+			return routes.choose(opt.CurrentValue, ids)
 		},
 		TurnUsage: func(sid string) (acpTokenTotals, string) {
 			totals, model, _ := readDSHSnapshot(req, sid)
@@ -444,7 +456,8 @@ func findCachedDSHEntry(caches []string) string {
 	return found[0].path
 }
 
-func dshModelTupleProvider(val string) string {
+// DSHModelTupleProvider returns the provider of a DSH ACP model tuple.
+func DSHModelTupleProvider(val string) string {
 	var pair []string
 	if json.Unmarshal([]byte(strings.TrimSpace(val)), &pair) == nil && len(pair) == 2 {
 		return strings.TrimSpace(pair[0])
@@ -452,67 +465,52 @@ func dshModelTupleProvider(val string) string {
 	return ""
 }
 
-// pickDSHAccountDefaultModel selects the first `deepseek-account` model choice
-// when DSH's session default points to `deepseek-official` (which requires DEEPSEEK_API_KEY)
-// so Desktop account sign-in works out of the box without an API key.
-func pickDSHAccountDefaultModel(meta acpSessionMeta) string {
-	opt := findACPConfigOption(meta.ConfigOptions, "model")
-	if opt == nil {
-		return ""
-	}
-	curProv := dshModelTupleProvider(opt.CurrentValue)
-	if curProv != "" && curProv != "deepseek-official" {
-		return ""
-	}
-	for _, c := range opt.flatChoices() {
-		if dshModelTupleProvider(c.Value) == "deepseek-account" {
-			return c.Value
-		}
-	}
-	return ""
-}
-
-func preferDSHAccountDefaultModel(res *probedModelsResult) {
-	if res == nil || len(res.Options) == 0 {
-		return
-	}
-	curProv := dshModelTupleProvider(res.DefaultModel)
-	if curProv != "" && curProv != "deepseek-official" {
-		return
-	}
-	accountIdx := -1
-	for i, o := range res.Options {
-		if dshModelTupleProvider(o.ID) == "deepseek-account" {
-			accountIdx = i
-			break
-		}
-	}
-	if accountIdx < 0 {
-		return
-	}
-	for i := range res.Options {
-		res.Options[i].IsDefault = (i == accountIdx)
-	}
-	res.DefaultModel = res.Options[accountIdx].ID
-	res.DefaultModelLabel = res.Options[accountIdx].Label
-}
-
 func probeDSHModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
 	var (
 		res probedModelsResult
 		ok  bool
 	)
-	if plan, found := resolveDSHLaunch(); found {
-		res, ok = probeACPModels(ctx, plan.Binary, plan.Args, plan.Env)
-	} else if strings.TrimSpace(binPath) != "" {
-		// Allow tests passing a fake dsh binary path directly.
-		res, ok = probeACPModels(ctx, binPath, []string{"--profile", "acp"})
+	plan, found := resolveDSHLaunch()
+	if !found {
+		if binPath == "" {
+			return res, false
+		}
+		plan = dshLaunchPlan{Binary: binPath, Args: []string{"--profile", "acp"}}
 	}
-	if !ok {
-		return probedModelsResult{}, false
+	home := resolveDSHHomeDir(nil)
+	legacy := filepath.Join(home, "settings.yaml")
+	_, before := os.Stat(legacy)
+	for attempt := 0; attempt < 2; attempt++ {
+		routes := loadDSHRoutes(nil, nil)
+		launch, err := routes.withOverlay(plan)
+		if err != nil {
+			return res, false
+		}
+		res, ok = probeACPModels(ctx, launch.Binary, launch.Args, launch.Env)
+		if !ok {
+			return res, false
+		}
+		var ids []string
+		custom := false
+		for _, o := range res.Options {
+			ids = append(ids, o.ID)
+			p := DSHModelTupleProvider(o.ID)
+			if p != "" && p != "deepseek-official" && p != "deepseek-account" {
+				custom = true
+			}
+		}
+		if before == nil && !custom && attempt == 0 {
+			_, gone := os.Stat(legacy)
+			_, imported := os.Stat(legacy + ".imported")
+			if os.IsNotExist(gone) && imported == nil {
+				continue
+			}
+		}
+		res.DefaultModel = routes.choose(res.DefaultModel, ids)
+		for i, o := range res.Options {
+			res.Options[i].IsDefault = o.ID == res.DefaultModel
+		}
+		break
 	}
-	if !hasDeepSeekAPIKey(nil, nil) && hasDeepSeekDesktopAccount(nil) {
-		preferDSHAccountDefaultModel(&res)
-	}
-	return res, true
+	return res, ok
 }

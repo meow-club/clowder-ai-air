@@ -61,7 +61,7 @@ function buildMemberAccountDisplay(
   const hostLabel = isBYOK
     ? syncedProviderCount > 0
       ? L(`已同步 ${syncedProviderCount} 个服务商`, `${syncedProviderCount} providers synced`)
-      : activeHostAcc?.alias || (currentHarness.authStatus === "logged_in" ? L("本机配置", "Local config") : "")
+      : activeHostAcc?.alias || (currentHarness.authStatus === "logged_in" ? [L("本机配置", "Local config"), currentHarness.id === "deepseek" && currentHarness.authAccount].filter(Boolean).join(" · ") : "")
     : activeHostAcc?.alias ||
       (currentHarness.authStatus === "logged_in" ? currentHarness.authAccount || L("已登录", "Signed in") : "");
   const isBound = Boolean(trimmedAccId);
@@ -156,7 +156,7 @@ function MemberAccountPopover({
         <span className={`member-acct-dot ${hostLabel ? "is-ok" : "is-warn"}`} />
         <span className="member-acct-opt-txt">
           <span className="member-acct-opt-name">
-            {isBYOK ? L("跟随已同步服务商", "Follow synced providers") : L("跟随本机当前账号", "Follow active local account")}
+            {isBYOK ? currentHarness.id === "deepseek" ? L("跟随本机 / 已同步服务商", "Follow local / synced providers") : L("跟随已同步服务商", "Follow synced providers") : L("跟随本机当前账号", "Follow active local account")}
           </span>
           <span className="member-acct-opt-sub">
             {hostLabel

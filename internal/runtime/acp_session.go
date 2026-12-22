@@ -204,14 +204,20 @@ func (s *acpRunSession) configureSessionAndObservers(conn *jsonrpcConn, req RunR
 	reqModel := strings.TrimSpace(req.Model)
 	if reqModel == "" && s.runner.ResolveDefaultModel != nil {
 		reqModel = strings.TrimSpace(s.runner.ResolveDefaultModel(meta))
+		if reqModel == "" && s.runner.RequireModelOptionSuccess && (meta.Models != nil || findACPConfigOption(meta.ConfigOptions, "model") != nil) {
+			return fmt.Errorf("DSH model switch failed: no available default model")
+		}
 	}
 	cfgCtx, cfgCancel := context.WithTimeout(s.ctx, 10*time.Second)
-	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, s.runner.Mode, reqModel, req.ReasoningEffort, s.runner.ConfigOptions)
+	normalizedModel, modelErr := applyACPSessionOptions(cfgCtx, conn, meta, s.runner.Mode, reqModel, req.ReasoningEffort, s.runner.RequireModelOptionSuccess, s.runner.ConfigOptions)
 	cfgCancel()
 	if s.ctx.Err() != nil {
 		return s.ctx.Err()
 	}
 
+	if modelErr != nil {
+		return fmt.Errorf("DSH model switch failed: %w", modelErr)
+	}
 	resolvedModel := normalizedModel
 	if resolvedModel == "" && meta.Models != nil {
 		resolvedModel = strings.TrimSpace(meta.Models.CurrentModelID)

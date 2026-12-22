@@ -204,12 +204,12 @@ func TestParseACPGroupedModelOptionsDSH(t *testing.T) {
 
 	// When signed into Desktop account without DEEPSEEK_API_KEY, default model should
 	// automatically promote from unauthenticated deepseek-official to deepseek-account.
-	if got := pickDSHAccountDefaultModel(meta); got != `["deepseek-account","deepseek-flash"]` {
-		t.Fatalf("pickDSHAccountDefaultModel = %q, want deepseek-account flash", got)
+	var ids []string
+	for _, o := range res.Options {
+		ids = append(ids, o.ID)
 	}
-	preferDSHAccountDefaultModel(&res)
-	if res.DefaultModel != `["deepseek-account","deepseek-flash"]` || res.Options[0].IsDefault || !res.Options[1].IsDefault {
-		t.Fatalf("preferDSHAccountDefaultModel did not promote deepseek-account option: %+v", res)
+	if got := (dshRoutes{account: true}).choose(res.DefaultModel, ids); got != ids[1] {
+		t.Fatalf("desktop account default = %q", got)
 	}
 }
 
