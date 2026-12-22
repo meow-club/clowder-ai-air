@@ -29,6 +29,8 @@ type AdapterSpec struct {
 	PluginVersion       string
 	SupportsSteer       bool
 	SkipVersionProbe    bool
+	MinVersion          string // verified upstream protocol floor (semver without leading "v"); empty means rely on Stage 2 runtime errors
+	NPMPackages         []string
 	FallbackModels      []string
 	DefaultEffortLevels []string
 	DefaultEffort       string
@@ -147,6 +149,8 @@ func builtinPrimaryAdapterSpecs() []AdapterSpec {
 			Binary:              "claude",
 			Color:               "#D97757",
 			SupportsSteer:       true,
+			MinVersion:          "2.1.41", // 2026-02-13 introduced `claude auth status` / `claude auth login`
+			NPMPackages:         []string{"@anthropic-ai/claude-code"},
 			FallbackModels:      []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeClaudeModels,
@@ -165,6 +169,8 @@ func builtinPrimaryAdapterSpecs() []AdapterSpec {
 			Binary:              "codex",
 			Color:               "#171715",
 			SupportsSteer:       true,
+			MinVersion:          "0.56.0", // 2025-11-07 introduced app-server v2 (`thread/start` + `model/list`, default stdio://)
+			NPMPackages:         []string{"@openai/codex"},
 			FallbackModels:      []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
 			ResolveBinary:       resolveCodexBinaryPath,
@@ -320,6 +326,8 @@ func builtinAdditionalAdapterSpecs() []AdapterSpec {
 			Label:            "Gemini CLI",
 			Binary:           "gemini",
 			Color:            "#3186FF",
+			MinVersion:       "0.50.0", // mid-2026 introduced `--output-format stream-json`
+			NPMPackages:      []string{"@google/gemini-cli"},
 			FallbackModels:   []string{"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"},
 			ProbeModels:      probeGeminiModels,
 			Auth: &AuthSpec{

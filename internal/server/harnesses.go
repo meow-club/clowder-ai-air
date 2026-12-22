@@ -185,19 +185,17 @@ func (s *Server) lifeCtxOrBg() context.Context {
 }
 
 func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
-	loggedIn := make([]string, 0, len(detected))
-	unknown := make([]string, 0, len(detected))
+	ready := make([]string, 0, len(detected))
 	for _, h := range detected {
-		if !h.Installed || h.AuthStatus == runtime.AuthStateLoggedOut {
+		if !h.Installed || h.AuthStatus != runtime.AuthStateLoggedIn {
 			continue
 		}
-		if h.AuthStatus == runtime.AuthStateLoggedIn {
-			loggedIn = append(loggedIn, h.ID)
-		} else {
-			unknown = append(unknown, h.ID)
+		if h.CompatStatus == runtime.CompatStatusOutdated || h.CompatStatus == runtime.CompatStatusIncompatible {
+			continue
 		}
+		ready = append(ready, h.ID)
 	}
-	return append(loggedIn, unknown...)
+	return ready
 }
 
 func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
@@ -207,7 +205,13 @@ func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
 	}
 	if hm := s.snapshotHarnessesMap(); hm != nil {
 		if h, ok := hm[adp]; ok {
-			return h.Installed
+			if !h.Installed {
+				return false
+			}
+			if h.CompatStatus == runtime.CompatStatusOutdated || h.CompatStatus == runtime.CompatStatusIncompatible {
+				return false
+			}
+			return true
 		}
 		return false
 	}
@@ -290,7 +294,11 @@ func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {
 		if cur.ModelsSource == "live" || !cur.Installed {
 			continue
 		}
-		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" {
+		if cur.CompatStatus == runtime.CompatStatusOutdated || cur.CompatStatus == runtime.CompatStatusIncompatible {
+			continue
+		}
+		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" &&
+			prev.Path == cur.Path && prev.Version == cur.Version {
 			detected[i].Models = prev.Models
 			detected[i].ModelOptions = prev.ModelOptions
 			detected[i].ModelsSource = prev.ModelsSource

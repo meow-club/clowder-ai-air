@@ -82,16 +82,41 @@ func (s *Server) evaluateSingleAgentReadiness(
 	failures map[agentAuthFailureKey]string,
 ) store.Agent {
 	a.RuntimeUnavailable = false
+	a.RuntimeUnavailableKind = ""
 	a.RuntimeUnavailableReason = ""
 	adapter := strings.ToLower(strings.TrimSpace(a.Adapter))
 	if !isBuiltinAdapter(adapter) {
 		return a
 	}
 	if harnessMap != nil {
-		if h, ok := harnessMap[adapter]; ok && !h.Installed {
-			a.RuntimeUnavailable = true
-			a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 未安装", "CLI not installed")
-			return a
+		if h, ok := harnessMap[adapter]; ok {
+			if !h.Installed {
+				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableKind = "missing_cli"
+				a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 未安装", "CLI not installed")
+				return a
+			}
+			// Check binary compatibility BEFORE explicit account/provider bindings so an
+			// outdated or protocol-incompatible CLI is never masked as "ready" by an account.
+			if h.CompatStatus == runtime.CompatStatusOutdated || h.CompatStatus == runtime.CompatStatusIncompatible {
+				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableKind = "outdated_cli"
+				if h.CompatStatus == runtime.CompatStatusOutdated && h.Version != "" && h.MinVersion != "" {
+					minTag := h.MinVersion
+					if !strings.HasPrefix(minTag, "v") {
+						minTag = "v" + minTag
+					}
+					a.RuntimeUnavailableReason = i18n.Pick(loc,
+						"CLI 版本过旧（"+h.Version+"，需 ≥ "+minTag+"）",
+						"CLI version too old ("+h.Version+", requires ≥ "+minTag+")",
+					)
+				} else if strings.TrimSpace(h.CompatReason) != "" {
+					a.RuntimeUnavailableReason = strings.TrimSpace(h.CompatReason)
+				} else {
+					a.RuntimeUnavailableReason = i18n.Pick(loc, "CLI 版本过旧或不兼容", "CLI version is outdated or incompatible")
+				}
+				return a
+			}
 		}
 	}
 
@@ -100,12 +125,14 @@ func (s *Server) evaluateSingleAgentReadiness(
 		if s.accounts != nil {
 			if st := s.accounts.CheckAgentAccountReadiness(adapter, a.AccountID); st.ExplicitlyInvalid {
 				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableKind = "auth"
 				a.RuntimeUnavailableReason = st.Reason
 				return a
 			}
 		}
 		if reason, failed := failures[makeAuthFailureKey(adapter, a.AccountID)]; failed {
 			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableKind = "auth"
 			a.RuntimeUnavailableReason = reason
 		}
 		return a
@@ -119,6 +146,7 @@ func (s *Server) evaluateSingleAgentReadiness(
 				reason = i18n.Pick(loc, "未登录或未配置有效凭证", "Not signed in or missing valid credentials")
 			}
 			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableKind = "auth"
 			a.RuntimeUnavailableReason = reason
 			return a
 		}
@@ -126,12 +154,14 @@ func (s *Server) evaluateSingleAgentReadiness(
 	if s.accounts != nil {
 		if st := s.accounts.CheckAgentAccountReadiness(adapter, ""); st.ExplicitlyInvalid {
 			a.RuntimeUnavailable = true
+			a.RuntimeUnavailableKind = "auth"
 			a.RuntimeUnavailableReason = st.Reason
 			return a
 		}
 	}
 	if reason, failed := failures[makeAuthFailureKey(adapter, "")]; failed {
 		a.RuntimeUnavailable = true
+		a.RuntimeUnavailableKind = "auth"
 		a.RuntimeUnavailableReason = reason
 	}
 	return a

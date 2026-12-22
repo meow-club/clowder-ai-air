@@ -396,7 +396,7 @@ func TestDetectReadyAdaptersExcludesLoggedOut(t *testing.T) {
 		}
 	}
 
-	// Only dsh gets a valid DEEPSEEK_API_KEY; claude returns unknown (conservatively kept);
+	// Only dsh gets a valid DEEPSEEK_API_KEY; claude returns unknown (excluded from auto-provision);
 	// grok and gemini have no credentials (explicitly logged_out -> excluded).
 	dshDir := filepath.Join(home, ".dsh")
 	if err := os.MkdirAll(dshDir, 0o755); err != nil {
@@ -410,8 +410,8 @@ func TestDetectReadyAdaptersExcludesLoggedOut(t *testing.T) {
 	if strings.Join(installed, ",") != "claude,deepseek,grok,gemini" {
 		t.Fatalf("installed = %v, want [claude deepseek grok gemini]", installed)
 	}
-	if strings.Join(ready, ",") != "deepseek,claude" {
-		t.Fatalf("ready = %v, want [deepseek claude] (logged_in before unknown)", ready)
+	if strings.Join(ready, ",") != "deepseek" {
+		t.Fatalf("ready = %v, want [deepseek] (unknown auth excluded from auto-provision)", ready)
 	}
 	if strings.Join(unauth, ",") != "grok,gemini" {
 		t.Fatalf("unauth = %v, want [grok gemini]", unauth)

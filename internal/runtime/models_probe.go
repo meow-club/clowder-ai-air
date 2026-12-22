@@ -128,15 +128,14 @@ func ProbeACPModels(ctx context.Context, binPath string, args []string, initTime
 }
 
 func probeEnv() []string {
-	env := append([]string{}, os.Environ()...)
-	env = append(env, "CI=1", "NO_COLOR=1", "TERM=dumb")
-	return env
+	return NonInteractiveProbeEnv()
 }
 
 // startProbeCmd launches a short-lived CLI probe in its own process group so
 // cancelling/cleaning up never leaks orphaned child processes.
 func startProbeCmd(ctx context.Context, binPath string, args ...string) (*exec.Cmd, func()) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = WithAgyAutoUpdateDisabledIfAgy(binPath, probeEnv())
 	configureProcessGroup(cmd)
 	cleanup := func() {
@@ -208,12 +207,19 @@ func probeClaudeModels(ctx context.Context, binPath string) (probedModelsResult,
 	if err != nil {
 		return probedModelsResult{}, false
 	}
-	cmd.Stderr = nil
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
+		recordProbeError(ctx, err.Error())
 		return probedModelsResult{}, false
 	}
-	defer cleanup()
+	defer func() {
+		cleanup()
+		if errTxt := strings.TrimSpace(stderrBuf.String()); errTxt != "" {
+			recordProbeError(ctx, errTxt)
+		}
+	}()
 
 	req := `{"type":"control_request","request_id":"clowder-probe-init","request":{"subtype":"initialize"}}` + "\n"
 	if _, err := stdin.Write([]byte(req)); err != nil {

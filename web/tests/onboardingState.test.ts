@@ -31,6 +31,9 @@ function makeHarness(overrides: Partial<DetectedHarness>): DetectedHarness {
     color: "#d97757",
     installed: overrides.installed ?? false,
     version: overrides.version ?? "",
+    minVersion: overrides.minVersion,
+    compatStatus: overrides.compatStatus,
+    compatReason: overrides.compatReason,
     authStatus: overrides.authStatus ?? "unknown",
     authDetail: overrides.authDetail ?? "",
     canLogin: overrides.canLogin,
@@ -62,23 +65,39 @@ test("classifyOnboardingState: returns installed_unauth when installed CLIs are 
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["claude"]);
 });
 
-test("classifyOnboardingState: returns ready_no_members and prioritizes logged_in before unknown", () => {
+test("classifyOnboardingState: returns ready_no_members and excludes unknown auth and outdated CLIs", () => {
   const res = classifyOnboardingState(
     [],
     [
       makeHarness({ id: "codex", installed: true, authStatus: "unknown" }),
       makeHarness({ id: "deepseek", installed: true, authStatus: "logged_out" }),
-      makeHarness({ id: "claude", installed: true, authStatus: "logged_in" }),
+      makeHarness({ id: "claude", installed: true, authStatus: "logged_in", compatStatus: "compatible" }),
       makeHarness({ id: "pi", installed: true, authStatus: "unknown" }),
       makeHarness({ id: "gemini", installed: true, authStatus: "logged_in" }),
+      makeHarness({ id: "kimi", installed: true, authStatus: "logged_in", compatStatus: "outdated" }),
     ],
   );
   assert.equal(res.state, "ready_no_members");
   assert.deepEqual(
     res.readyUnaddedHarnesses.map((h) => h.id),
-    ["claude", "gemini", "codex", "pi"],
+    ["claude", "gemini"],
   );
+  assert.deepEqual(res.outdatedInstalledHarnesses.map((h) => h.id), ["kimi"]);
   assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["deepseek"]);
+});
+
+test("classifyOnboardingState: returns installed_outdated when installed CLIs are outdated/incompatible", () => {
+  const res = classifyOnboardingState(
+    [],
+    [
+      makeHarness({ id: "claude", installed: true, authStatus: "unknown", compatStatus: "outdated", version: "v1.0.0", minVersion: "2.1.41" }),
+      makeHarness({ id: "codex", installed: true, authStatus: "logged_out", compatStatus: "incompatible" }),
+      makeHarness({ id: "gemini", installed: true, authStatus: "logged_out" }),
+    ],
+  );
+  assert.equal(res.state, "installed_outdated");
+  assert.deepEqual(res.outdatedInstalledHarnesses.map((h) => h.id), ["claude", "codex"]);
+  assert.deepEqual(res.unauthInstalledHarnesses.map((h) => h.id), ["gemini"]);
 });
 
 test("classifyOnboardingState: returns members_unavailable when all existing members are unready", () => {

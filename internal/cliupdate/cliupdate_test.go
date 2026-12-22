@@ -50,6 +50,12 @@ func TestAllBuiltinHarnessesCLIUpdateParity(t *testing.T) {
 		if strings.TrimSpace(sp.InstallHint) == "" {
 			t.Errorf("spec %q has empty InstallHint", sp.ID)
 		}
+		if sp.MinVersion != b.MinVersion {
+			t.Errorf("spec %q MinVersion = %q, want %q from runtime.BuiltinSpecs()", sp.ID, sp.MinVersion, b.MinVersion)
+		}
+		if b.MinVersion != "" && runtime.ParseVersion(b.MinVersion) == "" {
+			t.Errorf("runtime spec %q has invalid MinVersion %q", b.ID, b.MinVersion)
+		}
 	}
 
 	for id := range defs {

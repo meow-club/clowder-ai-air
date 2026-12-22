@@ -80,6 +80,7 @@ export interface Agent {
   profile?: AgentProfile;
   available: boolean;
   runtimeUnavailable?: boolean;
+  runtimeUnavailableKind?: "missing_cli" | "outdated_cli" | "auth" | string;
   runtimeUnavailableReason?: string;
   sortOrder?: number;
   createdAt: string;
@@ -449,6 +450,9 @@ export interface DetectedHarness {
   installed: boolean;
   path?: string;
   version?: string;
+  minVersion?: string;
+  compatStatus?: "compatible" | "outdated" | "incompatible" | "unknown" | string;
+  compatReason?: string;
   models: string[];
   modelOptions?: ModelOption[];
   modelsSource?: "live" | "fallback" | string;

@@ -60,27 +60,35 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 	}
 	defer func() { _ = inst.Close(context.Background()) }()
 
-	resp, err := http.Get(inst.URL() + "/api/v1/agents")
-	if err != nil {
-		t.Fatalf("GET /api/v1/agents: %v", err)
-	}
-	defer resp.Body.Close()
-
+	// Auto-provisioning now runs in the single consolidated WarmHarnesses pipeline;
+	// poll briefly for the async warmup to finish.
+	// Only deepseek (logged_in via DEEPSEEK_API_KEY) is auto-provisioned; unknown claude/codex are excluded.
 	var out struct {
 		Agents []store.Agent `json:"agents"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatalf("decode agents: %v", err)
-	}
-	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
-	want := []string{"deepseek", "claude", "codex"}
-	if len(out.Agents) != len(want) {
-		t.Fatalf("expected %d auto-provisioned agents (%v), got %+v", len(want), want, out.Agents)
-	}
-	for i, w := range want {
-		if out.Agents[i].Adapter != w {
-			t.Fatalf("agent[%d].Adapter = %q, want %q", i, out.Agents[i].Adapter, w)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := http.Get(inst.URL() + "/api/v1/agents")
+		if err != nil {
+			t.Fatalf("GET /api/v1/agents: %v", err)
 		}
+		out.Agents = nil
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			resp.Body.Close()
+			t.Fatalf("decode agents: %v", err)
+		}
+		resp.Body.Close()
+		if len(out.Agents) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	want := []string{"deepseek"}
+	if len(out.Agents) != len(want) {
+		t.Fatalf("expected %d auto-provisioned agent (%v), got %+v", len(want), want, out.Agents)
+	}
+	if out.Agents[0].Adapter != want[0] {
+		t.Fatalf("agent[0].Adapter = %q, want %q", out.Agents[0].Adapter, want[0])
 	}
 }
 

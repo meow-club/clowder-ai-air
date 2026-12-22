@@ -2,7 +2,6 @@ package cliupdate
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -363,31 +362,7 @@ func planFromPythonTool(pkg, bin, realSlash string) *InstallPlan {
 // npmPackageVersion reads the version field from the enclosing package.json when realPath
 // resides inside a node_modules/<pkg>/ directory or is a sibling npm bin shim.
 func npmPackageVersion(realPath string, pkgs []string) string {
-	slash := filepath.ToSlash(realPath)
-	for _, pkg := range pkgs {
-		mark := "/node_modules/" + pkg + "/"
-		var pkgJSON string
-		if i := strings.Index(slash, mark); i >= 0 {
-			pkgJSON = filepath.FromSlash(slash[:i] + mark + "package.json")
-		} else if modDir := findNodeModulesForShim(realPath, pkg); modDir != "" {
-			pkgJSON = filepath.Join(filepath.FromSlash(modDir), filepath.FromSlash(pkg), "package.json")
-		} else {
-			continue
-		}
-		raw, err := os.ReadFile(pkgJSON)
-		if err != nil {
-			continue
-		}
-		var meta struct {
-			Version string `json:"version"`
-		}
-		if json.Unmarshal(raw, &meta) == nil && meta.Version != "" {
-			if v := ParseVersion(" " + meta.Version); v != "" {
-				return v
-			}
-		}
-	}
-	return ""
+	return runtime.NPMPackageVersion(realPath, pkgs)
 }
 
 func npmSupportsAllowScripts(ctx context.Context, npmBin, pathFirst string) bool {

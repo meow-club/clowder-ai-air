@@ -130,6 +130,23 @@ function MemberModelRow({
 }) {
   const { L } = useI18n();
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const isOutdated =
+    currentHarness?.compatStatus === "outdated" || currentHarness?.compatStatus === "incompatible";
+  if (isOutdated) {
+    return (
+      <div className="inset-row">
+        <span className="inset-label">{L("模型", "Model")}</span>
+        <span className="inset-value-txt" style={{ color: "var(--ink-3)" }}>
+          {L("升级 CLI 后加载可用模型", "Upgrade CLI to load models")}
+        </span>
+      </div>
+    );
+  }
+  const missingLiveModel =
+    Boolean(draft.model) &&
+    currentHarness?.modelsSource === "live" &&
+    currentModelOptions.length > 0 &&
+    !currentModelOptions.some((o) => o.id === draft.model);
   return (
     <div className="inset-row" style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
       <span className="inset-label">
@@ -140,7 +157,9 @@ function MemberModelRow({
         className={`inset-ghost-btn inset-value-btn${openPop === "model" ? " is-open" : ""}`}
         title={
           draft.model
-            ? `${getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)} (${draft.model})`
+            ? missingLiveModel
+              ? L(`当前 CLI 未返回模型 ${draft.model}，建议重新选模`, `Current CLI does not list model ${draft.model}; consider re-selecting`)
+              : `${getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)} (${draft.model})`
             : defaultModelHint
               ? L(`CLI 默认 (${defaultModelHint})`, `CLI default (${defaultModelHint})`)
               : L("CLI 默认", "CLI default")
@@ -154,6 +173,11 @@ function MemberModelRow({
               ? L(`CLI 默认 · ${shortenModelLabel(defaultModelHint)}`, `CLI default · ${shortenModelLabel(defaultModelHint)}`)
               : L("CLI 默认", "CLI default")}
         </span>
+        {missingLiveModel && (
+          <span className="inset-effort-tag" style={{ color: "var(--amber)" }}>
+            {L("重新选模", "Re-select")}
+          </span>
+        )}
         {availableEffortLevels.length > 0 && (
           <span
             className="inset-effort-tag"

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	goruntime "runtime"
 	"strings"
@@ -24,6 +25,9 @@ type DetectedHarness struct {
 	Installed           bool             `json:"installed"`
 	Path                string           `json:"path,omitempty"`
 	Version             string           `json:"version,omitempty"`
+	MinVersion          string           `json:"minVersion,omitempty"`
+	CompatStatus        string           `json:"compatStatus,omitempty"` // "compatible" | "outdated" | "incompatible" | "unknown"
+	CompatReason        string           `json:"compatReason,omitempty"`
 	Models              []string         `json:"models"`
 	ModelOptions        []ModelOption    `json:"modelOptions,omitempty"`
 	ModelsSource        string           `json:"modelsSource,omitempty"` // "live" | "fallback"
@@ -84,15 +88,15 @@ func DetectInstalledAdapters() []string {
 	return installed
 }
 
-// DetectReadyAdapters probes installed built-in CLI harnesses concurrently for auth readiness,
-// returning (ready, installed, unauthenticated) adapter IDs.
-// `ready` puts explicitly `logged_in` adapters before `unknown` adapters while preserving
-// canonical BuiltinSpecs() order within each group. Adapters whose auth state is explicitly
-// logged_out are excluded from `ready`.
+// DetectReadyAdapters probes installed built-in CLI harnesses concurrently for version
+// compatibility and auth readiness, returning (ready, installed, unauthenticated) adapter IDs.
+// Only confirmed compatible + explicitly `logged_in` adapters are placed in `ready`.
+// Outdated, `unknown`, and `logged_out` adapters are excluded from `ready`.
 func DetectReadyAdapters(ctx context.Context) (ready []string, installed []string, unauth []string) {
 	specs := AllSpecs()
 	type probeResult struct {
 		installed bool
+		outdated  bool
 		authState string
 	}
 	results := make([]probeResult, len(specs))
@@ -104,12 +108,20 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 		}
 		results[i].installed = true
 		results[i].authState = AuthStateUnknown
-		if sp.Auth == nil || sp.Auth.CheckAuth == nil {
-			continue
-		}
 		wg.Add(1)
 		go func(idx int, spec AdapterSpec, binPath string) {
 			defer wg.Done()
+			// Stage 1: fast version check; short-circuit outdated CLIs without calling auth subcommands.
+			if !spec.SkipVersionProbe && spec.MinVersion != "" {
+				ver := probeBinaryVersionFast(ctx, spec, binPath)
+				if ver != "" && VersionBelow(ver, spec.MinVersion) {
+					results[idx].outdated = true
+					return
+				}
+			}
+			if spec.Auth == nil || spec.Auth.CheckAuth == nil {
+				return
+			}
 			tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
 			defer cancel()
 			st := spec.Auth.CheckAuth(tctx, binPath)
@@ -118,8 +130,7 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 	}
 	wg.Wait()
 
-	loggedIn := make([]string, 0, len(specs))
-	unknown := make([]string, 0, len(specs))
+	ready = make([]string, 0, len(specs))
 	installed = make([]string, 0, len(specs))
 	unauth = make([]string, 0, len(specs))
 	for i, sp := range specs {
@@ -127,16 +138,16 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 			continue
 		}
 		installed = append(installed, sp.ID)
+		if results[i].outdated {
+			continue
+		}
 		switch results[i].authState {
 		case AuthStateLoggedOut:
 			unauth = append(unauth, sp.ID)
 		case AuthStateLoggedIn:
-			loggedIn = append(loggedIn, sp.ID)
-		default:
-			unknown = append(unknown, sp.ID)
+			ready = append(ready, sp.ID)
 		}
 	}
-	ready = append(loggedIn, unknown...)
 	return ready, installed, unauth
 }
 
@@ -163,6 +174,7 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 			PluginID:            spec.PluginID,
 			PluginVersion:       spec.PluginVersion,
 			SupportsSteer:       spec.SupportsSteer,
+			MinVersion:          spec.MinVersion,
 			Models:              append([]string{}, spec.FallbackModels...),
 			ModelOptions:        fallbackModelOptions(spec.FallbackModels, spec.DefaultEffortLevels),
 			ModelsSource:        "fallback",
@@ -192,20 +204,34 @@ func probeSingleLocalHarness(ctx context.Context, sp AdapterSpec, dst *DetectedH
 	}
 	dst.Installed = true
 	dst.Path = p
+	dst.MinVersion = sp.MinVersion
 
-	var innerWG sync.WaitGroup
+	// Stage 1: fast version check (metadata files first, then short-timeout --version).
 	if !sp.SkipVersionProbe {
-		innerWG.Add(1)
-		go func() {
-			defer innerWG.Done()
-			dst.Version = probeBinaryVersion(ctx, p)
-		}()
+		dst.Version = probeBinaryVersionFast(ctx, sp, p)
 	}
+	if dst.Version != "" && sp.MinVersion != "" && VersionBelow(dst.Version, sp.MinVersion) {
+		dst.CompatStatus = CompatStatusOutdated
+		dst.CompatReason = fmt.Sprintf("当前版本 %s 低于最低要求 %s", dst.Version, normalizeVersionTag(sp.MinVersion))
+		dst.AuthStatus = AuthStateUnknown
+		// Short-circuit Stage 2 so outdated CLIs never trigger accidental OAuth popups or 12s timeouts.
+		return
+	}
+
+	// Stage 2: protocol probe + auth check concurrently.
+	var (
+		innerWG  sync.WaitGroup
+		modelsOK bool
+		errSink  *probeErrorSink
+	)
 	if sp.ProbeModels != nil {
+		pctx, sink := withProbeErrorSink(ctx)
+		errSink = sink
 		innerWG.Add(1)
 		go func() {
 			defer innerWG.Done()
-			if probed, ok := sp.ProbeModels(ctx, p); ok {
+			if probed, ok := sp.ProbeModels(pctx, p); ok {
+				modelsOK = true
 				dst.ModelOptions = probed.Options
 				dst.Models = modelIDsFromOptions(probed.Options)
 				dst.ModelsSource = "live"
@@ -235,6 +261,41 @@ func probeSingleLocalHarness(ctx context.Context, sp AdapterSpec, dst *DetectedH
 		}()
 	}
 	innerWG.Wait()
+
+	switch {
+	case modelsOK:
+		dst.CompatStatus = CompatStatusCompatible
+	case errSink != nil && IsProtocolIncompatibleError(errSink.get()):
+		dst.CompatStatus = CompatStatusIncompatible
+		dst.CompatReason = errSink.get()
+	case sp.MinVersion != "" && dst.Version != "" && !VersionBelow(dst.Version, sp.MinVersion):
+		dst.CompatStatus = CompatStatusCompatible
+	default:
+		dst.CompatStatus = CompatStatusUnknown
+	}
+}
+
+func normalizeVersionTag(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, "v") {
+		return "v" + v
+	}
+	return v
+}
+
+func probeBinaryVersionFast(ctx context.Context, sp AdapterSpec, binPath string) string {
+	if v := ReadDSHDesktopVersion(binPath); v != "" {
+		return v
+	}
+	if len(sp.NPMPackages) > 0 {
+		if v := NPMPackageVersion(binPath, sp.NPMPackages); v != "" {
+			return normalizeVersionTag(v)
+		}
+	}
+	return probeBinaryVersion(ctx, binPath)
 }
 
 func probeBinaryVersion(ctx context.Context, binPath string) string {

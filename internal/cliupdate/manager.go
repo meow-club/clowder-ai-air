@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +49,8 @@ type CLIStatus struct {
 	Path            string             `json:"path,omitempty"`
 	RealPath        string             `json:"realPath,omitempty"`
 	Version         string             `json:"version,omitempty"`
+	MinVersion      string             `json:"minVersion,omitempty"`
+	BelowMinVersion bool               `json:"belowMinVersion,omitempty"`
 	Latest          string             `json:"latest,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable"`
 	Via             string             `json:"via,omitempty"`
@@ -544,6 +545,8 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string, checkR
 
 	ver := m.readInstalledVersion(ctx, sp, bin, realPath)
 	st.Version = ver
+	st.MinVersion = sp.MinVersion
+	st.BelowMinVersion = sp.MinVersion != "" && ver != "" && runtime.VersionBelow(ver, sp.MinVersion)
 
 	// Re-detect plan if spec has version-line routing (e.g. OpenCode 1.x vs 2.x).
 	if sp.LinePackage != nil && ver != "" {
@@ -600,6 +603,8 @@ func (m *Manager) inspectLocal(ctx context.Context, sp Spec, prev CLIStatus) CLI
 	if v := m.readInstalledVersion(pctx, sp, bin, st.RealPath); v != "" {
 		st.Version = v
 	}
+	st.MinVersion = sp.MinVersion
+	st.BelowMinVersion = sp.MinVersion != "" && st.Version != "" && runtime.VersionBelow(st.Version, sp.MinVersion)
 	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
 	return st
 }
@@ -628,7 +633,7 @@ func (m *Manager) readInstalledVersion(ctx context.Context, sp Spec, bin, realPa
 	return m.versions.get(ctx, realPath, stamp, versionTTL, 5*time.Minute, func() (string, error) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		env := os.Environ()
+		env := runtime.NonInteractiveProbeEnv()
 		if sp.ID == "antigravity" {
 			env = runtime.WithAgyAutoUpdateDisabled(env)
 		}

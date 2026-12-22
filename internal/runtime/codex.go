@@ -217,7 +217,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		turnDoneCh: make(chan struct{}),
 	}
 
-	conn, err := startJSONRPCConn(procCtx, bin, []string{"app-server", "--stdio"}, req.Cwd, sanitizeEnvForRequest(req), nil, sess.jsonrpcHandlers())
+	conn, err := startJSONRPCConn(procCtx, bin, []string{"app-server"}, req.Cwd, sanitizeEnvForRequest(req), nil, sess.jsonrpcHandlers())
 	if err != nil {
 		procCancel()
 		return nil, err

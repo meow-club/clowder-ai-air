@@ -3,6 +3,7 @@ import { isAgentReady, type Agent, type DetectedHarness } from "./api.ts";
 export type OnboardingState =
   | "ready"
   | "no_cli"
+  | "installed_outdated"
   | "installed_unauth"
   | "ready_no_members"
   | "members_unavailable";
@@ -13,7 +14,20 @@ export interface OnboardingSnapshot {
   unavailableAgents: Agent[];
   installedHarnesses: DetectedHarness[];
   readyUnaddedHarnesses: DetectedHarness[];
+  outdatedInstalledHarnesses: DetectedHarness[];
   unauthInstalledHarnesses: DetectedHarness[];
+}
+
+export function isHarnessOutdated(
+  harness: Pick<DetectedHarness, "compatStatus"> | null | undefined,
+): boolean {
+  return harness?.compatStatus === "outdated" || harness?.compatStatus === "incompatible";
+}
+
+export function formatMinVersionTag(version: string | undefined): string {
+  const v = (version ?? "").trim();
+  if (!v) return "";
+  return v.startsWith("v") ? v : `v${v}`;
 }
 
 /**
@@ -34,20 +48,27 @@ export function classifyOnboardingState(
   const unavailableAgents = agents.filter((a) => !isAgentReady(a));
   const installedHarnesses = harnesses.filter((h) => h.installed);
   const existingAdapters = new Set(agents.map((a) => a.adapter));
-  const loggedInUnadded: DetectedHarness[] = [];
-  const unknownUnadded: DetectedHarness[] = [];
+  const outdatedInstalledHarnesses: DetectedHarness[] = [];
+  const readyUnaddedHarnesses: DetectedHarness[] = [];
+  const unauthInstalledHarnesses: DetectedHarness[] = [];
+
   for (const h of installedHarnesses) {
-    if (h.authStatus === "logged_out" || existingAdapters.has(h.id)) continue;
-    if (h.authStatus === "logged_in") {
-      loggedInUnadded.push(h);
-    } else {
-      unknownUnadded.push(h);
+    if (isHarnessOutdated(h)) {
+      outdatedInstalledHarnesses.push(h);
+      continue;
+    }
+    if (h.authStatus === "logged_out") {
+      unauthInstalledHarnesses.push(h);
+      continue;
+    }
+    if (
+      h.authStatus === "logged_in" &&
+      h.compatStatus !== "unknown" &&
+      !existingAdapters.has(h.id)
+    ) {
+      readyUnaddedHarnesses.push(h);
     }
   }
-  const readyUnaddedHarnesses = [...loggedInUnadded, ...unknownUnadded];
-  const unauthInstalledHarnesses = installedHarnesses.filter(
-    (h) => h.authStatus === "logged_out",
-  );
 
   let state: OnboardingState;
   if (readyAgents.length > 0) {
@@ -56,6 +77,8 @@ export function classifyOnboardingState(
     state = "members_unavailable";
   } else if (readyUnaddedHarnesses.length > 0) {
     state = "ready_no_members";
+  } else if (outdatedInstalledHarnesses.length > 0) {
+    state = "installed_outdated";
   } else if (unauthInstalledHarnesses.length > 0) {
     state = "installed_unauth";
   } else {
@@ -68,6 +91,7 @@ export function classifyOnboardingState(
     unavailableAgents,
     installedHarnesses,
     readyUnaddedHarnesses,
+    outdatedInstalledHarnesses,
     unauthInstalledHarnesses,
   };
 }

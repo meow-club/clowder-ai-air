@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -185,10 +186,8 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Refresh cached harness metadata asynchronously so version/models/auth reflect latest state.
-	go func() {
-		_, _ = s.getHarnesses(context.Background(), true)
-	}()
+	// Refresh cached harness metadata asynchronously under server lifecycle tracking.
+	s.triggerAsyncHarnessRefresh(true, 15*time.Second)
 
 	if len(created) > 0 {
 		s.publishAgentsChanged(r.Context(), agents)

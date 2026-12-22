@@ -46,6 +46,9 @@ type Spec struct {
 	// SkipVersionProbe avoids invoking `<bin> --version` when doing so can hang or boot an agent.
 	SkipVersionProbe bool
 
+	// MinVersion is the verified minimum compatible semver from runtime.BuiltinSpecs().
+	MinVersion string
+
 	// ResolveBinary overrides default runtime.ResolveCLIBinary lookup when needed.
 	ResolveBinary func() (string, bool)
 
@@ -79,6 +82,7 @@ func BuiltinSpecs() []Spec {
 		sp.Binary = b.Binary
 		sp.Color = b.Color
 		sp.SkipVersionProbe = b.SkipVersionProbe
+		sp.MinVersion = b.MinVersion
 		sp.ResolveBinary = b.ResolveBinary
 		out = append(out, sp)
 	}
@@ -408,65 +412,14 @@ func (p *InstallPlan) CommandString() string {
 var (
 	brewPathRe = regexp.MustCompile(`/(Cellar|Caskroom)/([^/]+)/`)
 	ansiRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	versionRe  = regexp.MustCompile(`(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)`)
 )
 
 // ParseVersion extracts the first semver-like token from command output.
 func ParseVersion(out string) string {
-	clean := ansiRe.ReplaceAllString(out, " ")
-	if m := versionRe.FindStringSubmatch(clean); m != nil {
-		return strings.TrimRight(m[1], ".-")
-	}
-	return ""
+	return runtime.ParseVersion(out)
 }
 
 // Newer reports whether version a is strictly newer than version b.
 func Newer(a, b string) bool {
-	a = strings.TrimPrefix(strings.TrimSpace(a), "v")
-	b = strings.TrimPrefix(strings.TrimSpace(b), "v")
-	if a == "" || b == "" || a == b {
-		return false
-	}
-	an, apre, _ := strings.Cut(a, "-")
-	bn, bpre, _ := strings.Cut(b, "-")
-	x, y := strings.Split(an, "."), strings.Split(bn, ".")
-	for i := 0; i < len(x) || i < len(y); i++ {
-		var p, q int
-		if i < len(x) {
-			p, _ = strconv.Atoi(x[i])
-		}
-		if i < len(y) {
-			q, _ = strconv.Atoi(y[i])
-		}
-		if p != q {
-			return p > q
-		}
-	}
-	switch {
-	case apre == bpre:
-		return false
-	case apre == "":
-		return true
-	case bpre == "":
-		return false
-	default:
-		return preNewer(apre, bpre)
-	}
-}
-
-func preNewer(a, b string) bool {
-	x, y := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(x) && i < len(y); i++ {
-		p, e1 := strconv.Atoi(x[i])
-		q, e2 := strconv.Atoi(y[i])
-		switch {
-		case e1 == nil && e2 == nil:
-			if p != q {
-				return p > q
-			}
-		case x[i] != y[i]:
-			return x[i] > y[i]
-		}
-	}
-	return len(x) > len(y)
+	return runtime.VersionNewer(a, b)
 }

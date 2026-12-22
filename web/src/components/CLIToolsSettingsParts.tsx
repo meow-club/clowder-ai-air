@@ -320,6 +320,11 @@ export function CLIInstalledRow({
           </div>
           <div className="cli-ver-line">
             <span>{c.version || L("未知版本", "Unknown version")}</span>
+            {c.belowMinVersion && c.minVersion && (
+              <span className="cli-via is-warn">
+                {L(`需 ≥ ${c.minVersion.startsWith("v") ? c.minVersion : `v${c.minVersion}`}`, `≥ ${c.minVersion.startsWith("v") ? c.minVersion : `v${c.minVersion}`} required`)}
+              </span>
+            )}
             {c.updateAvailable && c.latest && (
               <>
                 <span className="cli-ver-arrow">→</span>

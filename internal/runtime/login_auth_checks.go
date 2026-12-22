@@ -121,15 +121,46 @@ func checkClaudeAuth(ctx context.Context, binPath string) AuthStatus {
 	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 }
 
-func checkCodexAuth(ctx context.Context, binPath string) AuthStatus {
+func checkCodexAuth(_ context.Context, _ string) AuthStatus {
 	if strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "OPENAI_API_KEY"}
 	}
-	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
-	defer cancel()
-	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "status")
-	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(string(out), ""))
+	codexHome := CodexHomeDir()
+	if codexHome == "" {
+		return AuthStatus{State: AuthStateUnknown}
+	}
+	authPath := filepath.Join(codexHome, "auth.json")
+	if raw, err := os.ReadFile(authPath); err == nil {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) == nil {
+			if hasNonEmptyStringField(m, "OPENAI_API_KEY", "api_key", "apiKey", "access_token", "accessToken", "token", "refresh_token", "refreshToken") {
+				return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
+			}
+			if tokens, ok := m["tokens"].(map[string]any); ok {
+				if hasNonEmptyStringField(tokens, "access_token", "accessToken", "id_token", "idToken", "refresh_token", "refreshToken") {
+					return AuthStatus{State: AuthStateLoggedIn, Account: "Codex"}
+				}
+			}
+		} else if len(bytes.TrimSpace(raw)) > 0 {
+			return AuthStatus{State: AuthStateUnknown}
+		}
+	} else if !os.IsNotExist(err) {
+		return AuthStatus{State: AuthStateUnknown}
+	}
+	if raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+		if m := kimiTomlAPIKeyRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "config.toml"}
+		}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+}
+
+func parseCodexAuthOutput(raw string, ok bool) AuthStatus {
+	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(raw, ""))
 	lower := strings.ToLower(txt)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "no credentials") {
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	}
 	if strings.Contains(lower, "logged in") {
 		acct := strings.TrimSpace(strings.TrimPrefix(txt, "Logged in using "))
 		if acct == txt {
@@ -137,7 +168,7 @@ func checkCodexAuth(ctx context.Context, binPath string) AuthStatus {
 		}
 		return AuthStatus{State: AuthStateLoggedIn, Account: acct}
 	}
-	if strings.Contains(lower, "not logged in") || (!ok && txt != "") {
+	if !ok && txt != "" {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	return AuthStatus{State: AuthStateUnknown}
@@ -260,13 +291,16 @@ func parseAntigravityAuthOutput(raw string, ok bool) AuthStatus {
 	if strings.Contains(lower, "unknown flag") || strings.Contains(lower, "unknown command") || strings.Contains(lower, "unrecognized") {
 		return AuthStatus{State: AuthStateUnknown}
 	}
+	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no credentials") {
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	}
 	if m := agySignedInRe.FindStringSubmatch(txt); len(m) == 2 {
 		return AuthStatus{State: AuthStateLoggedIn, Account: strings.TrimRight(m[1], ".,;:")}
 	}
 	if ok && (strings.Contains(lower, "signed in") || strings.Contains(lower, "logged in")) {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
 	}
-	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no credentials") || (!ok && txt != "") {
+	if !ok && txt != "" {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	return AuthStatus{State: AuthStateUnknown}

@@ -747,19 +747,18 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		return out
 	}
 
-	// 1. Auto-sync only provisions ready CLIs (skips unauthenticated grok).
+	// 1. Auto-sync only provisions explicitly logged_in & compatible CLIs (skips unknown claude and unauthenticated codex/grok).
 	r1 := postSync(`{}`)
-	if len(r1.Created) != 3 || len(r1.Agents) != 3 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 1 || r1.SkippedUnauthenticated[0] != "grok" {
-		t.Fatalf("expected 3 ready synced agents and 1 skipped (grok), got %+v", r1)
+	if len(r1.Created) != 1 || len(r1.Agents) != 1 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 2 || r1.SkippedUnauthenticated[0] != "codex" || r1.SkippedUnauthenticated[1] != "grok" {
+		t.Fatalf("expected 1 ready synced agent (deepseek) and 2 skipped (codex, grok), got %+v", r1)
 	}
-	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
-	if r1.Created[0].Adapter != "deepseek" || r1.Created[1].Adapter != "claude" || r1.Created[2].Adapter != "codex" {
-		t.Fatalf("unexpected adapter order: %+v", r1.Created)
+	if r1.Created[0].Adapter != "deepseek" {
+		t.Fatalf("unexpected adapter: %+v", r1.Created)
 	}
 
 	// 2. Second sync is idempotent.
 	r2 := postSync(`{}`)
-	if len(r2.Created) != 0 || len(r2.Agents) != 3 {
+	if len(r2.Created) != 0 || len(r2.Agents) != 1 {
 		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(r2.Created), len(r2.Agents))
 	}
 
@@ -768,7 +767,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	r3 := postSync(`{"adapters":["kimi"]}`)
-	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 4 || len(r3.InstalledAdapters) != 5 {
+	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 2 || len(r3.InstalledAdapters) != 5 {
 		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", r3.Created, len(r3.Agents), r3.InstalledAdapters)
 	}
 }
