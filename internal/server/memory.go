@@ -336,7 +336,8 @@ func (s *Server) registerMemoryRoutes() {
 		"GET /api/v1/memory/status": s.memStatus, "PUT /api/v1/memory/config": s.memConfig,
 		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
 		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
-		"GET /api/v1/memory/dreams": s.memDreams, "POST /api/v1/memory/dreams": s.memDreamCreate,
+		"GET /api/v1/memory/dreams": s.memDreams, "GET /api/v1/memory/dreams/{id}": s.memDreamDetail,
+		"POST /api/v1/memory/dreams":                s.memDreamCreate,
 		"POST /api/v1/memory/dreams/{id}/rollback": s.memRollback,
 		"PUT /api/v1/memory/mcp":                   s.memSetMCP,
 	}
@@ -466,6 +467,13 @@ func (s *Server) memDreams(r *http.Request, svc *memory.Service) (any, error) {
 	runs, err := svc.ListDreams(r.Context())
 	return map[string]any{"runs": runs}, err
 }
+func (s *Server) memDreamDetail(r *http.Request, svc *memory.Service) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	return svc.GetDreamDetail(r.Context(), id)
+}
 func (s *Server) memDreamCreate(r *http.Request, svc *memory.Service) (any, error) {
 	runs, err := svc.Dream(r.Context())
 	if err != nil {
@@ -482,7 +490,7 @@ func (s *Server) memRollback(r *http.Request, svc *memory.Service) (any, error) 
 	if id == "" {
 		return nil, memory.ErrInvalid
 	}
-	return nil, svc.RollbackDream(r.Context(), id)
+	return svc.RollbackDream(r.Context(), id)
 }
 func (s *Server) memSetMCP(r *http.Request, svc *memory.Service) (any, error) {
 	var in struct {

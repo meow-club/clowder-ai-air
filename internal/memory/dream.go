@@ -28,7 +28,8 @@ func consolidate(items []Memory, hints []proposal) []dreamChange {
 			if reason != "" {
 				after := items[i]
 				after.Archived = reason
-				edits = append(edits, dreamChange{Before: items[i], After: after, Action: reason})
+				related := items[k]
+				edits = append(edits, dreamChange{Before: items[i], After: after, Related: &related, Action: reason})
 				break
 			}
 		}
@@ -57,8 +58,9 @@ func dreamSummary(edits []dreamChange) string {
 	return strings.Join(parts, " · ")
 }
 func (s *Store) dreamTx(ctx context.Context, tx *sql.Tx, scope, owner, reason string, edits []dreamChange) (DreamRunView, error) {
+	applied := make([]dreamChange, 0, len(edits))
 	for i := range edits {
-		edit := &edits[i]
+		edit := edits[i]
 		cur, err := loadMemory(ctx, tx, edit.Before.ID)
 		if err == sql.ErrNoRows {
 			continue
@@ -66,12 +68,16 @@ func (s *Store) dreamTx(ctx context.Context, tx *sql.Tx, scope, owner, reason st
 		if err != nil {
 			return DreamRunView{}, err
 		}
+		if cur.Archived != "" || (edit.Before.Version != 0 && cur.Version != edit.Before.Version) {
+			continue
+		}
 		edit.After.Version, edit.After.Updated = cur.Version, s.now().UnixMilli()
 		if err := s.put(ctx, tx, &edit.After); err != nil {
 			return DreamRunView{}, err
 		}
+		applied = append(applied, edit)
 	}
-	return s.recordDream(ctx, tx, scope, owner, reason, dreamSummary(edits), edits)
+	return s.recordDream(ctx, tx, scope, owner, reason, dreamSummary(applied), applied)
 }
 func (s *Store) loadScopeMemories(ctx context.Context, scope, owner string, limit int) ([]Memory, error) {
 	return queryMemories(ctx, s.db, "SELECT payload FROM memories WHERE scope=? AND owner=? AND archived='' ORDER BY updated DESC,rowid DESC LIMIT ?", scope, owner, limit)

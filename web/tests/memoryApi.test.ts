@@ -26,6 +26,7 @@ test("memory API follows /api/v1/memory routes and payloads", async () => {
     await api.updateMemoryItem("id/with space", { text: "updated", kind: "rule" });
     await api.deleteMemoryItem("item-1");
     await api.listMemoryDreams();
+    await api.getMemoryDreamDetail("dream/1");
     await api.runMemoryDream();
     await api.rollbackMemoryDream("dream-1");
     const routes = recorder.calls.map((call) => `${call.method} ${call.url}`);
@@ -34,6 +35,7 @@ test("memory API follows /api/v1/memory routes and payloads", async () => {
       "GET /api/v1/memory/items", "GET /api/v1/memory/items?q=foo+bar&scope=project",
       "POST /api/v1/memory/items", "PUT /api/v1/memory/items/id%2Fwith%20space",
       "DELETE /api/v1/memory/items/item-1", "GET /api/v1/memory/dreams",
+      "GET /api/v1/memory/dreams/dream%2F1",
       "POST /api/v1/memory/dreams", "POST /api/v1/memory/dreams/dream-1/rollback",
     ]) assert.ok(routes.includes(route), `missing route ${route}`);
     assert.deepEqual(recorder.calls.find((call) => call.url.endsWith("/config"))?.body, config);

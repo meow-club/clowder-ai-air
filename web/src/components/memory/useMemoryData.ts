@@ -83,8 +83,9 @@ function useMemoryMutations({
   }, [reload]);
 
   const rollbackDream = useCallback(async (run: MemoryDreamRun) => {
-    await api.rollbackMemoryDream(run.id);
+    const res = await api.rollbackMemoryDream(run.id);
     await reload();
+    return res;
   }, [reload]);
 
   return { runningDream, refreshing, refreshAll, createItem, updateItem, deleteItem, runDream, rollbackDream };

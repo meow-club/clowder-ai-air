@@ -228,19 +228,25 @@ func (s *Store) saveTx(ctx context.Context, tx *sql.Tx, a Actor, m Memory) (Memo
 		if err != nil {
 			return Memory{}, err
 		}
-		changes := []dreamChange{}
-		for _, old := range olds {
-			before := old
-			old.Archived, old.Updated = "superseded", s.now().UnixMilli()
-			if err := s.put(ctx, tx, &old); err != nil {
-				return Memory{}, err
+		if len(olds) > 0 {
+			m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
+			related := m
+			hydrate(&related)
+			related.Version = m.Version + 1
+			changes := make([]dreamChange, 0, len(olds))
+			for _, old := range olds {
+				before := old
+				old.Archived, old.Updated = "superseded", s.now().UnixMilli()
+				if err := s.put(ctx, tx, &old); err != nil {
+					return Memory{}, err
+				}
+				rel := related
+				changes = append(changes, dreamChange{Before: before, After: old, Related: &rel, Action: "superseded"})
 			}
-			changes = append(changes, dreamChange{Before: before, After: old, Action: "superseded"})
-		}
-		if len(changes) > 0 {
 			if _, err := s.recordDream(ctx, tx, m.Scope, m.Owner, "correction", fmt.Sprintf("冲突消解 %d 条", len(changes)), changes); err != nil {
 				return Memory{}, err
 			}
+			return m, s.put(ctx, tx, &m)
 		}
 	}
 	m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
@@ -439,32 +445,6 @@ func (s *Store) ListVisibleItems(ctx context.Context, q, scope string, a Actor) 
 	return views(mems), nil
 }
 
-type dreamChange struct {
-	Before Memory `json:"before"`
-	After  Memory `json:"after"`
-	Action string `json:"action"`
-}
-
-func (s *Store) ListDreams(ctx context.Context) ([]DreamRunView, error) {
-	if s == nil {
-		return nil, sql.ErrConnDone
-	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id,at,summary,rolled_back FROM dream_runs ORDER BY at DESC,rowid DESC LIMIT 100")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []DreamRunView{}
-	for rows.Next() {
-		var id, summary string
-		var at, rb int64
-		if err := rows.Scan(&id, &at, &summary, &rb); err != nil {
-			return nil, err
-		}
-		out = append(out, DreamRunView{ID: id, CreatedAt: nowRFC3339(at), Summary: summary, RolledBack: rb != 0})
-	}
-	return out, rows.Err()
-}
 func (s *Store) recordDream(ctx context.Context, tx *sql.Tx, scope, owner, reason, summary string, changes []dreamChange) (DreamRunView, error) {
 	id, at := uuid.NewString(), s.now().UnixMilli()
 	b, err := json.Marshal(changes)
@@ -474,10 +454,23 @@ func (s *Store) recordDream(ctx context.Context, tx *sql.Tx, scope, owner, reaso
 	if _, err := tx.ExecContext(ctx, "INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES(?,?,?,?,?,?,?,0)", id, scope, owner, at, reason, summary, string(b)); err != nil {
 		return DreamRunView{}, err
 	}
-	return DreamRunView{ID: id, CreatedAt: nowRFC3339(at), Summary: summary}, nil
+	view := DreamRunView{
+		ID:          id,
+		CreatedAt:   nowRFC3339(at),
+		Summary:     summary,
+		Reason:      reason,
+		Scope:       scope,
+		Owner:       owner,
+		ChangeCount: len(changes),
+	}
+	if len(changes) > 0 {
+		view.Preview = dreamPreviewText(changes[0].Before.Text)
+	}
+	return view, nil
 }
-func (s *Store) RollbackDream(ctx context.Context, id string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+func (s *Store) RollbackDream(ctx context.Context, id string) (DreamRollbackResult, error) {
+	var res DreamRollbackResult
+	err := s.write(ctx, func(tx *sql.Tx) error {
 		var raw string
 		err := tx.QueryRowContext(ctx, "SELECT changes FROM dream_runs WHERE id=? AND rolled_back=0", id).Scan(&raw)
 		if err == sql.ErrNoRows {
@@ -493,6 +486,7 @@ func (s *Store) RollbackDream(ctx context.Context, id string) error {
 		for _, ch := range changes {
 			cur, err := loadMemory(ctx, tx, ch.After.ID)
 			if err == sql.ErrNoRows || (err == nil && (cur.Archived == "forgotten" || ch.Before.Archived == "forgotten")) {
+				res.Skipped++
 				continue
 			}
 			if err != nil {
@@ -504,6 +498,7 @@ func (s *Store) RollbackDream(ctx context.Context, id string) error {
 					return err
 				}
 				if blocked {
+					res.Skipped++
 					continue
 				}
 			}
@@ -512,8 +507,13 @@ func (s *Store) RollbackDream(ctx context.Context, id string) error {
 			if err := s.put(ctx, tx, &restored); err != nil {
 				return err
 			}
+			res.Restored++
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE dream_runs SET rolled_back=1 WHERE id=?", id)
-		return err
+		if _, err = tx.ExecContext(ctx, "UPDATE dream_runs SET rolled_back=1 WHERE id=?", id); err != nil {
+			return err
+		}
+		res.RolledBack = true
+		return nil
 	})
+	return res, err
 }

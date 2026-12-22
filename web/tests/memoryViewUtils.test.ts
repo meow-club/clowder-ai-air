@@ -4,7 +4,8 @@ import test from "node:test";
 import { ApiError } from "../src/lib/api.ts";
 import {
   agentName, buildMemoryProjectMap, errorText, findMemoryAgent, formatMemoryDateTime, isMemoryConfigDirty,
-  isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryDreamErrorText, memoryKindLabel, memoryProjectAlias,
+  isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryDreamActionLabel, memoryDreamErrorText,
+  memoryDreamReasonLabel, memoryKindLabel, memoryProjectAlias,
   memoryScopeLabel, memorySummary, parsePositiveMinutes, readyMemoryAgents,
   findReadyMemoryAgent, toMemoryConfigDraft, withEditingMemoryItem,
 } from "../src/lib/memoryViewUtils.ts";
@@ -105,4 +106,21 @@ test("memoryDreamErrorText formats timeout and cancel errors clearly in Chinese"
   assert.match(memoryDreamErrorText(new ApiError(504, "memory consolidation timed out", "memory_dream_timeout")), /整理超时/);
   assert.match(memoryDreamErrorText(new ApiError(499, "request canceled", "request_canceled")), /已取消/);
   assert.equal(memoryDreamErrorText(new ApiError(500, "internal error")), "internal error");
+});
+
+test("memoryDreamReasonLabel and memoryDreamActionLabel follow locale", (t) => {
+  const previous = getActiveLocale();
+  t.after(() => setActiveLocale(previous));
+  setActiveLocale("zh-CN");
+  assert.equal(memoryDreamReasonLabel("correction"), "写入时更新");
+  assert.equal(memoryDreamReasonLabel("manual"), "手动整理");
+  assert.equal(memoryDreamReasonLabel("idle"), "空闲整理");
+  assert.equal(memoryDreamActionLabel("superseded"), "被新记忆替代");
+  assert.equal(memoryDreamActionLabel("duplicate"), "与保留项重复");
+  setActiveLocale("en");
+  assert.equal(memoryDreamReasonLabel("correction"), "Updated on save");
+  assert.equal(memoryDreamReasonLabel("manual"), "Manual organize");
+  assert.equal(memoryDreamReasonLabel("idle"), "Idle organize");
+  assert.equal(memoryDreamActionLabel("superseded"), "Superseded by newer memory");
+  assert.equal(memoryDreamActionLabel("duplicate"), "Duplicate of kept memory");
 });

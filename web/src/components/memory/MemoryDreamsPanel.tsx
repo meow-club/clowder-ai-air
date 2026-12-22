@@ -1,9 +1,37 @@
-import { useState } from "react";
-import { AlertTriangle, RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Folder,
+  Info,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
 import { useI18n } from "../../lib/i18n";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
-import type { Agent, MemoryDreamRun } from "../../lib/api";
-import { errorText, formatMemoryDateTime } from "../../lib/memoryViewUtils";
+import {
+  api,
+  type Agent,
+  type MemoryDreamChange,
+  type MemoryDreamDetail,
+  type MemoryDreamRollbackResult,
+  type MemoryDreamRun,
+  type Project,
+} from "../../lib/api";
+import {
+  agentName,
+  errorText,
+  formatMemoryDateTime,
+  memoryDreamActionLabel,
+  memoryDreamReasonLabel,
+  memoryKindLabel,
+  memoryScopeLabel,
+} from "../../lib/memoryViewUtils";
 import { MemoryStateBox } from "./MemoryItemForm";
 
 export interface MemoryDreamsPanelProps {
@@ -12,11 +40,19 @@ export interface MemoryDreamsPanelProps {
   dreamsErr: string | null;
   readyAgent: Agent | undefined;
   readyAgents: Agent[];
+  agentMap: Map<string, Agent>;
+  projectMap: Map<string, Project>;
   onRetryDreams: () => void;
   onOpenSettings: () => void;
   onOpenMemberSettings?: () => void;
-  onRollback: (run: MemoryDreamRun) => Promise<void>;
+  onRollback: (run: MemoryDreamRun) => Promise<MemoryDreamRollbackResult>;
   onNotice: (notice: { kind: "ok" | "err"; text: string }) => void;
+}
+
+function dreamReasonClass(reason?: string): string {
+  if (reason === "correction") return "is-reason-correction";
+  if (reason === "manual") return "is-reason-manual";
+  return "is-reason-idle";
 }
 
 function MemoryDreamsEmptyState({
@@ -71,46 +107,263 @@ function MemoryDreamsEmptyState({
   );
 }
 
-function MemoryDreamRunCard({
-  run,
-  rollingBack,
-  onRollback,
+function DreamChangeItem({
+  change,
+  index,
+  total,
+  rolledBack,
 }: {
-  run: MemoryDreamRun;
-  rollingBack: boolean;
-  onRollback: () => void;
+  change: MemoryDreamChange;
+  index: number;
+  total: number;
+  rolledBack: boolean;
 }) {
   const { L } = useI18n();
+  const isForgotten = change.unavailable === "forgotten";
+  const isMissing = change.unavailable === "missing";
+  const hasRelated = Boolean(change.related) || change.relatedUnavailable === "forgotten";
+  const relatedForgotten = change.relatedUnavailable === "forgotten";
+
+  const beforeStatus = rolledBack
+    ? L("已恢复", "Restored")
+    : isMissing
+      ? L("已不存在", "Missing")
+      : L("可恢复", "Restorable");
+
+  return (
+    <div className="dream-change-row">
+      <div className="dream-change-head">
+        <span className="dream-change-label">
+          {total > 1 ? `#${index + 1} · ` : ""}
+          {memoryDreamActionLabel(change.action)}
+        </span>
+      </div>
+      <div className={`dream-compare${hasRelated ? "" : " is-single"}`}>
+        {isForgotten ? (
+          <div className="dream-box">
+            <div className="dream-box-head">
+              <span className="dream-box-role">
+                <span className="dream-role-dot is-forgotten" />
+                {L("已归档（旧记忆）", "Archived (old memory)")}
+              </span>
+              <span>{L("不可恢复", "Unavailable")}</span>
+            </div>
+            <div className="dream-box-hidden">
+              <Lock size={13} />
+              <span>{L("该记忆已遗忘，内容已隐藏", "This memory was forgotten and its content is hidden")}</span>
+            </div>
+          </div>
+        ) : (
+          <div className="dream-box">
+            <div className="dream-box-head">
+              <span className="dream-box-role">
+                <span className="dream-role-dot is-archived" />
+                {L("已归档（旧记忆）", "Archived (old memory)")}
+              </span>
+              <span>
+                {memoryKindLabel(change.before?.kind ?? "")} · {beforeStatus}
+              </span>
+            </div>
+            <p className="dream-box-text">{change.before?.text ?? ""}</p>
+          </div>
+        )}
+
+        {hasRelated && (
+          relatedForgotten ? (
+            <div className="dream-box">
+              <div className="dream-box-head">
+                <span className="dream-box-role">
+                  <span className="dream-role-dot is-forgotten" />
+                  {L("当时保留（新记忆）", "Kept (new memory)")}
+                </span>
+              </div>
+              <div className="dream-box-hidden">
+                <Lock size={13} />
+                <span>{L("当时保留的记忆已遗忘，内容已隐藏", "The kept memory was forgotten and its content is hidden")}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="dream-box">
+              <div className="dream-box-head">
+                <span className="dream-box-role">
+                  <span className="dream-role-dot is-kept" />
+                  {L("当时保留（新记忆）", "Kept (new memory)")}
+                </span>
+                <span>{memoryKindLabel(change.related?.kind ?? "")}</span>
+              </div>
+              <p className="dream-box-text">{change.related?.text ?? ""}</p>
+            </div>
+          )
+        )}
+      </div>
+
+      {!hasRelated && !isForgotten && (
+        <div className="dream-legacy-hint">
+          <Info size={12} />
+          <span>{L("早期日志未记录当时保留的对应记忆", "Earlier logs did not record the kept memory")}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemoryDreamRunCard({
+  run,
+  project,
+  agent,
+  expanded,
+  detail,
+  detailLoading,
+  detailErr,
+  confirmingRollback,
+  rollingBack,
+  onToggleExpand,
+  onRetryDetail,
+  onStartRollback,
+  onCancelRollback,
+  onConfirmRollback,
+}: {
+  run: MemoryDreamRun;
+  project?: Project;
+  agent?: Agent;
+  expanded: boolean;
+  detail: MemoryDreamDetail | null;
+  detailLoading: boolean;
+  detailErr: string | null;
+  confirmingRollback: boolean;
+  rollingBack: boolean;
+  onToggleExpand: () => void;
+  onRetryDetail: () => void;
+  onStartRollback: () => void;
+  onCancelRollback: () => void;
+  onConfirmRollback: () => void;
+}) {
+  const { L } = useI18n();
+  const changeCount = run.changeCount ?? 0;
+  const hasChanges = changeCount > 0;
+  const changes = detail?.changes ?? [];
+  const restorableCount = detail ? changes.filter((c) => c.restorable).length : null;
+  const skippedCount = detail ? changes.length - restorableCount! : 0;
+  const allUnavailable = hasChanges && !run.rolledBack && restorableCount === 0;
+  const canRollback = hasChanges && !run.rolledBack && (restorableCount === null || restorableCount > 0);
+  const ReasonIcon = run.reason === "correction" ? RefreshCw : Sparkles;
+
   return (
     <article className="mem-item">
       <div className="mem-item-head">
         <div className="mem-tags">
-          <span className="mem-tag">
-            <Sparkles size={11} />
-            {L("整理运行", "Dream run")}
+          <span className={`mem-tag ${dreamReasonClass(run.reason)}`}>
+            <ReasonIcon size={11} />
+            {memoryDreamReasonLabel(run.reason)}
           </span>
+          {run.scope && <span className="mem-tag">{memoryScopeLabel(run.scope)}</span>}
+          {project && <span className="mem-owner"><Folder size={11} /><span>{project.name}</span></span>}
+          {agent && <span className="mem-owner"><AgentAvatar agent={agent} size={AVATAR_SIZE.chip} /><span>{agentName(agent)}</span></span>}
+          {!project && !agent && run.owner && <span className="mem-owner"><Folder size={11} /><span>{run.owner}</span></span>}
           {run.rolledBack && <span className="mem-tag is-muted">{L("已回滚", "Rolled back")}</span>}
         </div>
         <time className="mem-time" dateTime={run.createdAt} title={run.createdAt}>
           {formatMemoryDateTime(run.createdAt)}
         </time>
       </div>
+
       <p className="mem-item-text" aria-label={L("变更摘要", "Change summary")}>
         {run.summary || L("本次整理未记录变更摘要", "No change summary recorded")}
       </p>
-      {!run.rolledBack && (
-        <div className="mem-item-actions">
-          <button
-            type="button"
-            className="btn btn-sm ghost danger-ghost"
-            disabled={rollingBack}
-            onClick={onRollback}
-          >
-            <RotateCcw size={12} />
-            <span>{rollingBack ? L("回滚中…", "Rolling back…") : L("回滚", "Roll back")}</span>
-          </button>
+
+      {!expanded && (run.previewHidden || run.preview) && (
+        <p className={`dream-preview${run.previewHidden ? " is-hidden" : ""}`}>
+          {run.previewHidden
+            ? L("原记忆已遗忘，内容已隐藏", "Original memory forgotten; content hidden")
+            : run.preview}
+        </p>
+      )}
+
+      {expanded && hasChanges && (
+        <div className="dream-detail">
+          {detailLoading ? (
+            <div className="dream-detail-loading">
+              <WorkingIndicator tone="inherit" size={14} />
+              <span>{L("正在读取变更明细…", "Loading details…")}</span>
+            </div>
+          ) : detailErr ? (
+            <div className="dream-detail-err" role="alert">
+              <span>{detailErr}</span>
+              <button type="button" className="btn btn-sm" onClick={onRetryDetail}>
+                {L("重试", "Retry")}
+              </button>
+            </div>
+          ) : detail && changes.length > 0 ? (
+            changes.map((chg, idx) => (
+              <DreamChangeItem
+                key={`${run.id}-${idx}-${chg.before?.id ?? chg.action}`}
+                change={chg}
+                index={idx}
+                total={changes.length}
+                rolledBack={run.rolledBack}
+              />
+            ))
+          ) : null}
         </div>
       )}
+
+      {confirmingRollback ? (
+        <div className="mem-confirm" role="alert">
+          <span>
+            {skippedCount > 0
+              ? L(
+                  `将恢复可恢复的 ${restorableCount ?? 0} 条被归档旧记忆（另有 ${skippedCount} 条不可恢复将跳过），不会删除当前保留的新记忆。`,
+                  `This will restore ${restorableCount ?? 0} archived memor${(restorableCount ?? 0) === 1 ? "y" : "ies"} (${skippedCount} unavailable will be skipped). Currently kept memories will not be deleted.`,
+                )
+              : L(
+                  `将恢复这 ${restorableCount ?? changeCount} 条被归档的旧记忆，不会删除当前保留的新记忆。`,
+                  `This will restore ${restorableCount ?? changeCount} archived memor${(restorableCount ?? changeCount) === 1 ? "y" : "ies"}. Currently kept memories will not be deleted.`,
+                )}
+          </span>
+          <div className="mem-form-actions">
+            <button type="button" className="btn btn-sm" disabled={rollingBack} onClick={onCancelRollback}>
+              {L("取消", "Cancel")}
+            </button>
+            <button type="button" className="btn btn-sm danger" disabled={rollingBack} onClick={onConfirmRollback}>
+              {rollingBack ? L("回滚中…", "Rolling back…") : L("确认回滚", "Confirm rollback")}
+            </button>
+          </div>
+        </div>
+      ) : hasChanges ? (
+        <div className="mem-item-actions has-left">
+          <div className="mem-actions-left">
+            <button
+              type="button"
+              className="btn btn-sm ghost"
+              aria-expanded={expanded}
+              onClick={onToggleExpand}
+            >
+              {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              <span>
+                {expanded
+                  ? L("收起明细", "Hide details")
+                  : L(`查看明细 (${changeCount})`, `View details (${changeCount})`)}
+              </span>
+            </button>
+            {allUnavailable && (
+              <span className="mem-note">{L("无可恢复条目", "Nothing to restore")}</span>
+            )}
+          </div>
+          <div className="mem-actions-right">
+            {canRollback && (
+              <button
+                type="button"
+                className="btn btn-sm ghost danger-ghost"
+                disabled={rollingBack}
+                onClick={onStartRollback}
+              >
+                <RotateCcw size={12} />
+                <span>{L("回滚", "Roll back")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -121,6 +374,8 @@ export function MemoryDreamsPanel({
   dreamsErr,
   readyAgent,
   readyAgents,
+  agentMap,
+  projectMap,
   onRetryDreams,
   onOpenSettings,
   onOpenMemberSettings,
@@ -129,12 +384,104 @@ export function MemoryDreamsPanel({
 }: MemoryDreamsPanelProps) {
   const { L } = useI18n();
   const [busyId, setBusyId] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<MemoryDreamDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailErr, setDetailErr] = useState<string | null>(null);
+  const [confirmRollbackId, setConfirmRollbackId] = useState<string | null>(null);
 
-  const handleRollback = async (run: MemoryDreamRun) => {
+  const detailSeq = useRef(0);
+  const detailAbort = useRef<AbortController | null>(null);
+
+  const cancelDetail = () => {
+    detailSeq.current += 1;
+    detailAbort.current?.abort();
+    detailAbort.current = null;
+  };
+
+  useEffect(() => () => cancelDetail(), []);
+
+  const loadDetail = async (id: string, confirmAfterLoad = false) => {
+    cancelDetail();
+    const seq = ++detailSeq.current;
+    const ctrl = new AbortController();
+    detailAbort.current = ctrl;
+    setExpandedId(id);
+    setDetail(null);
+    setDetailErr(null);
+    setDetailLoading(true);
+    try {
+      const next = await api.getMemoryDreamDetail(id, ctrl.signal);
+      if (seq !== detailSeq.current) return;
+      setDetail(next);
+      setDetailErr(null);
+      if (confirmAfterLoad) {
+        const restorable = next.changes.filter((c) => c.restorable).length;
+        if (restorable > 0 && !next.rolledBack) {
+          setConfirmRollbackId(id);
+        } else {
+          setConfirmRollbackId(null);
+        }
+      }
+    } catch (e) {
+      if (seq !== detailSeq.current) return;
+      setDetailErr(errorText(e));
+      if (confirmAfterLoad) setConfirmRollbackId(null);
+    } finally {
+      if (seq === detailSeq.current) {
+        detailAbort.current = null;
+        setDetailLoading(false);
+      }
+    }
+  };
+
+  const handleToggleExpand = (run: MemoryDreamRun) => {
+    if (expandedId === run.id) {
+      cancelDetail();
+      setExpandedId(null);
+      setDetail(null);
+      setDetailErr(null);
+      setDetailLoading(false);
+      if (confirmRollbackId === run.id) setConfirmRollbackId(null);
+      return;
+    }
+    setConfirmRollbackId(null);
+    void loadDetail(run.id);
+  };
+
+  const handleStartRollback = (run: MemoryDreamRun) => {
+    if (expandedId === run.id && detail && detail.id === run.id && !detailLoading && !detailErr) {
+      setConfirmRollbackId(run.id);
+      return;
+    }
+    void loadDetail(run.id, true);
+  };
+
+  const handleConfirmRollback = async (run: MemoryDreamRun) => {
     setBusyId(run.id);
     try {
-      await onRollback(run);
-      onNotice({ kind: "ok", text: L("已回滚该次整理", "Run rolled back") });
+      const res = await onRollback(run);
+      setConfirmRollbackId(null);
+      if (expandedId === run.id) {
+        void loadDetail(run.id);
+      }
+      if (res.skipped > 0) {
+        onNotice({
+          kind: "ok",
+          text: L(
+            `已回滚：恢复 ${res.restored} 条旧记忆，跳过 ${res.skipped} 条不可恢复记忆（当前保留的新记忆未受影响）`,
+            `Rolled back: restored ${res.restored} old memor${res.restored === 1 ? "y" : "ies"}, skipped ${res.skipped} unavailable (kept memories unchanged)`,
+          ),
+        });
+      } else {
+        onNotice({
+          kind: "ok",
+          text: L(
+            `已回滚：恢复 ${res.restored} 条旧记忆（当前保留的新记忆未受影响）`,
+            `Rolled back: restored ${res.restored} old memor${res.restored === 1 ? "y" : "ies"} (kept memories unchanged)`,
+          ),
+        });
+      }
     } catch (e) {
       onNotice({ kind: "err", text: L("回滚失败：", "Rollback failed: ") + errorText(e) });
     } finally {
@@ -166,14 +513,30 @@ export function MemoryDreamsPanel({
         />
       ) : (
         <div className="mem-list">
-          {dreams.map((run) => (
-            <MemoryDreamRunCard
-              key={run.id}
-              run={run}
-              rollingBack={busyId === run.id}
-              onRollback={() => void handleRollback(run)}
-            />
-          ))}
+          {dreams.map((run) => {
+            const isExpanded = expandedId === run.id;
+            const project = run.scope === "project" && run.owner ? projectMap.get(run.owner) : undefined;
+            const agent = run.scope === "agent" && run.owner ? agentMap.get(run.owner) : undefined;
+            return (
+              <MemoryDreamRunCard
+                key={run.id}
+                run={run}
+                project={project}
+                agent={agent}
+                expanded={isExpanded}
+                detail={isExpanded ? detail : null}
+                detailLoading={isExpanded && detailLoading}
+                detailErr={isExpanded ? detailErr : null}
+                confirmingRollback={confirmRollbackId === run.id}
+                rollingBack={busyId === run.id}
+                onToggleExpand={() => handleToggleExpand(run)}
+                onRetryDetail={() => void loadDetail(run.id)}
+                onStartRollback={() => handleStartRollback(run)}
+                onCancelRollback={() => setConfirmRollbackId(null)}
+                onConfirmRollback={() => void handleConfirmRollback(run)}
+              />
+            );
+          })}
         </div>
       )}
     </div>

@@ -170,7 +170,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	save(t, svc, actor, Input{Text: "数据库使用SQLite。", Scope: ScopeProject})
 	runs, err := svc.Dream(ctx)
 	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并"), "dream %v %+v", err, runs)
-	must(t, len(lst("SQLite")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("SQLite")) == 2, "dream duplicate/rollback %+v", lst("SQLite"))
+	must(t, len(lst("SQLite")) == 1, "dream duplicate %+v", lst("SQLite"))
+	rbRes, err := svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack && len(lst("SQLite")) == 2, "dream duplicate/rollback %v %+v %+v", err, rbRes, lst("SQLite"))
 	m5 := save(t, svc, actor, Input{Text: "缓存使用 Redis 集群", Scope: ScopeProject})
 	m6 := save(t, svc, actor, Input{Text: "缓存使用Redis集群。", Scope: ScopeProject})
 	runs, _ = svc.Dream(ctx)
@@ -180,7 +182,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	if active[0].ID == m6.ID {
 		dupID = m5.ID
 	}
-	must(t, svc.DeleteItem(ctx, dupID) == nil && svc.RollbackDream(ctx, runs[0].ID) == nil, "rollback after forget")
+	must(t, svc.DeleteItem(ctx, dupID) == nil, "forget dup")
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Skipped == 1 && rbRes.RolledBack, "rollback after forget %v %+v", err, rbRes)
 	active = lst("Redis")
 	must(t, len(active) == 1 && active[0].ID != dupID, "rollback revived forgotten %+v", active)
 	dup1 := save(t, svc, actor, Input{Text: "部署使用 Docker Compose。", Scope: ScopeProject})
@@ -189,7 +193,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	keyOld := save(t, svc, actor, Input{Text: "部署端口: 8081", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
 	keyNew := save(t, svc, actor, Input{Text: "部署端口: 8082", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
 	runs, _ = svc.ListDreams(ctx)
-	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条" && svc.RollbackDream(ctx, runs[0].ID) == nil, "key correction %+v %+v %+v", keyOld, keyNew, runs)
+	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条", "key correction %+v %+v %+v", keyOld, keyNew, runs)
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack, "correction rollback %v %+v", err, rbRes)
 	active = lst("8081")
 	must(t, len(active) == 1 && active[0].ID == keyOld.ID, "correction rollback %+v", active)
 	semOld := save(t, svc, actor, Input{Text: "生产数据库是 PostgreSQL 15", Scope: ScopeProject})
@@ -198,7 +204,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	proposal = `{"proposals":[{"older":"` + semOld.ID + `","newer":"` + semNew.ID + `","reason":"duplicate"}]}`
 	mu.Unlock()
 	runs, err = svc.Dream(ctx)
-	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并") && len(lst("PostgreSQL")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("PostgreSQL")) == 2, "completer dream %v %+v", err, runs)
+	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并") && len(lst("PostgreSQL")) == 1, "completer dream %v %+v", err, runs)
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored >= 1 && rbRes.RolledBack && len(lst("PostgreSQL")) == 2, "completer rollback %v %+v %+v", err, rbRes, lst("PostgreSQL"))
 	_, err = svc.SetConfig(ctx, Config{DreamEnabled: true, DreamIntervalMinutes: 1, AgentID: "agent-a"})
 	must(t, err == nil && svc.WorkerRunning(), "dream worker %v", err)
 	time.Sleep(100 * time.Millisecond)
@@ -264,7 +272,9 @@ func TestWALAndV1Upgrade(t *testing.T) {
 	list, err := svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "SQLite", Limit: 10})
 	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-1" && list[0].Updated == 1700000000000 && list[0].Version == 1, "legacy search %v %+v", err, list)
 	runs, err := svc.ListDreams(ctx)
-	must(t, err == nil && len(runs) == 1 && runs[0].ID == "legacy-run" && svc.RollbackDream(ctx, "legacy-run") == nil, "legacy dreams %v %+v", err, runs)
+	must(t, err == nil && len(runs) == 1 && runs[0].ID == "legacy-run", "legacy dreams %v %+v", err, runs)
+	rbRes, err := svc.RollbackDream(ctx, "legacy-run")
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack, "legacy rollback %v %+v", err, rbRes)
 	list, err = svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "旧库去重条目", Limit: 10})
 	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-2" && list[0].Archived == "", "legacy rollback %v %+v", err, list)
 	_, err = svc.Save(ctx, Actor{Project: oldProj}, Input{Text: "升级后新记忆", Scope: ScopeProject})
@@ -782,4 +792,78 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 			must(t, elapsed >= 4*time.Second && elapsed <= 6*time.Second, "cancel elapsed=%v", elapsed)
 		})
 	})
+}
+
+func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
+	ctx := context.Background()
+	svc := openSvc(t, t.TempDir())
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj")}
+
+	// 1. Key correction records Related snapshot, preview, and reason.
+	oldRule := save(t, svc, actor, Input{Text: "旧规则：发布前跑全量测试", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
+	newRule := save(t, svc, actor, Input{Text: "新规则：发布前跑单测和静态门禁", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
+	runs, err := svc.ListDreams(ctx)
+	must(t, err == nil && len(runs) == 1, "list dreams %v %+v", err, runs)
+	r := runs[0]
+	must(t, r.Reason == "correction" && r.Scope == ScopeProject && r.ChangeCount == 1 && !r.PreviewHidden && strings.Contains(r.Preview, "旧规则"), "run view %+v", r)
+	detail, err := svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && len(detail.Changes) == 1, "detail %v %+v", err, detail)
+	ch := detail.Changes[0]
+	must(t, ch.Action == "superseded" && ch.Restorable && ch.Before != nil && ch.Before.ID == oldRule.ID && ch.Related != nil && ch.Related.ID == newRule.ID, "detail change %+v", ch)
+
+	// 2. Forgetting Related hides Related text strictly while keeping Before readable.
+	must(t, svc.DeleteItem(ctx, newRule.ID) == nil, "forget related")
+	detail, err = svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && detail.Changes[0].Related == nil && detail.Changes[0].RelatedUnavailable == "forgotten" && detail.Changes[0].Before != nil && detail.Changes[0].Restorable, "related redaction %+v", detail.Changes[0])
+
+	// 3. Forgetting Before (via forgotten row with same fingerprint) hides both Preview and Detail Before.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		forgotten := oldRule
+		forgotten.ID = "forgotten-copy"
+		forgotten.Archived = "forgotten"
+		return svc.put(ctx, tx, &forgotten)
+	}) == nil, "seed forgotten copy")
+	runs, err = svc.ListDreams(ctx)
+	must(t, err == nil && runs[0].PreviewHidden && runs[0].Preview == "", "preview hidden %+v", runs[0])
+	detail, err = svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && detail.Changes[0].Before == nil && detail.Changes[0].Unavailable == "forgotten" && !detail.Changes[0].Restorable, "before redaction %+v", detail.Changes[0])
+
+	// 4. Rollback reports skipped count when blocked by forgotten fence.
+	rb, err := svc.RollbackDream(ctx, r.ID)
+	must(t, err == nil && rb.Restored == 0 && rb.Skipped == 1 && rb.RolledBack, "rollback skipped %v %+v", err, rb)
+
+	// 5. Legacy dream JSON without related field degrades cleanly.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		legacyOld := Memory{ID: "leg-old", Scope: ScopeGlobal, Kind: KindFact, Text: "早期规则正文内容", Version: 1, Updated: 1700000000000}
+		legacyAfter := legacyOld
+		legacyAfter.Archived = "superseded"
+		raw, _ := json.Marshal([]dreamChange{{Before: legacyOld, After: legacyAfter, Action: "superseded"}})
+		if err := svc.put(ctx, tx, &legacyAfter); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('leg-run','global','',1700000000001,'correction','冲突消解 1 条',?,0)", string(raw))
+		return err
+	}) == nil, "seed legacy run")
+	legDetail, err := svc.GetDreamDetail(ctx, "leg-run")
+	must(t, err == nil && len(legDetail.Changes) == 1 && legDetail.Changes[0].Related == nil && legDetail.Changes[0].RelatedUnavailable == "" && legDetail.Changes[0].Before != nil && legDetail.Changes[0].Restorable, "legacy detail %+v", legDetail)
+
+	// 6. Unknown dream returns ErrNotFound.
+	_, err = svc.GetDreamDetail(ctx, "missing-dream-id")
+	must(t, errors.Is(err, ErrNotFound), "missing detail err %v", err)
+
+	// 7. dreamTx skips stale versions and does not record unapplied changes.
+	fresh := save(t, svc, actor, Input{Text: "并发版本一", Scope: ScopeProject})
+	stale := fresh
+	freshUpdated := fresh
+	freshUpdated.Text = "并发版本二"
+	must(t, svc.UpdateItem(ctx, fresh.ID, freshUpdated.Text, freshUpdated.Kind) == nil, "bump version")
+	after := stale
+	after.Archived = "duplicate"
+	var skippedRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		skippedRun, e = svc.dreamTx(ctx, tx, ScopeProject, actor.Project, "idle", []dreamChange{{Before: stale, After: after, Action: "duplicate"}})
+		return e
+	}) == nil, "dreamTx stale")
+	must(t, skippedRun.ChangeCount == 0 && skippedRun.Summary == "无需整理", "stale edit should be skipped %+v", skippedRun)
 }

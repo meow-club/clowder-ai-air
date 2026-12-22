@@ -17,6 +17,15 @@ export const memoryKindLabel = (kind: string): string =>
   MEMORY_KINDS.find((item) => item.value === kind)?.label ?? (kind || tr("未分类", "Uncategorized"));
 export const memoryScopeLabel = (scope: string): string =>
   MEMORY_SCOPES.find((item) => item.value === scope)?.label ?? (scope || tr("未知范围", "Unknown scope"));
+export function memoryDreamReasonLabel(reason?: string): string {
+  if (reason === "correction") return tr("写入时更新", "Updated on save");
+  if (reason === "manual") return tr("手动整理", "Manual organize");
+  return tr("空闲整理", "Idle organize");
+}
+export function memoryDreamActionLabel(action?: string): string {
+  if (action === "superseded") return tr("被新记忆替代", "Superseded by newer memory");
+  return tr("与保留项重复", "Duplicate of kept memory");
+}
 export type MemoryConfigDraft = {
   enabled: boolean; dreamEnabled: boolean;
   dreamIntervalMinutes: string; agentId: string;

@@ -32,7 +32,34 @@
 .mem-time { margin-left: auto; font-size: 0.82143rem; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 .mem-item-text { margin: 0; font-size: 0.96429rem; line-height: 1.65; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mem-item-actions, .mem-form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.mem-item-actions.has-left { justify-content: space-between; }
+.mem-actions-left, .mem-actions-right { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mem-tag.is-reason-correction { background: var(--blue-tint); color: var(--blue); }
+.mem-tag.is-reason-idle { background: var(--subtle); color: var(--ink-2); }
+.mem-tag.is-reason-manual { background: var(--green-tint); color: var(--green); }
+.dream-preview { margin: -2px 0 0; font-size: 0.85714rem; line-height: 1.5; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dream-preview.is-hidden { font-style: italic; }
+.dream-detail { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 10px; }
+.dream-detail-loading { display: inline-flex; align-items: center; gap: 7px; font-size: 0.85714rem; color: var(--ink-3); padding: 4px 0; }
+.dream-detail-err { padding: 8px 10px; border-radius: 8px; background: var(--danger-tint); color: var(--danger); font-size: 0.85714rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.dream-change-row { display: flex; flex-direction: column; gap: 6px; }
+.dream-change-row + .dream-change-row { padding-top: 10px; border-top: 1px dashed var(--hairline); }
+.dream-change-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 0.82143rem; color: var(--ink-2); }
+.dream-change-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--ink-2); }
+.dream-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dream-compare.is-single { grid-template-columns: minmax(0, 1fr); }
+.dream-box { background: var(--subtle); border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.dream-box-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 0.78571rem; color: var(--ink-3); }
+.dream-box-role { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--ink-2); }
+.dream-role-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; }
+.dream-role-dot.is-archived { background: var(--amber); }
+.dream-role-dot.is-kept { background: var(--green); }
+.dream-role-dot.is-forgotten { background: var(--ink-3); }
+.dream-box-text { margin: 0; font-size: 0.89286rem; line-height: 1.58; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dream-box-hidden { display: flex; align-items: center; gap: 7px; font-size: 0.85714rem; color: var(--ink-3); padding: 2px 0; }
+.dream-legacy-hint { font-size: 0.82143rem; color: var(--ink-3); display: inline-flex; align-items: center; gap: 5px; }
 .mem-confirm { padding: 8px 10px; border-radius: 8px; background: var(--danger-tint); color: var(--danger); font-size: 0.85714rem; display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; }
+.mem-confirm > span { flex: 1; min-width: 180px; line-height: 1.5; }
 .mem-form { padding: 11px; border-radius: 10px; background: var(--card); box-shadow: var(--card-shadow); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .mem-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 7px; }
 .mem-textarea { width: 100%; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--hairline); background: var(--canvas); color: var(--ink-strong); font-size: 0.89286rem; outline: none; }
@@ -52,4 +79,5 @@
   .mem-search { flex: 1 0 100%; flex-wrap: nowrap; width: auto; max-width: none; }
   .mem-item { padding: 11px 12px; }
   .mem-item-actions { justify-content: flex-start; }
+  .dream-compare { grid-template-columns: minmax(0, 1fr); }
 }

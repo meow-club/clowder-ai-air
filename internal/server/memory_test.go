@@ -841,3 +841,61 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 		t.Fatal("runner did not observe caller cancellation")
 	}
 }
+
+func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open: %v", err)
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetMemoryDir(root)
+	defer func() { _ = srv.Close() }()
+	h := srv.Handler()
+
+	do := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Host = "127.0.0.1:3030"
+		req.RemoteAddr = "127.0.0.1:54321"
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	svc := srv.memoryService()
+	_, err = svc.Save(ctx, memory.Actor{}, memory.Input{Text: "旧版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
+	memTestMust(t, err == nil, "save old: %v", err)
+	_, err = svc.Save(ctx, memory.Actor{}, memory.Input{Text: "新版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
+	memTestMust(t, err == nil, "save new: %v", err)
+
+	rec := do("GET", "/api/v1/memory/dreams", nil)
+	memTestMust(t, rec.Code == 200, "list dreams: %d %s", rec.Code, rec.Body.String())
+	var listResp struct {
+		Runs []memory.DreamRunView `json:"runs"`
+	}
+	memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &listResp) == nil && len(listResp.Runs) == 1, "runs: %s", rec.Body.String())
+	run := listResp.Runs[0]
+	memTestMust(t, run.Reason == "correction" && run.ChangeCount == 1 && strings.Contains(run.Preview, "旧版本记忆"), "run: %+v", run)
+
+	rec = do("GET", "/api/v1/memory/dreams/does-not-exist", nil)
+	memTestMust(t, rec.Code == 404, "missing detail: %d %s", rec.Code, rec.Body.String())
+
+	rec = do("GET", "/api/v1/memory/dreams/"+run.ID, nil)
+	memTestMust(t, rec.Code == 200, "detail: %d %s", rec.Code, rec.Body.String())
+	var detail memory.DreamDetailView
+	memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &detail) == nil && len(detail.Changes) == 1, "decode detail: %s", rec.Body.String())
+	memTestMust(t, detail.Changes[0].Before != nil && detail.Changes[0].Related != nil && detail.Changes[0].Restorable, "detail change: %+v", detail.Changes[0])
+
+	rec = do("POST", "/api/v1/memory/dreams/"+run.ID+"/rollback", nil)
+	memTestMust(t, rec.Code == 200, "rollback: %d %s", rec.Code, rec.Body.String())
+	var rb memory.DreamRollbackResult
+	memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &rb) == nil && rb.Restored == 1 && rb.Skipped == 0 && rb.RolledBack, "rb: %s", rec.Body.String())
+}

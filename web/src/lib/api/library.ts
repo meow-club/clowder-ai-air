@@ -97,7 +97,52 @@ export interface MemoryCreateRequest { text: string; kind: MemoryKind; scope: Me
 
 export interface MemoryItemsResponse { items: MemoryItem[]; }
 
-export interface MemoryDreamRun { id: string; createdAt: string; summary: string; rolledBack: boolean; }
+export interface MemoryDreamRun {
+  id: string;
+  createdAt: string;
+  summary: string;
+  rolledBack: boolean;
+  reason?: string;
+  scope?: string;
+  owner?: string;
+  changeCount?: number;
+  preview?: string;
+  previewHidden?: boolean;
+}
+
+export interface MemoryDreamRef {
+  id: string;
+  kind: string;
+  text: string;
+}
+
+export interface MemoryDreamChange {
+  action: string;
+  before?: MemoryDreamRef;
+  after: { archived: string };
+  related?: MemoryDreamRef;
+  restorable: boolean;
+  unavailable?: "forgotten" | "missing" | string;
+  relatedUnavailable?: "forgotten" | string;
+}
+
+export interface MemoryDreamDetail {
+  id: string;
+  createdAt: string;
+  reason?: string;
+  scope?: string;
+  owner?: string;
+  summary: string;
+  changeCount: number;
+  rolledBack: boolean;
+  changes: MemoryDreamChange[];
+}
+
+export interface MemoryDreamRollbackResult {
+  restored: number;
+  skipped: number;
+  rolledBack: boolean;
+}
 
 export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
@@ -554,7 +599,9 @@ export const libraryApi = {
   deleteMemoryItem: (id: string) =>
     req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
   listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  getMemoryDreamDetail: (id: string, signal?: AbortSignal) =>
+    req<MemoryDreamDetail>(`/api/v1/memory/dreams/${encodeURIComponent(id)}`, signal ? { signal } : undefined),
   runMemoryDream: () => req<{ ok: boolean }>("/api/v1/memory/dreams", { method: "POST" }),
   rollbackMemoryDream: (id: string) =>
-    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+    req<MemoryDreamRollbackResult>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
 };
