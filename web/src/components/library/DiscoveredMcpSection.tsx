@@ -117,7 +117,7 @@ export function McpVariantDiffPanel({
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api.takeoverDiscoveredMCP(group.name, sourceAgentId, validTargets);
+      const res = await api.takeoverDiscoveredMCP(group.name, sourceAgentId, validTargets, activeVariant.id);
       applyView(res.view);
       const failedCount = Object.keys(res.result.failed ?? {}).length;
       const backupNote = res.result.backupPaths?.length

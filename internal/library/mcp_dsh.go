@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ============================================================================
@@ -141,6 +143,65 @@ func yamlKey(k string) string {
 	return strconv.Quote(k)
 }
 
+func dshPluginNodeMeta(plugin, entry *yaml.Node) (serverName string, isMCPClient, managed bool) {
+	if plugin == nil || plugin.Kind != yaml.MappingNode {
+		return "", false, false
+	}
+	nameNode := yamlMapValue(plugin, "name")
+	if nameNode == nil || nameNode.Value != "@deepseek-ai/dsh-mcp-client" {
+		return "", false, false
+	}
+	if cfg := yamlMapValue(plugin, "config"); cfg != nil && cfg.Kind == yaml.MappingNode {
+		if sn := yamlMapValue(cfg, "serverName"); sn != nil {
+			serverName = strings.TrimSpace(sn.Value)
+		}
+	}
+	if idNode := yamlMapValue(plugin, "id"); idNode != nil {
+		idVal := strings.TrimSpace(idNode.Value)
+		if strings.HasPrefix(idVal, "clowder-mcp-") || strings.HasPrefix(idVal, "magpie-mcp-") {
+			managed = true
+		}
+	}
+	comments := plugin.HeadComment + "\n"
+	if entry != nil {
+		comments += entry.HeadComment
+	}
+	if strings.Contains(comments, "# clowder") || strings.Contains(comments, "# magpie") {
+		managed = true
+	}
+	return serverName, true, managed
+}
+
+func renderDshPluginNode(s MCPServer) (*yaml.Node, error) {
+	lines, err := renderDshMCPItem(s)
+	if err != nil {
+		return nil, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")+"\n"), &doc); err != nil || len(doc.Content) == 0 {
+		return nil, fmt.Errorf("render dsh plugin node %q: %w", s.Name, err)
+	}
+	seq := doc.Content[0]
+	if seq.Kind != yaml.SequenceNode || len(seq.Content) == 0 {
+		return nil, fmt.Errorf("render dsh plugin node %q: unexpected yaml root", s.Name)
+	}
+	insertNode := yamlMapValue(seq.Content[0], "insert")
+	if insertNode == nil || insertNode.Kind != yaml.SequenceNode || len(insertNode.Content) == 0 {
+		return nil, fmt.Errorf("render dsh plugin node %q: missing insert sequence", s.Name)
+	}
+	return insertNode.Content[0], nil
+}
+
+func newDshInsertEntry(plugin *yaml.Node) *yaml.Node {
+	return &yaml.Node{
+		Kind: yaml.MappingNode,
+		Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Value: "insert"},
+			{Kind: yaml.SequenceNode, Content: []*yaml.Node{plugin}},
+		},
+	}
+}
+
 func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owned map[string]bool) ([]string, bool, error) {
 	raw, err := os.ReadFile(path)
 	existed := err == nil
@@ -152,12 +213,22 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	}
 
 	orig := string(raw)
-	doc, err := parseDshPatchFile(orig)
-	if err != nil {
-		return nil, false, err
+	var doc yaml.Node
+	if strings.TrimSpace(orig) != "" {
+		if err := yaml.Unmarshal([]byte(orig), &doc); err != nil {
+			return nil, false, err
+		}
+	}
+	if len(doc.Content) == 0 {
+		doc.Kind = yaml.DocumentNode
+		doc.Content = []*yaml.Node{{Kind: yaml.SequenceNode}}
+	}
+	seq := doc.Content[0]
+	if seq.Kind != yaml.SequenceNode {
+		return nil, false, fmt.Errorf("parse %s: expected YAML sequence", path)
 	}
 
-	desiredItems := map[string][]string{}
+	desiredNodes := map[string]*yaml.Node{}
 	var written []string
 	names := make([]string, 0, len(desired))
 	for n := range desired {
@@ -165,65 +236,78 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		blk, rerr := renderDshMCPItem(desired[n])
+		node, rerr := renderDshPluginNode(desired[n])
 		if rerr != nil {
 			continue
 		}
-		desiredItems[n] = blk
+		desiredNodes[n] = node
 		written = append(written, n)
 	}
 
-	var nextItems [][]string
 	placed := map[string]bool{}
-	for _, item := range doc.items {
-		srvName, managed := dshManagedItemName(item)
-		if !managed {
-			// If an unmarked client block shares serverName with a desired managed server,
-			// replace it in place so taking over never creates duplicate DSH entries.
-			if parsed, ok := parseDshMCPItem(item); ok {
-				if blk, want := desiredItems[parsed.Server.Name]; want {
-					if !placed[parsed.Server.Name] {
-						nextItems = append(nextItems, blk)
-						placed[parsed.Server.Name] = true
-					}
-					continue
+	didChange := false
+	keptEntries := make([]*yaml.Node, 0, len(seq.Content)+len(written))
+
+	for _, entry := range seq.Content {
+		if entry.Kind != yaml.MappingNode {
+			keptEntries = append(keptEntries, entry)
+			continue
+		}
+		insertNode := yamlMapValue(entry, "insert")
+		if insertNode == nil || insertNode.Kind != yaml.SequenceNode {
+			keptEntries = append(keptEntries, entry)
+			continue
+		}
+		nextPlugins := make([]*yaml.Node, 0, len(insertNode.Content))
+		for _, plugin := range insertNode.Content {
+			srvName, isMCP, managed := dshPluginNodeMeta(plugin, entry)
+			if !isMCP {
+				nextPlugins = append(nextPlugins, plugin)
+				continue
+			}
+			if wantNode, ok := desiredNodes[srvName]; ok {
+				if !placed[srvName] {
+					nextPlugins = append(nextPlugins, wantNode)
+					placed[srvName] = true
 				}
+				didChange = true
+				continue
 			}
-			nextItems = append(nextItems, item)
-			continue
-		}
-		if blk, ok := desiredItems[srvName]; ok {
-			if !placed[srvName] {
-				nextItems = append(nextItems, blk)
-				placed[srvName] = true
+			if managed && owned[srvName] {
+				didChange = true
+				continue
 			}
+			nextPlugins = append(nextPlugins, plugin)
+		}
+		if len(nextPlugins) == 0 {
+			didChange = true
 			continue
 		}
-		if owned[srvName] {
-			continue
-		}
-		nextItems = append(nextItems, item)
+		insertNode.Content = nextPlugins
+		keptEntries = append(keptEntries, entry)
 	}
+
 	for _, n := range written {
 		if !placed[n] {
-			nextItems = append(nextItems, desiredItems[n])
+			keptEntries = append(keptEntries, newDshInsertEntry(desiredNodes[n]))
+			didChange = true
 		}
 	}
 
-	var outLines []string
-	outLines = append(outLines, doc.head...)
-	for _, item := range nextItems {
-		outLines = append(outLines, item...)
+	if !didChange {
+		return written, false, nil
 	}
+	seq.Content = keptEntries
+
 	var next string
-	if len(nextItems) == 0 && existed {
-		if len(doc.head) > 0 {
-			next = strings.Join(doc.head, "\n") + "\n[]\n"
-		} else {
-			next = "[]\n"
+	if len(keptEntries) == 0 && existed {
+		next = "[]\n"
+	} else {
+		outBytes, merr := yaml.Marshal(&doc)
+		if merr != nil {
+			return nil, false, merr
 		}
-	} else if len(outLines) > 0 {
-		next = strings.Join(outLines, "\n") + "\n"
+		next = string(outBytes)
 	}
 
 	if next == orig {

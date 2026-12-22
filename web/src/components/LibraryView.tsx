@@ -418,6 +418,12 @@ export function LibraryView({
   const [data, setData] = useState<LibraryViewData | null>(cachedView);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<LibraryNotice | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (notice?.kind === "err") {
+      noticeRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [notice]);
   const bannerRef = useRef<HTMLElement | null>(null);
 
   const {
@@ -459,7 +465,7 @@ export function LibraryView({
       <div className="lib-body">
         <div className="lib-inner">
           {notice && (
-            <div className={`lib-banner is-${notice.kind}`}>
+            <div ref={noticeRef} className={`lib-banner is-${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
               <span>{notice.text}</span>
               <button type="button" onClick={() => setNotice(null)} aria-label={L("关闭提示", "Dismiss notice")}>
                 <X size={13} />

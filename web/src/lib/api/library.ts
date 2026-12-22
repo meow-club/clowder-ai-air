@@ -403,12 +403,12 @@ export const libraryApi = {
       `/api/v1/library/mcp/residuals/${encodeURIComponent(name)}/cleanup`,
       { method: "POST" },
     ),
-  takeoverDiscoveredMCP: (name: string, sourceAgentId: string, agents: string[]) =>
+  takeoverDiscoveredMCP: (name: string, sourceAgentId: string, agents: string[], variantId?: string) =>
     req<LibraryMutationResponse & { result: LibraryMCPTakeoverResult }>(
       `/api/v1/library/mcp/discovered/${encodeURIComponent(name)}/takeover`,
       {
         method: "POST",
-        body: JSON.stringify({ sourceAgentId, agents }),
+        body: JSON.stringify({ sourceAgentId, variantId: variantId ?? "", agents }),
       },
     ),
   setLibraryMCPRouter: (enabled: boolean) =>

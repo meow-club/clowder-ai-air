@@ -511,17 +511,9 @@ async function runAddAllBuiltinResiduals(
           const bad = (res.view?.problems ?? []).filter((p) => p.kind === "mcp");
           outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
         } else if (r.name === "clowder-artifacts") {
-          const res = await api.upsertLibraryMCP({
-            name: "clowder-artifacts",
-            transport: "stdio",
-            command: "clowder",
-            args: ["mcp", "artifacts"],
-            agents: [],
-            allAgents: true,
-            local: true,
-          });
-          latestView = res.view;
-          const bad = (res.sync.problems ?? []).filter((p) => p.kind === "mcp");
+          const res = await api.setArtifactsMCP(true);
+          if (res.view) latestView = res.view;
+          const bad = (res.view?.problems ?? []).filter((p) => p.kind === "mcp");
           outcomes.push(bad.length ? { name: r.name, ok: false, error: bad[0].error } : { name: r.name, ok: true });
         }
       } catch (e) {

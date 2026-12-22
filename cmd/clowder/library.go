@@ -598,18 +598,16 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		if len(rest) < 1 {
 			return fmt.Errorf("usage: clowder library mcp show <name>")
 		}
-		view, err := mgr.View()
+		s, ok, err := mgr.GetMCP(rest[0])
 		if err != nil {
 			return err
 		}
-		for _, s := range view.MCP {
-			if s.Name == rest[0] {
-				enc := json.NewEncoder(out)
-				enc.SetIndent("", "  ")
-				return enc.Encode(s)
-			}
+		if !ok {
+			return fmt.Errorf("MCP server %q not found", rest[0])
 		}
-		return fmt.Errorf("MCP server %q not found", rest[0])
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(s)
 	case "agents":
 		if len(rest) < 2 {
 			return fmt.Errorf("usage: clowder library mcp agents <name> <a,b...|all|none>")

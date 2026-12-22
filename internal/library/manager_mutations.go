@@ -313,7 +313,9 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 	res, err := m.mutateAndSync(func(lib *Library) error {
 		for i, existing := range lib.MCP {
 			if existing.Name == srv.Name {
-				preserveRedactedMCPSecrets(&srv, existing)
+				if err := preserveRedactedMCPSecrets(&srv, existing); err != nil {
+					return err
+				}
 				if builtin {
 					srv.AllAgents, srv.Agents = existing.AllAgents, existing.Agents
 					if !srv.AllAgents && existing.Disabled && len(srv.Agents) == 0 {

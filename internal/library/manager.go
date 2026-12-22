@@ -496,6 +496,23 @@ func buildMCPViews(lib *Library) []MCPServer {
 	return mcpList
 }
 
+// GetMCP returns the stored (unredacted) definition for a single named MCP server.
+// Use View() for list/UI display so credentials remain redacted.
+func (m *Manager) GetMCP(name string) (MCPServer, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lib, _, err := m.loadLocked()
+	if err != nil {
+		return MCPServer{}, false, err
+	}
+	for _, s := range lib.MCP {
+		if s.Name == name {
+			return cloneMCPServer(s), true, nil
+		}
+	}
+	return MCPServer{}, false, nil
+}
+
 func buildProjectViews(lib *Library) []ProjectView {
 	projects := make([]ProjectView, 0, len(lib.Projects))
 	for _, p := range lib.Projects {

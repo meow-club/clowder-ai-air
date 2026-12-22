@@ -127,10 +127,13 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 // TakeoverDiscoveredMCP imports an unregistered discovered external MCP server
 // directly from sourceAgentID's config file on disk (so literal env/header secrets
 // never pass through the browser) and writes it only to targetAgents after backing
-// up each file. Already-registered library entries are rejected (diff view is read-only).
-func (m *Manager) TakeoverDiscoveredMCP(name, sourceAgentID string, targetAgents []string) (MCPTakeoverResult, error) {
+// up each file. When variantID is provided, the server re-reads disk and requires
+// an exact fingerprint match before taking over. Already-registered library entries
+// are rejected (diff view is read-only).
+func (m *Manager) TakeoverDiscoveredMCP(name, sourceAgentID, variantID string, targetAgents []string) (MCPTakeoverResult, error) {
 	name = strings.TrimSpace(name)
 	sourceAgentID = strings.TrimSpace(sourceAgentID)
+	variantID = strings.TrimSpace(variantID)
 	if err := validateServerName(name); err != nil {
 		return MCPTakeoverResult{}, err
 	}
@@ -142,14 +145,14 @@ func (m *Manager) TakeoverDiscoveredMCP(name, sourceAgentID string, targetAgents
 		return MCPTakeoverResult{}, errors.New("at least one target agent must be selected")
 	}
 
-	res, err := m.takeoverDiscoveredMCPLocked(name, sourceAgentID, selected)
+	res, err := m.takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID, selected)
 	if err == nil {
 		m.notifyRouterChanged()
 	}
 	return res, err
 }
 
-func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, selected []string) (MCPTakeoverResult, error) {
+func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID string, selected []string) (MCPTakeoverResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -172,11 +175,18 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 		}
 		for _, p := range append([]string{g.primary.MCPPath}, g.primary.MCPAlso...) {
 			for _, item := range readAgentMCPServersParsed(p, g.primary.MCPFormat) {
-				if item.Server.Name == name {
-					cp := item
-					sourceItem = &cp
-					break
+				if item.Server.Name != name {
+					continue
 				}
+				if variantID != "" {
+					fp := mcpConfigFingerprint(normalizeForCompare(item.Server), item.ParseIncomplete)
+					if fp != variantID {
+						continue
+					}
+				}
+				cp := item
+				sourceItem = &cp
+				break
 			}
 			if sourceItem != nil {
 				break
@@ -185,6 +195,9 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID string, select
 		break
 	}
 	if sourceItem == nil {
+		if variantID != "" {
+			return MCPTakeoverResult{}, fmt.Errorf("selected variant %q for MCP server %q not found in agent %q (config may have changed; refresh and retry)", variantID, name, sourceAgentID)
+		}
 		return MCPTakeoverResult{}, fmt.Errorf("MCP server %q not found in agent %q", name, sourceAgentID)
 	}
 	if m.isBuiltinMCPResidual(sourceItem.Server) {

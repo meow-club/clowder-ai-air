@@ -326,13 +326,14 @@ func (s *Server) handleTakeoverDiscoveredMCP(w http.ResponseWriter, r *http.Requ
 	name := r.PathValue("name")
 	var body struct {
 		SourceAgentID string   `json:"sourceAgentId"`
+		VariantID     string   `json:"variantId"`
 		Agents        []string `json:"agents"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json")
 		return
 	}
-	res, err := s.libMgr().TakeoverDiscoveredMCP(name, body.SourceAgentID, body.Agents)
+	res, err := s.libMgr().TakeoverDiscoveredMCP(name, body.SourceAgentID, body.VariantID, body.Agents)
 	if err != nil {
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return

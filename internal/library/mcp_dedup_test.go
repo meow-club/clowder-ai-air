@@ -213,12 +213,12 @@ args = [123, "bad"]
 	}
 
 	// Zero-agent takeover must be rejected server-side
-	if _, err := mgr.TakeoverDiscoveredMCP("github", "claude", nil); err == nil {
+	if _, err := mgr.TakeoverDiscoveredMCP("github", "claude", "", nil); err == nil {
 		t.Fatalf("expected error on zero target agents")
 	}
 
 	// Incomplete config takeover must be rejected server-side
-	if _, err := mgr.TakeoverDiscoveredMCP("broken-cfg", "codex", []string{"codex"}); err == nil {
+	if _, err := mgr.TakeoverDiscoveredMCP("broken-cfg", "codex", "", []string{"codex"}); err == nil {
 		t.Fatalf("expected error when taking over incomplete config")
 	}
 }
@@ -240,7 +240,7 @@ func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
 	_ = os.WriteFile(codexPath, []byte(codexOrig), 0o600)
 
 	// Take over using Codex as baseline, ONLY targeting Codex (leave Claude untouched!)
-	res, err := mgr.TakeoverDiscoveredMCP("demo", "codex", []string{"codex"})
+	res, err := mgr.TakeoverDiscoveredMCP("demo", "codex", "", []string{"codex"})
 	if err != nil {
 		t.Fatalf("TakeoverDiscoveredMCP failed: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
 	}
 
 	// P2-1: already-registered library entry must reject takeover (diff view is read-only)
-	if _, err := mgr.TakeoverDiscoveredMCP("demo", "claude", []string{"claude"}); err == nil {
+	if _, err := mgr.TakeoverDiscoveredMCP("demo", "claude", "", []string{"claude"}); err == nil {
 		t.Fatalf("expected error when attempting takeover on already-registered library MCP")
 	}
 }
@@ -315,7 +315,14 @@ func TestDSHMultiProfileBackupAndUnmarkedTakeoverAndCleanupSafety(t *testing.T) 
 				"        serverName: \"custom-tool\"\n" +
 				"        transport: \"stdio\"\n" +
 				"        command: \"npx\"\n" +
-				"        args: [ \"-y\", \"custom-tool\" ]\n"
+				"        args: [ \"-y\", \"custom-tool\" ]\n" +
+				"    - id: sibling-ext\n" +
+				"      name: \"@deepseek-ai/dsh-mcp-client\"\n" +
+				"      config:\n" +
+				"        serverName: \"sibling-tool\"\n" +
+				"        transport: \"stdio\"\n" +
+				"        command: \"npx\"\n" +
+				"        args: [ \"-y\", \"sibling-tool\" ]\n"
 		} else {
 			// Unmarked third-party server reusing built-in name clowder-browser!
 			body = "- insert:\n" +
@@ -350,9 +357,9 @@ func TestDSHMultiProfileBackupAndUnmarkedTakeoverAndCleanupSafety(t *testing.T) 
 		}
 	}
 
-	// Takeover unmarked custom-tool: must produce 4 distinct backup files (one per profile)
-	// and replace the unmarked block in acp without creating duplicates.
-	takeRes, err := mgr.TakeoverDiscoveredMCP("custom-tool", "dsh", []string{"dsh"})
+	// Takeover unmarked custom-tool: must produce 4 distinct backup files (one per profile),
+	// replace the unmarked block in acp without creating duplicates, and preserve sibling-tool.
+	takeRes, err := mgr.TakeoverDiscoveredMCP("custom-tool", "dsh", "", []string{"dsh"})
 	if err != nil {
 		t.Fatalf("TakeoverDiscoveredMCP failed: %v", err)
 	}
@@ -367,8 +374,11 @@ func TestDSHMultiProfileBackupAndUnmarkedTakeoverAndCleanupSafety(t *testing.T) 
 		seenBackups[bp] = true
 	}
 	acpAfter, _ := os.ReadFile(filepath.Join(dshRoot, "profiles", "acp", "cordis.patch.yml"))
-	if count := strings.Count(string(acpAfter), `serverName: "custom-tool"`); count != 1 {
-		t.Fatalf("expected exactly 1 custom-tool block in acp after takeover, got %d:\n%s", count, string(acpAfter))
+	if count := strings.Count(string(acpAfter), `serverName: "custom-tool"`); count != 1 && strings.Count(string(acpAfter), `serverName: custom-tool`) != 1 {
+		t.Fatalf("expected exactly 1 custom-tool block in acp after takeover, got:\n%s", string(acpAfter))
+	}
+	if !strings.Contains(string(acpAfter), "sibling-tool") {
+		t.Fatalf("sibling plugin in same insert block was wrongly deleted:\n%s", string(acpAfter))
 	}
 }
 
@@ -430,8 +440,9 @@ custom_flag = true
 		t.Fatalf("TOML with startup_timeout_sec/tool_timeout_sec should parse cleanly, got %+v", byName["timed-ok"])
 	}
 
-	// Taking over url-secret and editing with placeholder MUST preserve original secret on disk
-	if _, err := mgr.TakeoverDiscoveredMCP("url-secret", "claude", []string{"claude"}); err != nil {
+	// Taking over url-secret and editing with placeholder (both note AND URL query param mode=fast->mode=slow)
+	// MUST preserve original secrets on disk.
+	if _, err := mgr.TakeoverDiscoveredMCP("url-secret", "claude", "", []string{"claude"}); err != nil {
 		t.Fatal(err)
 	}
 	libView, err := mgr.View()
@@ -448,11 +459,121 @@ custom_flag = true
 		t.Fatalf("library View.MCP leaked plaintext secret: %+v", redactedSrv)
 	}
 	redactedSrv.Note = "updated note"
+	redactedSrv.URL = strings.ReplaceAll(redactedSrv.URL, "mode=fast", "mode=slow")
 	if _, err := mgr.UpsertMCP(redactedSrv); err != nil {
 		t.Fatal(err)
 	}
 	saved, _ := os.ReadFile(filepath.Join(libDir, "library.json"))
-	if !strings.Contains(string(saved), "sk-live-999") || !strings.Contains(string(saved), "hdr-secret-888") {
-		t.Fatalf("UpsertMCP overwrote real secrets with redacted placeholders: %s", string(saved))
+	if !strings.Contains(string(saved), "sk-live-999") || !strings.Contains(string(saved), "user:pass") || !strings.Contains(string(saved), "hdr-secret-888") || !strings.Contains(string(saved), "mode=slow") {
+		t.Fatalf("UpsertMCP lost credentials or edit when editing URL query param: %s", string(saved))
+	}
+
+	// Unresolvable placeholder in URL query param MUST be rejected instead of written to disk.
+	badSrv := redactedSrv
+	badSrv.URL = "https://api.example.com/mcp?new_token=" + redactedPlaceholder
+	if _, err := mgr.UpsertMCP(badSrv); err == nil {
+		t.Fatalf("expected error when saving unresolvable redacted URL placeholder")
+	}
+
+	// Taking over arg-secret and adding/removing startup args MUST preserve secret args.
+	if _, err := mgr.TakeoverDiscoveredMCP("arg-secret", "claude", "", []string{"claude"}); err != nil {
+		t.Fatal(err)
+	}
+	libView, err = mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var argSrv MCPServer
+	for _, s := range libView.MCP {
+		if s.Name == "arg-secret" {
+			argSrv = s
+		}
+	}
+	// Prepend a new flag (shifts indices!) and keep redacted placeholders for existing flags.
+	argSrv.Args = append([]string{"--verbose"}, argSrv.Args...)
+	if _, err := mgr.UpsertMCP(argSrv); err != nil {
+		t.Fatal(err)
+	}
+	savedArg, _ := os.ReadFile(filepath.Join(libDir, "library.json"))
+	if !strings.Contains(string(savedArg), "tok-777") || !strings.Contains(string(savedArg), "ak-666") || !strings.Contains(string(savedArg), "--verbose") {
+		t.Fatalf("UpsertMCP lost secret args when prepending new arg: %s", string(savedArg))
+	}
+
+	// Unresolvable placeholder in env MUST be rejected.
+	badArg := argSrv
+	badArg.Env = map[string]string{"NEW_SECRET": redactedPlaceholder}
+	if _, err := mgr.UpsertMCP(badArg); err == nil {
+		t.Fatalf("expected error when saving unresolvable redacted env placeholder")
+	}
+}
+
+func TestDSHMultiProfileVariantSelection(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	dshRoot := filepath.Join(home, ".dsh")
+	t.Setenv("DSH_HOME", dshRoot)
+
+	writeProf := func(prof, arg string) {
+		dir := filepath.Join(dshRoot, "profiles", prof)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "- insert:\n" +
+			"    - id: multi-" + prof + "\n" +
+			"      name: \"@deepseek-ai/dsh-mcp-client\"\n" +
+			"      config:\n" +
+			"        serverName: \"multi-dsh\"\n" +
+			"        transport: \"stdio\"\n" +
+			"        command: \"npx\"\n" +
+			"        args: [ \"-y\", \"" + arg + "\" ]\n"
+		if err := os.WriteFile(filepath.Join(dir, "cordis.patch.yml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProf("acp", "variant-acp")
+	writeProf("desktop", "variant-desktop")
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grp DiscoveredMCPGroup
+	found := false
+	for _, g := range view.DiscoveredMCPGroups {
+		if g.Name == "multi-dsh" {
+			grp = g
+			found = true
+		}
+	}
+	if !found || len(grp.Variants) != 2 {
+		t.Fatalf("expected 2 variants for multi-dsh across DSH profiles, got %+v", grp)
+	}
+
+	var desktopVariantID string
+	for _, v := range grp.Variants {
+		if slices.Contains(v.Args, "variant-desktop") {
+			desktopVariantID = v.ID
+		}
+	}
+	if desktopVariantID == "" {
+		t.Fatalf("desktop variant not found in %+v", grp.Variants)
+	}
+
+	// Wrong/stale variantID must fail loudly
+	if _, err := mgr.TakeoverDiscoveredMCP("multi-dsh", "dsh", "v_nonexistent", []string{"dsh"}); err == nil {
+		t.Fatalf("expected error on stale/nonexistent variantID")
+	}
+
+	// Selecting the 2nd (desktop) variantID must take over variant-desktop, NOT variant-acp
+	if _, err := mgr.TakeoverDiscoveredMCP("multi-dsh", "dsh", desktopVariantID, []string{"dsh"}); err != nil {
+		t.Fatalf("TakeoverDiscoveredMCP with desktop variantID failed: %v", err)
+	}
+	got, ok, err := mgr.GetMCP("multi-dsh")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(multi-dsh) failed: ok=%v err=%v", ok, err)
+	}
+	if !slices.Contains(got.Args, "variant-desktop") {
+		t.Fatalf("expected variant-desktop taken over, got args=%v", got.Args)
 	}
 }

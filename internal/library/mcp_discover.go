@@ -3,6 +3,7 @@ package library
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -457,43 +458,134 @@ func redactMCPServerForView(srv MCPServer) MCPServer {
 }
 
 // preserveRedactedMCPSecrets restores existing literal secrets when an edit
-// round-trips redacted placeholder values back from the UI.
-func preserveRedactedMCPSecrets(next *MCPServer, existing MCPServer) {
+// round-trips redacted placeholder values back from the UI. If any placeholder
+// cannot be matched unambiguously back to an existing secret, it returns an
+// error so masked values are never written to real configuration.
+func preserveRedactedMCPSecrets(next *MCPServer, existing MCPServer) error {
 	if next == nil {
-		return
+		return nil
 	}
-	for k, v := range next.Env {
-		if v == redactedPlaceholder {
-			if orig, ok := existing.Env[k]; ok {
-				next.Env[k] = orig
-			}
+	if err := restoreRedactedMap(next.Env, existing.Env, "env"); err != nil {
+		return err
+	}
+	if err := restoreRedactedMap(next.Headers, existing.Headers, "header"); err != nil {
+		return err
+	}
+	if err := restoreRedactedArgs(next.Args, existing.Args); err != nil {
+		return err
+	}
+	if err := restoreRedactedURL(&next.URL, existing.URL); err != nil {
+		return err
+	}
+	return nil
+}
+
+func restoreRedactedMap(next, existing map[string]string, label string) error {
+	for k, v := range next {
+		if v != redactedPlaceholder {
+			continue
+		}
+		orig, ok := existing[k]
+		if !ok || orig == "" || orig == redactedPlaceholder {
+			return fmt.Errorf("%s %q contains a redacted placeholder; please re-enter the credential", label, k)
+		}
+		next[k] = orig
+	}
+	return nil
+}
+
+func restoreRedactedArgs(next, existing []string) error {
+	if len(next) == 0 {
+		return nil
+	}
+	eqOrig := map[string]string{}
+	flagOrig := map[string]string{}
+	for i := 0; i < len(existing); i++ {
+		a := existing[i]
+		if k, v, ok := strings.Cut(a, "="); ok && isSensitiveKey(k) {
+			eqOrig[k] = v
+			continue
+		}
+		if strings.HasPrefix(a, "-") && isSensitiveKey(a) && i+1 < len(existing) && !strings.HasPrefix(existing[i+1], "-") {
+			flagOrig[a] = existing[i+1]
+			i++
 		}
 	}
-	for k, v := range next.Headers {
-		if v == redactedPlaceholder {
-			if orig, ok := existing.Headers[k]; ok {
-				next.Headers[k] = orig
+	for i := 0; i < len(next); i++ {
+		a := next[i]
+		if k, v, ok := strings.Cut(a, "="); ok && v == redactedPlaceholder {
+			orig, found := eqOrig[k]
+			if !found || orig == "" || orig == redactedPlaceholder {
+				return fmt.Errorf("arg %q contains a redacted placeholder; please re-enter the credential", k)
 			}
+			next[i] = k + "=" + orig
+			continue
 		}
-	}
-	if len(next.Args) == len(existing.Args) {
-		for i, a := range next.Args {
-			if a == redactedPlaceholder {
-				next.Args[i] = existing.Args[i]
-				continue
-			}
-			if k, v, ok := strings.Cut(a, "="); ok && v == redactedPlaceholder {
-				if ek, ev, eok := strings.Cut(existing.Args[i], "="); eok && ek == k {
-					next.Args[i] = k + "=" + ev
+		if a == redactedPlaceholder {
+			if i > 0 && strings.HasPrefix(next[i-1], "-") && isSensitiveKey(next[i-1]) {
+				orig, found := flagOrig[next[i-1]]
+				if found && orig != "" && orig != redactedPlaceholder {
+					next[i] = orig
+					continue
 				}
 			}
+			return fmt.Errorf("arg at position %d contains a redacted placeholder; please re-enter the credential", i)
 		}
 	}
-	if strings.Contains(next.URL, redactedPlaceholder) || strings.Contains(next.URL, "%E2%80%A2") {
-		if next.URL == redactURL(existing.URL) {
-			next.URL = existing.URL
+	return nil
+}
+
+func containsRedactedToken(s string) bool {
+	return strings.Contains(s, redactedPlaceholder) || strings.Contains(strings.ToLower(s), "%e2%80%a2")
+}
+
+func restoreRedactedURL(nextURL *string, existingURL string) error {
+	raw := *nextURL
+	if !containsRedactedToken(raw) {
+		return nil
+	}
+	nu, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("url contains a redacted placeholder that cannot be restored; please re-enter the URL")
+	}
+	eu, eerr := url.Parse(existingURL)
+	if eerr != nil {
+		return fmt.Errorf("url contains a redacted placeholder that cannot be restored; please re-enter the URL")
+	}
+	if nu.User != nil && nu.User.Username() == redactedPlaceholder {
+		if eu.User == nil {
+			return fmt.Errorf("url credentials contain a redacted placeholder; please re-enter the URL")
+		}
+		nu.User = eu.User
+	}
+	if nu.RawQuery != "" {
+		nq := nu.Query()
+		eq := eu.Query()
+		changed := false
+		for k, vals := range nq {
+			for i, v := range vals {
+				if v != redactedPlaceholder {
+					continue
+				}
+				evals, ok := eq[k]
+				if !ok || i >= len(evals) || evals[i] == "" || evals[i] == redactedPlaceholder {
+					return fmt.Errorf("url query parameter %q contains a redacted placeholder; please re-enter the credential", k)
+				}
+				vals[i] = evals[i]
+				changed = true
+			}
+			nq[k] = vals
+		}
+		if changed {
+			nu.RawQuery = nq.Encode()
 		}
 	}
+	restored := nu.String()
+	if containsRedactedToken(restored) {
+		return fmt.Errorf("url still contains a redacted placeholder; please re-enter the URL")
+	}
+	*nextURL = restored
+	return nil
 }
 
 func (m *Manager) readAgentMCPServersCached(path string, format mcpFormat) []parsedMCPServer {
