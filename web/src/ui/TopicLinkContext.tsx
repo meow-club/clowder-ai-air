@@ -6,6 +6,7 @@ export interface TopicLinkContextValue {
   onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
   loopTitles?: ReadonlyMap<string, string>;
   onSelectLoop?: (loopId: string) => void;
+  onOpenMemberSettings?: (memberId?: string) => void;
 }
 
 const EMPTY_TITLES: ReadonlyMap<string, string> = new Map();

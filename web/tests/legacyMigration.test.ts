@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { buildLegacySummaryLines } from "../src/ui/legacyMigrationSummary.ts";
+import { classifyMarkdownHref, markdownUrlTransform } from "../src/lib/fileRef.ts";
 
 const zh = (z: string, _e: string) => z;
 const webRoot = resolve(import.meta.dirname, "..");
@@ -63,4 +64,14 @@ test("LegacyMigration stays zero-collapse and resets narrow candidate flex basis
   assert.ok(legacySourceBlock.length > 0, "LegacySource interface must exist");
   assert.doesNotMatch(legacySourceBlock, /\bfiles\s*:/);
   assert.match(css, /@media \(max-width: 680px\)[\s\S]*\.legacy-candidate-ctrl\s*\{[\s\S]*flex:\s*none;/);
+});
+
+test("classifyMarkdownHref and markdownUrlTransform support safe clowder://member links", () => {
+  assert.equal(markdownUrlTransform("clowder://member/agent-123"), "clowder://member/agent-123");
+  assert.deepEqual(classifyMarkdownHref("clowder://member/agent-123"), {
+    kind: "member",
+    memberId: "agent-123",
+  });
+  assert.equal(markdownUrlTransform("clowder://member/../etc/passwd"), "");
+  assert.notEqual(classifyMarkdownHref("clowder://member/../etc/passwd").kind, "member");
 });

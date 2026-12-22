@@ -298,6 +298,7 @@ function useMarkdownRenderContext({
     onSelectTopic: topicLinkCtx.onSelectTopic,
     loopTitles: topicLinkCtx.loopTitles,
     onSelectLoop: topicLinkCtx.onSelectLoop,
+    onOpenMemberSettings: topicLinkCtx.onOpenMemberSettings,
     onOpenFile,
     onOpenWork,
     onFillComposer,

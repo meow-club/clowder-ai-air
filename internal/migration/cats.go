@@ -63,8 +63,10 @@ type CatSummary struct {
 }
 
 type rawCatalog struct {
-	Breeds []rawBreed `json:"breeds"`
-	Roster rawRoster  `json:"roster"`
+	MemberInitialization      string                     `json:"memberInitialization"`
+	TemplateVariantTombstones map[string]json.RawMessage `json:"templateVariantTombstones"`
+	Breeds                    []rawBreed                 `json:"breeds"`
+	Roster                    rawRoster                  `json:"roster"`
 }
 
 type rawBreed struct {
@@ -77,14 +79,13 @@ type rawBreed struct {
 	Nickname         json.RawMessage `json:"nickname"`
 	Avatar           string          `json:"avatar"`
 	Color            json.RawMessage `json:"color"`
+	MentionPatterns  []string        `json:"mentionPatterns"`
 	RoleDescription  string          `json:"roleDescription"`
 	Personality      string          `json:"personality"`
 	Strengths        []string        `json:"strengths"`
 	TeamStrengths    string          `json:"teamStrengths"`
 	Caution          json.RawMessage `json:"caution"`
 	Restrictions     json.RawMessage `json:"restrictions"`
-	Deleted          bool            `json:"deleted"`
-	Removed          bool            `json:"removed"`
 	Variants         []rawVariant    `json:"variants"`
 }
 
@@ -98,6 +99,7 @@ type rawVariant struct {
 	Nickname        json.RawMessage `json:"nickname"`
 	Avatar          string          `json:"avatar"`
 	Color           json.RawMessage `json:"color"`
+	MentionPatterns []string        `json:"mentionPatterns"`
 	ClientID        string          `json:"clientId"`
 	DefaultModel    string          `json:"defaultModel"`
 	Model           string          `json:"model"`
@@ -107,15 +109,11 @@ type rawVariant struct {
 	TeamStrengths   string          `json:"teamStrengths"`
 	Caution         json.RawMessage `json:"caution"`
 	Restrictions    json.RawMessage `json:"restrictions"`
-	Deleted         bool            `json:"deleted"`
-	Removed         bool            `json:"removed"`
 }
 
 type rawRoster map[string]struct {
 	Family     string `json:"family"`
 	Evaluation string `json:"evaluation"`
-	Deleted    bool   `json:"deleted"`
-	Removed    bool   `json:"removed"`
 }
 
 type optString struct {
@@ -187,7 +185,32 @@ func parseColorPrimary(raw json.RawMessage) string {
 	return ""
 }
 
-func mergeRawBreed(base, over rawBreed, roster rawRoster, occupiedCatIDs map[string]bool) rawBreed {
+func isUserSelectedCatalog(initMode string) bool {
+	return strings.HasPrefix(strings.TrimSpace(initMode), "user_selected_")
+}
+
+func tombstoneKey(breedID, variantID, catID string) string {
+	return breedID + "\x1f" + variantID + "\x1f" + catID
+}
+
+func isTemplateVariantTombstoned(tombstones map[string]json.RawMessage, breedID, variantID, catID string) bool {
+	if len(tombstones) == 0 {
+		return false
+	}
+	_, ok := tombstones[tombstoneKey(breedID, variantID, catID)]
+	return ok
+}
+
+func hasOccupiedAlias(patterns []string, occupiedAliases map[string]bool) bool {
+	for _, p := range patterns {
+		if key := strings.ToLower(strings.TrimSpace(p)); key != "" && occupiedAliases[key] {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeRawBreed(base, over rawBreed, cat rawCatalog, occupiedCatIDs, occupiedAliases map[string]bool) rawBreed {
 	out := base
 	out.ID = firstNonEmpty(over.ID, base.ID)
 	out.CatID = firstNonEmpty(over.CatID, base.CatID)
@@ -202,6 +225,9 @@ func mergeRawBreed(base, over rawBreed, roster rawRoster, occupiedCatIDs map[str
 	if len(over.Color) > 0 {
 		out.Color = over.Color
 	}
+	if len(over.MentionPatterns) > 0 {
+		out.MentionPatterns = over.MentionPatterns
+	}
 	out.RoleDescription = firstNonEmpty(over.RoleDescription, base.RoleDescription)
 	out.Personality = firstNonEmpty(over.Personality, base.Personality)
 	if len(over.Strengths) > 0 {
@@ -214,13 +240,11 @@ func mergeRawBreed(base, over rawBreed, roster rawRoster, occupiedCatIDs map[str
 	if len(over.Restrictions) > 0 {
 		out.Restrictions = over.Restrictions
 	}
-	out.Deleted = over.Deleted
-	out.Removed = over.Removed
-	out.Variants = mergeVariants(out.ID, base.Variants, over.Variants, roster, occupiedCatIDs)
+	out.Variants = mergeVariants(out, base.Variants, over.Variants, cat, occupiedCatIDs, occupiedAliases)
 	return out
 }
 
-func mergeVariants(breedID string, baseVars, overVars []rawVariant, roster rawRoster, occupiedCatIDs map[string]bool) []rawVariant {
+func mergeVariants(breed rawBreed, baseVars, overVars []rawVariant, cat rawCatalog, occupiedCatIDs, occupiedAliases map[string]bool) []rawVariant {
 	baseByID := make(map[string]rawVariant, len(baseVars))
 	for _, v := range baseVars {
 		if id := strings.TrimSpace(v.ID); id != "" {
@@ -234,33 +258,47 @@ func mergeVariants(breedID string, baseVars, overVars []rawVariant, roster rawRo
 		if id != "" {
 			seen[id] = true
 		}
-		if ov.Deleted || ov.Removed {
-			continue
-		}
 		if bv, ok := baseByID[id]; ok {
 			out = append(out, mergeRawVariant(bv, ov))
 		} else {
 			out = append(out, ov)
 		}
 	}
-	// Backfill template-only variants ONLY when catalog top-level roster[catId].family == breed.id
-	// and the catId is not deleted or already occupied by another catalog variant.
+	// New user-selected catalogs must never backfill unselected template variants.
+	if isUserSelectedCatalog(cat.MemberInitialization) {
+		return out
+	}
+	// Backfill template-only variants ONLY when catalog top-level roster[catId].family == breed.id,
+	// not tombstoned, and neither catId nor mention alias is already occupied.
 	for _, bv := range baseVars {
 		id := strings.TrimSpace(bv.ID)
 		if id == "" || seen[id] {
 			continue
 		}
-		catID := strings.TrimSpace(bv.CatID)
-		if catID == "" || occupiedCatIDs[catID] {
+		catID := firstNonEmpty(bv.CatID, breed.CatID)
+		if catID == "" {
 			continue
 		}
-		entry, ok := roster[catID]
-		if !ok || entry.Deleted || entry.Removed {
+		if isTemplateVariantTombstoned(cat.TemplateVariantTombstones, breed.ID, id, catID) {
 			continue
 		}
-		if strings.TrimSpace(entry.Family) == strings.TrimSpace(breedID) {
-			out = append(out, bv)
-			occupiedCatIDs[catID] = true
+		patterns := bv.MentionPatterns
+		if len(patterns) == 0 {
+			patterns = breed.MentionPatterns
+		}
+		if occupiedCatIDs[catID] || hasOccupiedAlias(patterns, occupiedAliases) {
+			continue
+		}
+		entry, ok := cat.Roster[catID]
+		if !ok || strings.TrimSpace(entry.Family) != strings.TrimSpace(breed.ID) {
+			continue
+		}
+		out = append(out, bv)
+		occupiedCatIDs[catID] = true
+		for _, p := range patterns {
+			if key := strings.ToLower(strings.TrimSpace(p)); key != "" {
+				occupiedAliases[key] = true
+			}
 		}
 	}
 	return out
@@ -281,6 +319,9 @@ func mergeRawVariant(base, over rawVariant) rawVariant {
 	if len(over.Color) > 0 {
 		out.Color = over.Color
 	}
+	if len(over.MentionPatterns) > 0 {
+		out.MentionPatterns = over.MentionPatterns
+	}
 	out.ClientID = firstNonEmpty(over.ClientID, base.ClientID)
 	out.DefaultModel = firstNonEmpty(over.DefaultModel, base.DefaultModel)
 	out.Model = firstNonEmpty(over.Model, base.Model)
@@ -296,8 +337,6 @@ func mergeRawVariant(base, over rawVariant) rawVariant {
 	if len(over.Restrictions) > 0 {
 		out.Restrictions = over.Restrictions
 	}
-	out.Deleted = over.Deleted
-	out.Removed = over.Removed
 	return out
 }
 
@@ -344,16 +383,20 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 	roster := cat.Roster
 
 	occupiedCatIDs := make(map[string]bool)
+	occupiedAliases := make(map[string]bool)
 	for _, ub := range cat.Breeds {
-		if ub.Deleted || ub.Removed {
-			continue
-		}
 		for _, uv := range ub.Variants {
-			if uv.Deleted || uv.Removed {
-				continue
-			}
 			if cid := firstNonEmpty(uv.CatID, ub.CatID); cid != "" {
 				occupiedCatIDs[cid] = true
+			}
+			patterns := uv.MentionPatterns
+			if len(patterns) == 0 {
+				patterns = ub.MentionPatterns
+			}
+			for _, p := range patterns {
+				if key := strings.ToLower(strings.TrimSpace(p)); key != "" {
+					occupiedAliases[key] = true
+				}
 			}
 		}
 	}
@@ -371,18 +414,12 @@ func parseCatsWithSource(s Source, catalogPath string, opts DetectOptions) (int,
 
 	var summaries []CatSummary
 	for _, ub := range cat.Breeds {
-		if ub.Deleted || ub.Removed {
-			continue
-		}
 		b := ub
 		if tb, ok := tplByID[strings.TrimSpace(ub.ID)]; ok {
-			b = mergeRawBreed(tb, ub, roster, occupiedCatIDs)
+			b = mergeRawBreed(tb, ub, cat, occupiedCatIDs, occupiedAliases)
 		}
 		defVar := findDefaultVariant(b)
 		for _, v := range b.Variants {
-			if v.Deleted || v.Removed {
-				continue
-			}
 			summaries = append(summaries, buildCatSummary(s, b, v, defVar, roster, profileFiles))
 		}
 	}
@@ -405,8 +442,11 @@ func findDefaultVariant(b rawBreed) rawVariant {
 }
 
 func buildCatSummary(s Source, b rawBreed, v, defVar rawVariant, roster rawRoster, allProfileFiles []CatProfileFile) CatSummary {
-	name := firstNonEmpty(v.Name, b.Name, v.DisplayName, b.DisplayName)
-	displayName := firstNonEmpty(v.DisplayName, b.DisplayName, v.Name, b.Name)
+	// Per legacy role-projection.ts:92-93:
+	//   name = variant.name ?? variant.displayName ?? breed.name
+	//   displayName = variant.displayName ?? breed.displayName
+	name := firstNonEmpty(v.Name, v.DisplayName, b.Name)
+	displayName := firstNonEmpty(v.DisplayName, b.DisplayName)
 	bNick := parseOptString(b.Nickname)
 	vNick := parseOptString(v.Nickname)
 	nick := ""
@@ -466,15 +506,11 @@ func buildCatSummary(s Source, b rawBreed, v, defVar rawVariant, roster rawRoste
 
 func buildCatProfileSlots(b rawBreed, v, defVar rawVariant) *CatProfileSlots {
 	summaryRaw := firstNonEmpty(v.RoleDescription, b.RoleDescription)
-	personalityRaw := firstNonEmpty(v.Personality, defVar.Personality, b.Personality)
-	teamStrengths := firstNonEmpty(v.TeamStrengths, defVar.TeamStrengths, b.TeamStrengths)
+	personalityRaw := firstNonEmpty(v.Personality, defVar.Personality)
+	// Per legacy role-projection.ts:66,131: teamStrengths falls back variant -> breed (not defaultVariant),
+	// and strengths belong strictly to the variant itself.
+	teamStrengths := firstNonEmpty(v.TeamStrengths, b.TeamStrengths)
 	strengthsList := v.Strengths
-	if len(strengthsList) == 0 {
-		strengthsList = defVar.Strengths
-	}
-	if len(strengthsList) == 0 {
-		strengthsList = b.Strengths
-	}
 	var strengthParts []string
 	if teamStrengths != "" {
 		strengthParts = append(strengthParts, teamStrengths)
@@ -618,41 +654,29 @@ func makeProfileFile(kind, owner, path string, size int64, includeExcerpts bool)
 	return pf
 }
 
-func filterProfilesForCat(all []CatProfileFile, catID, breedID, relationshipKey string) []CatProfileFile {
+func filterProfilesForCat(all []CatProfileFile, _, _, relationshipKey string) []CatProfileFile {
 	if len(all) == 0 {
 		return nil
 	}
 	distinctOwners := map[string]bool{}
-	var matchedCapsuleOwner string
-	var out []CatProfileFile
 	for _, pf := range all {
 		distinctOwners[pf.Owner] = true
-		if pf.Kind == "capsule" || pf.Kind == "operator-capsule" {
-			if (catID != "" && pf.Owner == catID) || (catID == "" && breedID != "" && pf.Owner == breedID) {
-				matchedCapsuleOwner = pf.Owner
-				out = append(out, pf)
-			}
-		}
 	}
-	if relationshipKey != "" {
-		// Scope primers to the matched capsule owner, or only when a single unambiguous owner exists.
-		var allowedOwner string
-		if matchedCapsuleOwner != "" {
-			allowedOwner = matchedCapsuleOwner
-		} else if len(distinctOwners) == 1 {
-			for o := range distinctOwners {
-				allowedOwner = o
-			}
+	// User owner IDs and cat IDs are NOT equivalent: when multiple owners exist,
+	// only expose top-level metadata rather than binding a same-named user's profile to a cat.
+	if len(distinctOwners) != 1 {
+		return nil
+	}
+	var out []CatProfileFile
+	for _, pf := range all {
+		if pf.Kind == "capsule" || pf.Kind == "operator-capsule" {
+			out = append(out, pf)
+			continue
 		}
-		if allowedOwner != "" {
-			for _, pf := range all {
-				if pf.Kind != "primer" || pf.Owner != allowedOwner {
-					continue
-				}
-				base := strings.TrimSuffix(filepath.Base(pf.Path), "-primer.md")
-				if base == relationshipKey {
-					out = append(out, pf)
-				}
+		if pf.Kind == "primer" && relationshipKey != "" {
+			base := strings.TrimSuffix(filepath.Base(pf.Path), "-primer.md")
+			if base == relationshipKey {
+				out = append(out, pf)
 			}
 		}
 	}

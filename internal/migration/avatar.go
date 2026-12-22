@@ -317,22 +317,73 @@ func prepareWebPAvatar(rawBytes []byte) (PreparedAvatar, error) {
 	}, nil
 }
 
-// isValidWebP validates RIFF container size and VP8/VP8L/VP8X chunk structure
-// so truncated or spoofed headers are rejected.
+// isValidWebP validates RIFF container size and VP8/VP8L/VP8X bitstream headers
+// so truncated, empty-payload, or spoofed headers are rejected without extra dependencies.
 func isValidWebP(b []byte) bool {
-	if len(b) < 20 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+	if len(b) < 24 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
 		return false
 	}
 	riffSize := binary.LittleEndian.Uint32(b[4:8])
-	if riffSize < 12 || uint64(riffSize)+8 > uint64(len(b)) {
+	if riffSize < 16 || uint64(riffSize)+8 > uint64(len(b)) {
 		return false
 	}
 	chunk := string(b[12:16])
-	if chunk != "VP8 " && chunk != "VP8L" && chunk != "VP8X" {
+	chunkSize := binary.LittleEndian.Uint32(b[16:20])
+	chunkEnd := uint64(20) + uint64(chunkSize)
+	if chunkSize == 0 || chunkEnd > uint64(len(b)) {
 		return false
 	}
-	chunkSize := binary.LittleEndian.Uint32(b[16:20])
-	return uint64(20)+uint64(chunkSize) <= uint64(len(b))
+	payload := b[20:chunkEnd]
+	switch chunk {
+	case "VP8L":
+		if len(payload) <= 5 || payload[0] != 0x2f {
+			return false
+		}
+		bits := binary.LittleEndian.Uint32(payload[1:5])
+		w := int(bits&0x3fff) + 1
+		h := int((bits>>14)&0x3fff) + 1
+		return w > 0 && h > 0 && w <= MaxAvatarDimension && h <= MaxAvatarDimension
+	case "VP8 ":
+		if len(payload) <= 10 || payload[3] != 0x9d || payload[4] != 0x01 || payload[5] != 0x2a {
+			return false
+		}
+		w := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
+		h := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
+		return w > 0 && h > 0 && w <= MaxAvatarDimension && h <= MaxAvatarDimension
+	case "VP8X":
+		if len(payload) < 10 {
+			return false
+		}
+		w := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
+		h := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
+		if w <= 0 || h <= 0 || w > MaxAvatarDimension || h > MaxAvatarDimension {
+			return false
+		}
+		// Require at least one non-empty image chunk following VP8X.
+		pos := chunkEnd
+		if pos%2 == 1 {
+			pos++
+		}
+		containerEnd := uint64(riffSize) + 8
+		for pos+8 <= containerEnd && pos+8 <= uint64(len(b)) {
+			sub := string(b[pos : pos+4])
+			subSize := uint64(binary.LittleEndian.Uint32(b[pos+4 : pos+8]))
+			subEnd := pos + 8 + subSize
+			if subEnd > uint64(len(b)) {
+				return false
+			}
+			if (sub == "VP8 " || sub == "VP8L" || sub == "ANIM") && subSize > 0 {
+				return true
+			}
+			pos = subEnd
+			if pos%2 == 1 {
+				pos++
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func encodeResizedAvatar(rawBytes []byte) (PreparedAvatar, error) {

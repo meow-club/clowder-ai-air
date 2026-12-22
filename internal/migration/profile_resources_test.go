@@ -15,10 +15,11 @@ import (
 	"testing"
 )
 
-// makeMinimalVP8LWebP builds a structurally valid RIFF/WEBP/VP8L container (1x1 lossless).
+// makeMinimalVP8LWebP builds a structurally valid RIFF/WEBP/VP8L container (1x1 lossless with non-empty payload).
 func makeMinimalVP8LWebP(payloadExtra int) []byte {
+	// 5-byte VP8L header: signature 0x2f + 0x00000000 (width=1, height=1, alpha=0, version=0)
 	vp8lData := make([]byte, 10+payloadExtra)
-	vp8lData[0] = 0x2f // VP8L signature byte
+	vp8lData[0] = 0x2f
 	if len(vp8lData)%2 == 1 {
 		vp8lData = append(vp8lData, 0)
 	}
@@ -88,7 +89,7 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 			{
 				"id": "ragdoll",
 				"variants": [
-					{"id": "v-inherit", "catId": "c1", "clientId": "anthropic"},
+					{"id": "v-inherit", "catId": "c1", "clientId": "anthropic", "mentionPatterns": ["@c1"]},
 					{"id": "v-null", "catId": "c2", "clientId": "anthropic", "nickname": null, "caution": null, "restrictions": [], "color": {"primary": "#112233"}}
 				]
 			}
@@ -96,8 +97,11 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 		"roster": {
 			"c1": {"family": "ragdoll", "evaluation": "稳重可靠"},
 			"c-backfill": {"family": "ragdoll"},
-			"c-del": {"family": "ragdoll", "deleted": true},
+			"c-del": {"family": "ragdoll"},
 			"c-other": {"family": "siamese"}
+		},
+		"templateVariantTombstones": {
+			"ragdoll\u001fv-deleted\u001fc-del": {"breedId": "ragdoll", "variantId": "v-deleted", "catId": "c-del", "deletedAt": "2026-12-01T00:00:00Z"}
 		}
 	}`)
 	// Desktop profile dir: Active/data/profiles/<owner>/...
@@ -123,7 +127,7 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 		t.Fatalf("unexpected v-inherit: %+v", inh)
 	}
 	if inh.Name != "布偶猫模板名" || inh.DisplayName != "布偶猫" {
-		t.Fatalf("name and displayName should stay distinct: name=%q displayName=%q", inh.Name, inh.DisplayName)
+		t.Fatalf("name and displayName should follow role-projection.ts: name=%q displayName=%q", inh.Name, inh.DisplayName)
 	}
 	if inh.Evaluation != "稳重可靠" || (inh.Profile != nil && inh.Profile.Moments != "") {
 		t.Fatalf("roster evaluation must stay in Evaluation field, not Moments: %+v", inh)
@@ -132,18 +136,18 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 		t.Fatalf("hard restrictions must appear before caution so truncation preserves them: %+v", inh.Profile)
 	}
 
-	// v-null inherits personality from default variant v-inherit.
+	// v-null inherits personality from default variant v-inherit, NOT strengths.
 	vn := byID["v-null"]
 	if !vn.NicknameCleared || vn.Nickname != "" || vn.Color != "#112233" {
 		t.Fatalf("expected explicit null nickname cleared and atomic color replace, got %+v", vn)
 	}
-	if vn.Profile == nil || vn.Profile.Personality != "温柔有主见" || vn.Profile.Cautions != "" {
-		t.Fatalf("expected default variant personality inheritance and cleared cautions, got %+v", vn.Profile)
+	if vn.Profile == nil || vn.Profile.Personality != "温柔有主见" || vn.Profile.Cautions != "" || vn.Profile.Strengths != "" {
+		t.Fatalf("expected default variant personality inheritance without strengths leak: %+v", vn.Profile)
 	}
 
-	// Backfilled variant keeps its own relationshipKey ("sol") and skips deleted/occupied/mismatched variants.
-	if byID["v-backfill"].RelationshipKey != "sol" {
-		t.Fatalf("expected variant relationshipKey=sol, got %+v", byID["v-backfill"])
+	// Backfilled variant keeps its own relationshipKey ("sol") and name priority (variant.displayName before breed.name).
+	if byID["v-backfill"].RelationshipKey != "sol" || byID["v-backfill"].Name != "回补猫" {
+		t.Fatalf("expected variant relationshipKey=sol and name=回补猫, got %+v", byID["v-backfill"])
 	}
 	for _, forbidden := range []string{"v-skip", "v-deleted", "v-occupied", "to1"} {
 		if _, ok := byID[forbidden]; ok {
@@ -151,24 +155,18 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 		}
 	}
 
-	// Multi-owner scoping: c1 only gets its own capsule and ragdoll-primer.md.
-	if len(inh.ProfileFiles) != 2 {
-		t.Fatalf("expected 2 profile files for c1 (capsule + ragdoll-primer), got %+v", inh.ProfileFiles)
-	}
-	for _, pf := range inh.ProfileFiles {
-		if pf.Owner != "c1" || pf.Kind == "operator-capsule" || pf.Excerpt != "" {
-			t.Fatalf("unexpected profile file for c1 in regular detect: %+v", pf)
-		}
-	}
-	// v-backfill has no capsule owner and multiple owners exist -> must NOT attach other-owner's sol-primer.md.
-	if len(byID["v-backfill"].ProfileFiles) != 0 {
-		t.Fatalf("must not leak unrelated owner's primer into v-backfill: %+v", byID["v-backfill"].ProfileFiles)
+	// Multi-owner ambiguity: NEVER infer owner == catID; do not auto-attach profile files to any cat.
+	if len(inh.ProfileFiles) != 0 || len(byID["v-backfill"].ProfileFiles) != 0 {
+		t.Fatalf("multi-owner profiles must not auto-bind to cats: c1=%+v backfill=%+v", inh.ProfileFiles, byID["v-backfill"].ProfileFiles)
 	}
 
-	// Opt-in --include-profiles returns redacted excerpts.
+	// Opt-in --include-profiles still exposes top-level sanitized profile excerpts.
 	withProf := DetectWithOptions(root, DetectOptions{IncludeProfiles: true})
 	var foundCapsule bool
 	for _, pf := range withProf[0].Summary.ProfileFiles {
+		if pf.Kind == "operator-capsule" {
+			t.Fatal("legacy operator-capsule.md must not resurrect alongside capsule.md")
+		}
 		if pf.Kind == "capsule" && pf.Owner == "c1" {
 			foundCapsule = true
 			if strings.Contains(pf.Excerpt, "sk-secret") || !strings.Contains(pf.Excerpt, "喜欢简洁结论") {
@@ -178,6 +176,23 @@ func TestCatDeltaMergeTopLevelRosterDesktopProfilesAndFieldProjection(t *testing
 	}
 	if !foundCapsule {
 		t.Fatal("expected c1 capsule profile file")
+	}
+
+	// memberInitialization: user_selected_v1 must disable all template backfill.
+	put(t, filepath.Join(cafe, "cat-catalog.json"), `{
+		"memberInitialization": "user_selected_v1",
+		"breeds": [{
+			"id": "ragdoll",
+			"variants": [{"id": "v-inherit", "catId": "c1", "clientId": "anthropic"}]
+		}],
+		"roster": {
+			"c1": {"family": "ragdoll"},
+			"c-backfill": {"family": "ragdoll"}
+		}
+	}`)
+	userSel := Detect(root)
+	if len(userSel) != 1 || userSel[0].Counts["cats"] != 1 {
+		t.Fatalf("user_selected_v1 must block backfill, expected 1 cat, got %+v", userSel)
 	}
 }
 
@@ -334,7 +349,9 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uploads, "avatar-big.webp"), makeMinimalVP8LWebP(60*1024), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(uploads, "avatar-corrupt.webp"), []byte("RIFF\x20\x00\x00\x00WEBPBAD!"), 0600); err != nil {
+	// 20-byte zero-length VP8L empty shell MUST be rejected.
+	emptyVP8L := append([]byte("RIFF\x0c\x00\x00\x00WEBPVP8L"), 0, 0, 0, 0)
+	if err := os.WriteFile(filepath.Join(uploads, "avatar-corrupt.webp"), emptyVP8L, 0600); err != nil {
 		t.Fatal(err)
 	}
 

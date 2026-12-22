@@ -108,7 +108,7 @@ func (s *Server) startMigration(w http.ResponseWriter, r *http.Request) {
 			"- **目标写入命令**（遇同名/409 冲突先询问，勿静默覆盖）：\n"+
 			"  - 服务商：`clowder migrate import-providers \"%s\"`（走本地审批安全导入，明文密钥不进对话）\n"+
 			"  - 成员与昵称：`clowder agent create` / `clowder agent update`（改名须显式带 `--custom-name true`；同名冲突可用「昵称 · 原显示名」区分；仅迁真实用户成员，不计模板猫）\n"+
-			"  - 头像：内置路径直接用映射后的 `/avatars/family/*.png`；本地上传头像走 `clowder migrate import-avatar \"%s\" \"<旧catId>\" \"<Air成员ID>\"`（自动缩图至 160×160、≤64 KiB）；**>64 KiB 的 WebP 与 Canon 资产库头像列为非阻断待补项**，在回执中列出对应 Air 成员名/ID 以便在「设置 → 成员」补传\n"+
+			"  - 头像：内置路径直接用映射后的 `/avatars/family/*.png`；本地上传头像走 `clowder migrate import-avatar \"%s\" \"<旧catId>\" \"<Air成员ID>\"`（自动缩图至 160×160、≤64 KiB）；**>64 KiB 的 WebP 与 Canon 资产库头像列为非阻断待补项**，在回执中为每只待补头像成员输出可点击直达链接 `[补传头像](clowder://member/<Air成员ID>)`\n"+
 			"  - 成员画像：`clowder agent profile set`（留意字段截断提示；遇 `423 Locked` 跳过并在回执说明）\n"+
 			"  - 项目：`clowder project add \"<项目目录>\" \"<名称>\"`\n"+
 			"  - 技能与外部 MCP：`clowder library`（写入后按需执行 `clowder library sync`）。默认仅推荐用户自装技能与非插件/非禁用外部 MCP；`optional` 通用技能迁移后提示旧相对引用（`../.cat-cafe-shared-refs/`）与工具名微调，`overlap` 重叠 MCP 仅在用户点选时导入\n"+

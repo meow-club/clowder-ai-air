@@ -491,10 +491,12 @@ export function App() {
       onEnsureTopicTitles: rt.workspace.ensureTopicTitles,
       loopTitles: rt.extras.loopTitles,
       onSelectLoop: rt.extras.companion ? rt.extras.handleSelectCompanionLoop : undefined,
+      onOpenMemberSettings: rt.modals.openMemberSettings,
     }),
     [
       rt.workspace.topicTitles, rt.openTopicById, rt.workspace.ensureTopicTitles,
       rt.extras.loopTitles, rt.extras.companion, rt.extras.handleSelectCompanionLoop,
+      rt.modals.openMemberSettings,
     ],
   );
 

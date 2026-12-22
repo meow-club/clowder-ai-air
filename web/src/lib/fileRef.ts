@@ -122,6 +122,13 @@ export interface ParsedLocalFileRef {
  * Windows drive/UNC paths, relative workspace paths, and safe raster `data:image/*`
  * URIs while still blocking `javascript:`, `vbscript:`, `data:text/html`, etc.
  */
+const MEMBER_DEEP_LINK_RE = /^clowder:\/\/member\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/i;
+
+export function parseMemberDeepLink(raw: string): string | null {
+  const m = MEMBER_DEEP_LINK_RE.exec(raw.trim());
+  return m ? m[1] : null;
+}
+
 export function markdownUrlTransform(value: string, key?: string): string {
   const trimmed = String(value ?? "").trim();
   if (!trimmed) return "";
@@ -135,7 +142,7 @@ export function markdownUrlTransform(value: string, key?: string): string {
   if (/^file:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  if (parseTopicDeepLink(trimmed) || parseLoopDeepLink(trimmed)) {
+  if (parseTopicDeepLink(trimmed) || parseLoopDeepLink(trimmed) || parseMemberDeepLink(trimmed)) {
     return trimmed;
   }
   if (key === "src" && SAFE_DATA_IMAGE_RE.test(trimmed)) {
@@ -164,11 +171,12 @@ export type MarkdownHrefClassification =
   | { kind: "external" }
   | { kind: "topic"; topicId: string }
   | { kind: "loop"; loopId: string }
+  | { kind: "member"; memberId: string }
   | { kind: "file"; fileRef: string };
 
 /**
  * Classifies a Markdown link `href` into an external URL, in-page anchor, topic deep link,
- * or local file reference.
+ * loop deep link, member settings deep link, or local file reference.
  */
 export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClassification {
   const raw = (href ?? "").trim();
@@ -182,6 +190,10 @@ export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClas
   const loopRef = parseLoopDeepLink(raw);
   if (loopRef) {
     return { kind: "loop", loopId: loopRef.loopId };
+  }
+  const memberId = parseMemberDeepLink(raw);
+  if (memberId) {
+    return { kind: "member", memberId };
   }
   if (raw.startsWith("//") || raw.startsWith("?")) {
     return { kind: "external" };
