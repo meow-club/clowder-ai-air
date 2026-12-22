@@ -3,6 +3,7 @@ import type { Agent, DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import {
   computeNextAgentEfforts,
+  formatEffortBadge,
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveEffortTier,
@@ -239,6 +240,7 @@ function MobileEffortAgentTabs({
           ov ||
           (a.reasoningEffort ?? "").trim() ||
           (effortMetaById.get(a.id)?.defaultEffort ?? "");
+        const tabLabel = ov === "persistent" ? "∞" : formatEffortBadge(base);
         const tier = resolveEffortTier(base, effortMetaById.get(a.id)?.efforts);
         return (
           <button
@@ -251,12 +253,12 @@ function MobileEffortAgentTabs({
           >
             <AgentAvatar agent={a} size={AVATAR_SIZE.compact} showHarnessCorner />
             <span className="m-effort-agent-name">{a.displayName}</span>
-            {base && (
+            {tabLabel && (
               <span
                 className={`runtime-effort-kbd is-compact${ov ? " is-overridden" : ""}`}
                 data-effort-tier={tier ?? undefined}
               >
-                {ov === "persistent" ? "∞" : formatEffortShort(base)}
+                {tabLabel}
               </span>
             )}
           </button>
@@ -288,8 +290,8 @@ function MobileEffortCard({
   const baseLabel = activeGlobal
     ? formatEffortShort(activeGlobal)
     : activeBase
-      ? L(`CLI默认·${formatEffortShort(activeBase)}`, `CLI default · ${formatEffortShort(activeBase)}`)
-      : L("CLI默认", "CLI default");
+      ? L(`CLI 默认 · ${formatEffortShort(activeBase)}`, `CLI default · ${formatEffortShort(activeBase)}`)
+      : L("CLI 默认", "CLI default");
   const pickEffort = (nextEffort: string) => {
     void onChangeAgentEfforts(computeNextAgentEfforts(agentEfforts, agent, nextEffort));
   };
@@ -310,7 +312,7 @@ function MobileEffortCard({
           </button>
         ) : (
           <span className="m-effort-base-hint">
-            {L(`默认 · ${baseLabel}`, `Default · ${baseLabel}`)}
+            {activeGlobal ? L(`已用默认 (${baseLabel})`, `Default (${baseLabel})`) : baseLabel}
           </span>
         )}
       </div>

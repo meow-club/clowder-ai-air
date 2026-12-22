@@ -4,7 +4,7 @@ import type { ActionIntent, Agent } from "../lib/api";
 import { hasHandoffGoal, resolveVisibleThenNotify } from "../lib/handoffDisplay";
 import { useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
-import { formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
+import { formatEffortBadge, resolveEffortTier } from "../lib/topicEffort";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { MarkdownContent, type MarkdownContentProps } from "./markdown/MarkdownContent";
 import "./HandoffNotice.css";
@@ -28,6 +28,7 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
   }, [copied]);
 
   const { targets, goal = "", effort } = action;
+  const effortLabel = effort ? formatEffortBadge(effort) : "";
   if (!targets?.length || (action.action !== "handoff" && action.action !== "parallel")) return null;
   const hasGoal = hasHandoffGoal(goal);
   const back = resolveVisibleThenNotify(action.thenNotify);
@@ -49,9 +50,9 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
       {targets.length > 3 && (
         <span className="handoff-more" title={targets.map(name).join(L("、", ", "))}>+{targets.length - 3}</span>
       )}
-      {effort && (
-        <span className="runtime-effort-kbd is-compact" data-effort-tier={resolveEffortTier(effort) ?? undefined}>
-          {formatEffortShort(effort)}
+      {effortLabel && (
+        <span className="runtime-effort-kbd is-compact" data-effort-tier={resolveEffortTier(effort ?? "") ?? undefined}>
+          {effortLabel}
         </span>
       )}
       {back && (

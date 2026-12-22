@@ -15,6 +15,7 @@ import {
 import type { TopicDraft } from "../../lib/draftStore";
 import { computeDraftRoutingPreview, summarizeRoutingPreview } from "../../lib/routingPreview";
 import {
+  isOffEffort,
   formatEffortShort,
   resolveEffortTier,
   type EffortTier,
@@ -58,13 +59,11 @@ function resolvePrimaryEffortDisplay(
   const meta = effortMetaById.get(primaryEffortAgent.id) ?? { efforts: [], defaultEffort: "" };
   const effective = ov || global || meta.defaultEffort;
   const tier = resolveEffortTier(effective, meta.efforts);
-  const label = ov
-    ? formatEffortShort(ov)
-    : global
-      ? formatEffortShort(global)
-      : effective
-        ? formatEffortShort(effective)
-        : L("默认", "Default");
+  const label = ov || global
+    ? formatEffortShort(ov || global)
+    : effective && !isOffEffort(effective)
+      ? formatEffortShort(effective)
+      : L("默认", "Default");
   return { label, overridden: Boolean(ov), tier, isPersistent: effective === "persistent" };
 }
 

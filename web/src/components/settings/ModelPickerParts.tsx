@@ -280,7 +280,7 @@ function ModelPickerEffortSection({
         >
           {!reasoningEffort
             ? defaultEffortHint
-              ? L(`已用默认 (${defaultEffortHint})`, `Default (${defaultEffortHint})`)
+              ? L(`已用默认 (${formatEffortShort(defaultEffortHint)})`, `Default (${formatEffortShort(defaultEffortHint)})`)
               : L("已用默认", "Default")
             : L("恢复默认", "Reset")}
         </button>
