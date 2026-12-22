@@ -1261,7 +1261,17 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-function runCli() {
+async function runCli() {
+  if (process.argv.slice(2).includes("--rsi-probe")) {
+    try {
+      const { runProbe } = await import("./rsi_probe.mjs");
+      process.exitCode = runProbe(DEFAULT_ROOT, DEFAULT_RATCHET_PATH, process.argv.slice(2));
+    } catch (err) {
+      console.error("[rsi-probe]", err.message.split("\n")[0]);
+      process.exitCode = 2;
+    }
+    return;
+  }
   const t0 = Date.now();
   const opts = parseCliArgs(process.argv);
   const scan = scanWorkspace(DEFAULT_ROOT);
