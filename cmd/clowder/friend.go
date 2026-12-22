@@ -217,6 +217,19 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 
+	// 202 pending_approval is a successful submission (exit code 0), not a delivery.
+	if resp.StatusCode == http.StatusAccepted {
+		if parsed.asJSON {
+			_, _ = out.Write(raw)
+			if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+				_, _ = fmt.Fprintln(out)
+			}
+			return nil
+		}
+		_, _ = fmt.Fprintln(out, "已提交给主人审批，消息尚未发送。等待审批回执即可，请勿重复发送。")
+		return nil
+	}
+
 	if parsed.asJSON {
 		_, _ = out.Write(raw)
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {

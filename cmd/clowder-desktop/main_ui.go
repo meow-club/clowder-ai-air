@@ -27,13 +27,20 @@ func (s *desktopShell) showMainWindow() {
 	w.Focus()
 }
 
-func (s *desktopShell) initBridge(backendURL string) *safeNotificationService {
+func (s *desktopShell) initBridge(backend *backendTarget) *safeNotificationService {
 	safeNotifier := newSafeNotificationService()
+	backendURL := ""
+	if backend != nil {
+		backendURL = backend.URL
+	}
 	br, err := startDesktopBridge(backendURL, safeNotifier, s.showMainWindow)
 	if err != nil {
 		log.Printf("warn: desktop notification bridge unavailable: %v", err)
 	} else {
 		safeNotifier.SetClickHandler(br.EmitNotificationClick)
+		if backend != nil && !backend.Attached && backend.Instance != nil {
+			br.SetFriendBackend(backend.Instance)
+		}
 	}
 	s.uiMu.Lock()
 	s.bridge = br
@@ -389,6 +396,11 @@ func (s *desktopShell) wireBackendChangeWatcher(
 		s.uiMu.Unlock()
 		if br != nil {
 			_ = br.SetAllowedOrigin(next.URL)
+			if next.Attached || next.Instance == nil {
+				br.SetFriendBackend(nil)
+			} else {
+				br.SetFriendBackend(next.Instance)
+			}
 		}
 		if curSys != nil {
 			curSys.emitState()

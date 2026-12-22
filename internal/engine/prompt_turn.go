@@ -19,6 +19,12 @@ type TurnPromptResult struct {
 	ActivePeers         []string
 }
 
+// TurnPromptOptions carries optional per-engine prompt enrichments such as the
+// owner's per-friend sharing-scope reminder for rebuilt friend events.
+type TurnPromptOptions struct {
+	FriendShareNote func(deviceID string) string
+}
+
 // BuildTurnPrompt formats optional same-project concurrent peer hints, incremental cross-agent
 // history, optional critique tag, explicit handoff goal, and trigger content.
 func BuildTurnPrompt(
@@ -68,6 +74,38 @@ func BuildTurnPromptDetailedForLocale(
 		maxHistoryRunes,
 		maxPerMsgRunes,
 		loc,
+		concurrentPeers...,
+	)
+}
+
+// BuildTurnPromptDetailedForLocaleWithOptions renders the turn prompt in the
+// specified locale with optional engine prompt enrichments.
+func BuildTurnPromptDetailedForLocaleWithOptions(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	loc i18n.Locale,
+	opts TurnPromptOptions,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
+	return buildTurnPromptWithLimitAndLocaleOpts(
+		self,
+		agentNames,
+		allMessages,
+		seenIDs,
+		hasSession,
+		trigger,
+		critique,
+		handoffGoal,
+		maxHistoryRunes,
+		maxPerMsgRunes,
+		loc,
+		opts,
 		concurrentPeers...,
 	)
 }
@@ -145,6 +183,38 @@ func buildTurnPromptWithLimitAndLocale(
 	loc i18n.Locale,
 	concurrentPeers ...ConcurrentPeerHint,
 ) TurnPromptResult {
+	return buildTurnPromptWithLimitAndLocaleOpts(
+		self,
+		agentNames,
+		allMessages,
+		seenIDs,
+		hasSession,
+		trigger,
+		critique,
+		handoffGoal,
+		historyBudgetRunes,
+		perMsgBudgetRunes,
+		loc,
+		TurnPromptOptions{},
+		concurrentPeers...,
+	)
+}
+
+func buildTurnPromptWithLimitAndLocaleOpts(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	historyBudgetRunes int,
+	perMsgBudgetRunes int,
+	loc i18n.Locale,
+	opts TurnPromptOptions,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
 	c := turnCopyForLocale(loc)
 	var b strings.Builder
 	var result TurnPromptResult
@@ -168,7 +238,7 @@ func buildTurnPromptWithLimitAndLocale(
 		fmt.Fprintf(&b, c.handoffGoalFmt, strings.TrimSpace(handoffGoal))
 	}
 
-	writeTurnTriggerSection(&b, self.ID, agentNames, trigger, loc, c)
+	writeTurnTriggerSection(&b, self.ID, agentNames, trigger, loc, c, opts)
 	result.Prompt = b.String()
 	return result
 }
@@ -311,10 +381,15 @@ func writeTurnHistorySection(
 	return omitted
 }
 
-func writeTurnTriggerSection(b *strings.Builder, selfID string, agentNames map[string]string, trigger store.Message, loc i18n.Locale, c *turnPromptCopy) {
+func writeTurnTriggerSection(b *strings.Builder, selfID string, agentNames map[string]string, trigger store.Message, loc i18n.Locale, c *turnPromptCopy, opts TurnPromptOptions) {
 	switch trigger.SenderType {
 	case store.SenderEvent:
-		b.WriteString(formatExternalEventPromptForLocale(trigger, loc))
+		note := ""
+		if opts.FriendShareNote != nil && trigger.EventMeta != nil && trigger.EventMeta.EventType == FriendEventType {
+			friendID := strings.TrimPrefix(strings.TrimSpace(trigger.EventMeta.SourceID), "friend:")
+			note = strings.TrimSpace(opts.FriendShareNote(friendID))
+		}
+		b.WriteString(formatExternalEventPromptForLocaleWithShareNote(trigger, loc, note))
 	case store.SenderSchedule:
 		label := c.scheduleDefaultLabel
 		if trigger.ScheduleMeta != nil && strings.TrimSpace(trigger.ScheduleMeta.ScheduleName) != "" {

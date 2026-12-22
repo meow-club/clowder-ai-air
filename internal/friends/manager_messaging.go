@@ -27,6 +27,9 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	if !ok {
 		return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
 	}
+	if exposed, _ := m.ExposedCatsForFriend(ctx, f.DeviceID); len(exposed) == 0 && len(f.ExposedCatIDs) > 0 {
+		return SendResult{}, fmt.Errorf("%w: 当前未向 %s 开放任何接待猫，请主人重新选择开放猫", ErrNoExposedCat, f.Name)
+	}
 	peerPubRaw, err := relay.DecodeB64U(f.SignPub)
 	if err != nil {
 		return SendResult{}, err
@@ -86,6 +89,9 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 	origin = !req.IsFriendTopic
 	if threadID != "" {
 		if existing, found := m.store.findThread(threadID); found {
+			if existing.FriendDeviceID != "" && existing.FriendDeviceID != friendDeviceID {
+				return "", 0, false, errors.New("线程归属与该好友不一致")
+			}
 			if hop <= 0 {
 				hop = existing.LastHop + 1
 			}
@@ -118,6 +124,33 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 	return threadID, hop, origin, nil
 }
 
+// ResolveOutgoingThread returns the thread ID that an outgoing message would use
+// right now so an approval can lock it before execution.
+func (m *Manager) ResolveOutgoingThread(friendDeviceID string, req SendRequest) (string, error) {
+	threadID, _, _, err := m.resolveOutgoingThread(friendDeviceID, req)
+	return threadID, err
+}
+
+// ValidateLockedThread verifies that an existing thread route still belongs to
+// the locked friend and source topic. Unknown (not yet created) threads are allowed.
+func (m *Manager) ValidateLockedThread(threadID, friendDeviceID, topicID string) error {
+	tid := strings.TrimSpace(threadID)
+	if !IsSafeIdentifier(tid) {
+		return errors.New("无效的 threadId")
+	}
+	existing, found := m.store.findThread(tid)
+	if !found {
+		return nil
+	}
+	if existing.FriendDeviceID != "" && existing.FriendDeviceID != friendDeviceID {
+		return errors.New("线程归属与该好友不一致")
+	}
+	if existing.LocalTopicID != "" && topicID != "" && existing.LocalTopicID != topicID {
+		return errors.New("线程来源话题与当前话题不一致")
+	}
+	return nil
+}
+
 func (m *Manager) sealOutgoingMessagePacket(
 	ctx context.Context,
 	id *relay.IdentityKey,
@@ -132,11 +165,8 @@ func (m *Manager) sealOutgoingMessagePacket(
 		return "", nil, err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
-	fromCat := strings.TrimSpace(req.LocalCatName)
-	if fromCat == "" && len(myCats) > 0 {
-		fromCat = myCats[0].Name
-	}
+	myCats, _ := m.ExposedCatsForFriend(ctx, friendDeviceID)
+	fromCat := resolveSenderCatName(req.LocalCatName, req.LocalAgentID, myCats)
 	payloadBytes, err := json.Marshal(messagePayload{
 		ReqID:          reqID,
 		ThreadID:       threadID,
@@ -412,7 +442,7 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 		m.notifyUpdated()
 		st := m.store.snapshot()
-		myCats, _ := m.LocalExposedCats(ctx)
+		myCats, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID)
 		repBytes, err := json.Marshal(pingPayload{
 			ReqID:      req.ReqID,
 			Name:       st.Profile.DisplayName,
@@ -465,13 +495,16 @@ func (m *Manager) processIncomingMessage(
 		friend = refreshed
 	}
 
-	targetCatID, targetCatName := m.resolveTargetCat(ctx, req.ToCatName)
 	var matched *ThreadRoute
 	if req.ThreadID != "" {
 		if tr, found := m.store.findThread(req.ThreadID); found && tr.FriendDeviceID == friend.DeviceID {
 			cp := tr
 			matched = &cp
 		}
+	}
+	targetCatID, targetCatName, terr := m.resolveTargetCatForFriend(ctx, friend, req.ToCatName, matched)
+	if terr != nil {
+		return nil, terr
 	}
 
 	m.mu.RLock()
@@ -504,7 +537,16 @@ func (m *Manager) processIncomingMessage(
 		localAgentID = targetCatID
 	}
 	if res.TargetCat != "" {
-		targetCatName = res.TargetCat
+		if exposed, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID); len(exposed) > 0 {
+			for _, c := range exposed {
+				if strings.EqualFold(c.Name, res.TargetCat) || strings.EqualFold(c.ID, res.TargetCat) {
+					targetCatName = c.Name
+					break
+				}
+			}
+		} else {
+			targetCatName = res.TargetCat
+		}
 	}
 	if req.ThreadID != "" && localTopicID != "" {
 		origin := false
@@ -525,7 +567,7 @@ func (m *Manager) processIncomingMessage(
 	m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 	m.notifyUpdated()
 
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID)
 	ackBytes, err := json.Marshal(messageAckPayload{
 		ReqID:     req.ReqID,
 		Accepted:  true,
@@ -540,7 +582,7 @@ func (m *Manager) processIncomingMessage(
 }
 
 func sanitizeFriendCats(in []FriendCat) []FriendCat {
-	if len(in) == 0 {
+	if in == nil {
 		return nil
 	}
 	out := make([]FriendCat, 0, len(in))
@@ -562,42 +604,66 @@ func sanitizeFriendCats(in []FriendCat) []FriendCat {
 	return out
 }
 
-func (m *Manager) resolveTargetCat(ctx context.Context, requested string) (string, string) {
-	exposed, defID := m.LocalExposedCats(ctx)
+func resolveSenderCatName(requestedName, requestedAgentID string, exposed []FriendCat) string {
 	if len(exposed) == 0 {
-		return defID, ""
+		return sanitizeDisplayLabel(requestedName, 48)
 	}
-	callable := map[string]bool{}
-	if m.agentsFn != nil {
-		if agents, err := m.agentsFn(ctx); err == nil {
-			for _, a := range agents {
-				if a.IsCallable() {
-					callable[a.ID] = true
-				}
+	if aid := strings.TrimSpace(requestedAgentID); aid != "" {
+		for _, c := range exposed {
+			if c.ID == aid {
+				return c.Name
 			}
 		}
 	}
-	isUsable := func(id string) bool {
-		return len(callable) == 0 || callable[id]
+	if name := strings.TrimSpace(requestedName); name != "" {
+		for _, c := range exposed {
+			if strings.EqualFold(c.Name, name) || strings.EqualFold(c.ID, name) {
+				return c.Name
+			}
+		}
 	}
+	// Never expose a hidden cat's identity: fall back to the friend's default exposed cat.
+	return exposed[0].Name
+}
+
+func (m *Manager) resolveTargetCatForFriend(ctx context.Context, friend Friend, requested string, matched *ThreadRoute) (string, string, error) {
+	exposed, defID := m.ExposedCatsForFriend(ctx, friend.DeviceID)
+	if len(exposed) == 0 {
+		if len(friend.ExposedCatIDs) > 0 {
+			return "", "", fmt.Errorf("%w: 当前未向该好友开放任何接待猫，请主人重新选择开放猫", ErrNoExposedCat)
+		}
+		return "", "", nil
+	}
+	callable, known := m.agentCallableMap(ctx)
+	isUsable := func(id string) bool { return !known || callable[id] }
 
 	q := strings.TrimSpace(requested)
 	if q != "" {
 		for _, c := range exposed {
 			if isUsable(c.ID) && (strings.EqualFold(c.ID, q) || strings.EqualFold(c.Name, q)) {
-				return c.ID, c.Name
+				return c.ID, c.Name, nil
+			}
+		}
+		// Never silently substitute another cat when the requested cat is not exposed.
+		return "", "", fmt.Errorf("%w: %q", ErrTargetCatNotExposed, q)
+	}
+	// Matched work-topic replies prefer the originating cat when it is still exposed.
+	if matched != nil && strings.TrimSpace(matched.LocalAgentID) != "" {
+		for _, c := range exposed {
+			if c.ID == matched.LocalAgentID && isUsable(c.ID) {
+				return c.ID, c.Name, nil
 			}
 		}
 	}
 	for _, c := range exposed {
 		if (c.IsDefault || c.ID == defID) && isUsable(c.ID) {
-			return c.ID, c.Name
+			return c.ID, c.Name, nil
 		}
 	}
 	for _, c := range exposed {
 		if isUsable(c.ID) {
-			return c.ID, c.Name
+			return c.ID, c.Name, nil
 		}
 	}
-	return exposed[0].ID, exposed[0].Name
+	return "", "", fmt.Errorf("%w: 当前没有可调用的接待猫", ErrNoExposedCat)
 }

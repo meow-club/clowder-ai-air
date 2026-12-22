@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -27,11 +28,10 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 	}
 	if s.engine != nil {
 		mgr.SetIncomingHandler(func(ctx context.Context, msg friends.IncomingMessage) (friends.IncomingResult, error) {
-			var matchedTopicID, matchedAgentID string
+			var matchedTopicID string
 			var matchedOrigin bool
 			if msg.MatchedRoute != nil {
 				matchedTopicID = msg.MatchedRoute.LocalTopicID
-				matchedAgentID = msg.MatchedRoute.LocalAgentID
 				matchedOrigin = msg.MatchedRoute.Origin
 			}
 			out, err := s.engine.DeliverFriendIncoming(ctx, engine.FriendIncomingDelivery{
@@ -45,7 +45,6 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				Hop:            msg.Hop,
 				Text:           msg.Text,
 				MatchedTopicID: matchedTopicID,
-				MatchedAgentID: matchedAgentID,
 				MatchedOrigin:  matchedOrigin,
 			})
 			if err != nil {
@@ -72,6 +71,12 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				return ""
 			}
 			return engine.BuildFriendsSystemPrompt(loc)
+		})
+		s.engine.SetFriendShareNoteResolver(func(deviceID string) string {
+			if f, ok := mgr.GetFriend(deviceID); ok {
+				return f.ShareNote
+			}
+			return ""
 		})
 	}
 }
@@ -118,6 +123,10 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+		return
+	}
+	if (body.DefaultCatID != nil || body.ExposedCatIDs != nil) && !isTrustedFriendOwnerChannel(r.Context()) {
+		writeFriendOwnerForbidden(w)
 		return
 	}
 	snap, err := s.friends.UpdateProfile(
@@ -187,19 +196,34 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name           *string   `json:"name"`
 		ManualLANAddrs *[]string `json:"manualLanAddrs"`
+		ReplyPolicy    *string   `json:"replyPolicy"`
+		ShareNote      *string   `json:"shareNote"`
+		ExposedCatIDs  *[]string `json:"exposedCatIds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
 		return
 	}
-	snap, err := s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
-	if err != nil {
-		if errors.Is(err, friends.ErrFriendNotFound) {
-			writeErr(w, http.StatusNotFound, err)
+	sensitive := body.ReplyPolicy != nil || body.ShareNote != nil || body.ExposedCatIDs != nil
+	if sensitive && !isTrustedFriendOwnerChannel(r.Context()) {
+		writeFriendOwnerForbidden(w)
+		return
+	}
+	var snap friends.SnapshotView
+	var err error
+	if sensitive {
+		snap, err = s.friends.UpdateFriendPolicy(r.Context(), id, body.ReplyPolicy, body.ShareNote, body.ExposedCatIDs)
+		if err != nil {
+			writeFriendUpdateError(w, err)
 			return
 		}
-		writeErr(w, http.StatusBadRequest, err)
-		return
+	}
+	if body.Name != nil || body.ManualLANAddrs != nil || !sensitive {
+		snap, err = s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
+		if err != nil {
+			writeFriendUpdateError(w, err)
+			return
+		}
 	}
 	// If friend already has a dedicated topic, keep its title synced when renamed.
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
@@ -211,6 +235,14 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func writeFriendUpdateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, friends.ErrFriendNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err)
 }
 
 func (s *Server) handleRemoveFriend(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +295,7 @@ func (s *Server) handleEnsureFriendTopic(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
 		return
 	}
-	_, defCatID := s.friends.LocalExposedCats(r.Context())
+	_, defCatID := s.friends.ExposedCatsForFriend(r.Context(), f.DeviceID)
 	tp, err := s.engine.EnsureFriendTopic(r.Context(), f.DeviceID, f.Name, defCatID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -274,10 +306,11 @@ func (s *Server) handleEnsureFriendTopic(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request) {
-	if s.friends == nil {
+	if s.friends == nil || s.engine == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("friends manager unavailable"))
 		return
 	}
+	ctx := r.Context()
 	var body struct {
 		Friend   string `json:"friend"`
 		Cat      string `json:"cat,omitempty"`
@@ -291,11 +324,66 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	text := normalizeFriendSendText(body.Text)
+	if text == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("消息内容不能为空"))
+		return
+	}
+
+	f, ok := s.friends.FindFriend(strings.TrimSpace(body.Friend))
+	if !ok {
+		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
+		return
+	}
+	if len(f.ExposedCatIDs) > 0 {
+		if exposed, _ := s.friends.ExposedCatsForFriend(ctx, f.DeviceID); len(exposed) == 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("%w: 当前未向 %s 开放任何接待猫，请主人重新选择开放猫", friends.ErrNoExposedCat, f.Name))
+			return
+		}
+	}
+
+	topicID := strings.TrimSpace(body.TopicID)
+	var sourceTopic store.Topic
+	if topicID != "" {
+		tp, terr := s.store.GetTopic(ctx, topicID)
+		if terr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("无效的话题 %q: %w", topicID, terr))
+			return
+		}
+		if tp.Archived || tp.EndlessMode {
+			writeErr(w, http.StatusBadRequest, errors.New("目标话题已归档或处于无穷模式，无法发起好友外发"))
+			return
+		}
+		if store.IsFriendTopicExternalKey(tp.ExternalKey) && strings.TrimSpace(tp.ExternalKey) != store.FriendTopicExternalKey(f.DeviceID) {
+			writeErr(w, http.StatusBadRequest, errors.New("目标话题不属于该好友"))
+			return
+		}
+		sourceTopic = tp
+		topicID = tp.ID
+	} else {
+		_, defCatID := s.friends.ExposedCatsForFriend(ctx, f.DeviceID)
+		tp, terr := s.engine.EnsureFriendTopic(ctx, f.DeviceID, f.Name, defCatID)
+		if terr != nil {
+			writeErr(w, http.StatusInternalServerError, terr)
+			return
+		}
+		_ = s.friends.BindFriendTopic(f.DeviceID, tp.ID)
+		sourceTopic = tp
+		topicID = tp.ID
+	}
+
+	isFriendTopic := store.IsFriendTopicExternalKey(sourceTopic.ExternalKey)
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" && isFriendTopic {
+		if _, defCatID := s.friends.ExposedCatsForFriend(ctx, f.DeviceID); defCatID != "" {
+			agentID = defCatID
+		}
+	}
 	var fromCatName string
-	if body.AgentID != "" && s.store != nil {
-		if agents, err := s.store.ListAgents(r.Context()); err == nil {
+	if agentID != "" && s.store != nil {
+		if agents, err := s.store.ListAgents(ctx); err == nil {
 			for _, a := range agents {
-				if a.ID == body.AgentID {
+				if a.ID == agentID {
 					fromCatName = a.DisplayName
 					if strings.TrimSpace(fromCatName) == "" {
 						fromCatName = a.Name
@@ -306,54 +394,100 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	isFriendTopic := false
-	if strings.TrimSpace(body.TopicID) != "" && s.store != nil {
-		if tp, terr := s.store.GetTopic(r.Context(), body.TopicID); terr == nil {
-			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
+	targetCat := strings.TrimSpace(body.Cat)
+	if targetCat != "" && len(f.Cats) > 0 {
+		matched := ""
+		for _, c := range f.Cats {
+			if strings.EqualFold(c.ID, targetCat) || strings.EqualFold(c.Name, targetCat) {
+				matched = c.Name
+				break
+			}
+		}
+		if matched == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("对方未开放猫 %q", targetCat))
+			return
+		}
+		targetCat = matched
+	}
+	if targetCat == "" {
+		for _, c := range f.Cats {
+			if c.IsDefault {
+				targetCat = c.Name
+				break
+			}
+		}
+		if targetCat == "" && len(f.Cats) > 0 {
+			targetCat = f.Cats[0].Name
 		}
 	}
 
-	res, err := s.friends.SendMessage(r.Context(), friends.SendRequest{
-		FriendQuery:   body.Friend,
-		TargetCat:     body.Cat,
-		Text:          body.Text,
-		ThreadID:      body.ThreadID,
-		LocalTopicID:  body.TopicID,
-		LocalAgentID:  body.AgentID,
+	req := friends.SendRequest{
+		FriendQuery:   f.DeviceID,
+		TargetCat:     targetCat,
+		Text:          text,
+		ThreadID:      strings.TrimSpace(body.ThreadID),
+		LocalTopicID:  topicID,
+		LocalAgentID:  agentID,
 		LocalCatName:  fromCatName,
 		IsFriendTopic: isFriendTopic,
-	})
-	if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && (err == nil || errors.Is(err, friends.ErrFriendOffline)) {
-		_, _ = s.engine.RecordFriendOutbound(r.Context(), engine.FriendOutboundRecord{
-			TopicID:        body.TopicID,
-			FromAgentID:    body.AgentID,
-			FromCatName:    fromCatName,
-			FriendDeviceID: res.FriendDeviceID,
-			FriendName:     res.FriendName,
-			TargetCatName:  res.TargetCat,
-			Via:            string(res.Via),
-			LatencyMS:      res.LatencyMS,
-			ThreadID:       res.ThreadID,
-			Text:           body.Text,
-			Offline:        res.Offline,
-			ErrorText:      res.Error,
-		})
 	}
-	if err != nil {
-		if errors.Is(err, friends.ErrFriendOffline) {
-			writeJSON(w, http.StatusConflict, res)
-			return
-		}
-		if errors.Is(err, friends.ErrFriendNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		if errors.Is(err, friends.ErrHopLimitReached) {
-			writeErr(w, http.StatusTooManyRequests, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+	if friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAuto {
+		res, err := s.executeFriendSend(ctx, friendSendExecution{
+			FriendDeviceID: f.DeviceID,
+			TopicID:        topicID,
+			AgentID:        agentID,
+			FromCatName:    fromCatName,
+			TargetCat:      targetCat,
+			Text:           text,
+			ThreadID:       req.ThreadID,
+			IsFriendTopic:  isFriendTopic,
+		})
+		writeFriendSendResult(w, res, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+
+	threadID, terr := s.friends.ResolveOutgoingThread(f.DeviceID, req)
+	if terr != nil {
+		writeErr(w, http.StatusBadRequest, terr)
+		return
+	}
+	payload := friendSendApprovalPayload{
+		FriendDeviceID: f.DeviceID,
+		FriendAddedAt:  f.AddedAt,
+		TargetCat:      targetCat,
+		Text:           text,
+		TopicID:        topicID,
+		AgentID:        agentID,
+		ThreadID:       threadID,
+	}
+	rawPayload, merr := json.Marshal(payload)
+	if merr != nil {
+		writeErr(w, http.StatusInternalServerError, merr)
+		return
+	}
+	allowNote := true
+	created, aerr := s.engine.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     topicID,
+		FromAgentID: agentID,
+		Kind:        store.ApprovalKindAction,
+		ActionType:  engine.FriendSendActionType,
+		Payload:     rawPayload,
+		AllowNote:   &allowNote,
+		WakePolicy:  store.ApprovalWakeOnReject,
+	})
+	if aerr != nil {
+		if errors.Is(aerr, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, aerr)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, aerr)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":         "pending_approval",
+		"approvalId":     created.ID,
+		"friendDeviceId": f.DeviceID,
+		"topicId":        topicID,
+		"delivered":      false,
+	})
 }

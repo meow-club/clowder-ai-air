@@ -20,6 +20,7 @@ func (s *Server) registerBuiltinApprovalHandlers() {
 		return
 	}
 	s.engine.RegisterApprovalHandler(providerImport{s})
+	s.engine.RegisterApprovalHandler(&friendSendApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleCreateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleUpdateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleDeleteApprovalHandler{server: s})
@@ -110,6 +111,10 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		body.Title, body.Summary, body.ActionLabel = "", "", ""
 		body.Preview, body.Options = nil, nil
 	}
+	if strings.TrimSpace(body.ActionType) == engine.FriendSendActionType {
+		writeFriendOwnerForbidden(w)
+		return
+	}
 	created, err := s.engine.CreateApproval(r.Context(), engine.CreateApprovalInput{
 		TopicID:         body.TopicID,
 		SourceMessageID: body.SourceMessageID,
@@ -141,6 +146,19 @@ func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request) {
 	var body resolveApprovalRequest
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	cur, err := s.store.GetApproval(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, errors.New("审批单不存在"))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if strings.TrimSpace(cur.ActionType) == engine.FriendSendActionType && !isTrustedFriendOwnerChannel(r.Context()) {
+		writeFriendOwnerForbidden(w)
 		return
 	}
 	settled, err := s.engine.ResolveApproval(r.Context(), engine.ResolveApprovalInput{

@@ -138,18 +138,19 @@ func (c *desktopSystemController) State() desktopSystemState {
 		mode = "attached"
 	}
 	return desktopSystemState{
-		Mode:                mode,
-		CanFactoryReset:     reason == "",
-		ResetDisabledReason: reason,
-		BackendURL:          curURL,
-		DataDir:             dataDir,
-		LogPath:             logPath,
-		AutostartSupported:  autoSupported,
-		AutostartEnabled:    autoEnabled,
-		SupportsHotHandover: handoff.Supported(),
-		CanRestart:          true,
-		PendingIdleRestart:  pendingIdle,
-		WorkingTopics:       c.queryWorkingTopics(),
+		Mode:                    mode,
+		CanFactoryReset:         reason == "",
+		ResetDisabledReason:     reason,
+		BackendURL:              curURL,
+		DataDir:                 dataDir,
+		LogPath:                 logPath,
+		AutostartSupported:      autoSupported,
+		AutostartEnabled:        autoEnabled,
+		SupportsHotHandover:     handoff.Supported(),
+		CanRestart:              true,
+		CanApproveFriendActions: !attached && embedded != nil,
+		PendingIdleRestart:      pendingIdle,
+		WorkingTopics:           c.queryWorkingTopics(),
 	}
 }
 

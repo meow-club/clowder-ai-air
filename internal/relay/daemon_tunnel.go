@@ -309,6 +309,8 @@ func matchRemoteAPIV1Route(method string, rest []string) bool {
 		return method == http.MethodGet && len(rest) == 2 && rest[1] == "status"
 	case "approvals":
 		return matchRemoteApprovalRoute(method, rest)
+	case "friends":
+		return matchRemoteFriendRoute(method, rest)
 	case "attachments":
 		return matchRemoteAttachmentRoute(method, rest)
 	case "works":
@@ -326,6 +328,29 @@ func matchRemoteApprovalRoute(method string, rest []string) bool {
 		return method == http.MethodGet
 	case 3:
 		return method == http.MethodPost && (rest[2] == "resolve" || rest[2] == "cancel")
+	default:
+		return false
+	}
+}
+
+// matchRemoteFriendRoute allows only the owner-channel friend endpoints needed by
+// the paired mobile UI: viewing friends, editing local privacy policy, and
+// sending/submitting outbound messages (gated server-side by reply policy).
+// Friend management mutations (invite/add/probe/delete) stay blocked remotely.
+func matchRemoteFriendRoute(method string, rest []string) bool {
+	switch len(rest) {
+	case 1:
+		return method == http.MethodGet
+	case 2:
+		switch rest[1] {
+		case "profile":
+			return method == http.MethodPatch
+		case "send":
+			return method == http.MethodPost
+		}
+		return method == http.MethodPatch
+	case 3:
+		return rest[2] == "topic" && method == http.MethodPost
 	default:
 		return false
 	}

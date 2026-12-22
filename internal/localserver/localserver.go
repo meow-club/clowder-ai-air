@@ -623,6 +623,16 @@ func (inst *Instance) HandedOff() bool { return inst != nil && inst.handedOff.Lo
 // Engine returns the underlying Engine (used in tests and host coordination).
 func (inst *Instance) Engine() *engine.Engine { return inst.eng }
 
+// ServeTrustedDesktopBridge forwards an authenticated request from the embedded
+// desktop bridge to the in-process HTTP server with the trusted owner channel marker.
+func (inst *Instance) ServeTrustedDesktopBridge(w http.ResponseWriter, r *http.Request) {
+	if inst == nil || inst.srv == nil {
+		http.Error(w, "embedded backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	inst.srv.ServeTrustedDesktopBridge(w, r)
+}
+
 // PreparePlannedRestart flushes active streams and persists a one-shot short-TTL
 // handover manifest so the next startup automatically resumes interrupted public turns.
 // When cancelActive is true, active local turns are canceled immediately and awaited

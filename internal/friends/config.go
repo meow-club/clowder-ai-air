@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -22,7 +23,46 @@ const (
 	MaxStoredThreads   = 200
 	MaxFriendHops      = 6
 	InviteSchemePrefix = "clowder-friend://v1"
+
+	ReplyPolicyAskBeforeSend = "ask_before_send"
+	ReplyPolicyAuto          = "auto"
+	MaxShareNoteRunes        = 200
 )
+
+// EffectiveReplyPolicy resolves a friend's outbound message policy.
+// Legacy friends without a stored policy default to auto; unknown non-empty
+// policies fail closed to ask_before_send.
+func EffectiveReplyPolicy(f Friend) string {
+	switch strings.ToLower(strings.TrimSpace(f.ReplyPolicy)) {
+	case "", ReplyPolicyAuto:
+		return ReplyPolicyAuto
+	case ReplyPolicyAskBeforeSend:
+		return ReplyPolicyAskBeforeSend
+	default:
+		return ReplyPolicyAskBeforeSend
+	}
+}
+
+// NormalizeShareNote trims edges, converts line breaks to spaces, drops control
+// characters, and rejects notes longer than MaxShareNoteRunes Unicode runes.
+func NormalizeShareNote(raw string) (string, error) {
+	var b strings.Builder
+	for _, r := range raw {
+		switch {
+		case r == '\r' || r == '\n':
+			b.WriteRune(' ')
+		case unicode.IsControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	note := strings.TrimSpace(b.String())
+	if len([]rune(note)) > MaxShareNoteRunes {
+		return "", fmt.Errorf("shareNote 超过 %d 个字符上限", MaxShareNoteRunes)
+	}
+	return note, nil
+}
 
 // FriendCat describes one cat member exposed by a friend's Clowder instance.
 type FriendCat struct {
@@ -58,6 +98,11 @@ type Friend struct {
 	TopicID        string      `json:"topicId,omitempty"`
 	AddedAt        string      `json:"addedAt"`
 	LastContactAt  string      `json:"lastContactAt,omitempty"`
+
+	// Local-only privacy policy. Never populated from remote handshake payloads.
+	ReplyPolicy   string   `json:"replyPolicy,omitempty"`
+	ShareNote     string   `json:"shareNote,omitempty"`
+	ExposedCatIDs []string `json:"exposedCatIds,omitempty"`
 }
 
 // ThreadRoute remembers where an active cross-machine conversation belongs locally
@@ -314,6 +359,7 @@ func (fs *fileStore) snapshot() FileState {
 		fc.LANAddrs = append([]string(nil), f.LANAddrs...)
 		fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
 		fc.Cats = append([]FriendCat(nil), f.Cats...)
+		fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
 		cp.Friends[i] = fc
 	}
 	copy(cp.Threads, fs.state.Threads)
@@ -370,6 +416,7 @@ func (fs *fileStore) getFriend(deviceID string) (Friend, bool) {
 			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
 			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
 			fc.Cats = append([]FriendCat(nil), f.Cats...)
+			fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
 			return fc, true
 		}
 	}
@@ -391,6 +438,7 @@ func (fs *fileStore) findFriend(query string) (Friend, bool) {
 			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
 			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
 			fc.Cats = append([]FriendCat(nil), f.Cats...)
+			fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
 			return fc, true
 		}
 	}
@@ -401,6 +449,7 @@ func (fs *fileStore) findFriend(query string) (Friend, bool) {
 			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
 			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
 			fc.Cats = append([]FriendCat(nil), f.Cats...)
+			fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
 			return fc, true
 		}
 	}
@@ -434,6 +483,10 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 			if f.LastContactAt == "" {
 				f.LastContactAt = existing.LastContactAt
 			}
+			// Local-only privacy policy must survive repeated handshakes; remote payloads never own it.
+			f.ReplyPolicy = existing.ReplyPolicy
+			f.ShareNote = existing.ShareNote
+			f.ExposedCatIDs = append([]string(nil), existing.ExposedCatIDs...)
 			fs.state.Friends[i] = f
 			return fs.saveLocked()
 		}
@@ -441,8 +494,37 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 	if f.AddedAt == "" {
 		f.AddedAt = now
 	}
+	if strings.TrimSpace(f.ReplyPolicy) == "" {
+		f.ReplyPolicy = ReplyPolicyAskBeforeSend
+	}
 	fs.state.Friends = append([]Friend{f}, fs.state.Friends...)
 	return fs.saveLocked()
+}
+
+func (fs *fileStore) updateFriendPolicy(deviceID string, replyPolicy *string, shareNote *string, exposedCatIDs *[]string) (Friend, bool, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i := range fs.state.Friends {
+		if fs.state.Friends[i].DeviceID != deviceID {
+			continue
+		}
+		if replyPolicy != nil {
+			fs.state.Friends[i].ReplyPolicy = strings.TrimSpace(*replyPolicy)
+		}
+		if shareNote != nil {
+			fs.state.Friends[i].ShareNote = strings.TrimSpace(*shareNote)
+		}
+		if exposedCatIDs != nil {
+			if len(*exposedCatIDs) == 0 {
+				fs.state.Friends[i].ExposedCatIDs = nil
+			} else {
+				fs.state.Friends[i].ExposedCatIDs = append([]string(nil), *exposedCatIDs...)
+			}
+		}
+		out := fs.state.Friends[i]
+		return out, true, fs.saveLocked()
+	}
+	return Friend{}, false, nil
 }
 
 func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAddrs *[]string, topicID *string, lastContact *string) (Friend, bool, error) {
@@ -486,8 +568,9 @@ func (fs *fileStore) syncPeerInfo(deviceID, deviceName string, lanAddrs []string
 		if lanAddrs != nil {
 			fs.state.Friends[i].LANAddrs = cleanAddrList(lanAddrs)
 		}
-		if len(cats) > 0 {
-			fs.state.Friends[i].Cats = append([]FriendCat(nil), cats...)
+		// nil means the peer omitted the list (legacy client); non-nil empty means explicitly cleared.
+		if cats != nil {
+			fs.state.Friends[i].Cats = append([]FriendCat{}, cats...)
 		}
 		if touchContact {
 			fs.state.Friends[i].LastContactAt = time.Now().UTC().Format(time.RFC3339)

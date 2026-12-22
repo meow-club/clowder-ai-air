@@ -202,7 +202,7 @@ func (m *Manager) performInviteHandshake(ctx context.Context, id *relay.Identity
 		return handshakeRespPayload{}, ViaOffline, 0, "", err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, inv.DeviceID)
 	reqBody, err := json.Marshal(handshakeReqPayload{
 		ReqID:      reqID,
 		Code:       inv.Code,
@@ -250,7 +250,7 @@ func buildFriendFromHandshake(inv InvitePayload, verifiedResp handshakeRespPaylo
 		displayName = "猫咖好友"
 	}
 	cats := sanitizeFriendCats(verifiedResp.Cats)
-	if len(cats) == 0 {
+	if cats == nil {
 		cats = sanitizeFriendCats(inv.Cats)
 	}
 	lanAddrs := cleanAddrList(append(append([]string(nil), verifiedResp.LANAddrs...), inv.LANAddrs...))
@@ -262,14 +262,15 @@ func buildFriendFromHandshake(inv InvitePayload, verifiedResp handshakeRespPaylo
 		relayURL = fallbackRelayURL
 	}
 	return Friend{
-		DeviceID:   inv.DeviceID,
-		SignPub:    inv.SignPub,
-		Name:       displayName,
-		DeviceName: sanitizeDisplayLabel(verifiedResp.DeviceName, 64),
-		RelayURL:   relayURL,
-		LANAddrs:   lanAddrs,
-		Cats:       cats,
-		AddedAt:    time.Now().UTC().Format(time.RFC3339),
+		DeviceID:    inv.DeviceID,
+		SignPub:     inv.SignPub,
+		Name:        displayName,
+		DeviceName:  sanitizeDisplayLabel(verifiedResp.DeviceName, 64),
+		RelayURL:    relayURL,
+		LANAddrs:    lanAddrs,
+		Cats:        cats,
+		AddedAt:     time.Now().UTC().Format(time.RFC3339),
+		ReplyPolicy: ReplyPolicyAskBeforeSend,
 	}
 }
 
@@ -281,6 +282,73 @@ func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *strin
 		cleanName = &v
 	}
 	_, ok, err := m.store.updateFriendMeta(deviceID, cleanName, manualLANAddrs, nil, nil)
+	if err != nil {
+		return SnapshotView{}, err
+	}
+	if !ok {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+	snap := m.Snapshot(ctx)
+	m.notifyUpdated()
+	return snap, nil
+}
+
+// UpdateFriendPolicy validates and updates one or more local-only privacy fields
+// for a friend. Only trusted owner channels may call this via the HTTP API.
+func (m *Manager) UpdateFriendPolicy(ctx context.Context, deviceID string, replyPolicy *string, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
+	cleanID := strings.TrimSpace(deviceID)
+	if _, ok := m.store.getFriend(cleanID); !ok {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+
+	var nextReply *string
+	if replyPolicy != nil {
+		v := strings.ToLower(strings.TrimSpace(*replyPolicy))
+		if v != ReplyPolicyAuto && v != ReplyPolicyAskBeforeSend {
+			return SnapshotView{}, fmt.Errorf("无效的外发消息方式 %q（仅支持 %s / %s）", *replyPolicy, ReplyPolicyAskBeforeSend, ReplyPolicyAuto)
+		}
+		nextReply = &v
+	}
+
+	var nextNote *string
+	if shareNote != nil {
+		v, err := NormalizeShareNote(*shareNote)
+		if err != nil {
+			return SnapshotView{}, err
+		}
+		nextNote = &v
+	}
+
+	var nextExposed *[]string
+	if exposedCatIDs != nil {
+		global, _ := m.LocalExposedCats(ctx)
+		allowed := make(map[string]bool, len(global))
+		for _, c := range global {
+			allowed[c.ID] = true
+		}
+		clean := make([]string, 0, len(*exposedCatIDs))
+		seen := make(map[string]bool, len(*exposedCatIDs))
+		for _, raw := range *exposedCatIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if !allowed[id] {
+				return SnapshotView{}, fmt.Errorf("开放猫 %q 不在全局开放名单中", id)
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		if len(clean) == 0 {
+			clean = nil // empty override inherits the global exposed list
+		}
+		nextExposed = &clean
+	}
+
+	_, ok, err := m.store.updateFriendPolicy(cleanID, nextReply, nextNote, nextExposed)
 	if err != nil {
 		return SnapshotView{}, err
 	}
@@ -330,7 +398,7 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 		return FriendView{}, err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, f.DeviceID)
 	body, err := json.Marshal(pingPayload{
 		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
@@ -420,14 +488,15 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	}
 
 	friend := Friend{
-		DeviceID:   opened.FromDeviceID,
-		SignPub:    relay.B64U(opened.FromSignPub),
-		Name:       name,
-		DeviceName: sanitizeDisplayLabel(req.DeviceName, 64),
-		RelayURL:   relayURL,
-		LANAddrs:   cleanAddrList(req.LANAddrs),
-		Cats:       sanitizeFriendCats(req.Cats),
-		AddedAt:    time.Now().UTC().Format(time.RFC3339),
+		DeviceID:    opened.FromDeviceID,
+		SignPub:     relay.B64U(opened.FromSignPub),
+		Name:        name,
+		DeviceName:  sanitizeDisplayLabel(req.DeviceName, 64),
+		RelayURL:    relayURL,
+		LANAddrs:    cleanAddrList(req.LANAddrs),
+		Cats:        sanitizeFriendCats(req.Cats),
+		AddedAt:     time.Now().UTC().Format(time.RFC3339),
+		ReplyPolicy: ReplyPolicyAskBeforeSend,
 	}
 	if err := m.store.upsertFriend(friend); err != nil {
 		return nil, err
@@ -438,7 +507,7 @@ func (m *Manager) handleHandshake(ctx context.Context, id *relay.IdentityKey, ra
 	m.notifyUpdated()
 
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID)
 	respBytes, err := json.Marshal(handshakeRespPayload{
 		ReqID:      req.ReqID,
 		Name:       st.Profile.DisplayName,

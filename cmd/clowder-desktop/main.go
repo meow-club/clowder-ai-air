@@ -119,7 +119,7 @@ func main() {
 	}
 	shell.scheduleRetiredMacAppCleanup(backend)
 
-	safeNotifier := shell.initBridge(backend.URL)
+	safeNotifier := shell.initBridge(backend)
 	if fresh && shell.bridge != nil {
 		shell.bridge.freshReset.Store(true)
 	}

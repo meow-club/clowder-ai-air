@@ -15,13 +15,20 @@ func TestFriendPromptEscapingSanitizationAndRouting(t *testing.T) {
 		{ID: "yanyan", DisplayName: "砚砚", Available: true},
 	}
 
-	// Reply to originating work topic must prefer the originating cat over default reception cat.
-	if got := resolveFriendTargetAgent("banban", "yanyan", agents); got != "yanyan" {
-		t.Fatalf("work reply target = %q, want yanyan", got)
+	// The engine strictly honors the target already resolved by friends.Manager.
+	if got := resolveFriendTargetAgent("yanyan", agents); got != "yanyan" {
+		t.Fatalf("resolved target = %q, want yanyan", got)
 	}
-	// Unsolicited message with no matchedOriginID uses the exposed target cat.
-	if got := resolveFriendTargetAgent("banban", "", agents); got != "banban" {
-		t.Fatalf("unsolicited target = %q, want banban", got)
+	if got := resolveFriendTargetAgent("banban", agents); got != "banban" {
+		t.Fatalf("resolved target = %q, want banban", got)
+	}
+	// Unknown or non-callable targets must never be silently substituted.
+	if got := resolveFriendTargetAgent("hidden", agents); got != "" {
+		t.Fatalf("unknown target = %q, want empty", got)
+	}
+	unavailable := []store.Agent{{ID: "offline", DisplayName: "离线", Available: false}}
+	if got := resolveFriendTargetAgent("offline", unavailable); got != "" {
+		t.Fatalf("non-callable target = %q, want empty", got)
 	}
 
 	// Body attempting to close </friend_message> and untrusted display name/threadId must be neutralized.

@@ -8,18 +8,19 @@ import (
 )
 
 type desktopSystemState struct {
-	Mode                string   `json:"mode"` // "embedded" | "attached"
-	BackendURL          string   `json:"backendUrl,omitempty"`
-	DataDir             string   `json:"dataDir,omitempty"`
-	LogPath             string   `json:"logPath,omitempty"`
-	AutostartSupported  bool     `json:"autostartSupported"`
-	AutostartEnabled    bool     `json:"autostartEnabled"`
-	SupportsHotHandover bool     `json:"supportsHotHandover"`
-	CanFactoryReset     bool     `json:"canFactoryReset"`
-	ResetDisabledReason string   `json:"resetDisabledReason,omitempty"`
-	CanRestart          bool     `json:"canRestart"`
-	PendingIdleRestart  bool     `json:"pendingIdleRestart,omitempty"`
-	WorkingTopics       []string `json:"workingTopics,omitempty"`
+	Mode                    string   `json:"mode"` // "embedded" | "attached"
+	BackendURL              string   `json:"backendUrl,omitempty"`
+	DataDir                 string   `json:"dataDir,omitempty"`
+	LogPath                 string   `json:"logPath,omitempty"`
+	AutostartSupported      bool     `json:"autostartSupported"`
+	AutostartEnabled        bool     `json:"autostartEnabled"`
+	SupportsHotHandover     bool     `json:"supportsHotHandover"`
+	CanFactoryReset         bool     `json:"canFactoryReset"`
+	ResetDisabledReason     string   `json:"resetDisabledReason,omitempty"`
+	CanRestart              bool     `json:"canRestart"`
+	CanApproveFriendActions bool     `json:"canApproveFriendActions"`
+	PendingIdleRestart      bool     `json:"pendingIdleRestart,omitempty"`
+	WorkingTopics           []string `json:"workingTopics,omitempty"`
 }
 
 type desktopSystemRestartRequest struct {

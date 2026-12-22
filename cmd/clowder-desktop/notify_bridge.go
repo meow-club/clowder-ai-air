@@ -272,6 +272,7 @@ type desktopBridgeBootstrap struct {
 	SupportsQuickBrowser    bool   `json:"supportsQuickBrowser"`
 	SupportsSystemControls  bool   `json:"supportsSystemControls"`
 	SupportsPluginAuth      bool   `json:"supportsPluginAuth"`
+	CanApproveFriendActions bool   `json:"canApproveFriendActions"`
 	CustomTitlebar          bool   `json:"customTitlebar"`
 }
 
@@ -349,6 +350,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/backend/recover", b.handleBackendRecover)
 	b.registerSystemRoutes(mux)
 	b.registerPluginAuthRoutes(mux)
+	b.registerFriendRoutes(mux)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -386,6 +388,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		SupportsQuickBrowser:    runtime.GOOS != "linux",
 		SupportsSystemControls:  true,
 		SupportsPluginAuth:      supportsPluginAuthBrowserPlatform(),
+		CanApproveFriendActions: b.canApproveFriendActions(),
 		CustomTitlebar:          supportsCustomTitlebar(),
 	})
 	if err != nil {
@@ -629,7 +632,7 @@ func (b *desktopBridge) withCORS(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+desktopBridgeTokenHdr)
 		}
 		if r.Method == http.MethodOptions {

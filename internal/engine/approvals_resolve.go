@@ -120,7 +120,13 @@ func (e *Engine) executeApprovedAction(ctx context.Context, settled store.Approv
 	}
 	resVal, execSummary, execErr := handler.Execute(ctx, settled)
 	if execErr != nil {
-		if updated, uErr := e.store.UpdateApprovalExecution(ctx, settled.ID, store.ApprovalExecFailed, "", "", execErr.Error()); uErr == nil {
+		resJSON := ""
+		if resVal != nil {
+			if raw, mErr := json.Marshal(resVal); mErr == nil {
+				resJSON = string(raw)
+			}
+		}
+		if updated, uErr := e.store.UpdateApprovalExecution(ctx, settled.ID, store.ApprovalExecFailed, resJSON, execSummary, execErr.Error()); uErr == nil {
 			settled = updated
 		}
 		applog.Warn("engine", "approval.exec_failed", "id", settled.ID, "action", settled.ActionType, "err", execErr)
@@ -221,6 +227,17 @@ func (e *Engine) reconcileTopicAfterApprovalChange(ctx context.Context, topicID 
 }
 
 func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMsg store.Message, receiptText, targetAgent string) {
+	if settled.ActionType == FriendSendActionType {
+		// Unknown delivery may already have reached the friend: never wake or steer
+		// the proposing cat to resend automatically.
+		if approvalDeliveryState(settled) == "unknown" {
+			return
+		}
+		// Rejected without a note stops this outbound attempt quietly.
+		if settled.Status == store.ApprovalRejected && strings.TrimSpace(settled.DecisionReason) == "" {
+			return
+		}
+	}
 	// 1. If the proposing agent is actively running in this topic right now, push via Steer.
 	if ok, _ := e.trySteerActive(settled.TopicID, targetAgent, receiptText, receiptMsg.ID, nil); ok {
 		return
@@ -252,6 +269,8 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 	if settled.Status == store.ApprovalRejected {
 		if settled.Kind == store.ApprovalKindDecision {
 			note = i18n.Pick(loc, "人类未选预设方案并给出了自定义回复，请按人类意见调整方案", "The user provided a custom response instead of the preset options—revise your plan based on their feedback.")
+		} else if settled.ActionType == FriendSendActionType {
+			note = i18n.Pick(loc, "主人拒绝了本次外发并附言，请按附言修改后再决定是否重新提交；如无需外发则停止", "The owner rejected this outbound send with a note—revise accordingly and decide whether to resubmit; stop if no send is needed.")
 		} else {
 			note = i18n.Pick(loc, "人类拒绝了你的提案，请根据拒绝原因调整方案", "The user rejected your proposal—adjust your plan based on their reason.")
 		}
@@ -284,7 +303,9 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 			parts = append(parts, fmt.Sprintf("[Approval Receipt] Approved \"%s\" (%s)", a.Title, a.ActionType))
 			switch a.ExecStatus {
 			case store.ApprovalExecSucceeded:
-				if a.ExecSummary != "" {
+				if approvalDeliveryState(a) == "unknown" {
+					parts = append(parts, "Result: delivery result unknown — do not resend automatically")
+				} else if a.ExecSummary != "" {
 					parts = append(parts, "Result: "+a.ExecSummary)
 				} else {
 					parts = append(parts, "Executed on server")
@@ -320,7 +341,9 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 		parts = append(parts, fmt.Sprintf("【审批回执】已批准「%s」（%s）", a.Title, a.ActionType))
 		switch a.ExecStatus {
 		case store.ApprovalExecSucceeded:
-			if a.ExecSummary != "" {
+			if approvalDeliveryState(a) == "unknown" {
+				parts = append(parts, "执行结果：送达结果未知，严禁自动重发")
+			} else if a.ExecSummary != "" {
 				parts = append(parts, "执行结果："+a.ExecSummary)
 			} else {
 				parts = append(parts, "服务端已执行完成")
@@ -335,6 +358,20 @@ func formatApprovalReceiptForLocale(a store.Approval, loc i18n.Locale) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+func approvalDeliveryState(a store.Approval) string {
+	raw := strings.TrimSpace(a.ExecResultJSON)
+	if raw == "" {
+		return ""
+	}
+	var payload struct {
+		DeliveryState string `json:"deliveryState"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(payload.DeliveryState))
 }
 
 func defaultActionLabel(actionType string) string {

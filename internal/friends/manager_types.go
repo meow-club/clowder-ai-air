@@ -12,12 +12,14 @@ import (
 )
 
 var (
-	ErrFriendNotFound  = errors.New("friend not found")
-	ErrFriendOffline   = errors.New("friend is offline")
-	ErrHopLimitReached = errors.New("friend conversation hop limit reached")
-	ErrSelfFriend      = errors.New("cannot add this device as a friend")
-	ErrRelayNotReady   = errors.New("relay manager unavailable")
-	ErrInvalidReply    = errors.New("unauthenticated or invalid peer reply")
+	ErrFriendNotFound      = errors.New("friend not found")
+	ErrFriendOffline       = errors.New("friend is offline")
+	ErrHopLimitReached     = errors.New("friend conversation hop limit reached")
+	ErrSelfFriend          = errors.New("cannot add this device as a friend")
+	ErrRelayNotReady       = errors.New("relay manager unavailable")
+	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")
+	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
+	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
 )
 
 const (
@@ -51,6 +53,9 @@ type LivePeerState struct {
 type FriendView struct {
 	DeviceID       string       `json:"deviceId"`
 	Fingerprint    string       `json:"fingerprint"`
+	ReplyPolicy    string       `json:"replyPolicy"`
+	ShareNote      string       `json:"shareNote,omitempty"`
+	ExposedCatIDs  []string     `json:"exposedCatIds"`
 	Name           string       `json:"name"`
 	DeviceName     string       `json:"deviceName,omitempty"`
 	RelayURL       string       `json:"relayUrl,omitempty"`
@@ -140,7 +145,7 @@ type handshakeReqPayload struct {
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
-	Cats       []FriendCat `json:"cats,omitempty"`
+	Cats       []FriendCat `json:"cats"`
 }
 
 type handshakeRespPayload struct {
@@ -149,7 +154,7 @@ type handshakeRespPayload struct {
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
-	Cats       []FriendCat `json:"cats,omitempty"`
+	Cats       []FriendCat `json:"cats"`
 }
 
 type pingPayload struct {
@@ -157,7 +162,7 @@ type pingPayload struct {
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
-	Cats       []FriendCat `json:"cats,omitempty"`
+	Cats       []FriendCat `json:"cats"`
 }
 
 type messagePayload struct {
@@ -169,7 +174,7 @@ type messagePayload struct {
 	Text           string      `json:"text"`
 	SenderName     string      `json:"senderName,omitempty"`
 	SenderLANAddrs []string    `json:"senderLanAddrs,omitempty"`
-	SenderCats     []FriendCat `json:"senderCats,omitempty"`
+	SenderCats     []FriendCat `json:"senderCats"`
 }
 
 type messageAckPayload struct {
@@ -177,7 +182,7 @@ type messageAckPayload struct {
 	Accepted  bool        `json:"accepted"`
 	TargetCat string      `json:"targetCat,omitempty"`
 	LANAddrs  []string    `json:"lanAddrs,omitempty"`
-	Cats      []FriendCat `json:"cats,omitempty"`
+	Cats      []FriendCat `json:"cats"`
 }
 
 type dedupEntry struct {

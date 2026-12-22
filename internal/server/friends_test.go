@@ -105,6 +105,15 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 	for time.Now().Before(deadline) && !rmA.Status().Connected {
 		time.Sleep(20 * time.Millisecond)
 	}
+	// New friends default to ask_before_send; switch to auto through the trusted owner channel.
+	policyBody, _ := json.Marshal(map[string]any{"replyPolicy": "auto"})
+	policyReq := httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+rmB.Identity().DeviceID(), bytes.NewReader(policyBody))
+	policyReq = policyReq.WithContext(WithTrustedDesktopBridge(policyReq.Context()))
+	recPolicy := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recPolicy, policyReq)
+	if recPolicy.Code != http.StatusOK {
+		t.Fatalf("set auto policy failed: %d %s", recPolicy.Code, recPolicy.Body.String())
+	}
 
 	// 3) Create a work topic on A and send a cross-machine message to B.
 	workTopic, err := stA.CreateTopic(context.Background(), store.Topic{Title: "架构讨论"}, nil)
@@ -181,7 +190,8 @@ func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
 		t.Fatalf("create origin agent: %v", err)
 	}
 	defCat := "banban"
-	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil); err != nil {
+	exposedCats := []string{"banban", "origin"}
+	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, &exposedCats, nil, nil, nil); err != nil {
 		t.Fatalf("set default cat: %v", err)
 	}
 
