@@ -1,18 +1,28 @@
-import { ArrowUpRight, Copy, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, Copy, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type FriendsSnapshot, type FriendView } from "../../lib/api";
+import { api, type Agent, type FriendsSnapshot, type FriendView } from "../../lib/api";
+import {
+  MAX_SHARE_NOTE_RUNES,
+  countUnicodeRunes,
+  normalizeShareNoteForSave,
+  sanitizeShareNoteInput,
+} from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { friendCatToAgent, shellQuote } from "./friendsUtils";
 
 export interface FriendDetailPaneProps {
   friend: FriendView;
+  agents: Agent[];
+  globalExposedCatIds: string[];
+  remoteMode: boolean;
   fallbackRelayUrl?: string;
   publicRelayDisabled?: boolean;
   probing: boolean;
   openingTopic: boolean;
-  onProbe: (deviceId: string) => void;
+  onProbe?: (deviceId: string) => void;
   onOpenTopic: (deviceId: string) => void;
+  onGoToMyProfile: (returnFriendId: string) => void;
   onCopyText: (text: string, okText: string) => void;
   onSnapshotChange: (next: FriendsSnapshot) => void;
   onAfterRemove: (next: FriendsSnapshot) => void;
@@ -37,7 +47,7 @@ function FriendExposedCatsCard({ friend, onCopyText }: { friend: FriendView; onC
     <div className="friends-card">
       {friend.cats.length === 0 ? (
         <div className="friends-row-item">
-          <span className="friends-row-sub-text">{L("暂未同步对方猫列表，点右上角「测通」刷新", "No cat info yet — click Probe to sync")}</span>
+          <span className="friends-row-sub-text">{L("暂未同步对方猫列表", "No cat info yet")}</span>
         </div>
       ) : (
         friend.cats.map((c) => {
@@ -157,9 +167,9 @@ function FriendDetailHero({
         </div>
       </div>
       <div className="friends-hero-actions">
-        <button type="button" className="btn btn-sm" disabled={probing} onClick={() => onProbe(friend.deviceId)}>
+        {onProbe && <button type="button" className="btn btn-sm" disabled={probing} onClick={() => onProbe(friend.deviceId)}>
           <RefreshCw size={13} strokeWidth={1.85} /><span>{probing ? L("测通中…", "Probing…") : L("测通", "Probe")}</span>
-        </button>
+        </button>}
         <button type="button" className="btn primary btn-sm" disabled={openingTopic} onClick={() => onOpenTopic(friend.deviceId)}>
           <span>{L("打开独立话题", "Open Topic")}</span><ArrowUpRight size={13} strokeWidth={1.9} />
         </button>
@@ -168,8 +178,98 @@ function FriendDetailHero({
   );
 }
 
+function FriendPrivacyCard({ friend, agents, globalExposedCatIds, onSnapshotChange, onFlashNotice, onGoToMyProfile }:
+  Pick<FriendDetailPaneProps, "friend" | "agents" | "globalExposedCatIds" | "onSnapshotChange" | "onFlashNotice" | "onGoToMyProfile">) {
+  const { L } = useI18n();
+  const [draft, setDraft] = useState(friend.shareNote ?? "");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setDraft(friend.shareNote ?? ""), [friend.shareNote]);
+  const count = countUnicodeRunes(draft);
+  const over = count > MAX_SHARE_NOTE_RUNES;
+  const global = new Set(globalExposedCatIds);
+  const cats = agents.filter(a => global.has(a.id));
+  const inherit = !friend.exposedCatIds?.length;
+  const selected = cats.filter(a => inherit || friend.exposedCatIds?.includes(a.id)).map(a => a.id);
+
+  async function save(patch: { shareNote?: string; exposedCatIds?: string[] }) {
+    setSaving(true);
+    try {
+      onSnapshotChange(await api.updateFriend(friend.deviceId, patch));
+      onFlashNotice(L("好友隐私设置已保存", "Privacy settings saved"));
+    } catch (err) {
+      onFlashNotice(err instanceof Error ? err.message : L("保存失败", "Save failed"), true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function commitNote() {
+    if (over) return;
+    const shareNote = normalizeShareNoteForSave(draft);
+    setDraft(shareNote);
+    if (shareNote !== (friend.shareNote ?? "")) void save({ shareNote });
+  }
+
+  return (
+    <div className="friends-card">
+      <div className="friends-row-item">
+        <div>
+          <div className="friends-row-label">{L("分享提醒", "Sharing reminder")}</div>
+          <div className="friends-row-sub-text">{L("只提醒自家猫，不发给对方", "Only visible to your cats")}</div>
+        </div>
+        <div className="friends-share-note-wrap">
+          <div className="friends-share-note-row">
+            <input className="friends-inline-input friends-share-note-input" value={draft}
+              aria-label={L("分享提醒", "Sharing reminder")} disabled={saving} aria-invalid={over}
+              placeholder={L("例如：只聊公开接口", "e.g. Public APIs only")}
+              onChange={e => setDraft(sanitizeShareNoteInput(e.target.value))}
+              onBlur={commitNote}
+              onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur(); }}
+            />
+            <span className="friends-share-note-count">{count}/{MAX_SHARE_NOTE_RUNES}</span>
+          </div>
+          {over && <div className="friends-share-note-err">{L("超出字数限制，尚未保存", "Too long to save")}</div>}
+        </div>
+      </div>
+      <div className="friends-row-item">
+        <div>
+          <div className="friends-row-label">{L("开放给 TA 的猫", "Cats available to this friend")}</div>
+          <div className="friends-row-sub-text">
+            {!cats.length ? L("我的名片尚未开放接待猫", "No cats exposed in My Card")
+              : !selected.length ? L("所选猫已不在开放范围，目前开放 0 只", "No selected cats are exposed")
+              : inherit ? L("沿用我的名片，包含以后新开放的猫", "Includes future additions to My Card")
+              : L("只开放勾选的猫，至少保留一只", "Only selected cats, at least one")}
+          </div>
+          {!selected.length && <button type="button" className="btn btn-sm" onClick={() => onGoToMyProfile(friend.deviceId)}>
+            {L("去「我的名片」开放", "Open My Card")}
+          </button>}
+        </div>
+        {cats.length > 0 && <div className="friends-exposed-controls">
+          <button type="button" className="btn btn-sm" disabled={saving || inherit}
+            onClick={() => void save({ exposedCatIds: [] })}>{L("沿用全局", "Use global")}</button>
+          <div className="friends-avatar-picker">
+            {cats.map(a => {
+              const picked = selected.includes(a.id);
+              return (
+                <button key={a.id} type="button" title={a.displayName} aria-pressed={picked}
+                  disabled={saving || (picked && selected.length === 1)}
+                  className={`friends-avatar-pick ${picked ? "is-picked" : "is-dim"}`}
+                  onClick={() => void save({ exposedCatIds: picked ? selected.filter(id => id !== a.id) : [...selected, a.id] })}>
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
+                  {picked && <span className="friends-avatar-check"><Check size={9} strokeWidth={3} /></span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>}
+      </div>
+    </div>
+  );
+}
+
 export function FriendDetailPane({
-  friend, fallbackRelayUrl, publicRelayDisabled, probing, openingTopic, onProbe, onOpenTopic,
+  friend, agents, globalExposedCatIds, remoteMode, fallbackRelayUrl, publicRelayDisabled,
+  probing, openingTopic, onProbe, onOpenTopic, onGoToMyProfile,
   onCopyText, onSnapshotChange, onAfterRemove, onFlashNotice,
 }: FriendDetailPaneProps) {
   const { L } = useI18n();
@@ -241,9 +341,15 @@ export function FriendDetailPane({
         friend={friend}
         probing={probing}
         openingTopic={openingTopic}
-        onProbe={onProbe}
+        onProbe={remoteMode ? undefined : onProbe}
         onOpenTopic={onOpenTopic}
       />
+
+      <div className="friends-sec-label">
+        <span>{L("好友隐私", "Privacy")}</span>
+      </div>
+      <FriendPrivacyCard key={friend.deviceId} friend={friend} agents={agents} globalExposedCatIds={globalExposedCatIds}
+        onSnapshotChange={onSnapshotChange} onFlashNotice={onFlashNotice} onGoToMyProfile={onGoToMyProfile} />
 
       <div className="friends-sec-label">
         <span>{L("对方开放点名的猫", "Exposed Cats")}</span>
@@ -251,20 +357,22 @@ export function FriendDetailPane({
       </div>
       <FriendExposedCatsCard friend={friend} onCopyText={onCopyText} />
 
-      <div className="friends-sec-label">
-        <span>{L("最近可达路径与备注", "Reachability & Alias")}</span>
-        <span>
-          {publicRelayDisabled && !fallbackRelayUrl
-            ? L("仅内网直连", "LAN Direct Only")
-            : L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}
-        </span>
-      </div>
-      <FriendReachabilityCard
-        friend={friend} fallbackRelayUrl={fallbackRelayUrl} publicRelayDisabled={publicRelayDisabled}
-        aliasDraft={aliasDraft} onAliasDraftChange={setAliasDraft} onSaveAlias={() => void handleSaveAlias()}
-        manualLanDraft={manualLanDraft} onManualLanDraftChange={setManualLanDraft} onSaveManualLan={() => void handleSaveManualLan()}
-        confirmRemoveId={confirmRemoveId} onRemove={() => void handleRemove()}
-      />
+      {!remoteMode && <>
+        <div className="friends-sec-label">
+          <span>{L("最近可达路径与备注", "Reachability & Alias")}</span>
+          <span>
+            {publicRelayDisabled && !fallbackRelayUrl
+              ? L("仅内网直连", "LAN Direct Only")
+              : L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}
+          </span>
+        </div>
+        <FriendReachabilityCard
+          friend={friend} fallbackRelayUrl={fallbackRelayUrl} publicRelayDisabled={publicRelayDisabled}
+          aliasDraft={aliasDraft} onAliasDraftChange={setAliasDraft} onSaveAlias={() => void handleSaveAlias()}
+          manualLanDraft={manualLanDraft} onManualLanDraftChange={setManualLanDraft} onSaveManualLan={() => void handleSaveManualLan()}
+          confirmRemoveId={confirmRemoveId} onRemove={() => void handleRemove()}
+        />
+      </>}
     </>
   );
 }

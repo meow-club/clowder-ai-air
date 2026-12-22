@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type TopicFilePreview } from "../../lib/api";
 import { I18nContext } from "../../lib/i18n";
 import { parseFileRefRange } from "../../lib/mobileSheet";
@@ -127,7 +127,17 @@ function MobileRelayTopicSheets({
 >) {
   return (
     <>
+      {sheet === "friends" && (
+        <Suspense fallback={null}>
+          <MobileFriendsSheet key={host.activeHostId} agents={host.agents} onClose={closeSheet}
+            onOpenTopic={(topic) => {
+              host.setTopics(prev => [topic, ...prev.filter(t => t.id !== topic.id)]);
+              session.selectTopic(topic.id);
+            }} />
+        </Suspense>
+      )}
       <MobileTopicsSheet
+        onOpenFriends={() => setSheet("friends")}
         open={sheet === "topics"} hosts={host.snap.hosts} activeHost={host.activeHost}
         activeTopic={session.activeTopic} topics={host.topics} agentById={host.agentById}
         pendingByHost={host.pendingByHost} L={L} onClose={closeSheet}
@@ -411,3 +421,5 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     </I18nContext.Provider>
   );
 }
+
+const MobileFriendsSheet = lazy(() => import("./MobileFriendsSheet"));

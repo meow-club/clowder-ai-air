@@ -457,7 +457,7 @@ func (e *Engine) deliverEventToTargets(
 	}
 
 	evLoc := e.resolvedLocale(ctx)
-	steerPayload := formatExternalEventPromptForLocale(eventMsg, evLoc)
+	steerPayload := e.formatExternalEventPromptForLocale(eventMsg, evLoc)
 	steerMeta := &steerContext{
 		senderName: eventMsg.SenderName,
 		preview:    summarizeSteerPreview(eventMsg.Content, nil),

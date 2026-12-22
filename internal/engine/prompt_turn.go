@@ -145,6 +145,24 @@ func buildTurnPromptWithLimitAndLocale(
 	loc i18n.Locale,
 	concurrentPeers ...ConcurrentPeerHint,
 ) TurnPromptResult {
+	return buildTurnPromptWithLimitAndLocaleOpts(self, agentNames, allMessages, seenIDs, hasSession, trigger, critique, handoffGoal, historyBudgetRunes, perMsgBudgetRunes, loc, formatExternalEventPromptForLocale, concurrentPeers...)
+}
+
+func buildTurnPromptWithLimitAndLocaleOpts(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	historyBudgetRunes int,
+	perMsgBudgetRunes int,
+	loc i18n.Locale,
+	renderEvent func(store.Message, i18n.Locale) string,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
 	c := turnCopyForLocale(loc)
 	var b strings.Builder
 	var result TurnPromptResult
@@ -168,7 +186,7 @@ func buildTurnPromptWithLimitAndLocale(
 		fmt.Fprintf(&b, c.handoffGoalFmt, strings.TrimSpace(handoffGoal))
 	}
 
-	writeTurnTriggerSection(&b, self.ID, agentNames, trigger, loc, c)
+	writeTurnTriggerSection(&b, self.ID, agentNames, trigger, loc, c, renderEvent)
 	result.Prompt = b.String()
 	return result
 }
@@ -311,10 +329,10 @@ func writeTurnHistorySection(
 	return omitted
 }
 
-func writeTurnTriggerSection(b *strings.Builder, selfID string, agentNames map[string]string, trigger store.Message, loc i18n.Locale, c *turnPromptCopy) {
+func writeTurnTriggerSection(b *strings.Builder, selfID string, agentNames map[string]string, trigger store.Message, loc i18n.Locale, c *turnPromptCopy, renderEvent func(store.Message, i18n.Locale) string) {
 	switch trigger.SenderType {
 	case store.SenderEvent:
-		b.WriteString(formatExternalEventPromptForLocale(trigger, loc))
+		b.WriteString(renderEvent(trigger, loc))
 	case store.SenderSchedule:
 		label := c.scheduleDefaultLabel
 		if trigger.ScheduleMeta != nil && strings.TrimSpace(trigger.ScheduleMeta.ScheduleName) != "" {

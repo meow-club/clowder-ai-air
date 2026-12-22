@@ -38,6 +38,8 @@ export interface FriendView {
   relayUrl?: string;
   lanAddrs: string[];
   manualLanAddrs: string[];
+  shareNote?: string;
+  exposedCatIds?: string[];
   cats: FriendCat[];
   topicId?: string;
   addedAt: string;
@@ -174,7 +176,7 @@ export const friendsApi = {
     ),
   updateFriend: (
     deviceId: string,
-    patch: { name?: string; manualLanAddrs?: string[] },
+    patch: { name?: string; manualLanAddrs?: string[]; shareNote?: string; exposedCatIds?: string[] },
   ) =>
     req<FriendsSnapshot>(`/api/v1/friends/${encodeURIComponent(deviceId)}`, {
       method: "PATCH",

@@ -25,6 +25,7 @@ export interface MobileTopicsSheetProps {
   L: (zh: string, en: string) => string;
   onClose: () => void;
   onSelectTopic: (tid: string) => void;
+  onOpenFriends: () => void;
   onOpenNewTopic: () => void;
   onOpenDevices: () => void;
 }
@@ -237,6 +238,7 @@ export function MobileTopicsSheet({
   L,
   onClose,
   onSelectTopic,
+  onOpenFriends,
   onOpenNewTopic,
   onOpenDevices,
 }: MobileTopicsSheetProps) {
@@ -269,6 +271,9 @@ export function MobileTopicsSheet({
         <>
           <h3>{L("话题与设备", "Topics & Devices")}</h3>
           <div className="m-bs-head-right">
+            <button type="button" className="btn subtle btn-sm" disabled={!activeHost?.online} onClick={onOpenFriends}>
+              {L("好友", "Friends")}
+            </button>
             <button
               type="button"
               className="btn subtle btn-sm"
