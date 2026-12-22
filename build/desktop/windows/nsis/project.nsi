@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 
 !define INFO_PROJECTNAME    "Clowder-AI"
 !define INFO_COMPANYNAME    "Clowder AI"
@@ -33,6 +33,10 @@ ManifestDPIAware true
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
 !insertmacro MUI_PAGE_WELCOME
+Var ExistingInstallFound
+Var DirTopText
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPre
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$DirTopText"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -42,6 +46,21 @@ ManifestDPIAware true
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+LangString UpgradeDir ${LANG_SIMPCHINESE} "已检测到现有安装，默认在原目录覆盖更新。若改选其他目录，原目录中的文件会保留，快捷方式和卸载入口将指向新目录。"
+LangString UpgradeDir ${LANG_ENGLISH} "Setup found an existing installation and will update it in place by default. If you choose another folder, the old files will remain. Shortcuts and the uninstall entry will point to the new folder."
+LangString NewDir ${LANG_SIMPCHINESE} "Clowder AI 将安装到下列文件夹。如需更改位置，请单击“浏览”。单击“安装”开始安装。"
+LangString NewDir ${LANG_ENGLISH} "Setup will install Clowder AI in the following folder. To choose a different folder, click Browse. Click Install to start the installation."
+LangString ^FileError_NoIgnore ${LANG_SIMPCHINESE} "无法写入文件：$0。若文件被占用，请从系统托盘退出 Clowder AI，并结束正在运行的 clowder 命令。单击“重试”继续，或单击“取消”中止安装。"
+LangString ^FileError_NoIgnore ${LANG_ENGLISH} "Cannot write to the file: $0. If the file is in use, exit Clowder AI from the system tray and stop any running clowder commands. Click Retry to continue or Cancel to stop installation."
+
+Function DirectoryPre
+    StrCpy $DirTopText "$(NewDir)"
+    ${If} $ExistingInstallFound == 1
+        StrCpy $DirTopText "$(UpgradeDir)"
+    ${EndIf}
+FunctionEnd
+
+AllowSkipFiles off
 Name "${INFO_PRODUCTNAME}"
 !ifndef ARG_OUTFILE
     !define ARG_OUTFILE "..\..\..\..\bin\Clowder-AI-${ARCH}-installer.exe"
@@ -52,9 +71,58 @@ ShowInstDetails show
 
 Function .onInit
     !insertmacro wails.checkArchitecture
+    ; NSIS strips /D= from $CMDLINE, even when it names the default directory.
+    StrCmp $INSTDIR "$LOCALAPPDATA\Programs\ClowderAI" 0 done
+    System::Call 'kernel32::GetCommandLine()t.r0'
+    ${GetOptionsS} "$0" " /D=" $1
+    IfErrors detect done
+
+detect:
+    SetRegView 64
+    ReadRegStr $1 HKCU "${UNINST_KEY}" "InstallLocation"
+    ${If} $1 == ""
+        ReadRegStr $0 HKCU "${UNINST_KEY}" "DisplayIcon"
+        ${GetParent} "$0" $1
+    ${EndIf}
+    SetRegView lastused
+    StrCmp $1 "" done
+    StrLen $0 $1
+    ${If} $0 > 3
+        StrCpy $0 $1 1 -1
+        ${If} $0 == "\"
+            StrCpy $1 $1 -1
+        ${EndIf}
+    ${EndIf}
+    IfFileExists "$1\${PRODUCT_EXECUTABLE}" 0 done
+    StrCpy $INSTDIR $1
+    StrCpy $ExistingInstallFound 1
+done:
 FunctionEnd
 
+!macro CheckWritable file
+    StrCpy $0 "$INSTDIR\${file}"
+    ${If} ${FileExists} "$0"
+        ClearErrors
+        FileOpen $R0 "$0" a
+        IfErrors unavailable
+        FileClose $R0
+    ${EndIf}
+!macroend
+
 Section
+retry:
+    !insertmacro CheckWritable "${PRODUCT_EXECUTABLE}"
+    !ifdef ARG_CLI_BINARY
+        !insertmacro CheckWritable "clowder.exe"
+    !endif
+    Goto install
+unavailable:
+    IfSilent cancel
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(^FileError_NoIgnore)" IDRETRY retry
+cancel:
+    SetErrorLevel 66
+    Abort
+install:
     !insertmacro wails.setShellContext
     !insertmacro wails.webview2runtime
 

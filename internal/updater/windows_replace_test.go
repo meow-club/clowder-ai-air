@@ -124,3 +124,32 @@ func assertDir(t *testing.T, dir string, want map[string]string) {
 		}
 	}
 }
+
+func TestNsisUpgradeContract(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "build", "desktop", "windows", "nsis", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	src, tools := read("project.nsi"), read("wails_tools.nsh")
+	for _, field := range []string{"InstallLocation", "DisplayIcon"} {
+		if !strings.Contains(src, `HKCU "${UNINST_KEY}" "`+field+`"`) {
+			t.Errorf("missing installation lookup via %s", field)
+		}
+	}
+	for _, hive := range []string{"HKCU", "HKLM"} {
+		if !strings.Contains(tools, "WriteRegStr "+hive+` "${UNINST_KEY}" "InstallLocation" "$INSTDIR"`) {
+			t.Errorf("missing installation directory in %s", hive)
+		}
+	}
+	before, _, found := strings.Cut(src, "!insertmacro wails.files")
+	if !found || !strings.Contains(before, "AllowSkipFiles off") || !strings.Contains(before, "FileOpen") {
+		t.Error("check write access before replacing files and disallow skipping")
+	}
+	if strings.Contains(strings.ToLower(src+tools), "taskkill") {
+		t.Error("installer must not force-stop running processes")
+	}
+}

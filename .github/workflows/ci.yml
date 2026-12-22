@@ -72,6 +72,68 @@ jobs:
           go vet ./cmd/clowder ./internal/...
           go test -race -parallel 4 ./cmd/clowder ./internal/...
 
+      - name: Verify Windows installer upgrades
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        working-directory: build/desktop/windows/nsis
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) { choco install nsis -y --no-progress }
+          $setup = "$env:RUNNER_TEMP\setup.exe"
+          $desktop = "$env:WINDIR\System32\whoami.exe"
+          & $compiler -WX -DWAILS_SKIP_WEBVIEW2 "-DARG_WAILS_AMD64_BINARY=$desktop" "-DARG_CLI_BINARY=$env:WINDIR\System32\hostname.exe" "-DARG_OUTFILE=$setup" project.nsi
+          if ($LASTEXITCODE) { throw 'NSIS compilation failed' }
+
+          function Invoke-Setup($exe, $arguments, $expected = 0) {
+            $info = [Diagnostics.ProcessStartInfo]::new($exe, $arguments)
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $proc = [Diagnostics.Process]::Start($info)
+            try {
+              $proc.WaitForExit()
+              if ($proc.ExitCode -ne $expected) { throw "Exit $($proc.ExitCode), expected $expected" }
+            } finally { $proc.Dispose() }
+          }
+
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClowderAI'
+          $old = 'D:\旧版 Clowder'
+          $default = "$env:LOCALAPPDATA\Programs\ClowderAI"
+          $other = "$env:RUNNER_TEMP\new folder"
+          function Test-Upgrade($dir, $arguments) {
+            Invoke-Setup $setup $arguments
+            if ((Get-ItemPropertyValue $key InstallLocation) -ne $dir -or
+                (Get-FileHash "$dir\clowder-desktop.exe").Hash -ne (Get-FileHash $desktop).Hash) {
+              throw "Wrong upgrade target: $dir"
+            }
+            Write-Host "Verified $arguments -> $dir"
+          }
+
+          New-Item -ItemType Directory $old | Out-Null
+          Set-Content "$old\clowder-desktop.exe" old
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key DisplayIcon "$old\clowder-desktop.exe"
+          Test-Upgrade $old /S
+          Remove-ItemProperty $key DisplayIcon
+          Set-Content "$old\clowder-desktop.exe" old
+          Test-Upgrade $old /S
+          Test-Upgrade $default "/S /D=$default"
+          Test-Upgrade $other "/S /D=$other"
+
+          Set-Content "$other\clowder-desktop.exe" old
+          foreach ($file in 'clowder.exe', 'clowder-desktop.exe') {
+            $lock = [IO.File]::OpenRead("$other\$file")
+            try { Invoke-Setup $setup /S 66 } finally { $lock.Dispose() }
+            if ((Get-Content "$other\clowder-desktop.exe") -ne 'old') { throw "Partial upgrade with locked $file" }
+            Write-Host "Verified exit 66 with locked $file"
+          }
+          Set-Content "$other\keep.txt" keep
+          Copy-Item "$other\uninstall.exe" "$env:RUNNER_TEMP\uninstall.exe"
+          Invoke-Setup "$env:RUNNER_TEMP\uninstall.exe" "/S _?=$other"
+          if ((Test-Path $key) -or (Test-Path "$other\clowder-desktop.exe") -or
+              (Test-Path "$other\clowder.exe") -or (Get-Content "$other\keep.txt") -ne 'keep') {
+            throw 'Unsafe or incomplete uninstall'
+          }
+
       - name: Run Go tests (Windows native)
         if: matrix.os == 'windows-latest'
         shell: pwsh
