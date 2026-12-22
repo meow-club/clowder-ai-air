@@ -145,21 +145,26 @@ class CDPClient {
   }
 }
 
+export function buildChromeLaunchArgs(profileDir, { platform = process.platform, env = process.env } = {}) {
+  return [
+    "--headless=new",
+    "--disable-gpu-sandbox",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--remote-debugging-port=0",
+    "--window-size=1440,900",
+    "--enable-precise-memory-info",
+    "--js-flags=--expose-gc",
+    `--user-data-dir=${profileDir}`,
+    ...(platform === "linux" && env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
+    "about:blank",
+  ];
+}
+
 async function launchChrome(chromeBin, profileDir) {
   const proc = spawn(
     chromeBin,
-    [
-      "--headless=new",
-      "--disable-gpu-sandbox",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--remote-debugging-port=0",
-      "--window-size=1440,900",
-      "--enable-precise-memory-info",
-      "--js-flags=--expose-gc",
-      `--user-data-dir=${profileDir}`,
-      "about:blank",
-    ],
+    buildChromeLaunchArgs(profileDir),
     { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
   );
 
