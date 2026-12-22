@@ -5512,6 +5512,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "9a75fed8",
+      "fullHash": "9a75fed8119b83bae1c02e11fe84a99ae0485174",
+      "tag": "",
+      "ts": 1797914498,
+      "msg": "feat(deepseek): 支持 DSH 离线模型与自定义供应商 (#165)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 17127405,
+          "bytes": 5165731,
+          "allocs": 5797,
+          "mbps": 163.01
+        },
+        "ClaudeParserLongReply": {
+          "ns": 10586041,
+          "bytes": 4327148,
+          "allocs": 5581,
+          "mbps": 242.45
+        },
+        "CodexParserLongReply": {
+          "ns": 13962785,
+          "bytes": 3360000,
+          "allocs": 4071,
+          "mbps": 183.27
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1601536,
+          "bytes": 2501567,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 666119,
+          "bytes": 368715,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 59213,
+          "bytes": 113946,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 163775,
+          "bytes": 283393,
+          "allocs": 488
+        },
+        "ListTopics300": {
+          "ns": 4747674,
+          "bytes": 1058348,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 254975,
+          "bytes": 26863,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9347426,
+          "bytes": 11077181,
+          "allocs": 1767
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4176984,
+          "bytes": 190608,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 122329,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 283845,
+          "bytes": 284265,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 27887463,
+          "bytes": 9169471,
+          "allocs": 73471
+        },
+        "HTTPListTopics300": {
+          "ns": 4364332,
+          "bytes": 1719090,
+          "allocs": 13704
+        },
+        "HTTPInbox300": {
+          "ns": 422748,
+          "bytes": 44576,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 11500425,
+          "bytes": 14426851,
+          "allocs": 952
+        },
+        "SSEStream200Deltas": {
+          "ns": 562672,
+          "bytes": 269314,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
