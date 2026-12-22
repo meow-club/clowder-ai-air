@@ -71,7 +71,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isRawMode {
-		serveTopicFileRaw(w, r, cleanPath, resolved, displayName, ext, mediaMIME, info, isSandboxMode, isHTML, isPreviewMedia, isImage)
+		serveTopicFileRaw(w, r, cleanPath, resolved, displayName, mediaMIME, info, isSandboxMode, isHTML, isPreviewMedia, isImage)
 		return
 	}
 
@@ -235,6 +235,7 @@ func serveTopicFileDownload(
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": displayName}))
+	w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, displayName, info.ModTime(), f)
 }
@@ -242,7 +243,7 @@ func serveTopicFileDownload(
 func serveTopicFileRaw(
 	w http.ResponseWriter,
 	r *http.Request,
-	cleanPath, resolved, displayName, ext, mediaMIME string,
+	cleanPath, resolved, displayName, mediaMIME string,
 	info os.FileInfo,
 	isSandboxMode, isHTML, isPreviewMedia, isImage bool,
 ) {
@@ -284,8 +285,8 @@ func serveTopicFileRaw(
 	defer f.Close()
 	w.Header().Set("Content-Type", mediaMIME)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ext == ".svg" {
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
+	if isImage {
+		w.Header().Set("Content-Security-Policy", attachmentImageSandboxCSP)
 	}
 	http.ServeContent(w, r, displayName, info.ModTime(), f)
 }

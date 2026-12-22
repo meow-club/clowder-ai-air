@@ -46,6 +46,7 @@ type Manager struct {
 	engine        *engine.Engine
 	runners       *runtime.Registry
 	librarySyncer LibrarySyncer
+	readinessFn   func(ctx context.Context, agents []store.Agent) []store.Agent
 	nowFn         func() time.Time
 
 	mu                  sync.Mutex
@@ -86,6 +87,61 @@ func (m *Manager) SetLibrarySyncer(syncer LibrarySyncer) {
 	m.mu.Lock()
 	m.librarySyncer = syncer
 	m.mu.Unlock()
+}
+
+// SetAgentReadinessResolver registers a runtime readiness evaluator (e.g. Server.EvaluateAgentsReadiness)
+// so companion auto-organize and manual organize can check whether the main cat is callable without
+// importing internal/server.
+func (m *Manager) SetAgentReadinessResolver(fn func(ctx context.Context, agents []store.Agent) []store.Agent) {
+	m.mu.Lock()
+	m.readinessFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) evaluateAgentsReadiness(ctx context.Context, agents []store.Agent) []store.Agent {
+	if len(agents) == 0 {
+		return agents
+	}
+	m.mu.Lock()
+	fn := m.readinessFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, agents)
+	}
+	if m.engine != nil {
+		return m.engine.EvaluateAgentsReadiness(ctx, agents)
+	}
+	return agents
+}
+
+// CheckMainAgentReady verifies that the configured companion main cat exists, is enabled,
+// and passes runtime readiness checks (installed CLI, valid login/API key, no recorded auth failure).
+func (m *Manager) CheckMainAgentReady(ctx context.Context) (store.Agent, error) {
+	if m.store == nil {
+		return store.Agent{}, nil
+	}
+	loc := m.resolvedLocale(ctx)
+	m.mu.Lock()
+	if err := m.loadLocked(); err != nil {
+		m.mu.Unlock()
+		return store.Agent{}, err
+	}
+	mainID := strings.TrimSpace(m.cfg.MainAgentID)
+	m.mu.Unlock()
+	if mainID == "" {
+		return store.Agent{}, buildMainAgentNotReadyError(loc, store.Agent{}, false)
+	}
+	agent, err := m.store.GetResolvedAgent(ctx, mainID)
+	if err != nil {
+		return store.Agent{}, buildMainAgentNotReadyError(loc, store.Agent{ID: mainID}, false)
+	}
+	if evaluated := m.evaluateAgentsReadiness(ctx, []store.Agent{agent}); len(evaluated) == 1 {
+		agent = evaluated[0]
+	}
+	if !isAgentReady(agent) {
+		return agent, buildMainAgentNotReadyError(loc, agent, true)
+	}
+	return agent, nil
 }
 
 // RecordAgentProfileUpdated records a member profile update performed by an agent
@@ -267,9 +323,15 @@ func pickDefaultMainAgent(agents []store.Agent) (store.Agent, bool) {
 	if len(agents) == 0 {
 		return store.Agent{}, false
 	}
-	// Prefer antigravity if available, then first available agent, then first configured agent.
+	// Prefer a runtime-ready antigravity, then any runtime-ready agent,
+	// then any enabled agent, then the first configured agent.
 	for _, a := range agents {
-		if a.Available && (a.ID == "antigravity" || a.Adapter == "antigravity") {
+		if isAgentReady(a) && (a.ID == "antigravity" || a.Adapter == "antigravity") {
+			return a, true
+		}
+	}
+	for _, a := range agents {
+		if isAgentReady(a) {
 			return a, true
 		}
 	}
@@ -331,6 +393,7 @@ func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 		if err != nil {
 			return Snapshot{}, err
 		}
+		agents = m.evaluateAgentsReadiness(ctx, agents)
 	}
 	loc := m.resolvedLocale(ctx)
 
@@ -474,6 +537,7 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	loc := m.resolvedLocale(ctx)
 	cfg := m.cfg
+	cfg.LastOrganizeError, cfg.LastOrganizeErrorDetail = normalizeStoredOrganizeError(loc, cfg.LastOrganizeError, cfg.LastOrganizeErrorDetail)
 	cfg.RecentlyUpdatedIDs = append([]string{}, m.cfg.RecentlyUpdatedIDs...)
 	mems := make([]Memory, len(m.memories))
 	for i, item := range m.memories {
@@ -529,6 +593,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 	if in.MainAgentID != nil && m.cfg.MainAgentID != newMainAgent.ID {
 		oldMainID = m.cfg.MainAgentID
 		m.cfg.MainAgentID = newMainAgent.ID
+		m.cfg.LastOrganizeError = ""
+		m.cfg.LastOrganizeErrorDetail = ""
+		m.retryAfter = time.Time{}
 		mainChanged = true
 		for i := range m.memories {
 			if len(m.memories[i].VisibleAgents) == 1 && m.memories[i].VisibleAgents[0] == oldMainID {

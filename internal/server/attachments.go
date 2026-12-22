@@ -415,19 +415,23 @@ func serveAttachmentFile(w http.ResponseWriter, r *http.Request, fullPath, origN
 
 	mimeType := detectAttachmentMIME(origName, "", head[:n])
 	ext := strings.ToLower(filepath.Ext(origName))
+	isActiveDoc := isActiveDocumentType(ext, mimeType)
 	_, isImage := safeMediaMIMEs[ext]
-	if !isImage && strings.HasPrefix(mimeType, "image/") {
+	if !isImage && !isActiveDoc && strings.HasPrefix(mimeType, "image/") {
 		isImage = true
 	}
 
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ext == ".svg" || mimeType == "image/svg+xml" {
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
+	if isImage {
+		w.Header().Set("Content-Security-Policy", attachmentImageSandboxCSP)
+	} else {
+		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 	}
 
 	forceDownload := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
-	if forceDownload || (!isImage && mimeType != "application/pdf" && !strings.HasPrefix(mimeType, "text/")) {
+	canInline := isImage || (!isActiveDoc && (mimeType == "application/pdf" || strings.HasPrefix(mimeType, "text/")))
+	if forceDownload || !canInline {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(origName)))
 	} else {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(origName)))

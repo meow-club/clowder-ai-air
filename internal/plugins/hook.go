@@ -76,6 +76,21 @@ func (h *HookSpec) resolveCommand(pluginDir string) []string {
 	return out
 }
 
+func hookCommandEnv(base []string) []string {
+	env := procutil.WithNonInteractiveGitEnv(base)
+	hasMise := false
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "MISE_AUTO_INSTALL") && v != "" {
+			hasMise = true
+			break
+		}
+	}
+	if !hasMise {
+		env = procutil.SetEnv(env, "MISE_AUTO_INSTALL", "0")
+	}
+	return env
+}
+
 // invokeHook executes a language-agnostic plugin hook via stdin/stdout JSON.
 func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec, req HookRequest) (json.RawMessage, error) {
 	return invokeStreamingHook(ctx, 0, pluginDir, pluginID, spec, req, nil)
@@ -120,9 +135,7 @@ func invokeStreamingHook(
 
 	cmd := procutil.CommandContextTree(tctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = pluginDir
-	if os.Getenv("MISE_AUTO_INSTALL") == "" {
-		cmd.Env = append(os.Environ(), "MISE_AUTO_INSTALL=0")
-	}
+	cmd.Env = hookCommandEnv(os.Environ())
 	cmd.Stdin = bytes.NewReader(inputBytes)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

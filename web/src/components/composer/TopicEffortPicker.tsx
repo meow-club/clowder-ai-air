@@ -5,6 +5,8 @@ import { useI18n } from "../../lib/i18n";
 import { summarizeRoutingPreview } from "../../lib/routingPreview";
 import {
   computeNextAgentEfforts,
+  formatEffortBadge,
+  formatEffortDefaultTag,
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveEffortTier,
@@ -48,13 +50,8 @@ function resolveEffortTriggerDisplay({
     } else if (primaryGlobal) {
       triggerText = formatEffortShort(primaryGlobal);
       showInfinityOnTrigger = primaryGlobal === "persistent";
-    } else if (primaryEffective) {
-      triggerText = L(
-        `默认·${formatEffortShort(primaryEffective)}`,
-        `Default · ${formatEffortShort(primaryEffective)}`,
-      );
     } else {
-      triggerText = L("默认", "Default");
+      triggerText = formatEffortDefaultTag(primaryEffective);
     }
   } else if (overriddenTargetCount > 0) {
     triggerText = L(`已调 ${overriddenTargetCount} 位`, `${overriddenTargetCount} custom`);
@@ -67,10 +64,15 @@ function resolveEffortTriggerDisplay({
             `${primary.displayName} 本话题思考强度：${formatEffortShort(primaryOverride)}（点击调整或恢复默认）`,
             `${primary.displayName} topic effort: ${formatEffortShort(primaryOverride)} (click to change or reset)`,
           )
-        : L(
-            `${primary.displayName} 本话题思考强度：跟随默认（点击临时调整）`,
-            `${primary.displayName} topic effort: default (click to override for this topic)`,
-          )
+        : primaryEffective
+          ? L(
+              `${primary.displayName} 本话题思考强度：默认（${formatEffortShort(primaryEffective)}）（点击临时调整）`,
+              `${primary.displayName} topic effort: default (${formatEffortShort(primaryEffective)}) (click to override for this topic)`,
+            )
+          : L(
+              `${primary.displayName} 本话题思考强度：跟随默认（点击临时调整）`,
+              `${primary.displayName} topic effort: default (click to override for this topic)`,
+            )
       : L(
           "调整本话题成员思考强度（不改全局设置）",
           "Override reasoning effort for this topic (does not change global settings)",
@@ -100,6 +102,7 @@ function TopicEffortAgentTabs({
         const ov = (agentEfforts[a.id] ?? "").trim();
         const base =
           ov || (a.reasoningEffort ?? "").trim() || (metaById.get(a.id)?.defaultEffort ?? "");
+        const tabLabel = ov === "persistent" ? "∞" : formatEffortBadge(base);
         const isTabActive = a.id === activeAgentId;
         return (
           <button
@@ -112,12 +115,12 @@ function TopicEffortAgentTabs({
           >
             <AgentAvatar agent={a} size={AVATAR_SIZE.inline} />
             <span className="topic-effort-tab-name">{a.displayName}</span>
-            {base && (
+            {tabLabel && (
               <span
                 className={`topic-effort-tab-val${ov ? " is-overridden" : ""}`}
                 data-effort-tier={resolveEffortTier(base, metaById.get(a.id)?.efforts) ?? undefined}
               >
-                {ov === "persistent" ? "∞" : formatEffortShort(base)}
+                {tabLabel}
               </span>
             )}
           </button>

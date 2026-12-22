@@ -55,6 +55,40 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type scheduleValidationError struct {
+	msg string
+}
+
+func (e scheduleValidationError) Error() string { return e.msg }
+
+func (s *Server) validateScheduleReuseTopic(ctx context.Context, mode store.ScheduleTopicMode, topicID string) error {
+	if mode != store.ScheduleTopicReuse {
+		return nil
+	}
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return nil
+	}
+	if _, err := s.store.GetTopic(ctx, topicID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return scheduleValidationError{
+				msg: fmt.Sprintf("复用话题 %q 不存在，请重新选择话题或留空以自动创建", topicID),
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+func writeScheduleValidationErr(w http.ResponseWriter, err error) {
+	var vErr scheduleValidationError
+	if errors.As(err, &vErr) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err)
+}
+
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	var in scheduleInput
 	if err := decodeJSON(r, &in); err != nil {
@@ -73,9 +107,14 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if in.CronExpr != nil {
 		cronExpr = strings.TrimSpace(*in.CronExpr)
 	}
-	tz := "Asia/Shanghai"
-	if in.Timezone != nil && strings.TrimSpace(*in.Timezone) != "" {
-		tz = strings.TrimSpace(*in.Timezone)
+	tzRaw := ""
+	if in.Timezone != nil {
+		tzRaw = *in.Timezone
+	}
+	tz, _, err := scheduler.ValidateTimezone(tzRaw)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	prompt := ""
 	if in.Prompt != nil {
@@ -101,6 +140,10 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	topicID := ""
 	if in.TopicID != nil {
 		topicID = strings.TrimSpace(*in.TopicID)
+	}
+	if err := s.validateScheduleReuseTopic(r.Context(), topicMode, topicID); err != nil {
+		writeScheduleValidationErr(w, err)
+		return
 	}
 	var agentIDs, projectPaths []string
 	if in.AgentIDs != nil {
@@ -174,6 +217,12 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if in.TopicID != nil || in.TopicMode != nil || (in.Enabled != nil && *in.Enabled) {
+		if err := s.validateScheduleReuseTopic(r.Context(), cur.TopicMode, cur.TopicID); err != nil {
+			writeScheduleValidationErr(w, err)
+			return
+		}
+	}
 	if err := recomputeScheduleNextRun(&cur, recomputeNext); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -204,9 +253,9 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 		cur.CronExpr = nextExpr
 	}
 	if in.Timezone != nil {
-		nextTZ := strings.TrimSpace(*in.Timezone)
-		if nextTZ == "" {
-			nextTZ = "Asia/Shanghai"
+		nextTZ, _, err := scheduler.ValidateTimezone(*in.Timezone)
+		if err != nil {
+			return false, err
 		}
 		if nextTZ != cur.Timezone {
 			recomputeNext = true
@@ -265,6 +314,11 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 
 func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 	if cur.Enabled && (recomputeNext || cur.NextRunAt == nil) {
+		tz, _, tzErr := scheduler.ValidateTimezone(cur.Timezone)
+		if tzErr != nil {
+			return tzErr
+		}
+		cur.Timezone = tz
 		next, cErr := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
 		if cErr != nil {
 			return fmt.Errorf("Cron 表达式无效: %w", cErr)

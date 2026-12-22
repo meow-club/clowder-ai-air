@@ -1,5 +1,5 @@
-import { Check, Trash2 } from "lucide-react";
-import { useEffect } from "react";
+import { Check, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type React from "react";
 import type {
   AccountsSnapshot,
@@ -77,28 +77,121 @@ function MemberDetailTabs({
 }
 
 function MemberDetailFooter({
-  savingMember, memberNotice, onDelete,
+  memberName, isLastMember, savingMember, memberNotice, deleting, deleteError, onClearDeleteError, onDelete,
 }: {
+  memberName: string;
+  isLastMember: boolean;
   savingMember: boolean;
   memberNotice: string;
-  onDelete: () => void;
+  deleting: boolean;
+  deleteError: string;
+  onClearDeleteError: () => void;
+  onDelete: () => Promise<boolean>;
 }) {
   const { L } = useI18n();
+  const [confirming, setConfirming] = useState(false);
+  const deleteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!confirming) {
+      if (restoreFocusRef.current) {
+        restoreFocusRef.current = false;
+        deleteBtnRef.current?.focus();
+      }
+      return;
+    }
+    cancelBtnRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (deleting) return;
+      restoreFocusRef.current = true;
+      setConfirming(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [confirming, deleting]);
+
+  if (confirming) {
+    const msg = isLastMember
+      ? L(
+          `删除最后一位成员「${memberName}」后，需重新添加才能对话`,
+          `Deleting the last member "${memberName}" means you'll need to add one before chatting.`,
+        )
+      : L(
+          `删除「${memberName}」将清除配置与画像，历史对话保留`,
+          `Deleting "${memberName}" removes its config and profile; chat history is kept.`,
+        );
+    return (
+      <div className="member-detail-foot">
+        <div className="member-delete-confirm">
+          <span className="member-delete-confirm-text">{msg}</span>
+          <div className="member-delete-confirm-actions">
+            <button
+              ref={cancelBtnRef}
+              type="button"
+              className="btn ghost btn-sm"
+              disabled={deleting}
+              onClick={() => { restoreFocusRef.current = true; setConfirming(false); }}
+            >
+              {L("取消", "Cancel")}
+            </button>
+            <button
+              type="button"
+              className="btn danger btn-sm"
+              disabled={deleting}
+              onClick={async () => {
+                const ok = await onDelete();
+                if (!ok) setConfirming(false);
+              }}
+            >
+              {deleting ? L("删除中...", "Deleting...") : L("确认删除", "Delete")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="member-detail-foot">
-      <button type="button" className="icon-btn" title={L("移除此成员", "Remove member")} onClick={onDelete}>
+      <button
+        ref={deleteBtnRef}
+        type="button"
+        className="btn danger-ghost btn-sm"
+        disabled={deleting}
+        onClick={() => { onClearDeleteError(); setConfirming(true); }}
+      >
         <Trash2 size={14} />
+        <span>{L("删除成员", "Delete member")}</span>
       </button>
-      <div className="member-autosave-meta" aria-live="polite">
-        {savingMember ? (
-          <span className="member-autosave-saving">{L("保存中...", "Saving...")}</span>
-        ) : memberNotice ? (
-          <span className="member-autosave-saved">
-            <Check size={12} />
-            <span>{memberNotice}</span>
-          </span>
-        ) : null}
-      </div>
+      {deleteError ? (
+        <div className="member-foot-error" role="alert">
+          <span className="member-foot-error-text">{deleteError}</span>
+          <button
+            type="button"
+            className="member-foot-error-close"
+            aria-label={L("关闭错误提示", "Dismiss error")}
+            onClick={onClearDeleteError}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      ) : (
+        <div className="member-autosave-meta" aria-live="polite">
+          {savingMember ? (
+            <span className="member-autosave-saving">{L("保存中...", "Saving...")}</span>
+          ) : memberNotice ? (
+            <span className="member-autosave-saved">
+              <Check size={12} />
+              <span>{memberNotice}</span>
+            </span>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }
@@ -177,9 +270,15 @@ function MemberDetailPanel({
       </div>
 
       <MemberDetailFooter
+        key={draft.id}
+        memberName={draft.displayName || draft.name}
+        isLastMember={agents.length <= 1}
         savingMember={members.savingMember}
         memberNotice={members.memberNotice}
-        onDelete={() => void members.handleDeleteMember()}
+        deleting={Boolean(members.deletingMemberId)}
+        deleteError={members.deleteMemberErr}
+        onClearDeleteError={members.clearDeleteMemberErr}
+        onDelete={() => members.handleDeleteMember(draft.id)}
       />
     </div>
   );

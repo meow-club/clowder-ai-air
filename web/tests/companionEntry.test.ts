@@ -6,6 +6,8 @@ import {
   buildCompanionSidebarStatus,
   buildCompanionSidebarTooltip,
   buildCompanionTopbarTooltip,
+  formatCompanionOrganizeError,
+  sanitizeCompanionReadinessReason,
 } from "../src/lib/companionDisplay.ts";
 import { parseTooltipContent } from "../src/lib/tooltip.ts";
 
@@ -140,4 +142,73 @@ test("Sidebar and ChatTopbar implement Plan A borderless partner card and unifie
   assert.match(topbarSrc, /comp-topbar-catname/);
   assert.match(topbarSrc, /comp-maincat-setup-btn/);
   assert.match(compCss, /\.comp-topbar-catname\s*\{[\s\S]*text-overflow:\s*ellipsis/);
+});
+
+test("formatCompanionOrganizeError sanitizes raw Go/env errors and preserves friendly errors with diagnostics", () => {
+  const rawDeepSeek =
+    'Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service, or export DEEPSEEK_API_KEY (key=sk-testsecret12345678)';
+
+  const zh = formatCompanionOrganizeError(rawDeepSeek, undefined, false);
+  assert.match(zh.message, /未配置有效凭证/);
+  assert.doesNotMatch(zh.message, /DEEPSEEK_API_KEY|Internal error|turn failed|sk-testsecret/);
+  assert.match(zh.diagnostic, /\[REDACTED\]/);
+  assert.doesNotMatch(zh.diagnostic, /sk-testsecret12345678/);
+
+  const en = formatCompanionOrganizeError(rawDeepSeek, undefined, true);
+  assert.match(en.message, /missing valid credentials/i);
+  assert.doesNotMatch(en.message, /DEEPSEEK_API_KEY|Internal error|turn failed/);
+
+  const alreadyFriendly = formatCompanionOrganizeError(
+    "主猫未配置有效凭证，请前往「设置 → 成员」配置账号或切换已就绪主猫",
+    "llm-deepseek: no API key",
+    false,
+  );
+  assert.equal(
+    alreadyFriendly.message,
+    "主猫未配置有效凭证，请前往「设置 → 成员」配置账号或切换已就绪主猫",
+  );
+  assert.equal(alreadyFriendly.diagnostic, "llm-deepseek: no API key");
+
+  assert.equal(
+    sanitizeCompanionReadinessReason("未登录 DeepSeek 桌面版账号或配置 DEEPSEEK_API_KEY", false),
+    "未登录或缺少有效凭证",
+  );
+  assert.equal(
+    sanitizeCompanionReadinessReason("未登录 DeepSeek 桌面版账号或配置 DEEPSEEK_API_KEY", true),
+    "Not signed in or missing valid credentials",
+  );
+  assert.equal(sanitizeCompanionReadinessReason("CLI 未安装", false), "CLI 未安装");
+});
+
+test("companion unready guidance covers sidebar, topbar, panel strip, empty memories, and agent profile", () => {
+  assert.equal(
+    buildCompanionSidebarStatus({ mainAgentUnavailable: true, isEn: false }),
+    "主猫未就绪 · 自动整理已暂停",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({ mainAgentUnavailable: true, isEn: true }),
+    "Main Cat not ready · auto-organize paused",
+  );
+
+  const statusStripSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/companion/CompanionStatusStrip.tsx"),
+    "utf8",
+  );
+  const memListSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/companion/CompanionMemoriesList.tsx"),
+    "utf8",
+  );
+  const profilePartsSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/settings/AgentProfileParts.tsx"),
+    "utf8",
+  );
+  const topbarSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatTopbar.tsx"), "utf8");
+
+  assert.match(statusStripSrc, /主猫当前未就绪，自动整理已暂停/);
+  assert.match(statusStripSrc, /复制诊断信息/);
+  assert.match(statusStripSrc, /<AgentAvatar\b/);
+  assert.match(memListSrc, /mainAgentUnavailable/);
+  assert.match(profilePartsSrc, /formatCompanionOrganizeError/);
+  assert.match(profilePartsSrc, /mainAgentUnavailable/);
+  assert.match(topbarSrc, /!isAgentReady\(companionMainAgent\)/);
 });

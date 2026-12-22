@@ -167,3 +167,57 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("expected say2 gated=true, got %+v", say2)
 	}
 }
+
+func TestCompanionOrganizeEndpointRejectsUnreadyMainAgent(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	ds, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "deepseek",
+		Name:        "jingjing",
+		DisplayName: "鲸鲸",
+		Adapter:     "deepseek",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg))
+	srv.ReportAgentAuthFailure(ds, "未登录 DeepSeek 桌面版账号或配置 DEEPSEEK_API_KEY")
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	for _, endpoint := range []string{"/api/v1/companion/organize?async=1", "/api/v1/companion/organize"} {
+		resp, err := http.Post(ts.URL+endpoint, "application/json", nil)
+		if err != nil {
+			t.Fatalf("POST %s: %v", endpoint, err)
+		}
+		var body struct {
+			Error       string `json:"error"`
+			Code        string `json:"code"`
+			MainAgentID string `json:"mainAgentId"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("POST %s: expected 409 Conflict, got %d (body=%+v)", endpoint, resp.StatusCode, body)
+		}
+		if body.Code != "main_agent_not_ready" || body.MainAgentID != "deepseek" {
+			t.Fatalf("POST %s: unexpected structured error body: %+v", endpoint, body)
+		}
+		if strings.TrimSpace(body.Error) == "" || strings.Contains(body.Error, "DEEPSEEK_API_KEY") {
+			t.Fatalf("POST %s: error message must be friendly and redacted, got %q", endpoint, body.Error)
+		}
+	}
+}

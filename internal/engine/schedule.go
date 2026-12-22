@@ -124,7 +124,8 @@ func (e *Engine) resolveScheduleTopic(
 	}
 
 	if sched.TopicMode == store.ScheduleTopicReuse && strings.TrimSpace(sched.TopicID) != "" {
-		existing, gErr := e.store.GetTopic(ctx, strings.TrimSpace(sched.TopicID))
+		topicID := strings.TrimSpace(sched.TopicID)
+		existing, gErr := e.store.GetTopic(ctx, topicID)
 		if gErr == nil {
 			tp := existing
 			changed := false
@@ -145,9 +146,10 @@ func (e *Engine) resolveScheduleTopic(
 			}
 			return tp, nil
 		}
-		if !errors.Is(gErr, store.ErrNotFound) {
-			return store.Topic{}, gErr
+		if errors.Is(gErr, store.ErrNotFound) {
+			return store.Topic{}, fmt.Errorf("复用话题 %q 不存在或已被删除，请重新选择复用话题或清空后自动创建", topicID)
 		}
+		return store.Topic{}, gErr
 	}
 
 	title := name

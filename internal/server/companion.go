@@ -32,6 +32,7 @@ func (s *Server) SetCompanionManager(mgr *companion.Manager) {
 		return
 	}
 	s.companion = mgr
+	mgr.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
 	if s.library != nil {
 		mgr.SetLibrarySyncer(librarySyncerFor(s.library))
 	}
@@ -75,13 +76,34 @@ func (s *Server) handlePatchCompanionConfig(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func writeMainAgentNotReadyErr(w http.ResponseWriter, err error) bool {
+	var notReady *companion.MainAgentNotReadyError
+	if !errors.As(err, &notReady) {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error":       notReady.Error(),
+		"code":        "main_agent_not_ready",
+		"mainAgentId": notReady.AgentID,
+		"reason":      notReady.Reason,
+	})
+	return true
+}
+
 func (s *Server) handleOrganizeCompanion(w http.ResponseWriter, r *http.Request) {
 	mgr := s.companionMgr()
-	if r.URL.Query().Get("async") == "1" {
-		if _, err := mgr.EnsureReady(r.Context()); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
+	if _, err := mgr.EnsureReady(r.Context()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if _, err := mgr.CheckMainAgentReady(r.Context()); err != nil {
+		if writeMainAgentNotReadyErr(w, err) {
 			return
 		}
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	if r.URL.Query().Get("async") == "1" {
 		go func() {
 			_, _ = mgr.OrganizeNow(context.Background(), true)
 		}()
@@ -90,6 +112,9 @@ func (s *Server) handleOrganizeCompanion(w http.ResponseWriter, r *http.Request)
 	}
 	res, err := mgr.OrganizeNow(r.Context(), true)
 	if err != nil {
+		if writeMainAgentNotReadyErr(w, err) {
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}

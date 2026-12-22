@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
+  isAgentReady,
   type Agent,
   type AgentProfile,
   type AgentProfilePatch,
@@ -440,6 +441,9 @@ export function AgentProfilePane({
     onFeedbackRef: d.persist.onFeedbackRef, onOrganizeNow, onEnableAutoOrganize,
   });
 
+  const mainAgent = (agents ?? []).find((a) => a.id === companion?.config.mainAgentId) ?? agents?.[0];
+  const mainAgentUnavailable = Boolean(mainAgent && !isAgentReady(mainAgent));
+  const organizeDisabled = org.organizeDisabled || mainAgentUnavailable;
   const mainCatName = resolveCompanionMainAgentName(agents ?? [], companion?.config.mainAgentId, resolvedLocale);
   const cadenceLabel = formatCompanionCadence(companion?.config.intervalHours, resolvedLocale);
   const lastOrgLabel = formatCompanionLastOrganized(companion?.config.lastOrganizedAt, resolvedLocale);
@@ -464,9 +468,12 @@ export function AgentProfilePane({
     <div className="agent-profile-pane">
       <AgentProfileSyncCard
         autoUpdate={d.autoUpdate} companion={companion} mainCatName={mainCatName}
+        mainAgentUnavailable={mainAgentUnavailable}
         cadenceLabel={cadenceLabel} lastOrgLabel={lastOrgLabel} organizing={org.organizing}
-        lastOrganizeError={org.lastOrganizeError} globalAutoOrganize={companion ? companion.config.autoOrganize : true}
-        lastOrganizeSummary={org.lastOrganizeSummary} organizeDisabled={org.organizeDisabled}
+        lastOrganizeError={org.lastOrganizeError}
+        lastOrganizeErrorDetail={companion?.config.lastOrganizeErrorDetail}
+        globalAutoOrganize={companion ? companion.config.autoOrganize : true}
+        lastOrganizeSummary={org.lastOrganizeSummary} organizeDisabled={organizeDisabled}
         enablingAuto={org.enablingAuto} onToggleAutoUpdate={d.handleToggleAutoUpdate}
         onOpenCompanionSettings={onOpenCompanionSettings}
         onOrganizeNow={onOrganizeNow ? () => void org.handleOrganizeNow() : undefined}
@@ -500,7 +507,7 @@ export function AgentProfilePane({
       {showEditor && (
         <AgentProfileToolbar
           filled={filled} updatedAt={d.updatedAt} resolvedLocale={resolvedLocale} autoUpdate={d.autoUpdate}
-          hasOrganize={Boolean(onOrganizeNow)} organizeDisabled={org.organizeDisabled} organizing={org.organizing}
+          hasOrganize={Boolean(onOrganizeNow)} organizeDisabled={organizeDisabled} organizing={org.organizing}
           previewOpen={d.previewOpen} confirmClear={d.confirmClear}
           onOrganizeNow={() => void org.handleOrganizeNow()}
           onTogglePreview={() => d.setPreviewOpen((v) => !v)}
@@ -519,7 +526,7 @@ export function AgentProfilePane({
       ) : (
         <AgentProfileEmptyCard
           agent={agent} autoUpdate={d.autoUpdate} hasOrganize={Boolean(onOrganizeNow)}
-          organizeDisabled={org.organizeDisabled} organizing={org.organizing}
+          organizeDisabled={organizeDisabled} organizing={org.organizing}
           onOrganizeNow={() => void org.handleOrganizeNow()}
           onStartManualEdit={() => { d.setEditingEmpty(true); window.requestAnimationFrame(() => d.summaryInputRef.current?.focus()); }}
         />

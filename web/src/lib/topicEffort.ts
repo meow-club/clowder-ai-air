@@ -56,6 +56,29 @@ export function formatEffortShort(level: string): string {
   const key = level.trim().toLowerCase();
   return EFFORT_SHORT[key] ?? level;
 }
+export function isOffEffort(level: string): boolean {
+  const key = level.trim().toLowerCase();
+  return key === "off" || key === "none";
+}
+
+export function formatEffortBadge(level: string): string {
+  const clean = level.trim();
+  return isOffEffort(clean) ? "" : formatEffortShort(clean);
+}
+
+export function formatEffortDefaultTag(defaultEffort: string): string {
+  const short = formatEffortBadge(defaultEffort);
+  return short ? tr(`默认·${short}`, `Default · ${short}`) : tr("默认", "Default");
+}
+
+export function formatEffortTooltip(level: string, isDefault: boolean): string {
+  const short = formatEffortShort(level.trim());
+  if (!short) return "";
+  return isDefault
+    ? tr(`思考强度：默认（${short}）`, `Reasoning effort: default (${short})`)
+    : tr(`思考强度：${short}`, `Reasoning effort: ${short}`);
+}
+
 
 export interface AgentEffortMeta {
   efforts: string[];
@@ -224,7 +247,7 @@ export function resolveAgentRuntimeDisplay(
     modelShortLabel: shortenModelLabel(modelLabel),
     isDefaultModel,
     effort,
-    effortLabel: effort ? formatEffortShort(effort) : "",
+    effortLabel: formatEffortBadge(effort),
     effortTier: resolveEffortTier(effort, meta.efforts),
     effortSource,
   };
@@ -513,15 +536,19 @@ export function resolveMessageRuntimeMeta(params: {
   const messageEffort = (usage?.reasoningEffort ?? "").trim();
   const hasMessageEffort = messageEffort !== "";
   let effortBadge = fallback?.effortBadge ?? "";
+  let effortDetail = effortBadge;
   let effortTier = fallback?.effortTier ?? null;
   let effortOverridden = Boolean(fallback?.effortOverridden);
 
   if (hasMessageEffort) {
     const optForEffort = resolveModelOptionById(worker ? requestedModelId : actualModelId || requestedModelId, harness);
     const availableEfforts = optForEffort?.effortLevels?.length ? optForEffort.effortLevels : harness?.defaultEffortLevels;
-    effortBadge = formatEffortShort(messageEffort);
+    effortBadge = formatEffortBadge(messageEffort);
     effortTier = resolveEffortTier(messageEffort, availableEfforts);
     const src = (usage?.effortSource ?? "").trim().toLowerCase();
+    effortDetail = src === "default" && isOffEffort(messageEffort)
+      ? tr("默认（关闭）", "Default (Off)")
+      : formatEffortShort(messageEffort);
     effortOverridden = src === "topic" || src === "turn";
   }
 
@@ -539,7 +566,7 @@ export function resolveMessageRuntimeMeta(params: {
   const summary = [harnessLabel || harness?.label || adapter, modelBadge].filter(Boolean).join(" · ");
   const { modelTitle, modelDetails } = buildModelDetailsLines({
     isRerouted, worker, hasMessageModel, requestedModelId, actualModelId,
-    configuredId, modelBadge, modelProvider, summary, effortBadge,
+    configuredId, modelBadge, modelProvider, summary, effortBadge: effortDetail,
   });
 
   return {

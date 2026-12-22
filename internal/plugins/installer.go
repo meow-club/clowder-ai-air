@@ -403,7 +403,24 @@ func gitCommandEnv(repoURL string) []string {
 	if isHTTPURL(repoURL) {
 		env = netproxy.ApplyProxyEnv(env, repoURL)
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0")
+	return procutil.WithNonInteractiveGitEnv(env)
+}
+
+func newNonInteractiveGitCmd(ctx context.Context, repoURL string, args ...string) *exec.Cmd {
+	cmd := procutil.CommandContextTree(ctx, "git", procutil.NonInteractiveGitArgs(args...)...)
+	cmd.Env = gitCommandEnv(repoURL)
+	return cmd
+}
+
+func gitCloneArgs(repoURL, ref, destDir string, shallow bool) []string {
+	args := []string{"clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf"}
+	if shallow {
+		args = append(args, "--depth", "1")
+		if ref != "" {
+			args = append(args, "--branch", ref)
+		}
+	}
+	return append(args, repoURL, destDir)
 }
 
 // fetchGitSource downloads a git repository source. For public GitHub HTTPS repos it
@@ -567,27 +584,16 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 	tctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	clone := []string{"clone", "-c", "core.autocrlf=false", "-c", "core.eol=lf"}
-	args := append(clone, "--depth", "1")
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	args = append(args, repoURL, destDir)
-
-	env := gitCommandEnv(repoURL)
-	cmd := procutil.CommandContext(tctx, "git", args...)
-	cmd.Env = env
+	cmd := newNonInteractiveGitCmd(tctx, repoURL, gitCloneArgs(repoURL, ref, destDir, true)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Fallback when ref is a commit SHA (shallow --branch does not accept raw commit hash).
 		if ref != "" {
 			_ = procutil.RemoveAll(destDir)
-			c2 := procutil.CommandContext(tctx, "git", append(clone, repoURL, destDir)...)
-			c2.Env = env
+			c2 := newNonInteractiveGitCmd(tctx, repoURL, gitCloneArgs(repoURL, "", destDir, false)...)
 			if out2, err2 := c2.CombinedOutput(); err2 != nil {
 				return "", fmt.Errorf("git clone 失败: %s", strings.TrimSpace(string(out2)))
 			}
-			co := procutil.CommandContext(tctx, "git", "-C", destDir, "checkout", ref)
-			co.Env = env
+			co := newNonInteractiveGitCmd(tctx, repoURL, "-C", destDir, "checkout", ref)
 			if out3, err3 := co.CombinedOutput(); err3 != nil {
 				return "", fmt.Errorf("git checkout %s 失败: %s", ref, strings.TrimSpace(string(out3)))
 			}
@@ -596,7 +602,7 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 		}
 	}
 
-	revCmd := procutil.CommandContext(tctx, "git", "-C", destDir, "rev-parse", "HEAD")
+	revCmd := newNonInteractiveGitCmd(tctx, repoURL, "-C", destDir, "rev-parse", "HEAD")
 	revOut, err := revCmd.Output()
 	if err != nil {
 		return "", nil
@@ -611,8 +617,7 @@ func gitLSRemoteHead(ctx context.Context, repoURL, ref string) (string, error) {
 	if target == "" {
 		target = "HEAD"
 	}
-	cmd := procutil.CommandContext(tctx, "git", "ls-remote", repoURL, target)
-	cmd.Env = gitCommandEnv(repoURL)
+	cmd := newNonInteractiveGitCmd(tctx, repoURL, "ls-remote", repoURL, target)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("检查远端更新失败: %s", strings.TrimSpace(string(out)))

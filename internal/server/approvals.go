@@ -204,9 +204,12 @@ func (h *scheduleCreateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePo
 	return store.ApprovalWakeOnReject
 }
 
-func (h *scheduleCreateApprovalHandler) Validate(_ context.Context, topic store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
+func (h *scheduleCreateApprovalHandler) Validate(ctx context.Context, topic store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	p, err := normalizeScheduleCreatePayload(topic, raw)
 	if err != nil {
+		return engine.ApprovalValidation{}, err
+	}
+	if err := h.server.validateScheduleReuseTopic(ctx, p.TopicMode, p.TopicID); err != nil {
 		return engine.ApprovalValidation{}, err
 	}
 	norm, _ := json.Marshal(p)
@@ -233,9 +236,11 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 	if p.CronExpr == "" {
 		return scheduleCreatePayload{}, errors.New("Cron 表达式不能为空")
 	}
-	if strings.TrimSpace(p.Timezone) == "" {
-		p.Timezone = "Asia/Shanghai"
+	tz, _, err := scheduler.ValidateTimezone(p.Timezone)
+	if err != nil {
+		return scheduleCreatePayload{}, err
 	}
+	p.Timezone = tz
 	if _, err := scheduler.ComputeNextRun(p.CronExpr, p.Timezone, time.Now().UTC()); err != nil {
 		return scheduleCreatePayload{}, fmt.Errorf("Cron 表达式无效: %w", err)
 	}
@@ -252,7 +257,8 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 	if p.TopicMode != store.ScheduleTopicNew {
 		p.TopicMode = store.ScheduleTopicReuse
 	}
-	if p.TopicMode == store.ScheduleTopicReuse && strings.TrimSpace(p.TopicID) == "" && topic.ID != "" {
+	p.TopicID = strings.TrimSpace(p.TopicID)
+	if p.TopicMode == store.ScheduleTopicReuse && p.TopicID == "" && topic.ID != "" {
 		p.TopicID = topic.ID
 	}
 	if len(p.ProjectPaths) == 0 && len(topic.Projects) > 0 {
@@ -320,6 +326,18 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 	if err := json.Unmarshal([]byte(a.PayloadJSON), &p); err != nil {
 		return nil, "", fmt.Errorf("解析提案参数失败: %w", err)
 	}
+	tz, _, err := scheduler.ValidateTimezone(p.Timezone)
+	if err != nil {
+		return nil, "", err
+	}
+	p.Timezone = tz
+	if p.TopicMode != store.ScheduleTopicNew {
+		p.TopicMode = store.ScheduleTopicReuse
+	}
+	p.TopicID = strings.TrimSpace(p.TopicID)
+	if err := h.server.validateScheduleReuseTopic(ctx, p.TopicMode, p.TopicID); err != nil {
+		return nil, "", err
+	}
 	enabled := p.Enabled == nil || *p.Enabled
 	fresh := p.FreshSession == nil || *p.FreshSession
 	var nextPtr *time.Time
@@ -370,6 +388,7 @@ type scheduleUpdatePayload struct {
 	CheckTimeoutSec *int                     `json:"checkTimeoutSec,omitempty"`
 	Enabled         *bool                    `json:"enabled,omitempty"`
 	TopicMode       *store.ScheduleTopicMode `json:"topicMode,omitempty"`
+	TopicID         *string                  `json:"topicId,omitempty"`
 	FreshSession    *bool                    `json:"freshSession,omitempty"`
 }
 
@@ -381,6 +400,81 @@ func (h *scheduleUpdateApprovalHandler) ActionType() string  { return "schedule.
 func (h *scheduleUpdateApprovalHandler) ActionLabel() string { return "定时任务" }
 func (h *scheduleUpdateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
 	return store.ApprovalWakeOnReject
+}
+
+func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur store.Schedule, p *scheduleUpdatePayload) (store.Schedule, error) {
+	if p.Name != nil && strings.TrimSpace(*p.Name) != "" {
+		cur.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
+		cur.CronExpr = strings.TrimSpace(*p.CronExpr)
+	}
+	if p.Enabled != nil {
+		cur.Enabled = *p.Enabled
+	}
+	if p.Timezone != nil {
+		tz, _, tzErr := scheduler.ValidateTimezone(*p.Timezone)
+		if tzErr != nil {
+			return store.Schedule{}, tzErr
+		}
+		p.Timezone = &tz
+		cur.Timezone = tz
+	} else if cur.Enabled {
+		tz, _, tzErr := scheduler.ValidateTimezone(cur.Timezone)
+		if tzErr != nil {
+			return store.Schedule{}, tzErr
+		}
+		cur.Timezone = tz
+	}
+	if p.Prompt != nil && strings.TrimSpace(*p.Prompt) != "" {
+		cur.Prompt = strings.TrimSpace(*p.Prompt)
+	}
+	if p.CheckCmd != nil {
+		cur.CheckCmd = strings.TrimSpace(*p.CheckCmd)
+		if cur.CheckCmd == "" {
+			cur.LastCheckStatus = ""
+			cur.LastCheckSummary = ""
+		}
+	}
+	if p.CheckTimeoutSec != nil {
+		normTimeout := scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
+		p.CheckTimeoutSec = &normTimeout
+		cur.CheckTimeoutSec = normTimeout
+	}
+	if p.TopicMode != nil {
+		nextMode := store.ScheduleTopicReuse
+		if *p.TopicMode == store.ScheduleTopicNew {
+			nextMode = store.ScheduleTopicNew
+		}
+		p.TopicMode = &nextMode
+		cur.TopicMode = nextMode
+	}
+	if p.TopicID != nil {
+		trimmed := strings.TrimSpace(*p.TopicID)
+		p.TopicID = &trimmed
+		cur.TopicID = trimmed
+	}
+	if p.TopicID != nil || p.TopicMode != nil || (p.Enabled != nil && *p.Enabled) {
+		if err := h.server.validateScheduleReuseTopic(ctx, cur.TopicMode, cur.TopicID); err != nil {
+			return store.Schedule{}, err
+		}
+	}
+	if p.FreshSession != nil {
+		cur.FreshSession = *p.FreshSession
+	}
+	if cur.Enabled {
+		next, err := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
+		if err != nil {
+			return store.Schedule{}, fmt.Errorf("Cron 表达式无效: %w", err)
+		}
+		cur.NextRunAt = &next
+	} else {
+		if _, err := scheduler.ParseCron(cur.CronExpr); err != nil {
+			return store.Schedule{}, fmt.Errorf("Cron 表达式无效: %w", err)
+		}
+		cur.NextRunAt = nil
+	}
+	return cur, nil
 }
 
 func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
@@ -396,58 +490,11 @@ func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.To
 	if err != nil {
 		return engine.ApprovalValidation{}, fmt.Errorf("未找到定时任务 %q: %w", p.ScheduleID, err)
 	}
-	nextCron := cur.CronExpr
-	if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
-		nextCron = strings.TrimSpace(*p.CronExpr)
+	next, err := h.applyUpdate(ctx, cur, &p)
+	if err != nil {
+		return engine.ApprovalValidation{}, err
 	}
-	nextTZ := cur.Timezone
-	if p.Timezone != nil && strings.TrimSpace(*p.Timezone) != "" {
-		nextTZ = strings.TrimSpace(*p.Timezone)
-	}
-	if _, err := scheduler.ComputeNextRun(nextCron, nextTZ, time.Now().UTC()); err != nil {
-		return engine.ApprovalValidation{}, fmt.Errorf("Cron 表达式无效: %w", err)
-	}
-	preview := []store.ApprovalPreviewRow{
-		{Label: "目标任务", Value: fmt.Sprintf("%s (%s)", cur.Name, cur.ID)},
-	}
-	if p.Name != nil && strings.TrimSpace(*p.Name) != cur.Name {
-		preview = append(preview, store.ApprovalPreviewRow{Label: "名称变更", Value: fmt.Sprintf("%s → %s", cur.Name, strings.TrimSpace(*p.Name))})
-	}
-	if nextCron != cur.CronExpr || nextTZ != cur.Timezone {
-		preview = append(preview, store.ApprovalPreviewRow{Label: "周期变更", Value: fmt.Sprintf("%s → %s (%s)", cur.CronExpr, nextCron, nextTZ), Mono: true})
-	}
-	if p.Enabled != nil && *p.Enabled != cur.Enabled {
-		if *p.Enabled {
-			preview = append(preview, store.ApprovalPreviewRow{Label: "启停状态", Value: "暂停 → 启用"})
-		} else {
-			preview = append(preview, store.ApprovalPreviewRow{Label: "启停状态", Value: "启用 → 暂停"})
-		}
-	}
-	if p.Prompt != nil && strings.TrimSpace(*p.Prompt) != cur.Prompt {
-		clip := strings.TrimSpace(*p.Prompt)
-		if len([]rune(clip)) > 100 {
-			clip = string([]rune(clip)[:100]) + "…"
-		}
-		preview = append(preview, store.ApprovalPreviewRow{Label: "新指令", Value: clip})
-	}
-	if p.CheckCmd != nil && strings.TrimSpace(*p.CheckCmd) != cur.CheckCmd {
-		nextCheck := strings.TrimSpace(*p.CheckCmd)
-		if nextCheck == "" {
-			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: "移除前置条件（恢复直接唤醒）"})
-		} else {
-			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: nextCheck, Mono: true})
-		}
-	}
-	if p.CheckTimeoutSec != nil {
-		normTimeout := scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
-		p.CheckTimeoutSec = &normTimeout
-		if normTimeout != cur.CheckTimeoutSec {
-			preview = append(preview, store.ApprovalPreviewRow{
-				Label: "脚本超时",
-				Value: fmt.Sprintf("%ds → %ds", cur.CheckTimeoutSec, normTimeout),
-			})
-		}
-	}
+	preview := buildScheduleUpdatePreview(cur, next)
 	norm, _ := json.Marshal(p)
 	return engine.ApprovalValidation{
 		Title:             fmt.Sprintf("修改定时任务「%s」", cur.Name),
@@ -455,6 +502,46 @@ func (h *scheduleUpdateApprovalHandler) Validate(ctx context.Context, _ store.To
 		Preview:           preview,
 		NormalizedPayload: norm,
 	}, nil
+}
+
+func buildScheduleUpdatePreview(cur, next store.Schedule) []store.ApprovalPreviewRow {
+	preview := []store.ApprovalPreviewRow{
+		{Label: "目标任务", Value: fmt.Sprintf("%s (%s)", cur.Name, cur.ID)},
+	}
+	if next.Name != cur.Name {
+		preview = append(preview, store.ApprovalPreviewRow{Label: "名称变更", Value: fmt.Sprintf("%s → %s", cur.Name, next.Name)})
+	}
+	if next.CronExpr != cur.CronExpr || next.Timezone != cur.Timezone {
+		preview = append(preview, store.ApprovalPreviewRow{Label: "周期变更", Value: fmt.Sprintf("%s → %s (%s)", cur.CronExpr, next.CronExpr, next.Timezone), Mono: true})
+	}
+	if next.Enabled != cur.Enabled {
+		if next.Enabled {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "启停状态", Value: "暂停 → 启用"})
+		} else {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "启停状态", Value: "启用 → 暂停"})
+		}
+	}
+	if next.Prompt != cur.Prompt {
+		clip := next.Prompt
+		if len([]rune(clip)) > 100 {
+			clip = string([]rune(clip)[:100]) + "…"
+		}
+		preview = append(preview, store.ApprovalPreviewRow{Label: "新指令", Value: clip})
+	}
+	if next.CheckCmd != cur.CheckCmd {
+		if next.CheckCmd == "" {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: "移除前置条件（恢复直接唤醒）"})
+		} else {
+			preview = append(preview, store.ApprovalPreviewRow{Label: "前置脚本", Value: next.CheckCmd, Mono: true})
+		}
+	}
+	if next.CheckTimeoutSec != cur.CheckTimeoutSec {
+		preview = append(preview, store.ApprovalPreviewRow{
+			Label: "脚本超时",
+			Value: fmt.Sprintf("%ds → %ds", cur.CheckTimeoutSec, next.CheckTimeoutSec),
+		})
+	}
+	return preview
 }
 
 func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.Approval) (any, string, error) {
@@ -466,47 +553,11 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	if err != nil {
 		return nil, "", err
 	}
-	if p.Name != nil && strings.TrimSpace(*p.Name) != "" {
-		cur.Name = strings.TrimSpace(*p.Name)
+	next, err := h.applyUpdate(ctx, cur, &p)
+	if err != nil {
+		return nil, "", err
 	}
-	if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
-		cur.CronExpr = strings.TrimSpace(*p.CronExpr)
-	}
-	if p.Timezone != nil && strings.TrimSpace(*p.Timezone) != "" {
-		cur.Timezone = strings.TrimSpace(*p.Timezone)
-	}
-	if p.Prompt != nil && strings.TrimSpace(*p.Prompt) != "" {
-		cur.Prompt = strings.TrimSpace(*p.Prompt)
-	}
-	if p.CheckCmd != nil {
-		cur.CheckCmd = strings.TrimSpace(*p.CheckCmd)
-		if cur.CheckCmd == "" {
-			cur.LastCheckStatus = ""
-			cur.LastCheckSummary = ""
-		}
-	}
-	if p.CheckTimeoutSec != nil {
-		cur.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
-	}
-	if p.Enabled != nil {
-		cur.Enabled = *p.Enabled
-	}
-	if p.TopicMode != nil {
-		cur.TopicMode = *p.TopicMode
-	}
-	if p.FreshSession != nil {
-		cur.FreshSession = *p.FreshSession
-	}
-	if cur.Enabled {
-		next, err := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
-		if err != nil {
-			return nil, "", err
-		}
-		cur.NextRunAt = &next
-	} else {
-		cur.NextRunAt = nil
-	}
-	updated, err := h.server.store.UpdateSchedule(ctx, cur)
+	updated, err := h.server.store.UpdateSchedule(ctx, next)
 	if err != nil {
 		return nil, "", err
 	}

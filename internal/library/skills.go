@@ -666,15 +666,20 @@ func fetchSkillRepo(ctx context.Context, gitURL, destDir string) error {
 	return gitCloneSkillRepo(ctx, gitURL, destDir)
 }
 
-func gitCloneSkillRepo(ctx context.Context, gitURL, destDir string) error {
-	cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := procutil.CommandContext(cloneCtx, "git", "clone", "--depth", "1", gitURL, destDir)
+func newSkillGitCloneCmd(ctx context.Context, gitURL, destDir string) *exec.Cmd {
+	cmd := procutil.CommandContextTree(ctx, "git", procutil.NonInteractiveGitArgs("clone", "--depth", "1", gitURL, destDir)...)
 	env := os.Environ()
 	if strings.HasPrefix(strings.ToLower(gitURL), "http://") || strings.HasPrefix(strings.ToLower(gitURL), "https://") {
 		env = netproxy.ApplyProxyEnv(env, gitURL)
 	}
-	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = procutil.WithNonInteractiveGitEnv(env)
+	return cmd
+}
+
+func gitCloneSkillRepo(ctx context.Context, gitURL, destDir string) error {
+	cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := newSkillGitCloneCmd(cloneCtx, gitURL, destDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
 	}

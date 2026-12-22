@@ -4,12 +4,11 @@ import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
 import { refreshHarnessesThenNotify } from "../../lib/harnessRefresh";
 import { useI18n } from "../../lib/i18n";
 import { supportsFast } from "../../lib/memberDraft";
-import { dshRoute, resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
+import { dshRoute, formatEffortDefaultTag, formatEffortShort, formatEffortTooltip, resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import {
   ModelPickerPopover,
-  formatEffortShort,
   getDisplayModelTitle,
   resolveHarnessModelOptions,
 } from "./ModelPickerPopover";
@@ -130,6 +129,7 @@ function MemberModelRow({
 }) {
   const { L } = useI18n();
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const effortTooltip = formatEffortTooltip(draft.reasoningEffort || defaultEffortHint, !draft.reasoningEffort);
   return (
     <div className="inset-row" style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
       <span className="inset-label">
@@ -157,13 +157,13 @@ function MemberModelRow({
         {availableEffortLevels.length > 0 && (
           <span
             className="inset-effort-tag"
+            title={effortTooltip}
+            aria-label={effortTooltip}
             data-effort-tier={resolveEffortTier(draft.reasoningEffort || defaultEffortHint, availableEffortLevels) ?? undefined}
           >
             {draft.reasoningEffort
               ? formatEffortShort(draft.reasoningEffort)
-              : defaultEffortHint
-                ? L(`默认·${formatEffortShort(defaultEffortHint)}`, `Default · ${formatEffortShort(defaultEffortHint)}`)
-                : L("默认", "Default")}
+              : formatEffortDefaultTag(defaultEffortHint)}
           </span>
         )}
         {draft.adapter === "codex" && draft.codexServiceTier && (

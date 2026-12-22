@@ -11,6 +11,9 @@ import {
   buildMemberUpdatePayload,
   hasMemberChanges,
   pickUniqueMemberName,
+  resolveMemberDeleteError,
+  resolvePostDeleteSelectedId,
+  type MemberDeleteErrorState,
 } from "../../lib/memberDraft";
 import { findCatCafePreset } from "../../lib/uiStyle";
 import { getHarnessInfo, resizeImageToAvatarDataURL } from "../../ui/AgentAvatar";
@@ -41,6 +44,7 @@ interface MemberPersistenceRefs {
   saveTimerRef: React.RefObject<number | null>;
   noticeTimerRef: React.RefObject<number | null>;
   savingAgentIdsRef: React.RefObject<Set<string>>;
+  deletingAgentIdRef: React.RefObject<string | null>;
   queuedSaveRef: React.RefObject<Map<string, { draft: Agent; aliasesText: string }>>;
   deletedAgentIdsRef: React.RefObject<Set<string>>;
   isComposingRef: React.RefObject<boolean>;
@@ -233,6 +237,8 @@ interface MemberCrudParams {
   setDraft: React.Dispatch<React.SetStateAction<Agent | null>>;
   setOpenPop: React.Dispatch<React.SetStateAction<MemberPopover>>;
   setMemberErr: React.Dispatch<React.SetStateAction<string>>;
+  setDeletingMemberId: React.Dispatch<React.SetStateAction<string>>;
+  setDeleteMemberErr: React.Dispatch<React.SetStateAction<MemberDeleteErrorState | null>>;
   refs: MemberPersistenceRefs;
   clearMemberSaveTimer: () => void;
   showTransientNotice: (msg: string) => void;
@@ -260,7 +266,7 @@ function formatSyncDetectedMessage(
 
 function useMemberCrudActions({
   agents, presets, uiStyle, selectedId, setSelectedId, draft, aliasesText, setDraft,
-  setOpenPop, setMemberErr, refs, clearMemberSaveTimer, showTransientNotice,
+  setOpenPop, setMemberErr, setDeletingMemberId, setDeleteMemberErr, refs, clearMemberSaveTimer, showTransientNotice,
   updateMemberDraft, loadHarnesses, L,
 }: MemberCrudParams) {
   const [syncingDetected, setSyncingDetected] = useState(false);
@@ -324,20 +330,44 @@ function useMemberCrudActions({
     } catch (e) { setMemberErr(e instanceof Error ? e.message : String(e)); }
   };
 
-  const handleDeleteMember = async () => {
-    if (!draft) return;
-    const targetId = draft.id;
-    setMemberErr(""); clearMemberSaveTimer();
+  const handleDeleteMember = async (targetIdOverride?: string) => {
+    const targetId = targetIdOverride ?? draft?.id ?? "";
+    if (!targetId || refs.deletingAgentIdRef.current !== null) return false;
+    refs.deletingAgentIdRef.current = targetId;
+    setDeletingMemberId(targetId);
+    setDeleteMemberErr((cur) => (cur?.agentId === targetId ? null : cur));
+    clearMemberSaveTimer();
     refs.deletedAgentIdsRef.current.add(targetId);
     refs.queuedSaveRef.current.delete(targetId);
     try {
       const remaining = agents.filter((a) => a.id !== targetId);
       await api.deleteAgent(targetId);
       await refs.onAgentsChangedRef.current();
-      setSelectedId(remaining[0]?.id ?? "");
+      const nextSelected = resolvePostDeleteSelectedId(
+        refs.activeAgentIdRef.current,
+        targetId,
+        remaining,
+      );
+      if (refs.mountedRef.current && nextSelected !== null) {
+        setSelectedId(nextSelected);
+      }
+      return true;
     } catch (e) {
       refs.deletedAgentIdsRef.current.delete(targetId);
-      setMemberErr(e instanceof Error ? e.message : String(e));
+      if (refs.mountedRef.current) {
+        setDeleteMemberErr({
+          agentId: targetId,
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
+      return false;
+    } finally {
+      if (refs.deletingAgentIdRef.current === targetId) {
+        refs.deletingAgentIdRef.current = null;
+      }
+      if (refs.mountedRef.current) {
+        setDeletingMemberId((cur) => (cur === targetId ? "" : cur));
+      }
     }
   };
 
@@ -441,6 +471,8 @@ export function useMembersDraft({
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
+  const [deletingMemberId, setDeletingMemberId] = useState("");
+  const [deleteMemberErr, setDeleteMemberErr] = useState<MemberDeleteErrorState | null>(null);
 
   const mountedRef = useRef(true);
   const draftRef = useRef<{ draft: Agent | null; aliasesText: string }>({ draft: null, aliasesText: "" });
@@ -450,6 +482,7 @@ export function useMembersDraft({
   const saveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const savingAgentIdsRef = useRef<Set<string>>(new Set());
+  const deletingAgentIdRef = useRef<string | null>(null);
   const queuedSaveRef = useRef<Map<string, { draft: Agent; aliasesText: string }>>(new Map());
   const deletedAgentIdsRef = useRef<Set<string>>(new Set());
   const isComposingRef = useRef(false);
@@ -459,7 +492,7 @@ export function useMembersDraft({
   const refs = useMemo<MemberPersistenceRefs>(
     () => ({
       mountedRef, draftRef, activeAgentIdRef, savedAgentByIdRef, saveTimerRef, noticeTimerRef,
-      savingAgentIdsRef, queuedSaveRef, deletedAgentIdsRef, isComposingRef, onAgentsChangedRef,
+      savingAgentIdsRef, deletingAgentIdRef, queuedSaveRef, deletedAgentIdsRef, isComposingRef, onAgentsChangedRef,
     }),
     [],
   );
@@ -473,12 +506,16 @@ export function useMembersDraft({
     activeAgentIdRef.current = "";
     syncedAgentSigRef.current = "";
     draftRef.current = { draft: null, aliasesText: "" };
+    setDeleteMemberErr(null);
   }, []);
+
+  const clearDeleteMemberErr = useCallback(() => setDeleteMemberErr(null), []);
 
   const handleSelectMember = useCallback(
     (id: string) => {
       if (id === selectedId) return;
       autosave.flushPendingMemberSave();
+      setDeleteMemberErr(null);
       setSelectedId(id);
     },
     [autosave.flushPendingMemberSave, selectedId],
@@ -494,16 +531,18 @@ export function useMembersDraft({
 
   const crud = useMemberCrudActions({
     agents, presets, uiStyle, selectedId, setSelectedId, draft, aliasesText, setDraft,
-    setOpenPop, setMemberErr, refs, clearMemberSaveTimer: autosave.clearMemberSaveTimer,
+    setOpenPop, setMemberErr, setDeletingMemberId, setDeleteMemberErr, refs, clearMemberSaveTimer: autosave.clearMemberSaveTimer,
     showTransientNotice: autosave.showTransientNotice, updateMemberDraft: autosave.updateMemberDraft,
     loadHarnesses, L,
   });
 
   const buckets = useMemberHarnessBuckets(harnesses, agents);
+  const activeDeleteErr = resolveMemberDeleteError(deleteMemberErr, draft?.id ?? "");
 
   return {
     selectedId, selectedAgent, memberDetailTab, setMemberDetailTab, draft, aliasesText,
     openPop, setOpenPop, avatarGroup, setAvatarGroup, savingMember, memberNotice, memberErr,
+    deletingMemberId, deleteMemberErr: activeDeleteErr, clearDeleteMemberErr,
     syncingDetected: crud.syncingDetected, scanFeedback: crud.scanFeedback,
     displayedAgents: reorder.displayedAgents, dragState: reorder.dragState,
     memberScrollRef: reorder.memberScrollRef, suppressClickRef: reorder.suppressClickRef,

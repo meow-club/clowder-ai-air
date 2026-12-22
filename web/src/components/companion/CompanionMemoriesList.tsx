@@ -11,6 +11,7 @@ interface CompanionMemoriesListProps {
   memories: CompanionMemory[];
   recentSet: Set<string>;
   catFilter: string;
+  mainAgentUnavailable?: boolean;
   onCatFilterChange: (next: string) => void;
   onSelectMemory: (id: string) => void;
   onToggleVisPopover: (id: string) => void;
@@ -21,6 +22,7 @@ function CompanionMemoryRow({
   agents,
   agentById,
   isFresh,
+  mainAgentUnavailable,
   onSelectMemory,
   onToggleVisPopover,
 }: {
@@ -28,6 +30,7 @@ function CompanionMemoryRow({
   agents: Agent[];
   agentById: Map<string, Agent>;
   isFresh: boolean;
+  mainAgentUnavailable?: boolean;
   onSelectMemory: (id: string) => void;
   onToggleVisPopover: (id: string) => void;
 }) {
@@ -91,7 +94,9 @@ function CompanionMemoryRow({
       </div>
       <div className={`comp-mem-preview${len === 0 ? " is-empty" : ""}`}>
         {len === 0
-          ? L("暂无记录，等聊天中自然浮现", "No notes yet — will fill in naturally as you chat")
+          ? mainAgentUnavailable
+            ? L("主猫未就绪，自动整理已暂停", "Main Cat isn't ready — auto-organize paused")
+            : L("暂无记录，等聊天中自然浮现", "No notes yet — will fill in naturally as you chat")
           : mem.content}
       </div>
     </div>
@@ -105,6 +110,7 @@ export function CompanionMemoriesList({
   memories,
   recentSet,
   catFilter,
+  mainAgentUnavailable,
   onCatFilterChange,
   onSelectMemory,
   onToggleVisPopover,
@@ -160,6 +166,7 @@ export function CompanionMemoriesList({
             agents={agents}
             agentById={agentById}
             isFresh={recentSet.has(mem.id)}
+            mainAgentUnavailable={mainAgentUnavailable}
             onSelectMemory={onSelectMemory}
             onToggleVisPopover={onToggleVisPopover}
           />

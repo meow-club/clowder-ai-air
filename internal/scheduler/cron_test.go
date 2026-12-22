@@ -89,3 +89,57 @@ func TestParseCronAndNext(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTimezoneAndComputeNextRun(t *testing.T) {
+	// Empty defaults to Asia/Shanghai
+	tz, loc, err := ValidateTimezone("")
+	if err != nil || tz != DefaultTimezone || loc == nil {
+		t.Fatalf("empty timezone: tz=%q loc=%v err=%v", tz, loc, err)
+	}
+	tz, loc, err = ValidateTimezone("   ")
+	if err != nil || tz != DefaultTimezone || loc == nil {
+		t.Fatalf("whitespace timezone: tz=%q loc=%v err=%v", tz, loc, err)
+	}
+
+	// Standard IANA timezones
+	for _, good := range []string{"UTC", "Asia/Shanghai", "America/New_York", "Europe/London"} {
+		gotTZ, gotLoc, err := ValidateTimezone(good)
+		if err != nil || gotTZ != good || gotLoc == nil {
+			t.Fatalf("expected valid timezone %q, got tz=%q loc=%v err=%v", good, gotTZ, gotLoc, err)
+		}
+	}
+
+	// Invalid / non-IANA timezones rejected
+	for _, bad := range []string{"Mars/Phobos", "UTC+8", "GMT+8", "Local", "local", "../UTC", "/UTC"} {
+		if _, _, err := ValidateTimezone(bad); err == nil {
+			t.Errorf("expected ValidateTimezone(%q) to fail", bad)
+		}
+		if _, err := ComputeNextRun("0 3 * * *", bad, time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)); err == nil {
+			t.Errorf("expected ComputeNextRun with invalid timezone %q to fail", bad)
+		}
+	}
+
+	// Verify UTC vs Asia/Shanghai difference
+	after := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	nextSH, err := ComputeNextRun("0 3 * * *", "Asia/Shanghai", after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSH := time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)
+	if !nextSH.Equal(wantSH) {
+		t.Fatalf("Asia/Shanghai nextRunAt: got %v want %v", nextSH.UTC(), wantSH)
+	}
+	nextUTC, err := ComputeNextRun("0 3 * * *", "UTC", after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUTC := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	if !nextUTC.Equal(wantUTC) {
+		t.Fatalf("UTC nextRunAt: got %v want %v", nextUTC.UTC(), wantUTC)
+	}
+
+	// LoadTimezone remains safe fallback for legacy DB records
+	if fallback := LoadTimezone("Mars/Phobos"); fallback == nil {
+		t.Fatal("expected LoadTimezone fallback to be non-nil")
+	}
+}

@@ -5,6 +5,10 @@ import {
   areSameModelId,
   computeNextAgentEfforts,
   formatAgentRuntimeParts,
+  formatEffortBadge,
+  formatEffortDefaultTag,
+  formatEffortTooltip,
+  isOffEffort,
   formatEffortShort,
   resolveAgentEffortMeta,
   resolveAgentRuntimeDisplay,
@@ -88,6 +92,44 @@ test("computeNextAgentEfforts stores overrides, removes matches with global defa
   const a2 = makeAgent({ id: "claude", reasoningEffort: "" });
   const m3 = computeNextAgentEfforts({ codex: "persistent", claude: "max" }, a2, "");
   assert.deepEqual(m3, { codex: "persistent" });
+});
+
+test("off levels stay selectable but disappear beside names", () => {
+  for (const level of ["off", "none", " OFF "]) {
+    assert.equal(isOffEffort(level), true);
+    assert.equal(formatEffortBadge(level), "");
+    assert.equal(formatEffortDefaultTag(level), "默认");
+    assert.equal(formatEffortTooltip(level, true), "思考强度：默认（关闭）");
+    assert.equal(formatEffortTooltip(level, false), "思考强度：关闭");
+  }
+  assert.equal(formatEffortDefaultTag(""), "默认");
+  assert.equal(formatEffortTooltip("", true), "");
+  assert.equal(formatEffortDefaultTag("medium"), "默认·中");
+  assert.equal(formatEffortBadge("custom"), "custom");
+  assert.equal(formatEffortBadge("minimal"), "最低");
+});
+
+test("agent badges retain the effective level and source", () => {
+  for (const [base, choice, label] of [["off", "", ""], ["high", "off", ""], ["high", "", "高"]]) {
+    const harness = { ...HARNESSES[0], modelOptions: [], defaultEffort: base, defaultEffortLevels: ["off", "high"] };
+    const display = resolveAgentRuntimeDisplay(makeAgent({ reasoningEffort: choice }), [harness]);
+    assert.equal(display.effortLabel, label);
+    assert.equal(display.effort, choice || base);
+    assert.equal(display.effortSource, choice ? "agent" : "default");
+    if (!label) assert.equal(display.effortTier, 0);
+  }
+});
+
+test("message details distinguish default off from explicit and historical off", () => {
+  for (const effortSource of ["default", "agent", undefined] as const) {
+    const meta = resolveMessageRuntimeMeta({
+      agent: makeAgent(), harnesses: HARNESSES, harnessLabel: "Codex",
+      usage: { reasoningEffort: "off", effortSource },
+    });
+    assert.equal(meta.effortBadge, "");
+    assert.doesNotMatch(meta.line, /关闭/);
+    assert.ok(meta.modelDetails.includes(effortSource === "default" ? "思考档位：默认（关闭）" : "思考档位：关闭"));
+  }
 });
 
 test("formatEffortShort maps off, minimal, persistent and preserves unknown values", () => {

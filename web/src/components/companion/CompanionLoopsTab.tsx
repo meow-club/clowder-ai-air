@@ -14,6 +14,7 @@ interface CompanionLoopsTabProps {
   snapshot: CompanionSnapshot;
   mainAgent?: Agent;
   missingMembers: boolean;
+  mainAgentUnavailable?: boolean;
   organizeError?: string;
   pendingLoops: CompanionOpenLoop[];
   doneLoops: CompanionOpenLoop[];
@@ -273,7 +274,7 @@ export function CompanionLoopsTab(p: CompanionLoopsTabProps) {
 
   return (
     <>
-      {!p.missingMembers && !p.snapshot.organizing && !p.organizeError && (
+      {!p.missingMembers && !p.mainAgentUnavailable && !p.snapshot.organizing && !p.organizeError && (
         <CompanionLoopsReflectBar snapshot={p.snapshot} onToggleAdd={() => p.onSetAddingLoop((v) => !v)} />
       )}
       {p.addingLoop && (

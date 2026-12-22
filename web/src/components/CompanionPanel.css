@@ -507,14 +507,94 @@
 .comp-error-detail {
   flex: 0 0 100%;
   min-width: 0;
-  max-height: 10em;
-  overflow: auto;
-  font-family: var(--font-code);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   cursor: auto;
   -webkit-user-select: text;
   user-select: text;
+}
+
+.comp-error-message {
+  color: var(--ink);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.comp-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.82143rem;
+  color: var(--ink-2);
+}
+
+.comp-unready {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  background: var(--amber-tint);
+  color: var(--ink);
+}
+
+.comp-unready-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.comp-unready-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--amber);
+}
+
+.comp-unready-sub {
+  font-size: 0.82143rem;
+  color: var(--ink-2);
+  line-height: 1.45;
+  padding-left: 18px;
+}
+
+.comp-unready-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 12px;
+}
+
+.comp-unready-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 12px;
+}
+
+.comp-unready-switcher-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  font-size: 0.82143rem;
+  color: var(--ink-strong);
+  transition: background 110ms ease;
+}
+
+.comp-unready-switcher-row:hover {
+  background: var(--hover);
+}
+
+.comp-unready-switcher-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .comp-quick-loop {
@@ -899,6 +979,10 @@
 
 .comp-topbar-dot.is-muted {
   background: var(--dot-idle);
+}
+
+.comp-topbar-dot.is-warn {
+  background: var(--amber);
 }
 
 .comp-topbar-dot.is-busy {

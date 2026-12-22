@@ -196,7 +196,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 		if pErr != nil {
 			continue
 		}
-		loc := LoadTimezone(sc.Timezone)
+		_, loc, tzErr := ValidateTimezone(sc.Timezone)
+		if tzErr != nil {
+			applog.Warn("scheduler", "timezone.invalid_fallback", "id", applog.ShortID(sc.ID), "name", sc.Name, "timezone", sc.Timezone, "fallback", DefaultTimezone)
+			loc = LoadTimezone("")
+		}
 
 		if sc.NextRunAt == nil || sc.NextRunAt.IsZero() {
 			next := cron.Next(now, loc)
@@ -367,7 +371,10 @@ func ComputeNextRun(cronExpr, timezone string, after time.Time) (time.Time, erro
 	if err != nil {
 		return time.Time{}, err
 	}
-	loc := LoadTimezone(timezone)
+	_, loc, err := ValidateTimezone(timezone)
+	if err != nil {
+		return time.Time{}, err
+	}
 	next := cron.Next(after, loc)
 	if next.IsZero() {
 		return time.Time{}, errInvalidScheduleTime

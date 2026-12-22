@@ -437,3 +437,208 @@ func TestPostFailureAfterSaveReportsMessageID(t *testing.T) {
 		t.Fatalf("messages=%d err=%v status=%d body=%s", len(msgs), err, rec.Code, rec.Body.String())
 	}
 }
+
+func TestAttachmentSecurityHeadersAndActiveDocumentBlocking(t *testing.T) {
+	t.Parallel()
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	h := srv.Handler()
+	tp, err := st.CreateTopic(context.Background(), store.Topic{Title: "xss-check"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	pngBytes, err := base64.StdEncoding.DecodeString(test1x1PNGBase64)
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+
+	cases := []struct {
+		name               string
+		filename           string
+		data               []byte
+		wantDispositionPfx string
+		wantCSP            string
+		wantContentType    string
+	}{
+		{
+			name:               "html",
+			filename:           "xss.html",
+			data:               []byte(`<html><body><script>document.body.innerHTML="XSS"</script></body></html>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "htm",
+			filename:           "xss.htm",
+			data:               []byte(`<html><body><script>alert(1)</script></body></html>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "xhtml",
+			filename:           "xss.xhtml",
+			data:               []byte(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "shtml",
+			filename:           "xss.shtml",
+			data:               []byte(`<html><body><script>alert(1)</script></body></html>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "mhtml",
+			filename:           "xss.mhtml",
+			data:               []byte("MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>\r\n--b--"),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "xml",
+			filename:           "xss.xml",
+			data:               []byte(`<?xml version="1.0"?><root><script xmlns="http://www.w3.org/1999/xhtml">alert(1)</script></root>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "xsl",
+			filename:           "xss.xsl",
+			data:               []byte(`<?xml version="1.0"?><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "extensionless-html-sniffed",
+			filename:           "payload-html",
+			data:               []byte(`<!doctype html><html><body><script>alert(1)</script></body></html>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "extensionless-xml-sniffed",
+			filename:           "payload-xml",
+			data:               []byte(`<?xml version="1.0"?><root><item/></root>`),
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "svg-sandboxed-image",
+			filename:           "evil.svg",
+			data:               []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script></svg>`),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentImageSandboxCSP,
+			wantContentType:    "image/svg+xml",
+		},
+		{
+			name:               "png-image",
+			filename:           "shot.png",
+			data:               pngBytes,
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentImageSandboxCSP,
+			wantContentType:    "image/png",
+		},
+		{
+			name:               "plain-text",
+			filename:           "notes.txt",
+			data:               []byte("plain text notes\nsecond line\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "markdown",
+			filename:           "readme.md",
+			data:               []byte("# Title\n\nhello\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "csv",
+			filename:           "data.csv",
+			data:               []byte("a,b\n1,2\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+		{
+			name:               "pdf",
+			filename:           "doc.pdf",
+			data:               []byte("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n"),
+			wantDispositionPfx: "inline;",
+			wantCSP:            attachmentSandboxCSP,
+			wantContentType:    "application/pdf",
+		},
+		{
+			name:               "binary",
+			filename:           "blob.bin",
+			data:               []byte{0x00, 0x01, 0x02, 0x03, 0xff},
+			wantDispositionPfx: "attachment;",
+			wantCSP:            attachmentSandboxCSP,
+		},
+	}
+
+	assertHeaders := func(t *testing.T, label string, rec *httptest.ResponseRecorder, wantDispPfx, wantCSP, wantCT string) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", label, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s: X-Content-Type-Options=%q want %q", label, got, "nosniff")
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {
+			t.Fatalf("%s: Content-Security-Policy=%q want %q", label, got, wantCSP)
+		}
+		if strings.Contains(rec.Header().Get("Content-Security-Policy"), "allow-scripts") ||
+			strings.Contains(rec.Header().Get("Content-Security-Policy"), "allow-same-origin") {
+			t.Fatalf("%s: CSP must not allow scripts or same-origin: %q", label, rec.Header().Get("Content-Security-Policy"))
+		}
+		if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, wantDispPfx) {
+			t.Fatalf("%s: Content-Disposition=%q want prefix %q", label, got, wantDispPfx)
+		}
+		if wantCT != "" {
+			if got := rec.Header().Get("Content-Type"); got != wantCT {
+				t.Fatalf("%s: Content-Type=%q want %q", label, got, wantCT)
+			}
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Upload directly to topic and verify both /api/v1/topics/{id}/attachments/{attId}
+			// and /api/v1/attachments/{attId}?topicId={id} as well as staging /api/v1/attachments/{attId}.
+			topicUpload := uploadMultipartFile(t, h, tp.ID, tc.filename, tc.data)
+			if topicUpload.Code != http.StatusCreated {
+				t.Fatalf("topic upload status=%d body=%s", topicUpload.Code, topicUpload.Body.String())
+			}
+			var topicAtt store.Attachment
+			if err := json.Unmarshal(topicUpload.Body.Bytes(), &topicAtt); err != nil {
+				t.Fatalf("decode topic att: %v", err)
+			}
+
+			topicGet := httptest.NewRecorder()
+			h.ServeHTTP(topicGet, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/attachments/"+topicAtt.ID, nil))
+			assertHeaders(t, "topic-route", topicGet, tc.wantDispositionPfx, tc.wantCSP, tc.wantContentType)
+
+			directGet := httptest.NewRecorder()
+			h.ServeHTTP(directGet, httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+topicAtt.ID+"?topicId="+tp.ID, nil))
+			assertHeaders(t, "direct-topic-route", directGet, tc.wantDispositionPfx, tc.wantCSP, tc.wantContentType)
+
+			stagedUpload := uploadMultipartFile(t, h, "", tc.filename, tc.data)
+			if stagedUpload.Code != http.StatusCreated {
+				t.Fatalf("staged upload status=%d body=%s", stagedUpload.Code, stagedUpload.Body.String())
+			}
+			var stagedAtt store.Attachment
+			if err := json.Unmarshal(stagedUpload.Body.Bytes(), &stagedAtt); err != nil {
+				t.Fatalf("decode staged att: %v", err)
+			}
+			stagedGet := httptest.NewRecorder()
+			h.ServeHTTP(stagedGet, httptest.NewRequest(http.MethodGet, "/api/v1/attachments/"+stagedAtt.ID, nil))
+			assertHeaders(t, "staged-route", stagedGet, tc.wantDispositionPfx, tc.wantCSP, tc.wantContentType)
+
+			// Explicit ?download=1 must always force attachment disposition while preserving sandbox CSP + nosniff.
+			dlGet := httptest.NewRecorder()
+			h.ServeHTTP(dlGet, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/attachments/"+topicAtt.ID+"?download=1", nil))
+			assertHeaders(t, "topic-download", dlGet, "attachment;", tc.wantCSP, tc.wantContentType)
+		})
+	}
+}

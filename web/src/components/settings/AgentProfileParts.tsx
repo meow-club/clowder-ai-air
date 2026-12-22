@@ -1,6 +1,7 @@
-import { AlertCircle, Eye, Pencil, RotateCcw } from "lucide-react";
-import type React from "react";
+import { AlertCircle, Check, Copy, Eye, Pencil, RotateCcw } from "lucide-react";
+import { useState, type RefObject } from "react";
 import type { Agent, CompanionSnapshot, Locale } from "../../lib/api";
+import { formatCompanionOrganizeError } from "../../lib/companionDisplay";
 import {
   AGENT_PROFILE_CAUTIONS_MAX as CAUTIONS_MAX,
   AGENT_PROFILE_MOMENTS_MAX as MOMENTS_MAX,
@@ -13,22 +14,27 @@ import { useI18n } from "../../lib/i18n";
 import { RefreshSpinner, WorkingIndicator } from "../../ui/WorkingIndicator";
 
 function AgentProfileSyncNotice({
-  autoUpdate, organizing, mainCatName, lastOrganizeError, globalAutoOrganize,
-  lastOrganizeSummary, organizeDisabled, enablingAuto,
-  onOrganizeNow, onEnableAutoOrganize,
+  autoUpdate, organizing, mainCatName, mainAgentUnavailable, lastOrganizeError,
+  lastOrganizeErrorDetail, globalAutoOrganize, lastOrganizeSummary, organizeDisabled, enablingAuto,
+  onOpenCompanionSettings, onOrganizeNow, onEnableAutoOrganize,
 }: {
   autoUpdate: boolean;
   organizing: boolean;
   mainCatName: string;
+  mainAgentUnavailable?: boolean;
   lastOrganizeError: string;
+  lastOrganizeErrorDetail?: string;
   globalAutoOrganize: boolean;
   lastOrganizeSummary: string;
   organizeDisabled: boolean;
   enablingAuto: boolean;
+  onOpenCompanionSettings?: () => void;
   onOrganizeNow?: () => void;
   onEnableAutoOrganize?: () => void;
 }) {
-  const { L } = useI18n();
+  const { L, isEn } = useI18n();
+  const [copiedDiag, setCopiedDiag] = useState(false);
+
   if (!autoUpdate) return null;
   if (organizing) {
     return (
@@ -40,18 +46,52 @@ function AgentProfileSyncNotice({
       </div>
     );
   }
+  if (mainAgentUnavailable) {
+    return (
+      <div className="agent-profile-notice is-warn">
+        <span className="agent-profile-notice-text">
+          <AlertCircle size={12.5} />
+          <span>{L(`主猫「${mainCatName}」当前未就绪，自动整理已暂停`, `Main Cat "${mainCatName}" isn't ready — auto-organize paused`)}</span>
+        </span>
+        {onOpenCompanionSettings && (
+          <button type="button" className="agent-profile-notice-action" onClick={onOpenCompanionSettings}>
+            {L("切换主猫", "Switch Main Cat")}
+          </button>
+        )}
+      </div>
+    );
+  }
   if (lastOrganizeError) {
+    const formatted = formatCompanionOrganizeError(lastOrganizeError, lastOrganizeErrorDetail, isEn);
+    const handleCopy = async () => {
+      if (!formatted.diagnostic) return;
+      try {
+        await navigator.clipboard.writeText(formatted.diagnostic);
+        setCopiedDiag(true);
+        window.setTimeout(() => setCopiedDiag(false), 1800);
+      } catch {
+        // ignore clipboard failure
+      }
+    };
     return (
       <div className="agent-profile-notice is-error">
         <span className="agent-profile-notice-text">
           <AlertCircle size={12.5} />
-          <span>{L(`上次整理失败：${lastOrganizeError}`, `Last organize failed: ${lastOrganizeError}`)}</span>
+          <span>{L(`上次整理失败：${formatted.message}`, `Last organize failed: ${formatted.message}`)}</span>
         </span>
-        {onOrganizeNow && (
-          <button type="button" className="agent-profile-notice-action" disabled={organizeDisabled} onClick={onOrganizeNow}>
-            {L("重试", "Retry")}
-          </button>
-        )}
+        <span className="agent-profile-notice-actions">
+          {formatted.diagnostic && (
+            <button type="button" className="agent-profile-notice-action" onClick={() => void handleCopy()}>
+              {copiedDiag ? <Check size={11} /> : <Copy size={11} />}
+              <span>{copiedDiag ? L("已复制", "Copied") : L("复制诊断", "Copy diagnostics")}</span>
+            </button>
+          )}
+          {onOrganizeNow && (
+            <button type="button" className="agent-profile-notice-action" disabled={organizeDisabled} onClick={onOrganizeNow}>
+              {L("重试", "Retry")}
+            </button>
+          )}
+        </span>
       </div>
     );
   }
@@ -81,17 +121,19 @@ function AgentProfileSyncNotice({
 }
 
 export function AgentProfileSyncCard({
-  autoUpdate, companion, mainCatName, cadenceLabel, lastOrgLabel, organizing,
-  lastOrganizeError, globalAutoOrganize, lastOrganizeSummary, organizeDisabled, enablingAuto,
+  autoUpdate, companion, mainCatName, mainAgentUnavailable, cadenceLabel, lastOrgLabel, organizing,
+  lastOrganizeError, lastOrganizeErrorDetail, globalAutoOrganize, lastOrganizeSummary, organizeDisabled, enablingAuto,
   onToggleAutoUpdate, onOpenCompanionSettings, onOrganizeNow, onEnableAutoOrganize,
 }: {
   autoUpdate: boolean;
   companion?: CompanionSnapshot | null;
   mainCatName: string;
+  mainAgentUnavailable?: boolean;
   cadenceLabel: string;
   lastOrgLabel: string;
   organizing: boolean;
   lastOrganizeError: string;
+  lastOrganizeErrorDetail?: string;
   globalAutoOrganize: boolean;
   lastOrganizeSummary: string;
   organizeDisabled: boolean;
@@ -139,9 +181,12 @@ export function AgentProfileSyncCard({
         </div>
         <AgentProfileSyncNotice
           autoUpdate={autoUpdate} organizing={organizing} mainCatName={mainCatName}
-          lastOrganizeError={lastOrganizeError} globalAutoOrganize={globalAutoOrganize}
+          mainAgentUnavailable={mainAgentUnavailable}
+          lastOrganizeError={lastOrganizeError} lastOrganizeErrorDetail={lastOrganizeErrorDetail}
+          globalAutoOrganize={globalAutoOrganize}
           lastOrganizeSummary={lastOrganizeSummary} organizeDisabled={organizeDisabled}
-          enablingAuto={enablingAuto} onOrganizeNow={onOrganizeNow} onEnableAutoOrganize={onEnableAutoOrganize}
+          enablingAuto={enablingAuto} onOpenCompanionSettings={onOpenCompanionSettings}
+          onOrganizeNow={onOrganizeNow} onEnableAutoOrganize={onEnableAutoOrganize}
         />
       </div>
     </div>
@@ -217,8 +262,8 @@ function AgentProfileTextareaField({
   max: number;
   value: string;
   placeholder: string;
-  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
-  isComposingRef: React.RefObject<boolean>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  isComposingRef: RefObject<boolean>;
   onChangeValue: (val: string) => void;
   onBlur: () => void;
 }) {
@@ -251,12 +296,12 @@ export function AgentProfileEditorCard({
   cautions: string;
   personality: string;
   moments: string;
-  summaryInputRef: React.RefObject<HTMLInputElement | null>;
-  strengthsRef: React.RefObject<HTMLTextAreaElement | null>;
-  cautionsRef: React.RefObject<HTMLTextAreaElement | null>;
-  personalityRef: React.RefObject<HTMLTextAreaElement | null>;
-  momentsRef: React.RefObject<HTMLTextAreaElement | null>;
-  isComposingRef: React.RefObject<boolean>;
+  summaryInputRef: RefObject<HTMLInputElement | null>;
+  strengthsRef: RefObject<HTMLTextAreaElement | null>;
+  cautionsRef: RefObject<HTMLTextAreaElement | null>;
+  personalityRef: RefObject<HTMLTextAreaElement | null>;
+  momentsRef: RefObject<HTMLTextAreaElement | null>;
+  isComposingRef: RefObject<boolean>;
   onChangeField: (field: "summary" | "strengths" | "cautions" | "personality" | "moments", value: string) => void;
   onFlush: () => void;
 }) {

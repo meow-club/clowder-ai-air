@@ -223,3 +223,25 @@ export function applyAgentOrder<T extends { id: string }>(
 export function supportsFast(model: ModelOption | null): boolean | undefined {
   return model?.serviceTiers?.some((tier) => tier === "priority" || tier === "fast");
 }
+
+export interface MemberDeleteErrorState {
+  agentId: string;
+  message: string;
+}
+
+export function resolvePostDeleteSelectedId(
+  currentSelectedId: string,
+  deletedId: string,
+  remainingAgents: readonly Pick<Agent, "id">[],
+): string | null {
+  if (currentSelectedId !== deletedId) return null;
+  return remainingAgents[0]?.id ?? "";
+}
+
+export function resolveMemberDeleteError(
+  err: MemberDeleteErrorState | null,
+  activeAgentId: string,
+): string {
+  if (!err || !activeAgentId || err.agentId !== activeAgentId) return "";
+  return err.message;
+}
