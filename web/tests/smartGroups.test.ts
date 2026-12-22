@@ -1,7 +1,9 @@
+import { topicsApi } from "../src/lib/api/topics.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   suggestMember, lightMember, heavyMember, elapsedClock,
+  autoGroupToast,
   previewNames,
   targetRange,
   previewChanges,
@@ -72,4 +74,45 @@ test("ready saved member wins, otherwise prefer light effort including off", () 
   assert.equal(suggestMember(ready,"missing").id,"off");
   assert.equal(suggestMember([],null),undefined);
   assert.equal(elapsedClock(65000),"01:05");
+});
+
+test("only automatic moves offer undo and preserve collapsed groups", () => {
+  const previous = { assignments: [{ topicId: "t", groupName: "", expectedGroupName: "Docs" }] };
+  const result = {
+    project: { id: "p", name: "Project", path: "", createdAt: "" },
+    updatedTopics: [{ topicId: "t", groupName: "Docs" }],
+    previous,
+  };
+  const en = (_: string, text: string) => text;
+  let undone = false;
+  const undo = (changes: unknown, options: { skipExpand: boolean }) => {
+    assert.deepEqual(changes, previous);
+    assert.equal(options.skipExpand, true);
+    undone = true;
+  };
+  assert.equal(autoGroupToast(result, en, undo), undefined);
+  assert.equal(autoGroupToast({ ...result, source: "auto", updatedTopics: [] }, en, undo), undefined);
+  const toast = autoGroupToast({ ...result, source: "auto" }, en, undo);
+  assert.ok(toast?.text.includes("Docs"));
+  toast.undo();
+  assert.ok(undone);
+});
+
+test("project auto-group settings only change on explicit save and retain the saved member on failure", async (t) => {
+  let saved = { enabled: true, agentId: "RD" };
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/v1/projects/p/topic-groups/auto");
+    if (init.method === "PUT") {
+      const next = JSON.parse(String(init.body));
+      if (!next.enabled) return Response.json({ error: "offline" }, { status: 500 });
+      saved = next;
+    }
+    return Response.json(saved);
+  });
+  const config = await topicsApi.autoGroups("p");
+  const manual = suggestMember([{ id: "SE" } as Parameters<typeof suggestMember>[0][number]], "SE");
+  assert.equal(config.agentId, "RD");
+  assert.equal((await topicsApi.autoGroups("p", { enabled: true, agentId: manual?.id })).agentId, "SE");
+  await assert.rejects(topicsApi.autoGroups("p", { enabled: false }));
+  assert.deepEqual(await topicsApi.autoGroups("p"), { enabled: true, agentId: "SE" });
 });

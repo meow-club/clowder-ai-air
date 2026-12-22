@@ -106,6 +106,10 @@ export const topicsApi = {
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Projects
+  autoGroups: (id: string, config?: {enabled: boolean; agentId?: string}) =>
+    req<{enabled: boolean; agentId?: string; lastErrorCode?: string; lastErrorMessage?: string}>(
+      "/api/v1/projects/" + encodeURIComponent(id) + "/topic-groups/auto",
+      config && { method: "PUT", body: JSON.stringify(config) }),
   startSuggestGroups: (id: string, options: SuggestOptions) =>
     req<SuggestTask>(suggestPath(id) + "start", { method: "POST", body: JSON.stringify(options) }),
   getSuggestGroupsStatus: (id: string) => req<SuggestTask>(suggestPath(id) + "status"),

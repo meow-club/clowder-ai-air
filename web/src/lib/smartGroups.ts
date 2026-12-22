@@ -211,3 +211,18 @@ export function createSuggestTaskRefreshController<T>(
     },
   };
 }
+
+export function autoGroupToast(
+  result: import("./api").GroupResult,
+  L: (zh: string, en: string) => string,
+  undo: (changes: GroupChanges, options: { skipExpand: boolean; toastOnError: boolean }) => void,
+) {
+  if (result.source !== "auto" || !result.updatedTopics?.length) return;
+  const topics = result.updatedTopics;
+  return {
+    text: topics.length === 1
+      ? L("已自动归入「" + topics[0].groupName + "」", "Automatically grouped in “" + topics[0].groupName + "”")
+      : L("已自动归组 " + topics.length + " 个新会话", "Auto-grouped " + topics.length + " new topics"),
+    undo: () => undo(result.previous, { skipExpand: true, toastOnError: true }),
+  };
+}

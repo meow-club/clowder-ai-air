@@ -11,6 +11,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import type { FolderTopicIndicators } from "../../lib/sidebarView";
 import {
+  autoGroupToast,
   createSuggestTaskRefreshController,
   type SuggestTaskRefreshController,
 } from "../../lib/smartGroups";
@@ -463,6 +464,18 @@ export function useTopicGroups(
     onDeleteProject,
     L,
   });
+  const saveRef = useRef(save);
+  useEffect(() => { saveRef.current = save; }, [save]);
+  const { setToast } = ui;
+  useEffect(() => subscribeGlobalEvents({
+    onGroupsChanged(result) {
+      const toast = autoGroupToast(result, L, (changes, options) => {
+        void saveRef.current(result.project, "apply", changes, "", true, options);
+      });
+      if (toast) setToast(toast);
+    },
+  }), [L, setToast]);
+
   const { saveGroupOrder, moveGroupStep, move, moveTopicToGroup } = createGroupMoveHandlers({
     latest,
     open: ui.open,

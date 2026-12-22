@@ -437,7 +437,7 @@ function PopupActionsContent({
       )}
       {!name && (
         <PopupItem
-          label={L("智能分组", "Smart groups")}
+          label={project.autoGroupEnabled ? L("智能分组 · 自动归组已开启", "Smart groups · Auto on") : L("智能分组", "Smart groups")}
           busy={busy}
           onClick={() => {
             onOpen();

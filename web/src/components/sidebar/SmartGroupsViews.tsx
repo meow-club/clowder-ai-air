@@ -1,3 +1,4 @@
+import { AutoGroups } from "./AutoGroups";
 import { ChevronRight, Trash2 } from "lucide-react";
 import type { Agent, GroupChanges, Project, SuggestTask } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -253,6 +254,42 @@ export function SmartGroupsConfigView(props: SmartGroupsConfigViewProps) {
       <div>
         {project.name} · {count} {L("条待整理", "topics")}
       </div>
+      <b>{L("执行成员", "Member")}</b>
+      {available.length ? (
+        <>
+          <SmartGroupsAgentPicker available={available} agent={agent} onSelect={onSelectMember} />
+          {fast && agent && (heavyMember(agent) || agent.reasoningEffort === "medium") && (
+            <button type="button" className="sg-link" onClick={() => onSelectMember(fast.id)}>
+              {L("自动归组将尝试降档，切换为 ", "Auto-grouping tries a lower effort. Switch to ")}
+              {fast.displayName || fast.name}
+            </button>
+          )}
+          {count > 40 && (
+            <small>
+              {L("将分 ", "Split into ")}
+              {Math.ceil(count / 40)}
+              {L(" 批整理，可随时取消", " batches. Cancel anytime.")}
+            </small>
+          )}
+        </>
+      ) : (
+        <div>
+          {L("没有可用成员", "No available members")}{" "}
+          <button
+            type="button"
+            className="sg-link"
+            onClick={() => {
+              close();
+              onOpenMemberSettings();
+            }}
+          >
+            {L("设置团队成员与账号", "Set up members and accounts")}
+          </button>
+        </div>
+      )}
+      <AutoGroups project={project} agent={agent} available={available}
+        configure={(id) => { close(); onOpenMemberSettings(id); }} />
+      <b>{L("手动整理", "Manual grouping")}</b>
       <div className="sg-options">
         {[false, true].map((v) => (
           <button
@@ -284,39 +321,6 @@ export function SmartGroupsConfigView(props: SmartGroupsConfigViewProps) {
         </button>
       ) : (
         <>
-          <b>{L("执行成员", "Member")}</b>
-          {available.length ? (
-            <>
-              <SmartGroupsAgentPicker available={available} agent={agent} onSelect={onSelectMember} />
-              {fast && agent && heavyMember(agent) && (
-                <button type="button" className="sg-link" onClick={() => onSelectMember(fast.id)}>
-                  {L("当前成员可能较慢，切换为 ", "May take longer. Switch to ")}
-                  {fast.displayName || fast.name}
-                </button>
-              )}
-              {count > 40 && (
-                <small>
-                  {L("将分 ", "Split into ")}
-                  {Math.ceil(count / 40)}
-                  {L(" 批整理，可随时取消", " batches. Cancel anytime.")}
-                </small>
-              )}
-            </>
-          ) : (
-            <div>
-              {L("没有可用成员", "No available members")}{" "}
-              <button
-                type="button"
-                className="sg-link"
-                onClick={() => {
-                  close();
-                  onOpenMemberSettings();
-                }}
-              >
-                {L("设置团队成员与账号", "Set up members and accounts")}
-              </button>
-            </div>
-          )}
           <SmartGroupsConfigDetailControls
             existing={props.existing}
             fixed={props.fixed}

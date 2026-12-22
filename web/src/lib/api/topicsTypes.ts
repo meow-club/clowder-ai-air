@@ -100,12 +100,14 @@ export type GroupChanges = {
   assignments?: { topicId: string; groupName: string; expectedGroupName?: string }[];
 };
 export interface GroupResult {
+  source?: "auto";
   project: Project;
   updatedTopics: { topicId: string; groupName: string }[];
   previous: GroupChanges;
 }
 
 export interface Project {
+  autoGroupEnabled?: boolean;
   topicGroups?: string[];
   id: string;
   name: string;
