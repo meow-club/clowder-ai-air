@@ -1,3 +1,4 @@
+import { providerHint } from "../../lib/onboardingState";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useRef } from "react";
 import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
@@ -263,6 +264,8 @@ export function MemberRuntimeCard({
   );
   const fastSupported =
     currentHarness?.modelsSource === "live" && !draft.accountId ? supportsFast(selectedModelOption) : undefined;
+  const hint = !draft.accountId && providerHint(currentHarness, L);
+  const recheck = () => void refreshHarnessesThenNotify(() => loadHarnesses(true), () => onAgentsChanged());
   const availableEffortLevels = useMemo(
     () => (selectedModelOption ? selectedModelOption.effortLevels ?? [] : currentHarness?.defaultEffortLevels ?? []),
     [selectedModelOption, currentHarness],
@@ -283,17 +286,17 @@ export function MemberRuntimeCard({
         />
         <div className="inset-div" />
         {currentHarness?.installed && (
-          <MemberAccountRow
+          <MemberAccountRow onRefresh={recheck}
             draft={draft} aliasesText={aliasesText} currentHarness={currentHarness}
             accountsSnap={accountsSnap} openPop={openPop} setOpenPop={setOpenPop}
             updateMemberDraft={updateMemberDraft} onRequestHarnessLogin={onRequestHarnessLogin}
             onOpenAccountsTab={onOpenAccountsTab}
           />
         )}
-        {currentHarness?.id === "deepseek" && currentHarness.authStatus === "logged_out" && (
+        {(hint || (currentHarness?.id === "deepseek" && currentHarness.authStatus === "logged_out")) && (
           <div className="acct-quota-hint" style={{ display: "flex", alignItems: "center", gap: 10, paddingInline: 14 }}>
-            <span>{L("未检测到本机模型或服务商", "No local model or provider detected")}</span>
-            <button type="button" className="inset-ghost-btn" style={{ color: "var(--blue)" }} disabled={scanning} onClick={() => void refreshHarnessesThenNotify(() => loadHarnesses(true), () => onAgentsChanged())}>{L("重新检测", "Check again")}</button>
+            <span style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>{hint || L("未检测到本机模型或服务商", "No local model or provider detected")}</span>
+            <button type="button" className="inset-ghost-btn" style={{ color: "var(--blue)" }} disabled={scanning} onClick={recheck}>{L("重新检测", "Check again")}</button>
           </div>
         )}
         <MemberModelRow

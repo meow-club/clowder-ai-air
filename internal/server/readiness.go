@@ -134,7 +134,9 @@ func (s *Server) evaluateSingleAgentReadiness(
 			return a
 		}
 	}
-	if s.accounts != nil {
+	h := harnessMap[adapter]
+	providerReady := h.AuthStatus == runtime.AuthStateLoggedIn && strings.TrimSpace(h.AuthProvider) != ""
+	if s.accounts != nil && !providerReady {
 		if st := s.accounts.CheckAgentAccountReadiness(adapter, ""); st.ExplicitlyInvalid {
 			a.RuntimeUnavailable = true
 			a.RuntimeUnavailableReason = st.Reason

@@ -110,3 +110,11 @@ test("canLaunchHarnessLogin: treats omitted Go omitempty canLogin field as false
   assert.equal(canLaunchHarnessLogin(makeHarness({ id: "claude", canLogin: true })), true);
   assert.equal(canLaunchHarnessLogin(undefined), false);
 });
+
+test("local provider credentials do not offer official sign-in", () => {
+  const h = { ...makeHarness({ id: "codex", installed: true, canLogin: true }), authProvider: "demo" };
+  const missing = { ...h, authStatus: "logged_out" as const };
+  assert.equal(canLaunchHarnessLogin(missing), false);
+  assert.equal(classifyOnboardingState([], [missing]).state, "installed_unauth");
+  assert.equal(classifyOnboardingState([], [{ ...h, authStatus: "logged_in" }]).state, "ready_no_members");
+});
