@@ -38,6 +38,15 @@ test("priority, remaining hits and UTF-8 budget", () => {
   assert.equal(evaluateRsiProbe(input), null);
 });
 
+test("equal headroom favors more frequent fixes", () => {
+  const report = evaluateRsiProbe({
+    head: "abc1234", files: new Map([["a.go", { loc: 940 }], ["b.go", { loc: 940 }]]),
+    ratchet: { limits: { fileBuffer: 50 }, files: { "a.go": 900, "b.go": 900 } },
+    churn: new Map([["a.go", 1], ["b.go", 2]]), result: { violations: [], improvements: [] },
+  });
+  assert.equal(report.candidate.path, "b.go");
+});
+
 function repo(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "rsi-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -56,6 +65,7 @@ test("first-parent fixes follow renames and exclude tests and removed files", t 
   for (const name of ["old.go", "old_test.go", "gone.go"]) fs.writeFileSync(path.join(cwd, name), "package example\n");
   commit("fix: initial");
   git("mv", "old.go", "new.go");
+  fs.writeFileSync(path.join(cwd, "ordinary.go"), "package example\n");
   commit("refactor: rename");
   fs.appendFileSync(path.join(cwd, "new.go"), "var N = 1\n");
   commit("fix(core): follow up");
@@ -84,8 +94,21 @@ test("CLI distinguishes skip, errors, match and optional cooldown", t => {
   run(2, "--ratchet");
   fs.writeFileSync(path.join(dir, "ratchet.json"), JSON.stringify(buildInitialRatchet(scanWorkspace(cwd))));
   run(1);
-  fs.writeFileSync(path.join(cwd, "ci.json"), JSON.stringify(cache));
   const args = ["--ci-cache", "ci.json"];
+  const ci = path.join(cwd, "ci.json");
+  run(2, ...args);
+  for (const bad of [[], "oops", { abc: {} }, { abc: 42 }, { abc: { ...row, runId: 0 } },
+    { abc: { ...row, goSec: -1 } }, { abc: { ...row, webSec: "0" } }]) {
+    fs.writeFileSync(ci, JSON.stringify(bad));
+    run(2, ...args);
+  }
+  fs.writeFileSync(ci, JSON.stringify({ abc: { ...row, webSec: null } }));
+  assert.equal(JSON.parse(run(0, ...args)).candidate.kind, "collection-integrity");
+  const broken = path.join(cwd, "broken.json");
+  fs.writeFileSync(broken, '{"reported":[]}');
+  run(2, ...args, "--state", broken);
+  assert.equal(fs.readFileSync(broken, "utf8"), '{"reported":[]}');
+  fs.writeFileSync(ci, JSON.stringify(cache));
   const before = fs.readdirSync(cwd);
   const output = run(0, ...args);
   assert.ok(Buffer.byteLength(output) <= 4096);

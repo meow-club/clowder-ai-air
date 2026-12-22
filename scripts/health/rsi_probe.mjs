@@ -29,7 +29,7 @@ export function collectRecentFixChurn(root) {
       const file = status.startsWith("R") ? fields[i++] : old;
       const count = churn.get(old) || 0;
       if (old !== file || status === "D") churn.delete(old);
-      if (status !== "D" && classifyFile(file).cat.endsWith("_biz")) {
+      if ((fix || count > 0) && status !== "D" && classifyFile(file).cat.endsWith("_biz")) {
         churn.set(file, count + Number(fix));
       }
     }
@@ -47,12 +47,12 @@ export function evaluateRsiProbe({ head, cache = {}, files, ratchet, result, chu
     const fingerprint = createHash("sha256").update(kind + ":" + key).digest("hex").slice(0, 20);
     hits.push({ kind, fingerprint, path: file, reason, evidence, verify: ["node scripts/health/check.mjs"], nextStep });
   }
-  const recent = Object.values(cache).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 20);
+  const recent = Object.values(cache).sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, 20);
   const bad = recent.filter(r => !(r.webSec > 0 && r.goSec > 0));
   if (bad.length) {
     add("collection-integrity", "scripts/health/collect.mjs", "近期 CI 测试耗时缺测或为零",
       bad.map(r => "Run " + r.runId + " Go=" + r.goSec + " Web=" + r.webSec), "核对 Actions 步骤与采集规则");
-    hits[0].verify = ["gh run view " + Number(bad[0].runId)];
+    hits[0].verify = ["gh run view " + bad[0].runId];
   }
   for (const v of result.violations) {
     add("ratchet-violation", v.target || baseline, v.rule, [v.message], "修复门禁违规并复测", v.rule + ":" + v.target);
@@ -65,7 +65,7 @@ export function evaluateRsiProbe({ head, cache = {}, files, ratchet, result, chu
     const fixes = churn.get(file);
     if (fixes >= 3 && (loc >= 200 || hotspots.has(file))) frequent.push({ file, fixes, loc });
   }
-  tight.sort((a, b) => a.left - b.left || Number(churn.has(b.file)) - Number(churn.has(a.file)) || a.file.localeCompare(b.file));
+  tight.sort((a, b) => a.left - b.left || (churn.get(b.file) || 0) - (churn.get(a.file) || 0) || a.file.localeCompare(b.file));
   for (const { file, left, loc } of tight) {
     add("headroom-tight", file, "文件接近豁免上限", [loc + " 行，余 " + left + " 行"], "检查近期变更是否有可拆分职责");
   }
@@ -95,6 +95,8 @@ export function compactReport(report, limit) {
   return encode();
 }
 
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const validSeconds = value => value === null || (Number.isFinite(value) && value >= 0);
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 export function runProbe(root, defaultRatchet, args) {
   const string = { type: "string" };
@@ -117,7 +119,12 @@ export function runProbe(root, defaultRatchet, args) {
   if (ratchet.version !== 1 || !ratchet.files || Array.isArray(ratchet.files) ||
       typeof ratchet.files !== "object" || !Number.isFinite(ratchet.limits?.fileBuffer) ||
       !Object.values(ratchet.files).every(Number.isFinite)) throw Error("Invalid ratchet");
-  const cache = opts["ci-cache"] && fs.existsSync(opts["ci-cache"]) ? read(opts["ci-cache"]) : {};
+  const cache = opts["ci-cache"] ? read(opts["ci-cache"]) : {};
+  if (!isObject(cache) || Object.values(cache).some(r =>
+    !isObject(r) || !Number.isSafeInteger(r.runId) || r.runId <= 0 ||
+    !validSeconds(r.goSec) || !validSeconds(r.webSec))) throw Error("Invalid CI cache");
+  const state = opts.state && fs.existsSync(opts.state) ? read(opts.state) : {};
+  if (!isObject(state) || ("reported" in state && !isObject(state.reported))) throw Error("Invalid probe state");
   const scan = scanWorkspace(root);
   const files = new Map(scan.bizFiles);
   const churn = collectRecentFixChurn(root);
@@ -131,7 +138,7 @@ export function runProbe(root, defaultRatchet, args) {
   if (!report) return 1;
   const output = compactReport(report, limit);
   if (opts.state) {
-    const state = fs.existsSync(opts.state) ? read(opts.state) : { reported: {} };
+    state.reported ??= {};
     const key = report.candidate.fingerprint;
     const now = Date.now();
     if (now - state.reported[key] < cooldown) return 1;

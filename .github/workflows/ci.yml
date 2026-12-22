@@ -62,7 +62,7 @@ jobs:
       - name: Anti-rot complexity ratchet gate
         if: matrix.os == 'ubuntu-latest'
         run: |
-          node --test scripts/health/check.test.mjs
+          node --test scripts/health/check.test.mjs scripts/health/rsi_probe.test.mjs
           node scripts/health/check.mjs --github-summary
 
       - name: Run Go tests (Linux with race detector)
