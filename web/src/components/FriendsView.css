@@ -188,7 +188,7 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 200px;
 }
 
 .friends-hero-title-row {
@@ -209,7 +209,7 @@
   font-size: 0.82143rem;
   color: var(--ink-3);
   margin-top: 2px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .friends-hero-actions {
@@ -991,6 +991,10 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.friends-share-note-input[aria-invalid=true] + .friends-share-note-count {
+  color: var(--danger);
 }
 
 .friends-share-note-err {
