@@ -275,7 +275,7 @@ function MemberDetailPanel({
         isLastMember={agents.length <= 1}
         savingMember={members.savingMember}
         memberNotice={members.memberNotice}
-        deleting={members.deletingMemberId === draft.id}
+        deleting={Boolean(members.deletingMemberId)}
         deleteError={members.deleteMemberErr}
         onClearDeleteError={members.clearDeleteMemberErr}
         onDelete={() => members.handleDeleteMember(draft.id)}
