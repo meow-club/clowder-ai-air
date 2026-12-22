@@ -102,3 +102,28 @@ export function storageUpdate(prev: StorageSnapshot | undefined, next: StorageSn
   }
   return next;
 }
+
+export function applyStorageScanEvent(
+  state: { revision: number; snapshot?: StorageSnapshot },
+  next: StorageSnapshot,
+  onProgress?: (next: StorageSnapshot) => void,
+) {
+  if (next.cleanup && !next.entries) return state;
+  // Lightweight scanning progress events never carry full entries and must NOT
+  // bump revision; otherwise an in-flight auto-scan HTTP response with the cached
+  // snapshot would be discarded and leave the initial screen empty.
+  if (next.status === "scanning" && !next.entries) {
+    onProgress?.(next);
+    return state;
+  }
+  if (next.status === "scanning" && next.scan) onProgress?.(next);
+  return { revision: state.revision + 1, snapshot: storageUpdate(state.snapshot, next) };
+}
+
+export function storageErrorKey(snapshot?: StorageSnapshot): string {
+  return snapshot?.error ? `${snapshot.status}:${snapshot.error}` : "";
+}
+
+export function isStorageErrorVisible(hasSummary: boolean, snapshot: StorageSnapshot | undefined, dismissedError: string): boolean {
+  return Boolean(hasSummary && snapshot?.status === "error" && storageErrorKey(snapshot) !== dismissedError);
+}

@@ -4,7 +4,7 @@ import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useR
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { cleanupReason, cleanableStorageCount, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { applyStorageScanEvent, cleanupReason, cleanableStorageCount, isStorageErrorVisible, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
 import { SearchField } from "../ui/SearchField";
@@ -115,19 +115,12 @@ function useStorageSnapshot(setError: (err: string) => void) {
       onReconnect: refresh,
       onStorageScanUpdated: next => {
         store.set(next.cleanup);
-        if (next.cleanup && !next.entries) return;
-        // Lightweight scanning progress events never carry full entries and must NOT
-        // bump revision; otherwise an in-flight auto-scan HTTP response with the cached
-        // snapshot would be discarded and leave the initial screen empty.
-        if (next.status === "scanning" && !next.entries) {
-          progress.current?.(next);
-          return;
+        const current = revision.current;
+        const result = applyStorageScanEvent({ revision: current }, next, p => progress.current?.(p));
+        if (result.revision !== current) {
+          revision.current = result.revision;
+          setSnapshot(prev => storageUpdate(prev, next));
         }
-        if (next.status === "scanning" && next.scan && progress.current) {
-          progress.current(next);
-        }
-        revision.current++;
-        setSnapshot(prev => storageUpdate(prev, next));
       },
     });
     const request = ++revision.current;
@@ -567,8 +560,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const cached = Boolean(snapshot?.cached);
   const hasResults = Boolean(snapshot && (snapshot.status === "done" || snapshot.scannedAt || entries.length > 0));
   const hasSummary = Boolean(snapshot && (snapshot.status === "done" || snapshot.scannedAt || (!scanning && entries.length > 0)));
-  const errKey = snapshot?.error ? `${snapshot.status}:${snapshot.error}` : "";
-  const showErrorBanner = Boolean(hasSummary && snapshot?.status === "error" && errKey !== dismissedError);
+  const errKey = storageErrorKey(snapshot);
+  const showErrorBanner = isStorageErrorVisible(hasSummary, snapshot, dismissedError);
   const showRescan = !(cached && snapshot?.status === "canceled");
   const triggerScan = (priorityPath?: string) => {
     setDismissedError("");
