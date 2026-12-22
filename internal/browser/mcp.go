@@ -66,7 +66,7 @@ func Tools() []map[string]any {
 			"action":  enum("list (default), new, select, close, browsers, or use", "list", "new", "select", "close", "browsers", "use"),
 			"url":     str("URL to open when action is new"),
 			"front":   boolean("Show the newly opened tab in foreground (default false)"),
-			"browser": str("Browser id (b1) or name (Chrome/Edge) when action is use"),
+			"browser": str("Browser id (embedded/b1) or name (Clowder/Chrome/Edge) when action is use"),
 		}),
 		toolSchema("browser_navigate", "Navigate", "Navigate to a URL, or go back, forward, or reload.", false, map[string]any{
 			"url": str("Target URL (https:// added if scheme omitted)"),
@@ -155,6 +155,7 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 			sessionID := resolveMCPSessionID(httpReq)
 			switch rpc.Method {
 			case "initialize":
+				w.Header().Set("Mcp-Session-Id", sessionID)
 				return mcpstdio.OK(rpc.ID, map[string]any{
 					"protocolVersion": mcpstdio.NegotiateProtocolVersion(rpc.Params),
 					"capabilities":    map[string]any{"tools": map[string]any{}},

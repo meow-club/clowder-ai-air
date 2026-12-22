@@ -292,7 +292,7 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		for i, c := range r.conns {
 			if c.id == ec.id {
 				old = c
-				old.retired = true
+				r.retireLocked(old)
 				r.conns = append(r.conns[:i], r.conns[i+1:]...)
 				break
 			}
@@ -388,7 +388,22 @@ func (r *Relay) reconcileManagedTabsLocked(connID string, tabs []managedTabInfo)
 	}
 	alive := make(map[int]string, len(tabs))
 	for _, t := range tabs {
+		if t.TabID <= 0 || t.SessionID == "" {
+			continue
+		}
 		alive[t.TabID] = t.SessionID
+		st := r.sessions[t.SessionID]
+		used := time.UnixMilli(t.LastUsedAt)
+		if st == nil {
+			st = r.ensureSessionLocked(t.SessionID)
+			if t.LastUsedAt > 0 {
+				st.lastActivityAt = used
+			}
+		}
+		k := tabKey{connID, t.TabID}
+		if used.After(st.tabLastUsed[k]) {
+			st.tabLastUsed[k] = used
+		}
 	}
 	for sid, st := range r.sessions {
 		for tabID := range st.tabLastUsed {
@@ -403,8 +418,32 @@ func (r *Relay) reconcileManagedTabsLocked(connID string, tabs []managedTabInfo)
 	}
 }
 
+func (r *Relay) retireLocked(ec *extConn) {
+	ec.retired = true
+	for id, p := range r.pending {
+		if p.conn == ec {
+			delete(r.pending, id)
+			p.ch <- wsResponse{Err: &extCallError{Code: "DISCONNECTED", Message: "browser disconnected"}}
+		}
+	}
+	for _, st := range r.sessions {
+		for k := range st.tabLastUsed {
+			if k.connID == ec.id {
+				delete(st.tabLastUsed, k)
+			}
+		}
+		for k := range st.lastSnapshots {
+			if k.connID == ec.id {
+				delete(st.lastSnapshots, k)
+			}
+		}
+	}
+}
 func (r *Relay) removeConn(ec *extConn) {
 	r.mu.Lock()
+	if !ec.retired {
+		r.retireLocked(ec)
+	}
 	defer r.mu.Unlock()
 	for i, c := range r.conns {
 		if c == ec {
@@ -414,30 +453,30 @@ func (r *Relay) removeConn(ec *extConn) {
 	}
 }
 
-func (r *Relay) pickConn(sessionID string) (*extConn, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.conns) == 0 {
-		return nil, errors.New("Clowder Browser is not connected. Open the desktop app or connect the browser extension.")
-	}
+func (r *Relay) pickConnLocked(sessionID string) (*extConn, error) {
 	if chosen, ok := r.chosen[sessionID]; ok {
 		for _, c := range r.conns {
 			if c.id == chosen {
 				return c, nil
 			}
 		}
-		return nil, fmt.Errorf("browser %s disconnected", chosen)
+		return nil, fmt.Errorf("browser %s disconnected; call browser_tabs(action=%q) to list available browsers", chosen, "browsers")
+	}
+	if len(r.conns) == 0 {
+		return nil, errors.New("Clowder Browser is not connected. Open the desktop app or connect the browser extension.")
 	}
 	first := r.conns[0]
 	for _, c := range r.conns {
 		if c.kind == "embedded" {
 			if c.openTabCount > 0 {
-				return c, nil
+				first = c
+				break
 			}
 		} else if first.kind == "embedded" {
 			first = c
 		}
 	}
+	r.chosen[sessionID] = first.id
 	return first, nil
 }
 
@@ -473,12 +512,12 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 		}
 	}
 
-	ec, err := r.pickConn(sessionID)
+	r.mu.Lock()
+	ec, err := r.pickConnLocked(sessionID)
 	if err != nil {
+		r.mu.Unlock()
 		return nil, err
 	}
-
-	r.mu.Lock()
 	r.ensureSessionLocked(sessionID)
 	callID := fmt.Sprintf("c%d", r.nextID.Add(1))
 	ch := make(chan wsResponse, 1)
@@ -657,27 +696,12 @@ func (r *Relay) useBrowserResult(sessionID, target string) (json.RawMessage, err
 
 // CloseSession immediately reaps all agent-owned tabs belonging to sessionID
 // (Layer 1 auto-reap: invoked when a `clowder mcp browser` stdio process exits).
-func (r *Relay) sessionConnsLocked(st *sessionState) []*extConn {
-	if st == nil {
-		return nil
-	}
-	var out []*extConn
-	for _, c := range r.conns {
-		for key := range st.tabLastUsed {
-			if key.connID == c.id {
-				out = append(out, c)
-				break
-			}
-		}
-	}
-	return out
-}
 func (r *Relay) CloseSession(ctx context.Context, sessionID string) int {
 	if sessionID == "" {
 		return 0
 	}
 	r.mu.Lock()
-	conns := r.sessionConnsLocked(r.sessions[sessionID])
+	conns := append([]*extConn(nil), r.conns...)
 	delete(r.sessions, sessionID)
 	delete(r.chosen, sessionID)
 	r.mu.Unlock()
@@ -696,6 +720,7 @@ func (r *Relay) CloseSession(ctx context.Context, sessionID string) int {
 func (r *Relay) CleanAll(ctx context.Context) int {
 	r.mu.Lock()
 	r.sessions = map[string]*sessionState{}
+	clear(r.chosen)
 	conns := append([]*extConn(nil), r.conns...)
 	r.mu.Unlock()
 
@@ -713,6 +738,10 @@ func (r *Relay) sendReapAndCount(ctx context.Context, ec *extConn, payload map[s
 	payload["id"] = callID
 	ch := make(chan wsResponse, 1)
 	r.mu.Lock()
+	if ec.retired {
+		r.mu.Unlock()
+		return 0
+	}
 	r.pending[callID] = pendingCall{ec, ch}
 	r.mu.Unlock()
 	defer func() {
@@ -764,10 +793,11 @@ func (r *Relay) reapIdleSessions(now time.Time) int {
 		return 0
 	}
 	cutoff := now.Add(-time.Duration(idleSec) * time.Second)
-	expired := map[string][]*extConn{}
+	var expired []string
+	conns := append([]*extConn(nil), r.conns...)
 	for sid, st := range r.sessions {
 		if st.lastActivityAt.Before(cutoff) {
-			expired[sid] = r.sessionConnsLocked(st)
+			expired = append(expired, sid)
 			delete(r.sessions, sid)
 			delete(r.chosen, sid)
 		}
@@ -779,7 +809,7 @@ func (r *Relay) reapIdleSessions(now time.Time) int {
 	closed := 0
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	for sid, conns := range expired {
+	for _, sid := range expired {
 		for _, ec := range conns {
 			closed += r.sendReapAndCount(ctx, ec, map[string]any{
 				"type":      "reap_session",

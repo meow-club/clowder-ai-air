@@ -27,6 +27,7 @@ func TestFrameSnapshot(t *testing.T) {
 	if err = json.Unmarshal(samples[0], &ft); err != nil {
 		t.Fatal(err)
 	}
+	var frameErr error
 	e := Engine{Transport: send(func(_ context.Context, m string, p any) (json.RawMessage, error) {
 		if m == "Page.getFrameTree" {
 			return samples[0], nil
@@ -34,7 +35,10 @@ func TestFrameSnapshot(t *testing.T) {
 		if p.(params)["frameId"] == ft.FrameTree.Frame.ID {
 			return samples[1], nil
 		}
-		return samples[2], nil
+		if m == "Page.reload" {
+			return nil, nil
+		}
+		return samples[2], frameErr
 	})}
 	for _, interactive := range []bool{false, true} {
 		s, err := e.Snapshot(t.Context(), interactive, "", 0)
@@ -45,6 +49,22 @@ func TestFrameSnapshot(t *testing.T) {
 	s, err := e.Snapshot(t.Context(), false, "e3", 0)
 	if err != nil || strings.Contains(s, "Save") || !strings.Contains(s, "Help") {
 		t.Fatal(s, err)
+	}
+	if _, err = e.Snapshot(t.Context(), false, "e1", 0); err != nil {
+		t.Fatal(err)
+	}
+	frameErr = errors.New("frame detached")
+	if _, err = e.Snapshot(t.Context(), false, "e3", 0); !errors.Is(err, frameErr) {
+		t.Fatal(err)
+	}
+	if s, err = e.Snapshot(t.Context(), false, "", 0); err != nil || !strings.Contains(s, "Save") {
+		t.Fatal(s, err)
+	}
+	if err = e.Navigate(t.Context(), "", "reload", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Snapshot(t.Context(), false, "e1", 0); err == nil {
+		t.Fatal("old ref survived reload")
 	}
 }
 func TestClearMetricsOnCaptureFailure(t *testing.T) {
@@ -67,12 +87,41 @@ func TestClearMetricsOnCaptureFailure(t *testing.T) {
 	}
 }
 func TestTarget(t *testing.T) {
-	for _, raw := range []string{"file:///a", "https://u:p@host", "http://[::1]:3030", "http://localhost.:3030", "http://127.1:3030", "http://127.0.0.1:03030", "http://2130706433:3030"} {
+	for _, raw := range []string{"http://127.0.0.2.:3030", "http://127.0.0.1.:3030", "http://0.0.0.0:3030", "http://[::]:3030", "file:///a", "https://u:p@host", "http://[::1]:3030", "http://localhost.:3030", "http://127.1:3030", "http://127.0.0.1:03030", "http://2130706433:3030"} {
 		if _, err := ValidateTargetURL(raw, []string{"http://127.0.0.1:3030"}); err == nil {
 			t.Error(raw)
 		}
 	}
 	if _, err := ValidateTargetURL("http://localhost:5173/?x=1", []string{"http://127.0.0.1:3030"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNavigationWaitAndLongPage(t *testing.T) {
+	navigating := true
+	e := Engine{Transport: send(func(_ context.Context, m string, p any) (json.RawMessage, error) {
+		switch m {
+		case "Runtime.evaluate":
+			if navigating {
+				navigating = false
+				return nil, errors.New("Execution context was destroyed")
+			}
+			return json.RawMessage(`{"result":{"type":"boolean","value":true}}`), nil
+		case "Page.getLayoutMetrics":
+			return json.RawMessage(`{"cssContentSize":{"x":0,"y":0,"width":12000,"height":30000}}`), nil
+		case "Page.captureScreenshot":
+			clip := p.(params)["clip"].(params)
+			if clip["width"] != float64(7680) || clip["height"] != float64(16000) {
+				t.Fatal(clip)
+			}
+			return json.RawMessage(`{"data":"aW1hZ2U="}`), nil
+		}
+		return nil, errors.New(m)
+	})}
+	if err := e.Wait(t.Context(), "done", "", "", 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Screenshot(t.Context(), ScreenshotOptions{FullPage: true}); err != nil {
 		t.Fatal(err)
 	}
 }

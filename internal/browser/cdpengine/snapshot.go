@@ -132,6 +132,9 @@ func (e *Engine) Snapshot(ctx context.Context, interactive bool, root string, li
 		if (root == "" || want.frame == f.Frame.ID) && (base == 0 || f.Frame.URL != "about:blank") {
 			var tree struct{ Nodes []axNode }
 			if err := e.call(ctx, "Accessibility.getFullAXTree", params{"frameId": f.Frame.ID}, &tree); err != nil {
+				if base > 0 && root == "" && ctx.Err() == nil {
+					return nil
+				}
 				return err
 			}
 			nodes := map[string]*axNode{}
@@ -211,6 +214,15 @@ func (e *Engine) Snapshot(ctx context.Context, interactive bool, root string, li
 	if !found {
 		return "", fmt.Errorf("STALE_REF: %s", root)
 	}
-	e.refs = next
+	if root == "" {
+		e.refs = next
+	} else {
+		for ref, t := range next {
+			e.refs[ref] = t
+		}
+	}
 	return strings.Join(lines, "\n"), nil
 }
+
+// ResetRefs invalidates all element handles after a document change.
+func (e *Engine) ResetRefs() { e.refs = nil }

@@ -88,9 +88,17 @@ func ValidateTargetURL(rawURL string, blockedOrigins []string) (string, error) {
 		if err != nil || b.Hostname() == "" {
 			return "", fmt.Errorf("invalid blocked origin")
 		}
-		if port(u) == port(b) && (strings.EqualFold(host, b.Hostname()) || netproxy.IsLoopbackTarget(b) && (netproxy.IsLoopbackTarget(u) || host == "localhost" || strings.HasSuffix(host, ".localhost"))) {
+		blocked := strings.TrimSuffix(strings.ToLower(b.Hostname()), ".")
+		if port(u) == port(b) && (host == blocked || localHost(host) && localHost(blocked)) {
 			return "", fmt.Errorf("blocked host origin")
 		}
 	}
 	return u.String(), nil
+}
+
+func localHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return netproxy.IsLoopbackTarget(&url.URL{Host: host})
 }

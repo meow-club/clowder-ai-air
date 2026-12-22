@@ -75,10 +75,10 @@ func (e *Engine) Screenshot(ctx context.Context, o ScreenshotOptions) (data stri
 		if o.Scale == 0 {
 			o.Scale = 1
 		}
-		defer func() { err = errors.Join(err, e.cleanup(ctx, "Emulation.clearDeviceMetricsOverride", params{})) }()
 		if err = e.call(ctx, "Emulation.setDeviceMetricsOverride", params{"width": min(7680, max(200, o.Width)), "height": min(7680, max(200, o.Height)), "deviceScaleFactor": min(4, max(0.5, o.Scale)), "mobile": o.Mobile}, nil); err != nil {
 			return "", err
 		}
+		defer func() { err = errors.Join(err, e.cleanup(ctx, "Emulation.clearDeviceMetricsOverride", params{})) }()
 	}
 	p := params{"format": "jpeg", "captureBeyondViewport": o.FullPage || o.Ref != ""}
 	if o.PNG {
@@ -105,6 +105,10 @@ func (e *Engine) Screenshot(ctx context.Context, o ScreenshotOptions) (data stri
 			y = q[1] + metrics.CSSLayoutViewport.PageY
 			w = q[4] - q[0]
 			h = q[5] - q[1]
+		}
+		if o.FullPage && q == nil {
+			w = min(w, 7680)
+			h = min(h, 16000)
 		}
 		if w <= 0 || h <= 0 {
 			return "", fmt.Errorf("invalid clip %gx%g", w, h)

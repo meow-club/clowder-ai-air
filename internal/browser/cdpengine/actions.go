@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -113,7 +114,7 @@ func (e *Engine) Scroll(ctx context.Context, ref, direction string, amount int) 
 func modifiers(keys []string) int {
 	mask := 0
 	for _, k := range keys {
-		mask |= map[string]int{"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "shift": 8}[strings.ToLower(k)]
+		mask |= map[string]int{"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "cmd": 4, "command": 4, "shift": 8}[strings.ToLower(k)]
 	}
 	return mask
 }
@@ -134,14 +135,22 @@ func (e *Engine) Press(ctx context.Context, ref, chord string) error {
 	if len(k) == 1 {
 		vk = int(strings.ToUpper(k)[0])
 	}
-	p := params{"key": k, "modifiers": mask, "windowsVirtualKeyCode": vk, "type": "keyDown"}
+	code := k
+	if k == "Space" {
+		k = " "
+	} else if len(k) == 1 {
+		if vk >= 65 && vk <= 90 {
+			code = "Key" + strings.ToUpper(k)
+		} else if vk >= 48 && vk <= 57 {
+			code = "Digit" + k
+		}
+	}
+	p := params{"key": k, "code": code, "modifiers": mask, "windowsVirtualKeyCode": vk, "type": "keyDown"}
 	if mask&7 == 0 {
 		if len(k) == 1 {
 			p["text"] = k
 		} else if k == "Enter" {
 			p["text"] = "\r"
-		} else if k == "Space" {
-			p["text"] = " "
 		}
 	}
 	if err := e.call(ctx, "Input.dispatchKeyEvent", p, nil); err != nil {
@@ -163,16 +172,19 @@ func (e *Engine) Type(ctx context.Context, ref, text string, clear, slowly, subm
 		if _, err = e.Evaluate(ctx, ref, "el=>{if(el.select)el.select();else window.getSelection().selectAllChildren(el)}"); err != nil {
 			return err
 		}
-		if text == "" {
-			if err = e.Press(ctx, "", "Backspace"); err != nil {
-				return err
-			}
+		if err = e.Press(ctx, "", "Backspace"); err != nil {
+			return err
 		}
 	}
 	insert := func(s string) error { return e.call(ctx, "Input.insertText", params{"text": s}, nil) }
 	if slowly {
 		for _, r := range text {
-			if err = insert(string(r)); err != nil {
+			if r == '\n' {
+				err = e.Press(ctx, "", "Enter")
+			} else {
+				err = insert(string(r))
+			}
+			if err != nil {
 				return err
 			}
 			if err = sleep(ctx, 50*time.Millisecond); err != nil {
@@ -210,7 +222,7 @@ func (e *Engine) Wait(ctx context.Context, text, gone, url string, seconds, time
 	args, _ := json.Marshal([]string{text, gone, url})
 	for {
 		v, err := e.Evaluate(ctx, "", "()=>{const [a,b,u]="+string(args)+",t=document.body?.innerText||'';return t.includes(a)&&(!b||!t.includes(b))&&location.href.includes(u)}")
-		if err != nil {
+		if err != nil && !strings.Contains(err.Error(), "Execution context was destroyed") && !strings.Contains(err.Error(), "Cannot find context with specified id") {
 			return err
 		}
 		if string(v) == "true" {
@@ -224,7 +236,12 @@ func (e *Engine) Wait(ctx context.Context, text, gone, url string, seconds, time
 
 // Navigate validates the requested destination. The host must also enforce
 // its policy on redirects, new windows and script-initiated navigations.
-func (e *Engine) Navigate(ctx context.Context, raw, action string, blocked []string) error {
+func (e *Engine) Navigate(ctx context.Context, raw, action string, blocked []string) (err error) {
+	defer func() {
+		if err == nil {
+			e.ResetRefs()
+		}
+	}()
 	switch action {
 	case "reload":
 		return e.call(ctx, "Page.reload", params{}, nil)
@@ -252,6 +269,10 @@ func (e *Engine) Navigate(ctx context.Context, raw, action string, blocked []str
 		}
 		return e.call(ctx, "Page.navigateToHistoryEntry", params{"entryId": entry.ID}, nil)
 	case "":
+		raw = strings.TrimSpace(raw)
+		if parsed, parseErr := url.Parse(raw); raw != "" && parseErr == nil && parsed.Scheme == "" {
+			raw = "https://" + raw
+		}
 		u, err := ValidateTargetURL(raw, blocked)
 		if err != nil {
 			return err
