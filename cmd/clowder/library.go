@@ -420,6 +420,9 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		return nil
 	}
 	sub, rest := args[0], args[1:]
+	if libraryHelpRequested(sub, rest, out, "toggle", "restore", "rm", "delete") {
+		return nil
+	}
 	switch sub {
 	case "set":
 		return runLibraryInstrSet(mgr, rest, in, out)
@@ -585,6 +588,9 @@ func runLibraryMCP(mgr *library.Manager, args []string, out io.Writer) error {
 		return nil
 	}
 	sub, rest := args[0], args[1:]
+	if libraryHelpRequested(sub, rest, out, "show", "agents", "on", "off", "rm", "delete") {
+		return nil
+	}
 	switch sub {
 	case "add":
 		return runLibraryMCPAdd(mgr, rest, out)
@@ -700,6 +706,10 @@ func runLibraryMCPAdd(mgr *library.Manager, rest []string, out io.Writer) error 
 }
 
 func runLibraryMCPRouter(mgr *library.Manager, args []string, out io.Writer) error {
+	if len(args) > 0 && (isHelpFlag(args[0]) || args[0] == "help") {
+		fmt.Fprintln(out, "usage: clowder library mcp router [status|on|off|server <name> <router|direct>|agent <id> <ondemand|passthrough|direct|default>|reset]")
+		return nil
+	}
 	if len(args) == 0 || args[0] == "status" {
 		view, err := mgr.View()
 		if err != nil {
@@ -767,6 +777,9 @@ func runLibrarySkill(mgr *library.Manager, args []string, out io.Writer) error {
 	}
 	sub := args[0]
 	rest := args[1:]
+	if libraryHelpRequested(sub, rest, out, "agents", "how", "mode") {
+		return nil
+	}
 	switch sub {
 	case "add", "install", "import":
 		fs := flag.NewFlagSet("library skill add", flag.ContinueOnError)
@@ -858,6 +871,9 @@ func runLibraryProject(mgr *library.Manager, args []string, in io.Reader, out io
 	}
 	sub := args[0]
 	rest := args[1:]
+	if libraryHelpRequested(sub, rest, out, "add", "rm", "remove", "delete", "skill", "mcp", "server") {
+		return nil
+	}
 	switch sub {
 	case "add":
 		if len(rest) < 1 {

@@ -27,8 +27,8 @@ func (m *Manager) seedProvidersFromHostLocked(v *VaultFile) bool {
 }
 
 func mergeSeededProvider(v *VaultFile, now time.Time, preset, id, name, nativeKey, baseURL, protocol, apiKey, target string) {
-	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" {
+	apiKey, err := validateAPIKey(apiKey, 1)
+	if err != nil {
 		return
 	}
 	for i := range v.Providers {

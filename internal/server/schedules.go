@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -156,7 +155,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	var nextPtr *time.Time
 	next, err := scheduler.ComputeNextRun(cronExpr, tz, time.Now().UTC())
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", err))
+		writeErr(w, http.StatusBadRequest, formatScheduleCronErr(err))
 		return
 	}
 	if enabled {
@@ -312,6 +311,13 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	return recomputeNext, nil
 }
 
+func formatScheduleCronErr(err error) error {
+	if errors.Is(err, scheduler.ErrNoNextRun) {
+		return errors.New("未来 5 年内没有可触发的时间，请检查日期组合")
+	}
+	return fmt.Errorf("Cron 表达式无效: %w", err)
+}
+
 func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 	if cur.Enabled && (recomputeNext || cur.NextRunAt == nil) {
 		tz, _, tzErr := scheduler.ValidateTimezone(cur.Timezone)
@@ -321,14 +327,14 @@ func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 		cur.Timezone = tz
 		next, cErr := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
 		if cErr != nil {
-			return fmt.Errorf("Cron 表达式无效: %w", cErr)
+			return formatScheduleCronErr(cErr)
 		}
 		cur.NextRunAt = &next
 		return nil
 	}
 	if !cur.Enabled {
 		if _, cErr := scheduler.ParseCron(cur.CronExpr); cErr != nil {
-			return fmt.Errorf("Cron 表达式无效: %w", cErr)
+			return formatScheduleCronErr(cErr)
 		}
 	}
 	return nil
@@ -357,11 +363,9 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SkipCheck bool `json:"skipCheck"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	outcome, err := s.scheduler.RunNowWithOptions(context.Background(), id, body.SkipCheck)
 	if err != nil {
@@ -404,11 +408,9 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 		ProjectPaths    *[]string `json:"projectPaths"`
 		Name            *string   `json:"name"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	if body.CheckCmd != nil {
 		target.CheckCmd = strings.TrimSpace(*body.CheckCmd)

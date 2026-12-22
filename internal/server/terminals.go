@@ -28,8 +28,9 @@ func (s *Server) handleListTerminals(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	var req term.CreateRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	info, err := s.terms.Create(req)
 	if err != nil {

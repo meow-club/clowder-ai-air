@@ -207,8 +207,8 @@ func (s *Server) handleFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body feedbackSubmitBody
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("反馈内容格式无效"))
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
+		writeDecodeErr(w, err, "反馈内容格式无效")
 		return
 	}
 	prepared, err := prepareFeedbackSubmission(body, s.version, goruntime.GOOS)

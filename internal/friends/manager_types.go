@@ -73,18 +73,19 @@ type FriendView struct {
 
 // SnapshotView is the complete public snapshot returned by GET /api/v1/friends.
 type SnapshotView struct {
-	DeviceID       string        `json:"deviceId"`
-	Fingerprint    string        `json:"fingerprint"`
-	Profile        ProfileConfig `json:"profile"`
-	ExposedCats    []FriendCat   `json:"exposedCats"`
-	EffectivePort  int           `json:"effectiveLanPort"`
-	DetectedLAN    []string      `json:"detectedLanAddrs"`
-	LANListening   bool          `json:"lanListening"`
-	LANError       string        `json:"lanError,omitempty"`
-	RelayURL       string        `json:"relayUrl"`
-	RelayConnected bool          `json:"relayConnected"`
-	RelayError     string        `json:"relayError,omitempty"`
-	Friends        []FriendView  `json:"friends"`
+	DeviceID            string        `json:"deviceId"`
+	Fingerprint         string        `json:"fingerprint"`
+	Profile             ProfileConfig `json:"profile"`
+	ExposedCats         []FriendCat   `json:"exposedCats"`
+	EffectivePort       int           `json:"effectiveLanPort"`
+	DetectedLAN         []string      `json:"detectedLanAddrs"`
+	LANListening        bool          `json:"lanListening"`
+	LANError            string        `json:"lanError,omitempty"`
+	RelayURL            string        `json:"relayUrl"`
+	RelayConnected      bool          `json:"relayConnected"`
+	RelayError          string        `json:"relayError,omitempty"`
+	PublicRelayDisabled bool          `json:"publicRelayDisabled,omitempty"`
+	Friends             []FriendView  `json:"friends"`
 }
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.

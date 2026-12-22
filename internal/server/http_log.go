@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,31 @@ const (
 	slowHTTPThreshold   = 5 * time.Second
 	maxCapturedErrBytes = 256
 )
+
+type rawResponseWriterCtxKey struct{}
+
+func unwrapResponseWriter(w http.ResponseWriter) http.ResponseWriter {
+	for w != nil {
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		next := u.Unwrap()
+		if next == nil || next == w {
+			return w
+		}
+		w = next
+	}
+	return nil
+}
+
+func responseWriterFromRequest(r *http.Request) http.ResponseWriter {
+	if r == nil {
+		return nil
+	}
+	w, _ := r.Context().Value(rawResponseWriterCtxKey{}).(http.ResponseWriter)
+	return w
+}
 
 type statusCaptureWriter struct {
 	http.ResponseWriter
@@ -97,6 +123,9 @@ func httpLogMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		if rawW := unwrapResponseWriter(w); rawW != nil {
+			r = r.WithContext(context.WithValue(r.Context(), rawResponseWriterCtxKey{}, rawW))
+		}
 		defer func() {
 			if rec := recover(); rec != nil {
 				if rec == http.ErrAbortHandler {
@@ -122,6 +151,14 @@ func httpLogMiddleware(next http.Handler) http.Handler {
 					"status", cw.status,
 					"dur", dur,
 					"err", applog.Clip(cw.errBuf.String(), 200),
+				)
+			} else if cw.status == http.StatusRequestEntityTooLarge {
+				applog.Warn("http", "request.too_large",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", cw.status,
+					"contentLength", r.ContentLength,
+					"dur", dur,
 				)
 			} else if dur >= slowHTTPThreshold && !isLongLivedHTTPPath(r.URL.Path) {
 				applog.Warn("http", "request.slow",

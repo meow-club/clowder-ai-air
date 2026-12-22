@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -65,7 +63,7 @@ func (s *Server) validateAgentNameUnique(ctx context.Context, candidate store.Ag
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	var in store.Agent
-	if err := decodeJSON(r, &in); err != nil {
+	if err := decodeJSONWithLimit(r, &in, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -136,8 +134,9 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Adapters []string `json:"adapters"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
+	if err := decodeOptionalJSONWithLimit(r, &body, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 
 	runtime.HydrateProcessPATH(true)
@@ -294,7 +293,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req agentUpdatePayload
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSONWithLimit(r, &req, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

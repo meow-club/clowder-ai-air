@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -145,6 +144,9 @@ func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
 				s.harnessesMu.Lock()
 				s.harnessesCache = nil
 				s.harnessesMu.Unlock()
+				if s.library != nil {
+					s.library.InvalidateTargetCache()
+				}
 				s.triggerAsyncHarnessRefresh(true, 15*time.Second)
 			},
 		})
@@ -392,11 +394,9 @@ func (s *Server) handleDismissCLIUpdates(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Versions map[string]string `json:"versions"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, errors.New("invalid dismiss payload"))
-			return
-		}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid dismiss payload")
+		return
 	}
 
 	mgr := s.ensureCLIUpdateMgr()
@@ -464,7 +464,7 @@ func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Requ
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		writeDecodeErr(w, err, "enabled must be a boolean")
 		return
 	}
 	if err := s.store.SetSetting(r.Context(), cliUpdateAutoCheckKey, strconv.FormatBool(*body.Enabled)); err != nil {
@@ -492,13 +492,15 @@ func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleCheckCLIUpdates(w http.ResponseWriter, r *http.Request) {
 	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
-	if r.Body != nil {
-		var body struct {
-			Force bool `json:"force"`
-		}
-		if err := decodeJSON(r, &body); err == nil && body.Force {
-			force = true
-		}
+	var body struct {
+		Force bool `json:"force"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.Force {
+		force = true
 	}
 	mgr := s.ensureCLIUpdateMgr()
 	snap := mgr.CheckAll(r.Context(), force)
@@ -514,8 +516,9 @@ func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`
 	}
-	if r.Body != nil {
-		_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 
 	mgr := s.ensureCLIUpdateMgr()
@@ -617,8 +620,9 @@ func (s *Server) handleUpgradeAllCLIs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`
 	}
-	if r.Body != nil {
-		_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	mgr := s.ensureCLIUpdateMgr()
 	go func() {

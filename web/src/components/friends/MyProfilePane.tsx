@@ -144,12 +144,25 @@ function MyTransportCardSection({
       <div className="friends-row-item">
         <div style={{ minWidth: 0 }}>
           <div className="friends-row-label">{L("公网盲转中继", "Public Blind Relay")}</div>
-          <div className="friends-row-sub-text friends-mono">{snapshot?.relayUrl || "—"}</div>
+          <div className="friends-row-sub-text friends-mono">
+            {snapshot?.relayUrl
+              ? snapshot.relayUrl
+              : snapshot?.publicRelayDisabled
+                ? L("当前环境策略已禁用公网中继", "Disabled by host policy")
+                : "—"}
+          </div>
         </div>
-        <span className={`friends-link-pill ${snapshot?.relayConnected ? "is-relay" : "is-offline"}`}>
-          <span className="friends-link-pill-dot" />
-          {snapshot?.relayConnected ? L("长连在线 · 零落盘", "Connected · Stateless") : (snapshot?.friends.length ?? 0) === 0 ? L("加好友后按需连接", "Connects on demand") : L("重连中", "Reconnecting")}
-        </span>
+        {snapshot?.publicRelayDisabled && !snapshot?.relayUrl ? (
+          <span className="friends-link-pill is-offline">
+            <span className="friends-link-pill-dot" />
+            {L("已禁用 · 仅内网直连", "Disabled · LAN only")}
+          </span>
+        ) : (
+          <span className={`friends-link-pill ${snapshot?.relayConnected ? "is-relay" : "is-offline"}`}>
+            <span className="friends-link-pill-dot" />
+            {snapshot?.relayConnected ? L("长连在线 · 零落盘", "Connected · Stateless") : (snapshot?.friends.length ?? 0) === 0 ? L("加好友后按需连接", "Connects on demand") : L("重连中", "Reconnecting")}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -275,7 +288,11 @@ export function MyProfilePane({
 
       <div className="friends-sec-label">
         <span>{L("最近可达网络", "Nearest Reachable Transport")}</span>
-        <span>{L("内网直连优先 · 中继兜底", "LAN Direct First · Relay Fallback")}</span>
+        <span>
+          {snapshot?.publicRelayDisabled && !snapshot?.relayUrl
+            ? L("仅内网直连", "LAN Direct Only")
+            : L("内网直连优先 · 中继兜底", "LAN Direct First · Relay Fallback")}
+        </span>
       </div>
       <MyTransportCardSection
         snapshot={snapshot} lanPortDraft={lanPortDraft} onLanPortDraftChange={setLanPortDraft}

@@ -1,7 +1,7 @@
 package server
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -33,11 +33,53 @@ func (s *Server) SetRelayManager(mgr *relay.Manager) {
 			})
 		})
 	}
+	s.syncHostRelayPolicy()
+}
+
+func (s *Server) currentHostRelayPolicy() relay.Policy {
+	if s.plugins == nil {
+		return relay.Policy{}
+	}
+	hp := s.plugins.EffectiveHostRelayPolicy()
+	return relay.Policy{
+		DisableRemoteDevices: hp.DisableRemoteDevices,
+		DisablePublicRelay:   hp.DisablePublicRelay,
+	}
+}
+
+func (s *Server) syncHostRelayPolicy() {
+	policy := s.currentHostRelayPolicy()
+	if s.relay != nil {
+		prev := s.relay.Policy()
+		s.relay.SetPolicy(policy)
+		if prev != policy && s.friends != nil && s.engine != nil {
+			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+				Type: "friends_updated",
+				Data: s.friends.Snapshot(context.Background()),
+			})
+		}
+	}
+}
+
+func writeRelayError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, relay.ErrRemoteDevicesDisabled), errors.Is(err, relay.ErrPublicRelayDisabled):
+		writeErr(w, http.StatusForbidden, err)
+	case errors.Is(err, relay.ErrClientNotFound):
+		writeErr(w, http.StatusNotFound, err)
+	default:
+		writeErr(w, http.StatusBadRequest, err)
+	}
 }
 
 func (s *Server) handleGetRelayStatus(w http.ResponseWriter, r *http.Request) {
 	if s.relay == nil {
-		writeJSON(w, http.StatusOK, relay.StatusView{Clients: []relay.PairedClient{}})
+		p := s.currentHostRelayPolicy()
+		writeJSON(w, http.StatusOK, relay.StatusView{
+			RemoteDisabled:      p.DisableRemoteDevices,
+			PublicRelayDisabled: p.DisablePublicRelay,
+			Clients:             []relay.PairedClient{},
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.relay.Status())
@@ -55,8 +97,8 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 		ClearToken bool    `json:"clearToken"`
 		DeviceName *string `json:"deviceName"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	tokenArg := body.Token
@@ -69,7 +111,7 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 	}
 	status, err := s.relay.UpdateConfig(body.Enabled, body.RelayURL, tokenArg, body.DeviceName)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeRelayError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
@@ -82,7 +124,7 @@ func (s *Server) handleCreateRelayPairing(w http.ResponseWriter, r *http.Request
 	}
 	pair, err := s.relay.CreatePairing()
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeRelayError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, pair)
@@ -97,16 +139,12 @@ func (s *Server) handleRenameRelayClient(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	if err := s.relay.RenameClient(id, body.Name); err != nil {
-		if errors.Is(err, relay.ErrClientNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeRelayError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.relay.Status())
@@ -119,11 +157,7 @@ func (s *Server) handleRevokeRelayClient(w http.ResponseWriter, r *http.Request)
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := s.relay.RevokeClient(id); err != nil {
-		if errors.Is(err, relay.ErrClientNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeRelayError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.relay.Status())

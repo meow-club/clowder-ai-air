@@ -1,10 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -41,12 +39,9 @@ func (s *Server) handleOpenWork(w http.ResponseWriter, r *http.Request) {
 		Version int    `json:"version"`
 		TopicID string `json:"topicId"`
 	}
-	if r.Body != nil {
-		dec := json.NewDecoder(io.LimitReader(r.Body, 16*1024))
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid open request: %w", err))
-			return
-		}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid open request: %w", err))
+		return
 	}
 	ver := req.Version
 	if ver <= 0 {

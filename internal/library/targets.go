@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type mcpFormat string
@@ -65,8 +66,9 @@ type PluginTargetSpec struct {
 }
 
 var (
-	pluginTargetsMu sync.RWMutex
-	pluginTargets   []PluginTargetSpec
+	pluginTargetsMu  sync.RWMutex
+	pluginTargets    []PluginTargetSpec
+	pluginTargetsGen atomic.Uint64
 )
 
 // RegisterPluginTargets replaces the active set of plugin-provided library targets.
@@ -90,6 +92,7 @@ func RegisterPluginTargets(specs []PluginTargetSpec) {
 	pluginTargetsMu.Lock()
 	pluginTargets = cleaned
 	pluginTargetsMu.Unlock()
+	pluginTargetsGen.Add(1)
 }
 
 func snapshotPluginTargets() []PluginTargetSpec {
@@ -316,6 +319,10 @@ func dshPatchFiles(dshDir string) []string {
 
 // TargetInfo builds the public TargetInfo for one Target.
 func (t *Target) ToInfo() TargetInfo {
+	return t.toInfo(readTargetInstrText)
+}
+
+func (t *Target) toInfo(readInstr func(*Target) (string, error)) TargetInfo {
 	info := TargetInfo{
 		ID:               t.ID,
 		Name:             t.Name,
@@ -344,7 +351,7 @@ func (t *Target) ToInfo() TargetInfo {
 		}
 	}
 	if t.Installed && t.InstructionsPath != "" {
-		if raw, err := readTargetInstrText(t); err == nil && raw != "" {
+		if raw, err := readInstr(t); err == nil && raw != "" {
 			own, managed := splitManagedBlock(raw)
 			info.ManagedInstr = managed != ""
 			info.OwnInstrLines = countNonEmptyLines(own)

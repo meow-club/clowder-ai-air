@@ -30,6 +30,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.version != "" {
 		resp["version"] = s.version
 	}
+	policy := s.currentHostRelayPolicy()
+	if s.relay != nil {
+		policy = s.relay.Policy()
+	}
+	if policy.DisableRemoteDevices {
+		resp["remoteDevicesDisabled"] = true
+	}
+	if policy.DisablePublicRelay {
+		resp["publicRelayDisabled"] = true
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -357,8 +367,9 @@ func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Method string `json:"method"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	snap, err := s.loginMgr.Start(id, body.Method)
 	if err != nil {

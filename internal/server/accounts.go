@@ -367,7 +367,10 @@ func (s *Server) handleRediscoverAccounts(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Adapter string `json:"adapter"`
 	}
-	_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	res, err := mgr.RediscoverLive(r.Context(), body.Adapter)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)

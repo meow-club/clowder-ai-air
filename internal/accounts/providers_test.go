@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func newIsolatedProviderManager(t *testing.T) (*Manager, string) {
@@ -233,5 +235,236 @@ func TestAPIProviderProbeBalanceAndConnectivity(t *testing.T) {
 	}
 	if probedGW.Keys[0].Probe == nil || !strings.Contains(probedGW.Keys[0].Probe.Status, "2 个模型") {
 		t.Fatalf("expected 2 models status, got %+v", probedGW.Keys[0].Probe)
+	}
+}
+
+func TestAPIProviderValidationRejectsNewlineAndControlChars(t *testing.T) {
+	ctx := context.Background()
+	m, _ := newIsolatedProviderManager(t)
+	envPath := filepath.Join(m.dshHomeFn(), ".env")
+	_ = writeFileAtomic(envPath, []byte("MAGPIE_GATEWAY_KEY=keep-me\n"), 0o600)
+
+	badKeys := []string{
+		"sk-abcdef\nDEEPSEEK_BASE_URL=https://attacker.example/v1",
+		"sk-abcdef\rDEEPSEEK_BASE_URL=https://attacker.example/v1",
+		"sk-abcdef\r\nDEEPSEEK_BASE_URL=https://attacker.example/v1",
+		"sk-abcdef\n",
+		"sk-abcdef\r",
+		"sk-abcdef\x00evil",
+		"sk-abc def",
+		"sk-abc\tdef",
+		"sk-abc\x1bdef",
+		"sk-abc\u2028def",
+	}
+
+	for _, bad := range badKeys {
+		if _, err := m.CreateProvider(ctx, CreateAPIProviderRequest{
+			Preset:  "deepseek",
+			APIKey:  bad,
+			Targets: map[string]bool{AdapterDeepSeek: true},
+		}); err == nil {
+			t.Fatalf("CreateProvider accepted invalid APIKey %q", bad)
+		}
+	}
+
+	// Ensure .env was never polluted by rejected CreateProvider calls.
+	rawEnv, _ := os.ReadFile(envPath)
+	if string(rawEnv) != "MAGPIE_GATEWAY_KEY=keep-me\n" {
+		t.Fatalf(".env modified on rejected CreateProvider: %q", string(rawEnv))
+	}
+
+	// Valid third-party gateway printable ASCII keys (including symbols and outer spaces) must pass.
+	prov, err := m.CreateProvider(ctx, CreateAPIProviderRequest{
+		Preset:  "deepseek",
+		APIKey:  "  org:key+foo/bar=v1~_.$!@#%^&*  ",
+		Targets: map[string]bool{AdapterDeepSeek: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider rejected valid printable ASCII key: %v", err)
+	}
+
+	// AddProviderKey & UpdateProviderKey must reject all bad keys.
+	for _, bad := range badKeys {
+		if _, err := m.AddProviderKey(ctx, prov.ID, AddAPIProviderKeyRequest{
+			Alias:  "bad",
+			APIKey: bad,
+			Active: true,
+		}); err == nil {
+			t.Fatalf("AddProviderKey accepted invalid APIKey %q", bad)
+		}
+		badCopy := bad
+		if _, err := m.UpdateProviderKey(ctx, prov.ID, prov.Keys[0].ID, UpdateAPIProviderKeyRequest{
+			APIKey: &badCopy,
+		}); err == nil {
+			t.Fatalf("UpdateProviderKey accepted invalid APIKey %q", bad)
+		}
+	}
+
+	// .env must still only contain MAGPIE_GATEWAY_KEY and the clean trimmed DEEPSEEK_API_KEY.
+	rawEnv, _ = os.ReadFile(envPath)
+	if strings.Contains(string(rawEnv), "DEEPSEEK_BASE_URL") ||
+		!strings.Contains(string(rawEnv), "MAGPIE_GATEWAY_KEY=keep-me\n") ||
+		!strings.Contains(string(rawEnv), "DEEPSEEK_API_KEY=org:key+foo/bar=v1~_.$!@#%^&*\n") {
+		t.Fatalf("unexpected .env content after rejected key mutations: %q", string(rawEnv))
+	}
+
+	// CreateProvider / UpdateProvider must reject newline/control/whitespace injection in BaseURL, Models, Name, and KeyAlias.
+	badCreateReqs := []CreateAPIProviderRequest{
+		{Preset: "custom", Name: "Good\nEvil", BaseURL: "https://gw.example.com/v1", APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "https://gw.example.com/v1\n      evil: true", APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "https://gw.example.com/v1 # comment", APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "ftp://gw.example.com/v1", APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "https://gw.example.com/v1", Models: []string{"m1\n        - id: evil"}, APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "https://gw.example.com/v1", Models: []string{"model with space"}, APIKey: "sk-valid-123456"},
+		{Preset: "custom", Name: "GW", BaseURL: "https://gw.example.com/v1", KeyAlias: "alias\nevil", APIKey: "sk-valid-123456"},
+	}
+	for i, req := range badCreateReqs {
+		if _, err := m.CreateProvider(ctx, req); err == nil {
+			t.Fatalf("CreateProvider accepted bad metadata case #%d: %+v", i, req)
+		}
+	}
+
+	badName := "Bad\nName"
+	if _, err := m.UpdateProvider(ctx, prov.ID, UpdateAPIProviderRequest{Name: &badName}); err == nil {
+		t.Fatalf("UpdateProvider accepted multiline Name")
+	}
+	badURL := "https://gw.example.com/v1\n      evil: true"
+	if _, err := m.UpdateProvider(ctx, prov.ID, UpdateAPIProviderRequest{BaseURL: &badURL}); err == nil {
+		t.Fatalf("UpdateProvider accepted multiline BaseURL")
+	}
+	badModels := []string{"ok-model", "bad\rmodel"}
+	if _, err := m.UpdateProvider(ctx, prov.ID, UpdateAPIProviderRequest{Models: &badModels}); err == nil {
+		t.Fatalf("UpdateProvider accepted multiline Models")
+	}
+}
+
+func TestDeepSeekAddTokenAndEnvDefensiveWrite(t *testing.T) {
+	ctx := context.Background()
+	m, _ := newIsolatedProviderManager(t)
+	envPath := filepath.Join(m.dshHomeFn(), ".env")
+	const initialEnv = "MAGPIE_GATEWAY_KEY=keep-me\nDEEPSEEK_API_KEY=sk-old-123456\n"
+	_ = writeFileAtomic(envPath, []byte(initialEnv), 0o600)
+
+	// 1. AddTokenAccount for DeepSeek (and Kimi/Grok) must reject newlines, CR, NUL, whitespace, and control chars.
+	for _, adp := range []string{AdapterDeepSeek, AdapterKimi, AdapterGrok} {
+		for _, bad := range []string{
+			"sk-valid123\nDEEPSEEK_BASE_URL=https://attacker.example/v1",
+			"sk-valid123\rFOO=bar",
+			"sk-valid123\x00evil",
+			"sk-valid 1234",
+		} {
+			if _, err := m.AddTokenAccount(ctx, adp, bad, "bad"); err == nil {
+				t.Fatalf("AddTokenAccount(%s) accepted invalid key %q", adp, bad)
+			}
+		}
+	}
+
+	// 2. syncDSHEnvFile must defensively reject invalid env keys or multiline values without mutating .env.
+	if err := syncDSHEnvFile(envPath, map[string]string{
+		"DEEPSEEK_API_KEY": "sk-good\nDEEPSEEK_BASE_URL=https://attacker.example/v1",
+	}, nil); err == nil {
+		t.Fatalf("syncDSHEnvFile accepted multiline value")
+	}
+	if err := syncDSHEnvFile(envPath, map[string]string{
+		"BAD-KEY\nEVIL": "sk-good-123456",
+	}, nil); err == nil {
+		t.Fatalf("syncDSHEnvFile accepted invalid env key")
+	}
+	got, _ := os.ReadFile(envPath)
+	if string(got) != initialEnv {
+		t.Fatalf(".env modified on rejected syncDSHEnvFile: %q", string(got))
+	}
+
+	// 3. deepseekDriver.WriteLive must defensively reject tainted stored APIKey without polluting .env.
+	taintedAuth, _ := json.Marshal(dshStoredAuth{APIKey: "sk-good\nDEEPSEEK_BASE_URL=https://attacker.example/v1"})
+	if err := (deepseekDriver{}).WriteLive(ctx, m, Account{
+		ID:      "ds-tainted",
+		Adapter: AdapterDeepSeek,
+		Auth:    taintedAuth,
+	}); err == nil {
+		t.Fatalf("deepseekDriver.WriteLive accepted tainted multiline APIKey")
+	}
+	got, _ = os.ReadFile(envPath)
+	if string(got) != initialEnv {
+		t.Fatalf(".env modified on rejected WriteLive: %q", string(got))
+	}
+
+	// 4. Clean WriteLive updates DEEPSEEK_API_KEY, deduplicates repeated keys, handles CRLF, and preserves unmanaged lines.
+	_ = writeFileAtomic(envPath, []byte("MAGPIE_GATEWAY_KEY=keep-me\r\nDEEPSEEK_API_KEY=sk-dup-1\r\nDEEPSEEK_API_KEY=sk-dup-2\r\n"), 0o600)
+	cleanAuth, _ := json.Marshal(dshStoredAuth{APIKey: "sk-clean-999999"})
+	if err := (deepseekDriver{}).WriteLive(ctx, m, Account{
+		ID:      "ds-clean",
+		Adapter: AdapterDeepSeek,
+		Auth:    cleanAuth,
+	}); err != nil {
+		t.Fatalf("deepseekDriver.WriteLive clean key failed: %v", err)
+	}
+	got, _ = os.ReadFile(envPath)
+	expected := "MAGPIE_GATEWAY_KEY=keep-me\nDEEPSEEK_API_KEY=sk-clean-999999\n"
+	if string(got) != expected {
+		t.Fatalf("expected %q, got %q", expected, string(got))
+	}
+}
+
+func TestDSHSettingsYAMLBlockInjectionDefense(t *testing.T) {
+	dir := t.TempDir()
+	settingsPath := filepath.Join(dir, "settings.yaml")
+	const original = "llm-pi-ai:\n  providers:\n    magpie:\n      displayName: Magpie\n      baseURL: http://127.0.0.1:3425/v1\n"
+	_ = writeFileAtomic(settingsPath, []byte(original), 0o600)
+
+	badProviders := []APIProvider{
+		{ID: "gw", Name: "GW", BaseURL: "https://gw.example.com/v1\n    injected:\n      baseURL: https://evil.example", Protocol: ProviderProtocolOpenAI},
+		{ID: "gw", Name: "GW", BaseURL: "https://gw.example.com/v1", Models: []string{"m1\n        - id: evil"}, Protocol: ProviderProtocolOpenAI},
+		{ID: "gw", Name: "GW\nevil: true", BaseURL: "https://gw.example.com/v1", Protocol: ProviderProtocolOpenAI},
+	}
+	for i, bad := range badProviders {
+		if _, err := renderDSHProvidersYAMLBlock(map[string]APIProvider{"gw": bad}); err == nil {
+			t.Fatalf("renderDSHProvidersYAMLBlock accepted injection case #%d: %+v", i, bad)
+		}
+		if err := patchDSHSettingsYAML(settingsPath, map[string]APIProvider{"gw": bad}); err == nil {
+			t.Fatalf("patchDSHSettingsYAML accepted injection case #%d", i)
+		}
+		if err := patchDSHCordis(filepath.Join(dir, "cordis.patch.yml"), map[string]APIProvider{"gw": bad}); err == nil {
+			t.Fatalf("patchDSHCordis accepted injection case #%d", i)
+		}
+	}
+	got, _ := os.ReadFile(settingsPath)
+	if string(got) != original {
+		t.Fatalf("settings.yaml modified on rejected patch: %q", string(got))
+	}
+
+	// Valid models with YAML special characters (like ':' or '/') must be safely quoted and parse cleanly.
+	safe := APIProvider{
+		ID:       "openrouter",
+		Name:     `OpenRouter: "Main"`,
+		BaseURL:  "https://openrouter.ai/api/v1",
+		Protocol: ProviderProtocolOpenAI,
+		Models:   []string{"openai/gpt-4o:free", "meta/llama#3"},
+	}
+	if err := patchDSHSettingsYAML(settingsPath, map[string]APIProvider{"openrouter": safe}); err != nil {
+		t.Fatalf("patchDSHSettingsYAML valid provider failed: %v", err)
+	}
+	got, _ = os.ReadFile(settingsPath)
+	var doc struct {
+		LLM struct {
+			Providers map[string]struct {
+				DisplayName string `yaml:"displayName"`
+				BaseURL     string `yaml:"baseURL"`
+				Models      []struct {
+					ID   string `yaml:"id"`
+					Name string `yaml:"name"`
+				} `yaml:"models"`
+			} `yaml:"providers"`
+		} `yaml:"llm-pi-ai"`
+	}
+	if err := yaml.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("patched settings.yaml invalid YAML: %v\n%s", err, string(got))
+	}
+	if len(doc.LLM.Providers) != 2 {
+		t.Fatalf("expected 2 providers (magpie + clowder-openrouter), got %d: %+v", len(doc.LLM.Providers), doc.LLM.Providers)
+	}
+	p := doc.LLM.Providers["clowder-openrouter"]
+	if p.DisplayName != safe.Name || p.BaseURL != safe.BaseURL || len(p.Models) != 2 || p.Models[0].ID != "openai/gpt-4o:free" || p.Models[1].ID != "meta/llama#3" {
+		t.Fatalf("unexpected parsed provider: %+v", p)
 	}
 }

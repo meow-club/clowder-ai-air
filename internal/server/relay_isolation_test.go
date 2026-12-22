@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -531,6 +533,34 @@ func TestLocalRequestsBlockUNCAndDirectHandlersRejectTunnel(t *testing.T) {
 			fn:   srv.handleSystemOpen,
 			req:  makeTunneled(http.MethodPost, "/api/v1/system/open", `{"target":"data_dir"}`),
 		},
+		{
+			name: "handleCreateTopic with projectPaths",
+			fn:   srv.handleCreateTopic,
+			req:  makeTunneled(http.MethodPost, "/api/v1/topics", fmt.Sprintf(`{"title":"bypass","projectPaths":[%q]}`, outsideDir)),
+		},
+		{
+			name: "handleSetTopicProjects with projectPaths",
+			fn:   srv.handleSetTopicProjects,
+			req: func() *http.Request {
+				r := makeTunneled(http.MethodPut, "/api/v1/topics/"+tp.ID+"/projects", fmt.Sprintf(`{"projectPaths":[%q]}`, outsideDir))
+				r.SetPathValue("id", tp.ID)
+				return r
+			}(),
+		},
+		{
+			name: "handleCreateProject",
+			fn:   srv.handleCreateProject,
+			req:  makeTunneled(http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"name":"outside","path":%q}`, outsideDir)),
+		},
+		{
+			name: "handleSpawnSubtopic with projectPaths",
+			fn:   srv.handleSpawnSubtopic,
+			req: func() *http.Request {
+				r := makeTunneled(http.MethodPost, "/api/v1/topics/"+tp.ID+"/spawn", fmt.Sprintf(`{"title":"sub","projectPaths":[%q]}`, outsideDir))
+				r.SetPathValue("id", tp.ID)
+				return r
+			}(),
+		},
 	}
 	for _, tc := range directCalls {
 		w := httptest.NewRecorder()
@@ -538,5 +568,201 @@ func TestLocalRequestsBlockUNCAndDirectHandlersRejectTunnel(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("%s must return 403 for remote tunnel even when called directly, got %d: %s", tc.name, w.Code, w.Body.String())
 		}
+	}
+
+	// Direct tunneled handlers must also reject unknown or path-like projectIds (non-403 4xx, never creating projects/topics).
+	for _, tc := range []struct {
+		name string
+		fn   func(http.ResponseWriter, *http.Request)
+		req  *http.Request
+	}{
+		{
+			name: "handleSetTopicProjects unknown projectId",
+			fn:   srv.handleSetTopicProjects,
+			req: func() *http.Request {
+				r := makeTunneled(http.MethodPut, "/api/v1/topics/"+tp.ID+"/projects", fmt.Sprintf(`{"projectIds":[%q]}`, outsideDir))
+				r.SetPathValue("id", tp.ID)
+				return r
+			}(),
+		},
+		{
+			name: "handleSpawnSubtopic path-like projectId",
+			fn:   srv.handleSpawnSubtopic,
+			req: func() *http.Request {
+				r := makeTunneled(http.MethodPost, "/api/v1/topics/"+tp.ID+"/spawn", fmt.Sprintf(`{"title":"sub","projectIds":[%q]}`, outsideDir))
+				r.SetPathValue("id", tp.ID)
+				return r
+			}(),
+		},
+	} {
+		w := httptest.NewRecorder()
+		tc.fn(w, tc.req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s must reject unregistered projectId with 400, got %d: %s", tc.name, w.Code, w.Body.String())
+		}
+	}
+
+	// Local requests may still register a directory via projectPaths on POST /api/v1/topics.
+	localCreate := newLocalReq(http.MethodPost, "/api/v1/topics", fmt.Sprintf(`{"title":"local-bind","projectPaths":[%q]}`, outsideDir))
+	localRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localRec, localCreate)
+	if localRec.Code != http.StatusCreated {
+		t.Fatalf("expected local POST /api/v1/topics with projectPaths to succeed (201), got %d: %s", localRec.Code, localRec.Body.String())
+	}
+}
+
+func TestRemoteTunnelRejectsProjectPathsRegistration(t *testing.T) {
+	srv, tp, _, _, outsideDir, outsideFile, _, _, _ := setupRelayIsolationServer(t)
+
+	// Seed a tool image attachment so ?resolve=1 over tunnel can be verified too.
+	adir, err := srv.engine.TopicAttachmentsDir(tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timgID := "timg_0123456789abcdef01234567"
+	if err := os.WriteFile(filepath.Join(adir, timgID+"__shot.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	projectsBefore, err := srv.store.ListProjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registeredRepoID string
+	for _, p := range tp.Projects {
+		registeredRepoID = p.ID
+	}
+	if registeredRepoID == "" {
+		t.Fatalf("expected seeded topic to have a registered project")
+	}
+
+	send := dialPairedTestTunnel(t, srv.Handler())
+
+	// 1. Remote POST /api/v1/topics with projectPaths (including outsideDir or blank entries) must 403 permission_denied.
+	for _, payload := range []string{
+		fmt.Sprintf(`{"title":"probe-bind","projectPaths":[%q]}`, outsideDir),
+		fmt.Sprintf(`{"title":"probe-case","PROJECTPATHS":[%q]}`, outsideDir),
+		`{"title":"probe-empty-path","projectPaths":[""]}`,
+	} {
+		res := send(http.MethodPost, "/api/v1/topics", payload)
+		body, _ := base64.StdEncoding.DecodeString(res.BodyB64)
+		if res.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 for tunneled POST /api/v1/topics payload=%s, got %d: %s", payload, res.Status, string(body))
+		}
+		var errBody struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &errBody); err != nil || errBody.Code != "permission_denied" {
+			t.Fatalf("expected code=permission_denied for payload=%s, got body=%s", payload, string(body))
+		}
+	}
+
+	// Verify no new project was registered and outsideFile remains unreadable.
+	projectsAfter, err := srv.store.ListProjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projectsAfter) != len(projectsBefore) {
+		t.Fatalf("remote tunnel must not register new projects: before=%d after=%d", len(projectsBefore), len(projectsAfter))
+	}
+	for _, p := range projectsAfter {
+		if p.Path == outsideDir {
+			t.Fatalf("outsideDir %q must not appear in registered projects", outsideDir)
+		}
+	}
+	readOut := send(http.MethodGet, fmt.Sprintf("/api/v1/topics/%s/file?path=%s", tp.ID, url.QueryEscape(outsideFile)), "")
+	if readOut.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 reading outside file on existing topic, got %d", readOut.Status)
+	}
+
+	// 2. Remote POST /api/v1/topics with unregistered or path-like projectIds must fail without registering projects.
+	for _, badID := range []string{"nonexistent-project-id", outsideDir, " "} {
+		payload := fmt.Sprintf(`{"title":"bad-pid","projectIds":[%q]}`, badID)
+		res := send(http.MethodPost, "/api/v1/topics", payload)
+		if res.Status != http.StatusBadRequest {
+			body, _ := base64.StdEncoding.DecodeString(res.BodyB64)
+			t.Fatalf("expected 400 for unregistered projectId %q, got %d: %s", badID, res.Status, string(body))
+		}
+	}
+
+	// 3. Remote POST /api/v1/topics without projectPaths succeeds (201) and still cannot read outsideFile.
+	plainRes := send(http.MethodPost, "/api/v1/topics", `{"title":"remote-plain"}`)
+	plainBody, _ := base64.StdEncoding.DecodeString(plainRes.BodyB64)
+	if plainRes.Status != http.StatusCreated {
+		t.Fatalf("expected 201 for remote POST /api/v1/topics without projectPaths, got %d: %s", plainRes.Status, string(plainBody))
+	}
+	var plainTopic store.Topic
+	if err := json.Unmarshal(plainBody, &plainTopic); err != nil || plainTopic.ID == "" {
+		t.Fatalf("decode created plain topic: %v body=%s", err, string(plainBody))
+	}
+	if len(plainTopic.Projects) != 0 {
+		t.Fatalf("expected 0 projects on plain remote topic, got %d", len(plainTopic.Projects))
+	}
+	plainReadOut := send(http.MethodGet, fmt.Sprintf("/api/v1/topics/%s/file?path=%s", plainTopic.ID, url.QueryEscape(outsideFile)), "")
+	if plainReadOut.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 reading outside file via plain remote topic, got %d", plainReadOut.Status)
+	}
+
+	// 4. Remote POST /api/v1/topics with an already-registered projectId succeeds (201), reads its own file, and blocks outsideFile.
+	boundRes := send(http.MethodPost, "/api/v1/topics", fmt.Sprintf(`{"title":"remote-bound","projectIds":[%q]}`, registeredRepoID))
+	boundBody, _ := base64.StdEncoding.DecodeString(boundRes.BodyB64)
+	if boundRes.Status != http.StatusCreated {
+		t.Fatalf("expected 201 for remote POST /api/v1/topics with registered projectId, got %d: %s", boundRes.Status, string(boundBody))
+	}
+	var boundTopic store.Topic
+	if err := json.Unmarshal(boundBody, &boundTopic); err != nil || boundTopic.ID == "" {
+		t.Fatalf("decode bound topic: %v body=%s", err, string(boundBody))
+	}
+	if len(boundTopic.Projects) != 1 || boundTopic.Projects[0].ID != registeredRepoID {
+		t.Fatalf("expected bound topic to reference %q, got %+v", registeredRepoID, boundTopic.Projects)
+	}
+	boundReadOK := send(http.MethodGet, fmt.Sprintf("/api/v1/topics/%s/file?path=README.md", boundTopic.ID), "")
+	if boundReadOK.Status != http.StatusOK {
+		t.Fatalf("expected 200 reading README.md on bound topic, got %d", boundReadOK.Status)
+	}
+	boundReadOut := send(http.MethodGet, fmt.Sprintf("/api/v1/topics/%s/file?path=%s", boundTopic.ID, url.QueryEscape(outsideFile)), "")
+	if boundReadOut.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 reading outside file via bound remote topic, got %d", boundReadOut.Status)
+	}
+
+	// 5. Remote ?resolve=1 on tool-image attachments must not leak host absolute paths.
+	resolveRes := send(http.MethodGet, fmt.Sprintf("/api/v1/topics/%s/attachments/%s?resolve=1&original=%s", tp.ID, timgID, url.QueryEscape(outsideFile)), "")
+	if resolveRes.Status != http.StatusForbidden {
+		body, _ := base64.StdEncoding.DecodeString(resolveRes.BodyB64)
+		t.Fatalf("expected 403 for remote attachment ?resolve=1, got %d: %s", resolveRes.Status, string(body))
+	}
+
+	// 6. Remote POST /api/v1/works strips client-supplied sourcePath metadata.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte("remote work body")); err != nil {
+		t.Fatal(err)
+	}
+	_ = mw.WriteField("topicId", tp.ID)
+	_ = mw.WriteField("sourcePath", outsideFile)
+	_ = mw.WriteField("silent", "1")
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	workReq := httptest.NewRequest(http.MethodPost, "/api/v1/works", &mpBuf)
+	workReq.Header.Set("Content-Type", mw.FormDataContentType())
+	workReq.Host = "127.0.0.1"
+	workReq.RemoteAddr = "127.0.0.1:0"
+	workReq = workReq.WithContext(relay.WithRemoteTunnel(workReq.Context()))
+	workRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(workRec, workReq)
+	if workRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for remote POST /api/v1/works, got %d: %s", workRec.Code, workRec.Body.String())
+	}
+	var pub workPublication
+	if err := json.Unmarshal(workRec.Body.Bytes(), &pub); err != nil {
+		t.Fatalf("decode published work: %v", err)
+	}
+	if pub.Version.SourcePath != "" {
+		t.Fatalf("expected remote POST /api/v1/works to strip sourcePath, got %q", pub.Version.SourcePath)
 	}
 }

@@ -67,7 +67,7 @@ func (s *Server) handleArtifactsMCP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "PUT" {
 		var in struct{ Enabled *bool }
 		if err := decodeJSON(r, &in); err != nil || in.Enabled == nil {
-			writeErr(w, 400, errors.New("enabled is required"))
+			writeDecodeErr(w, err, "enabled is required")
 			return
 		}
 		out, err := s.toggleContextMCP("artifacts", *in.Enabled)

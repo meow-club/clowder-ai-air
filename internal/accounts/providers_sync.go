@@ -3,11 +3,13 @@ package accounts
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -266,16 +268,31 @@ func syncDSHProviders(m *Manager, providers []APIProvider, prevOwned []string) (
 }
 
 func syncDSHEnvFile(envPath string, desiredEnv map[string]string, prevEnvKeys map[string]bool) error {
+	desiredKeys := make([]string, 0, len(desiredEnv))
+	for k, v := range desiredEnv {
+		if err := validateEnvKey(k); err != nil {
+			return err
+		}
+		if err := validateEnvValue(v); err != nil {
+			return err
+		}
+		desiredKeys = append(desiredKeys, k)
+	}
+	sort.Strings(desiredKeys)
+
 	var envLines []string
 	writtenEnv := map[string]bool{}
 	if raw, err := os.ReadFile(envPath); err == nil {
-		for _, ln := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		for _, rawLine := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+			ln := strings.TrimRight(rawLine, "\r")
 			k, _, ok := strings.Cut(strings.TrimSpace(ln), "=")
 			keyName := strings.TrimSpace(k)
 			if ok && keyName != "" {
 				if newVal, want := desiredEnv[keyName]; want {
-					envLines = append(envLines, keyName+"="+newVal)
-					writtenEnv[keyName] = true
+					if !writtenEnv[keyName] {
+						envLines = append(envLines, keyName+"="+newVal)
+						writtenEnv[keyName] = true
+					}
 					continue
 				}
 				if prevEnvKeys[keyName] {
@@ -287,15 +304,10 @@ func syncDSHEnvFile(envPath string, desiredEnv map[string]string, prevEnvKeys ma
 			}
 		}
 	}
-	var remaining []string
-	for k := range desiredEnv {
+	for _, k := range desiredKeys {
 		if !writtenEnv[k] {
-			remaining = append(remaining, k)
+			envLines = append(envLines, k+"="+desiredEnv[k])
 		}
-	}
-	sort.Strings(remaining)
-	for _, k := range remaining {
-		envLines = append(envLines, k+"="+desiredEnv[k])
 	}
 	if len(envLines) == 0 && len(prevEnvKeys) == 0 {
 		return nil
@@ -307,9 +319,52 @@ func syncDSHEnvFile(envPath string, desiredEnv map[string]string, prevEnvKeys ma
 	return writeFileAtomic(envPath, []byte(content), 0o600)
 }
 
-func renderDSHProvidersYAMLBlock(desired map[string]APIProvider) string {
+func marshalYAMLInlineString(s string) (string, error) {
+	if hasControlOrLineBreak(s) {
+		return "", errors.New("配置项包含非法换行或控制字符")
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func validateDSHProviderYAMLFields(slug string, p APIProvider) (envKey string, err error) {
+	if slug == "" || sanitizeProviderSlug(slug) != slug {
+		return "", errors.New("服务商标识格式无效")
+	}
+	envKey = dshEnvKeyForProvider(p)
+	if err := validateEnvKey(envKey); err != nil {
+		return "", err
+	}
+	if hasControlOrLineBreak(p.Name) {
+		return "", errors.New("服务商名称不能包含换行或控制字符")
+	}
+	if hasControlOrLineBreak(p.BaseURL) {
+		return "", errors.New("Base URL 不能包含换行或控制字符")
+	}
+	for _, r := range p.BaseURL {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", errors.New("Base URL 不能包含空白或控制字符")
+		}
+	}
+	for _, mid := range p.Models {
+		if hasControlOrLineBreak(mid) {
+			return "", errors.New("模型名称不能包含换行或控制字符")
+		}
+		for _, r := range mid {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return "", errors.New("模型名称不能包含空白、换行或控制字符")
+			}
+		}
+	}
+	return envKey, nil
+}
+
+func renderDSHProvidersYAMLBlock(desired map[string]APIProvider) (string, error) {
 	if len(desired) == 0 {
-		return ""
+		return "", nil
 	}
 	slugs := make([]string, 0, len(desired))
 	for s := range desired {
@@ -321,22 +376,45 @@ func renderDSHProvidersYAMLBlock(desired map[string]APIProvider) string {
 	b.WriteString(dshYAMLBeginMarker + "\n")
 	for _, slug := range slugs {
 		p := desired[slug]
-		envKey := dshEnvKeyForProvider(p)
+		envKey, err := validateDSHProviderYAMLFields(slug, p)
+		if err != nil {
+			return "", err
+		}
+		displayNameYAML, err := marshalYAMLInlineString(p.Name)
+		if err != nil {
+			return "", err
+		}
+		baseURLYAML, err := marshalYAMLInlineString(p.BaseURL)
+		if err != nil {
+			return "", err
+		}
 		b.WriteString(fmt.Sprintf("    clowder-%s:\n", slug))
-		b.WriteString(fmt.Sprintf("      displayName: %q\n", p.Name))
+		b.WriteString(fmt.Sprintf("      displayName: %s\n", displayNameYAML))
 		b.WriteString(fmt.Sprintf("      apiKeyEnv: %s\n", envKey))
 		b.WriteString(fmt.Sprintf("      api: %s\n", normalizeProtocol(p.Protocol)))
-		b.WriteString(fmt.Sprintf("      baseURL: %s\n", p.BaseURL))
+		b.WriteString(fmt.Sprintf("      baseURL: %s\n", baseURLYAML))
 		if len(p.Models) > 0 {
 			b.WriteString("      models:\n")
 			for _, mid := range p.Models {
-				b.WriteString(fmt.Sprintf("        - id: %s\n", mid))
-				b.WriteString(fmt.Sprintf("          name: %q\n", mid))
+				modelYAML, err := marshalYAMLInlineString(mid)
+				if err != nil {
+					return "", err
+				}
+				b.WriteString(fmt.Sprintf("        - id: %s\n", modelYAML))
+				b.WriteString(fmt.Sprintf("          name: %s\n", modelYAML))
 			}
 		}
 	}
 	b.WriteString(dshYAMLEndMarker + "\n")
-	return b.String()
+	block := b.String()
+
+	var check struct {
+		Providers map[string]any `yaml:"providers"`
+	}
+	if err := yaml.Unmarshal([]byte("providers:\n"+block), &check); err != nil || len(check.Providers) != len(desired) {
+		return "", errors.New("生成 DSH 供应商 YAML 配置失败")
+	}
+	return block, nil
 }
 
 func patchDSHCordis(path string, desired map[string]APIProvider) error {
@@ -389,11 +467,15 @@ func patchDSHCordis(path string, desired map[string]APIProvider) error {
 	var rows []any
 	for _, k := range keys {
 		p := desired[k]
+		envKey, err := validateDSHProviderYAMLFields(k, p)
+		if err != nil {
+			return err
+		}
 		var models []map[string]string
 		for _, id := range p.Models {
 			models = append(models, map[string]string{"id": id, "name": id})
 		}
-		cfg := map[string]any{"provider": "clowder-" + k, "displayName": p.Name, "apiKeyEnv": dshEnvKeyForProvider(p), "api": normalizeProtocol(p.Protocol), "baseURL": p.BaseURL}
+		cfg := map[string]any{"provider": "clowder-" + k, "displayName": p.Name, "apiKeyEnv": envKey, "api": normalizeProtocol(p.Protocol), "baseURL": p.BaseURL}
 		if len(models) > 0 {
 			cfg["models"] = models
 		}
@@ -416,7 +498,10 @@ func patchDSHCordis(path string, desired map[string]APIProvider) error {
 func patchDSHSettingsYAML(path string, desired map[string]APIProvider) error {
 	rawBytes, _ := os.ReadFile(path)
 	raw := string(rawBytes)
-	block := renderDSHProvidersYAMLBlock(desired)
+	block, err := renderDSHProvidersYAMLBlock(desired)
+	if err != nil {
+		return err
+	}
 
 	// Strip any existing clowder marker block first.
 	cleaned, err := stripMarkerBlock(raw, dshYAMLBeginMarker, dshYAMLEndMarker)

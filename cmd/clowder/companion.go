@@ -195,6 +195,10 @@ func runCompanionMemoryCLI(args []string, defaultDB string, out io.Writer) error
 		printCompanionUsage(out)
 		return fmt.Errorf("missing memory subcommand (expected: set | clear)")
 	}
+	if isHelpFlag(args[0]) || args[0] == "help" {
+		printCompanionUsage(out)
+		return nil
+	}
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
@@ -310,6 +314,10 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 {
 		printCompanionUsage(out)
 		return fmt.Errorf("missing loop subcommand (expected: add | update | done | snooze | rm)")
+	}
+	if isHelpFlag(args[0]) || args[0] == "help" {
+		printCompanionUsage(out)
+		return nil
 	}
 	switch sub, rest := args[0], args[1:]; sub {
 	case "add":

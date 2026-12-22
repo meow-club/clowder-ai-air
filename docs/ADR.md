@@ -45,7 +45,7 @@
 ### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
 为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗），失败或未登录时降级到自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
 - **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
-- **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。
+- **影响与约束**：`web_fetch` 强制直连（禁用 `HTTP(S)_PROXY` 防止经代理绕过目标校验）并逐跳校验公开 IP（显式覆盖全部非公网/保留段与云元数据主机名，`DialContext` 钉死已校验 IP + 重定向每跳拦截防 SSRF）；MCP 端点限定本机 loopback 访问。
 
 ### 013：全 CLI 多账号保险库、共享 API 服务商池与成员独立绑号隔离（`internal/accounts` + 同页双分区工作台）
 在数据目录旁以 `0600` 权限持久化 `<dataDir>/accounts.json`，以驱动注册表（`AccountDriver` + `BuiltinDrivers()`）统一覆盖 `runtime.BuiltinSpecs()` 全部内置 CLI，将凭据划分为两类：**平台账号型**（Claude / Codex / Antigravity / Kimi / Grok / Devin / Gemini：自动发现、隔离 OAuth 新增、单持有者原子切号与耗尽自动切）与 **API 密钥容器型**（Pi / DSH / OpenCode，`AccountKind: "byok"` + `AcceptsAPIProviders: true`）。后者接入跨 CLI 共享「API 服务商」凭据池（DeepSeek / 智谱 ZAI / OpenRouter / Anthropic / OpenAI / Moonshot / Gemini / 自定义兼容端点），按勾选目标安全增量写回各自原生配置（绝不覆盖本机 OAuth 或非猫咖条目）。**成员独立绑号**通过 `agents.account_id`（支持原生账号 ID 与 `provkey:<providerId>:<keyId>`）+ `<dataDir>/account-profiles/<adapter>/<id>/` 实现同 CLI 多成员并发隔离。界面在「设置 → 账号」采用左 `168px` 同页双分区索引 + 右侧工作区，双向以 `<AgentAvatar />` 展示归属。

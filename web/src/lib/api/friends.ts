@@ -59,6 +59,7 @@ export interface FriendsSnapshot {
   relayUrl: string;
   relayConnected: boolean;
   relayError?: string;
+  publicRelayDisabled?: boolean;
   friends: FriendView[];
 }
 
@@ -93,6 +94,8 @@ export interface FriendSendResult {
 
 export interface RelayStatusView {
   enabled: boolean;
+  remoteDisabled?: boolean;
+  publicRelayDisabled?: boolean;
   connected: boolean;
   lastError?: string;
   relayUrl: string;

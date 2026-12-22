@@ -212,25 +212,29 @@ func (c *CronExpr) Next(after time.Time, loc *time.Location) time.Time {
 	limit := t.AddDate(5, 0, 0)
 
 	for t.Before(limit) {
-		if !c.month.has(int(t.Month())) {
-			// Advance to 00:00 of the 1st of next month.
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
-			continue
-		}
-		if !c.matchesDay(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
-			continue
-		}
-		if !c.hour.has(t.Hour()) {
-			t = t.Add(time.Hour)
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, loc)
-			continue
-		}
-		if !c.min.has(t.Minute()) {
+		var next time.Time
+		switch {
+		case !c.month.has(int(t.Month())):
+			next = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+		case !c.matchesDay(t):
+			next = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+		case !c.hour.has(t.Hour()):
+			next = t.Add(time.Duration(60-t.Minute()) * time.Minute)
+		case !c.min.has(t.Minute()):
 			t = t.Add(time.Minute)
 			continue
+		default:
+			return t
 		}
-		return t
+		// Recheck at offset changes, including repeated midnights.
+		if _, end := t.ZoneBounds(); end.After(t) && end.Before(next) {
+			next = end
+		}
+		// A nonexistent midnight can resolve back into the current day.
+		if !next.After(t) {
+			next = t.Add(time.Minute)
+		}
+		t = next
 	}
 	return time.Time{}
 }

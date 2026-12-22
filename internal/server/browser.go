@@ -117,7 +117,10 @@ func (s *Server) handleBrowserInstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Dir string `json:"dir"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	dir := strings.TrimSpace(body.Dir)
 	if dir == "" {
 		dir = browser.DefaultDir()
@@ -139,7 +142,7 @@ func (s *Server) handleBrowserClean(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg browser.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decodeJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -161,7 +164,10 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		BrowserID   string `json:"browserId"`
 		BrowserHint string `json:"browserHint"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	// Step 1: ensure ~/Clowder Browser Extension is extracted and up to date
 	extDir := browser.DefaultDir()
@@ -236,7 +242,10 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		BrowserID    string `json:"browserId"`
 		BrowserHint  string `json:"browserHint"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	wantRemoveFolder := body.RemoveFolder
 
@@ -317,7 +326,10 @@ func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request)
 		BrowserID          string `json:"browserId"`
 		BrowserHint        string `json:"browserHint"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	wantBrowser := true
 	if body.OpenBrowser != nil {

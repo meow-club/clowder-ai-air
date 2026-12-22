@@ -438,6 +438,8 @@ export interface HealthSnapshot {
   adapters: string[];
   version?: string;
   os?: string;
+  remoteDevicesDisabled?: boolean;
+  publicRelayDisabled?: boolean;
 }
 
 export interface LegacySource {

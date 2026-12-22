@@ -14,7 +14,7 @@ import {
 } from "../lib/notifications";
 import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
 import { upsertActiveTopic } from "../lib/topicFilter";
-import { VIEW_CACHE_KEYS, deleteCachedByPrefix } from "../lib/viewCache";
+import { VIEW_CACHE_KEYS, deleteCachedByPrefix, setCached, type HostRelayPolicyCache } from "../lib/viewCache";
 
 export interface UseGlobalEventStreamOptions {
   activeTopicId: string | null;
@@ -180,6 +180,12 @@ function buildGlobalEventHandlers(params: {
     },
     onCompanionUpdated: extras.setCompanion,
     onFriendsUpdated: extras.setFriendsSnapshot,
+    onRelayStatusUpdated: (st: { remoteDisabled?: boolean; publicRelayDisabled?: boolean }) => {
+      setCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, {
+        remoteDevicesDisabled: Boolean(st.remoteDisabled),
+        publicRelayDisabled: Boolean(st.publicRelayDisabled),
+      });
+    },
     onGroupsChanged: workspace.applyGroups,
     onProjectsChanged: ({ projects: nextProjects, deletedProjectId }: { projects?: Parameters<typeof workspace.setProjects>[0]; deletedProjectId?: string }) => {
       if (Array.isArray(nextProjects)) workspace.setProjects(nextProjects);

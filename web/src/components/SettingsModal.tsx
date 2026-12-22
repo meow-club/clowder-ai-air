@@ -36,7 +36,7 @@ import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { useDialogFocusTrap } from "../lib/useDialogFocusTrap";
-import { VIEW_CACHE_KEYS, fetchCached, getCached, subscribeCached } from "../lib/viewCache";
+import { VIEW_CACHE_KEYS, fetchCached, getCached, setCached, subscribeCached, type HostRelayPolicyCache } from "../lib/viewCache";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
@@ -131,6 +131,13 @@ function useSettingsModalData(
   const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(
     () => getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null,
   );
+  const [hostRelayPolicy, setHostRelayPolicy] = useState<HostRelayPolicyCache>(
+    () =>
+      getCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy) ?? {
+        remoteDevicesDisabled: false,
+        publicRelayDisabled: false,
+      },
+  );
   const [scanning, setScanning] = useState(false);
 
   const loadAccountsSnap = useCallback(async (force = false) => {
@@ -171,6 +178,26 @@ function useSettingsModalData(
   }, []);
 
   useEffect(() => {
+    const unsub = subscribeCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, (next) => {
+      setHostRelayPolicy(next);
+    });
+    if (!getCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy)) {
+      void api
+        .getHealth()
+        .then((h) => {
+          setCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, {
+            remoteDevicesDisabled: Boolean(h.remoteDevicesDisabled),
+            publicRelayDisabled: Boolean(h.publicRelayDisabled),
+          });
+        })
+        .catch(() => {
+          // keep default policy
+        });
+    }
+    return unsub;
+  }, []);
+
+  useEffect(() => {
     void loadHarnesses(false);
     void loadAccountsSnap(false);
   }, [loadHarnesses, loadAccountsSnap]);
@@ -182,7 +209,13 @@ function useSettingsModalData(
     }
   }, [harnessesRefreshTick, loadHarnesses, loadAccountsSnap]);
 
-  return { harnesses, accountsSnap, scanning, loadHarnesses };
+  return {
+    harnesses,
+    accountsSnap,
+    scanning,
+    remoteDevicesDisabled: hostRelayPolicy.remoteDevicesDisabled,
+    loadHarnesses,
+  };
 }
 
 function useSettingsStyleSwitch(params: {
@@ -261,16 +294,18 @@ function SettingsNav({
   uiStyle,
   membersNavLabel,
   cliUpdatableCount,
+  remoteDevicesDisabled,
   onSelectTab,
 }: {
   tab: SettingsTab;
   uiStyle: UIStyle;
   membersNavLabel: string;
   cliUpdatableCount: number;
+  remoteDevicesDisabled: boolean;
   onSelectTab: (nextTab: SettingsTab) => void;
 }) {
   const { t } = useI18n();
-  const items = [
+  const allItems = [
     ["general", Settings, t("settings.tab.general")],
     ["members", uiStyle === "catcafe" ? Cat : Users, membersNavLabel],
     ["accounts", KeyRound, t("settings.tab.accounts")],
@@ -281,6 +316,7 @@ function SettingsNav({
     ["storage", HardDrive, t("settings.tab.storage")],
     ["feedback", Send, t("settings.tab.feedback")],
   ] as const;
+  const items = remoteDevicesDisabled ? allItems.filter(([id]) => id !== "devices") : allItems;
 
   return (
     <nav className="settings-nav" aria-label={t("settings.title")}>
@@ -314,6 +350,7 @@ interface SettingsTabContentProps {
   harnesses: DetectedHarness[];
   accountsSnap: AccountsSnapshot | null;
   scanning: boolean;
+  remoteDevicesDisabled: boolean;
   cliFocusAdapter?: string;
   accountsFocusAdapter: string;
   switchingStyle: boolean;
@@ -417,7 +454,7 @@ function SettingsTabContent(c: SettingsTabContentProps) {
       />
     );
   }
-  if (tab === "devices") return <DevicesSettingsTab onClose={handleCloseModal} />;
+  if (tab === "devices" && !c.remoteDevicesDisabled) return <DevicesSettingsTab onClose={handleCloseModal} />;
   if (tab === "events") {
     return <IngressSettingsTab agents={props.agents} projects={projects} onClose={handleCloseModal} />;
   }
@@ -468,15 +505,19 @@ function SettingsTabContent(c: SettingsTabContentProps) {
 function useSettingsModalNavigation({
   initialTab,
   initialFocusAdapter,
+  remoteDevicesDisabled,
   members,
   onClose,
 }: {
   initialTab: SettingsTab;
   initialFocusAdapter?: string;
+  remoteDevicesDisabled: boolean;
   members: ReturnType<typeof useMembersDraft>;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [tab, setTab] = useState<SettingsTab>(
+    remoteDevicesDisabled && initialTab === "devices" ? "general" : initialTab,
+  );
   const [cliFocusAdapter, setCliFocusAdapter] = useState<string | undefined>(() =>
     initialTab === "cli" ? initialFocusAdapter : undefined,
   );
@@ -484,6 +525,12 @@ function useSettingsModalNavigation({
     initialTab === "accounts" ? initialFocusAdapter ?? "" : "",
   );
   const { flushPendingMemberSave, openPop, setOpenPop } = members;
+
+  useEffect(() => {
+    if (remoteDevicesDisabled && tab === "devices") {
+      setTab("general");
+    }
+  }, [remoteDevicesDisabled, tab]);
 
   useEffect(() => {
     if (initialTab === "cli") {
@@ -500,6 +547,7 @@ function useSettingsModalNavigation({
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTab, focusAdapter?: string) => {
+      if (remoteDevicesDisabled && nextTab === "devices") return;
       if (nextTab === "cli") {
         setCliFocusAdapter(focusAdapter);
       } else if (focusAdapter !== undefined) {
@@ -512,7 +560,7 @@ function useSettingsModalNavigation({
       setOpenPop("none");
       setTab(nextTab);
     },
-    [flushPendingMemberSave, setOpenPop, tab],
+    [flushPendingMemberSave, remoteDevicesDisabled, setOpenPop, tab],
   );
 
   useEffect(() => {
@@ -564,7 +612,7 @@ function useSettingsModalController(props: SettingsModalProps) {
   );
   const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
 
-  const { harnesses, accountsSnap, scanning, loadHarnesses } = useSettingsModalData(
+  const { harnesses, accountsSnap, scanning, remoteDevicesDisabled, loadHarnesses } = useSettingsModalData(
     harnessesRefreshTick, onHarnessesLoaded,
   );
 
@@ -582,11 +630,17 @@ function useSettingsModalController(props: SettingsModalProps) {
     uiStyle, localePref, onChangeUIStyle, onChangeLocale, members,
   });
 
-  const nav = useSettingsModalNavigation({ initialTab, initialFocusAdapter, members, onClose });
+  const nav = useSettingsModalNavigation({
+    initialTab,
+    initialFocusAdapter,
+    remoteDevicesDisabled,
+    members,
+    onClose,
+  });
 
   return {
     dialogRef, presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,
-    harnesses, accountsSnap, scanning, loadHarnesses, members, styleSwitch, nav,
+    harnesses, accountsSnap, scanning, remoteDevicesDisabled, loadHarnesses, members, styleSwitch, nav,
   };
 }
 
@@ -622,6 +676,7 @@ export function SettingsModal(props: SettingsModalProps) {
           uiStyle={props.uiStyle}
           membersNavLabel={c.styleCopy.membersNavLabel}
           cliUpdatableCount={c.cliUpdatableCount}
+          remoteDevicesDisabled={c.remoteDevicesDisabled}
           onSelectTab={c.nav.handleSelectTab}
         />
 
@@ -635,6 +690,7 @@ export function SettingsModal(props: SettingsModalProps) {
             harnesses={c.harnesses}
             accountsSnap={c.accountsSnap}
             scanning={c.scanning}
+            remoteDevicesDisabled={c.remoteDevicesDisabled}
             cliFocusAdapter={c.nav.cliFocusAdapter}
             accountsFocusAdapter={c.nav.accountsFocusAdapter}
             switchingStyle={c.styleSwitch.switchingStyle}

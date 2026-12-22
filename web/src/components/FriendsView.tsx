@@ -206,7 +206,9 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
             />
           ) : (
             <FriendDetailPane
-              friend={selectedFriend} fallbackRelayUrl={snapshot?.relayUrl}
+              friend={selectedFriend}
+              fallbackRelayUrl={snapshot?.relayUrl}
+              publicRelayDisabled={Boolean(snapshot?.publicRelayDisabled)}
               probing={actions.probingId === selectedFriend.deviceId}
               openingTopic={actions.openingTopicId === selectedFriend.deviceId}
               onProbe={(id) => void actions.handleProbe(id)}
@@ -229,6 +231,7 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
       )}
       {addModalOpen && (
         <AddFriendModal
+          publicRelayDisabled={Boolean(snapshot?.publicRelayDisabled)}
           onClose={() => setAddModalOpen(false)}
           onAdded={(deviceId, next) => { onSnapshotChange(next); setSelectedId(deviceId); setAddModalOpen(false); }}
           onFlashNotice={flashNotice}

@@ -26,6 +26,14 @@ type HostSpec struct {
 	PluginSources []HostPluginSourceSpec `json:"pluginSources,omitempty"`
 	AppUpdate     *HostAppUpdateSpec     `json:"appUpdate,omitempty"`
 	SystemCA      string                 `json:"systemCA,omitempty"`
+	Relay         *HostRelaySpec         `json:"relay,omitempty"`
+}
+
+// HostRelaySpec declares optional host-level policy restrictions on remote device
+// access and the built-in public relay server.
+type HostRelaySpec struct {
+	DisableRemoteDevices bool `json:"disableRemoteDevices,omitempty"`
+	DisablePublicRelay   bool `json:"disablePublicRelay,omitempty"`
 }
 
 // HostAppUpdateSpec declares a custom application release/update source provided by a host extension plugin.
@@ -533,6 +541,9 @@ func hostCapabilities(h *HostSpec) []string {
 	}
 	if h.SystemCA == "all" {
 		caps = append(caps, "系统证书信任")
+	}
+	if h.Relay != nil && (h.Relay.DisableRemoteDevices || h.Relay.DisablePublicRelay) {
+		caps = append(caps, "中继与远程策略")
 	}
 	return caps
 }

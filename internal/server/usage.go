@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -367,8 +366,8 @@ func (s *Server) handleGetUsageSettings(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleSaveUsageSettings(w http.ResponseWriter, r *http.Request) {
 	var in usage.Settings
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid JSON payload"))
+	if err := decodeJSON(r, &in); err != nil {
+		writeDecodeErr(w, err, "invalid JSON payload")
 		return
 	}
 	saved, err := usage.SaveSettings(r.Context(), s.store, in)

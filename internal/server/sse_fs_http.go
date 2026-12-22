@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -260,8 +261,9 @@ func (s *Server) handleLocalHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req HandoverRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	res, err := fn(r.Context(), req)
 	if err != nil {
@@ -285,8 +287,9 @@ func (s *Server) handleLocalDeferRestart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req DeferRestartRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	res, err := fn(r.Context(), req)
 	if err != nil {
@@ -303,8 +306,9 @@ func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req PlannedRestartRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	s.handoverMu.RLock()
 	fn := s.plannedRestartFn
@@ -492,10 +496,98 @@ func staticAssetPath(urlPath string) string {
 
 // --- Helpers ---
 
-func decodeJSON(r *http.Request, dst any) error {
+const (
+	defaultJSONBodyLimitBytes int64 = 1 << 20 // 1 MiB for standard JSON write endpoints
+	largeJSONBodyLimitBytes   int64 = 4 << 20 // 4 MiB for large text/instructions/avatar JSON endpoints
+)
+
+func decodeJSONWithOptions(r *http.Request, dst any, limit int64, optional, disallowUnknown bool) error {
+	if r == nil || r.Body == nil {
+		if optional {
+			return nil
+		}
+		return io.EOF
+	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
-	return dec.Decode(dst)
+	if limit <= 0 {
+		limit = defaultJSONBodyLimitBytes
+	}
+	rawW := responseWriterFromRequest(r)
+	if r.ContentLength > limit {
+		if rawW != nil && r.Body != http.NoBody {
+			var probe [1]byte
+			_, _ = http.MaxBytesReader(rawW, r.Body, 0).Read(probe[:])
+		}
+		return &http.MaxBytesError{Limit: limit}
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(rawW, r.Body, limit))
+	if disallowUnknown {
+		dec.DisallowUnknownFields()
+	}
+	if err := dec.Decode(dst); err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("unexpected trailing JSON data")
+		}
+		return err
+	}
+	return nil
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	return decodeJSONWithOptions(r, dst, defaultJSONBodyLimitBytes, false, false)
+}
+
+func decodeJSONWithLimit(r *http.Request, dst any, limit int64) error {
+	return decodeJSONWithOptions(r, dst, limit, false, false)
+}
+
+func decodeStrictJSON(r *http.Request, dst any) error {
+	return decodeJSONWithOptions(r, dst, defaultJSONBodyLimitBytes, false, true)
+}
+
+func decodeStrictJSONWithLimit(r *http.Request, dst any, limit int64) error {
+	return decodeJSONWithOptions(r, dst, limit, false, true)
+}
+
+// decodeOptionalJSON decodes an optional JSON request body into dst.
+// An absent or empty/whitespace-only body returns nil; malformed JSON,
+// field type mismatches, and trailing tokens return an error.
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	return decodeJSONWithOptions(r, dst, defaultJSONBodyLimitBytes, true, false)
+}
+
+func decodeOptionalJSONWithLimit(r *http.Request, dst any, limit int64) error {
+	return decodeJSONWithOptions(r, dst, limit, true, false)
+}
+
+func isRequestBodyTooLarge(err error) (*http.MaxBytesError, bool) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return maxErr, true
+	}
+	return nil, false
+}
+
+func writeDecodeErr(w http.ResponseWriter, err error, fallback string) {
+	if _, ok := isRequestBodyTooLarge(err); ok {
+		writeErr(w, http.StatusRequestEntityTooLarge, err)
+		return
+	}
+	if strings.TrimSpace(fallback) != "" {
+		writeErr(w, http.StatusBadRequest, errors.New(fallback))
+		return
+	}
+	if err == nil {
+		err = errors.New("invalid json body")
+	}
+	writeErr(w, http.StatusBadRequest, err)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -505,6 +597,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, err error) {
+	if maxErr, ok := isRequestBodyTooLarge(err); ok {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+			"error": fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit),
+		})
+		return
+	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 

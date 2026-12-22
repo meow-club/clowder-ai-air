@@ -182,7 +182,10 @@ func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCancelApproval(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var body cancelApprovalRequest
-	_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	settled, err := s.engine.CancelApproval(r.Context(), id, body.Reason)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

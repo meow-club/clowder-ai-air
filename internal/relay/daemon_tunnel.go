@@ -29,6 +29,10 @@ func (m *Manager) handleHandshakeInit(ctx context.Context, conn *websocket.Conn,
 	if env.SessionID == "" || len(env.Payload) == 0 {
 		return
 	}
+	if m.Policy().DisableRemoteDevices {
+		m.sendSessionError(ctx, conn, env.SessionID, "remote_devices_disabled")
+		return
+	}
 	initMsg, t1, errMsg := verifyHandshakeInit(id.DeviceID(), env.Payload)
 	if errMsg != "" {
 		m.sendSessionError(ctx, conn, env.SessionID, errMsg)

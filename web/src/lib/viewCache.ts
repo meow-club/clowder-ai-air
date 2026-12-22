@@ -167,4 +167,10 @@ export const VIEW_CACHE_KEYS = {
   messageStepsPrefix: "topic:msg-steps:",
   topicRoutingPreviewPrefix: "topic:routing-preview:",
   legacyMigrationDetect: "migration:legacy-detect",
+  hostRelayPolicy: "host:relay-policy",
 } as const;
+
+export interface HostRelayPolicyCache {
+  remoteDevicesDisabled: boolean;
+  publicRelayDisabled: boolean;
+}

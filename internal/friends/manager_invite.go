@@ -124,6 +124,9 @@ func (m *Manager) resolveInvitePayload(ctx context.Context, rawCode string) (Inv
 		if m.relayMgr == nil {
 			return InvitePayload{}, ErrRelayNotReady
 		}
+		if m.relayMgr.EffectiveRelayURL() == "" && m.relayMgr.Policy().DisablePublicRelay {
+			return InvitePayload{}, errors.New("当前环境已禁用公网中继，无法解析短邀请码，请改用离线邀请码")
+		}
 		lookupID, err := DeriveShortInviteLookupID(extracted)
 		if err != nil {
 			return InvitePayload{}, err

@@ -498,7 +498,7 @@ func reorderFlagsFirst(args []string, valueFlags, boolFlags map[string]bool) []s
 			pos = append(pos, args[i+1:]...)
 			break
 		}
-		if boolFlags[a] {
+		if boolFlags[a] || (isHelpFlag(a) && !valueFlags[a]) {
 			flags = append(flags, a)
 			continue
 		}

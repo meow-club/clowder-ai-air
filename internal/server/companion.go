@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -64,7 +63,7 @@ func (s *Server) handleGetCompanion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchCompanionConfig(w http.ResponseWriter, r *http.Request) {
 	var in companion.UpdateConfigInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -123,7 +122,7 @@ func (s *Server) handleOrganizeCompanion(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleCreateCompanionMemory(w http.ResponseWriter, r *http.Request) {
 	var in companion.CreateMemoryInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -141,7 +140,7 @@ func (s *Server) handlePatchCompanionMemory(w http.ResponseWriter, r *http.Reque
 		companion.UpdateMemoryInput
 		ByAgent bool `json:"byAgent,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := decodeJSON(r, &payload); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -183,7 +182,7 @@ func (s *Server) handleDeleteCompanionMemory(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleCreateCompanionLoop(w http.ResponseWriter, r *http.Request) {
 	var in companion.CreateLoopInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -198,7 +197,7 @@ func (s *Server) handleCreateCompanionLoop(w http.ResponseWriter, r *http.Reques
 func (s *Server) handlePatchCompanionLoop(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var in companion.UpdateLoopInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -232,7 +231,7 @@ func (s *Server) handleCompanionSay(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 		Cue     string `json:"cue,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

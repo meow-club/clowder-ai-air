@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -328,7 +329,12 @@ func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var res engine.PostResult
 	fail := func(status int, err error) {
-		body := map[string]any{"error": err.Error(), "messageSaved": res.Message.ID != ""}
+		msg := err.Error()
+		if maxErr, ok := isRequestBodyTooLarge(err); ok {
+			status = http.StatusRequestEntityTooLarge
+			msg = fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit)
+		}
+		body := map[string]any{"error": msg, "messageSaved": res.Message.ID != ""}
 		if res.Message.ID != "" {
 			body["messageId"] = res.Message.ID
 		}
@@ -341,7 +347,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		AttachmentIDs []string            `json:"attachmentIds"`
 		Delivery      engine.DeliveryMode `json:"delivery"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
 		fail(http.StatusBadRequest, err)
 		return
 	}
@@ -392,7 +398,7 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 		ToAgentID   string `json:"toAgentId"`
 		Content     string `json:"content"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -591,10 +597,21 @@ func (s *Server) handleSetTopicEndlessGoal(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
-		UpToSeq int64 `json:"upToSeq"`
+		UpToSeq *int64 `json:"upToSeq"`
 	}
-	_ = decodeJSON(r, &body)
-	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, body.UpToSeq)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var upToSeq int64
+	if body.UpToSeq != nil {
+		if *body.UpToSeq <= 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("upToSeq must be a positive integer"))
+			return
+		}
+		upToSeq = *body.UpToSeq
+	}
+	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, upToSeq)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -661,7 +678,10 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		AgentID   string `json:"agentId"`
 		KeepQueue bool   `json:"keepQueue"`
 	}
-	_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if body.KeepQueue {
 		s.engine.CancelRunningKeepQueue(topicID, body.AgentID)
 	} else {

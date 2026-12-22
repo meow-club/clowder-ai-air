@@ -2,14 +2,19 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/friends"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -294,5 +299,199 @@ func TestListMessagesCompactAndPagination(t *testing.T) {
 	}
 	if len(page2.Messages) != 2 || page2.HasMore {
 		t.Fatalf("unexpected page2: len=%d hasMore=%v", len(page2.Messages), page2.HasMore)
+	}
+}
+
+func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
+	var publicHits atomic.Int32
+	officialHub := relay.NewHub("", nil, "official-1.0")
+	officialSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		publicHits.Add(1)
+		officialHub.Handler().ServeHTTP(w, r)
+	}))
+	defer officialSrv.Close()
+	origDefault := relay.DefaultOfficialRelayURL
+	relay.DefaultOfficialRelayURL = officialSrv.URL
+	t.Cleanup(func() { relay.DefaultOfficialRelayURL = origDefault })
+
+	srv, st := newTestSecurityServer(t)
+	tmpDir := t.TempDir()
+
+	// Seed a bundled host extension declaring intranet relay policy.
+	bundledDir := filepath.Join(tmpDir, "bundled-plugins")
+	extDir := filepath.Join(bundledDir, "intranet-policy")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mfBytes, _ := json.Marshal(plugins.Manifest{
+		SchemaVersion: plugins.ExtensionSchemaVer,
+		ID:            "intranet-policy",
+		Name:          "Intranet Policy",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Host: &plugins.HostSpec{
+			Relay: &plugins.HostRelaySpec{
+				DisableRemoteDevices: true,
+				DisablePublicRelay:   true,
+			},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(extDir, plugins.ManifestFileName), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate relay.json with enabled=true to prove host policy overrides historical local state.
+	relayPath := filepath.Join(tmpDir, "relay.json")
+	mgr, err := relay.NewManager(relayPath, srv.Handler(), "test-1.0")
+	if err != nil {
+		t.Fatalf("new relay manager: %v", err)
+	}
+	defer mgr.Close()
+	enabledTrue := true
+	if _, err := mgr.UpdateConfig(&enabledTrue, nil, nil, nil); err != nil {
+		t.Fatalf("seed relay enabled: %v", err)
+	}
+
+	pm := plugins.NewManager(filepath.Join(tmpDir, "plugins"), nil)
+	pm.SetBundledDirs(bundledDir)
+	pm.Reload()
+	srv.SetPluginsManager(pm)
+	srv.SetRelayManager(mgr)
+
+	friendsMgr, err := friends.NewManager(filepath.Join(tmpDir, "friends.json"), mgr, st.ListAgents)
+	if err != nil {
+		t.Fatalf("new friends manager: %v", err)
+	}
+	defer friendsMgr.Close()
+	autoPort := 0
+	if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, &autoPort, nil); err != nil {
+		t.Fatalf("set auto lan port: %v", err)
+	}
+	srv.SetFriendsManager(friendsMgr)
+	mgr.Start()
+	friendsMgr.Start()
+	if port := friendsMgr.Snapshot(context.Background()).EffectivePort; port > 0 {
+		extra := []string{"127.0.0.1:" + strconv.Itoa(port)}
+		if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, &extra); err != nil {
+			t.Fatalf("set loopback lan addr: %v", err)
+		}
+	}
+
+	// Reset hit counter after pre-policy seeding to verify zero outbound public relay traffic under policy.
+	publicHits.Store(0)
+	h := srv.Handler()
+
+	// 1. Health endpoint advertises both policy flags for instant UI hiding.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET health: %d %s", rec.Code, rec.Body.String())
+	}
+	var health map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if health["remoteDevicesDisabled"] != true || health["publicRelayDisabled"] != true {
+		t.Fatalf("expected health policy flags true, got %+v", health)
+	}
+
+	// 2. Relay status reports disabled + empty public relay URL even though relay.json had enabled=true.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/relay/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET relay status: %d %s", rec.Code, rec.Body.String())
+	}
+	var rStatus relay.StatusView
+	if err := json.Unmarshal(rec.Body.Bytes(), &rStatus); err != nil {
+		t.Fatalf("decode relay status: %v", err)
+	}
+	if rStatus.Enabled || rStatus.Connected || !rStatus.RemoteDisabled || !rStatus.PublicRelayDisabled || rStatus.RelayURL != "" || rStatus.DefaultRelayURL != "" {
+		t.Fatalf("unexpected relay status under policy: %+v", rStatus)
+	}
+
+	// 3. All mutating /api/v1/relay/* endpoints reject with 403 Forbidden.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPut, "/api/v1/relay/config", `{"enabled":true}`},
+		{http.MethodPost, "/api/v1/relay/pair", ""},
+		{http.MethodPatch, "/api/v1/relay/clients/c1", `{"name":"phone"}`},
+		{http.MethodDelete, "/api/v1/relay/clients/c1", ""},
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body)))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s expected 403, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Cat Friends snapshot shows LAN-only mode, creates offline invite with zero public relay calls.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET friends: %d %s", rec.Code, rec.Body.String())
+	}
+	var fSnap friends.SnapshotView
+	if err := json.Unmarshal(rec.Body.Bytes(), &fSnap); err != nil {
+		t.Fatalf("decode friends snapshot: %v", err)
+	}
+	if !fSnap.PublicRelayDisabled || fSnap.RelayURL != "" || fSnap.RelayConnected {
+		t.Fatalf("unexpected friends snapshot under policy: %+v", fSnap)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/invite", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST friends invite: %d %s", rec.Code, rec.Body.String())
+	}
+	var inv friends.ActiveInvite
+	if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil {
+		t.Fatalf("decode friends invite: %v", err)
+	}
+	if inv.Mode != "offline" || inv.RelayURL != "" || !strings.HasPrefix(inv.Code, "clowder-f2://") {
+		t.Fatalf("expected offline LAN-only invite, got mode=%q relayUrl=%q code=%q", inv.Mode, inv.RelayURL, inv.Code)
+	}
+
+	// 5. Short invite code fails fast with clear message without touching public relay.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewBufferString(`{"code":"CAT-7K9P-X3M2"}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "禁用公网中继") {
+		t.Fatalf("expected clear public-relay-disabled error for short code, got %d %s", rec.Code, rec.Body.String())
+	}
+	if hits := publicHits.Load(); hits != 0 {
+		t.Fatalf("expected 0 outbound requests to public relay under policy, got %d", hits)
+	}
+
+	// 6. Verify second LAN-only peer can pair via offline invite code with zero public relay calls.
+	peerDir := t.TempDir()
+	peerRelay, err := relay.NewManager(filepath.Join(peerDir, "relay.json"), http.NotFoundHandler(), "peer-1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerRelay.Close()
+	peerRelay.SetPolicy(relay.Policy{DisableRemoteDevices: true, DisablePublicRelay: true})
+	peerFriends, err := friends.NewManager(filepath.Join(peerDir, "friends.json"), peerRelay, func(context.Context) ([]store.Agent, error) {
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerFriends.Close()
+	if _, err := peerFriends.UpdateProfile(context.Background(), nil, nil, nil, nil, &autoPort, nil); err != nil {
+		t.Fatalf("set peer auto lan port: %v", err)
+	}
+	peerFriends.Start()
+
+	added, via, err := peerFriends.AddByInvite(context.Background(), inv.Code, "LAN同事")
+	if err != nil {
+		t.Fatalf("LAN peer AddFriend with offline invite failed: %v", err)
+	}
+	if via != friends.ViaLAN || added.Name != "LAN同事" {
+		t.Fatalf("expected LAN handshake success, got via=%q name=%q", via, added.Name)
+	}
+	if hits := publicHits.Load(); hits != 0 {
+		t.Fatalf("expected 0 public relay requests after LAN friend pairing, got %d", hits)
 	}
 }

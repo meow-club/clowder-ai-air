@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/library"
 )
 
 func TestMigrationCLI(t *testing.T) {
@@ -100,4 +105,197 @@ func TestMigrationCLI(t *testing.T) {
 	if _, hasProfile := patchCall.body["profile"]; hasProfile {
 		t.Fatalf("PATCH body should omit profile: %+v", patchCall.body)
 	}
+}
+
+func TestAgentCreateUpdateHelpAndBoundaries(t *testing.T) {
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents" {
+			io.WriteString(w, `{"agents":[{"id":"cat","name":"cat","displayName":"Cat","adapter":"codex","available":true}]}`)
+			return
+		}
+		io.WriteString(w, `{}`)
+	}))
+	defer ts.Close()
+	t.Setenv("CLOWDER_API_URL", ts.URL)
+
+	t.Setenv("CLOWDER_LOCALE", "en")
+	helpCases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"create --help", []string{"create", "--help"}, "clowder agent create"},
+		{"create -h", []string{"create", "-h"}, "clowder agent create"},
+		{"create -help", []string{"create", "-help"}, "clowder agent create"},
+		{"create with flags then --help", []string{"create", "--name", "mimi", "--help"}, "clowder agent create"},
+		{"create with bool flag then -h", []string{"create", "--available", "-h"}, "clowder agent create"},
+		{"create --help before flags", []string{"create", "--help", "--name", "mimi"}, "clowder agent create"},
+		{"update --help", []string{"update", "--help"}, "clowder agent update"},
+		{"update -h", []string{"update", "-h"}, "clowder agent update"},
+		{"update -help", []string{"update", "-help"}, "clowder agent update"},
+		{"update with id then --help", []string{"update", "cat", "--help"}, "clowder agent update"},
+		{"update with flags then -h", []string{"update", "cat", "--display-name", "New", "-h"}, "clowder agent update"},
+		{"update --help before id", []string{"update", "--help", "cat"}, "clowder agent update"},
+	}
+	for _, tc := range helpCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := runAgentCLI(tc.args, "", nil, &out); err != nil {
+				t.Fatalf("expected nil error for %v, got %v", tc.args, err)
+			}
+			got := out.String()
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "--display-name") || !strings.Contains(got, "Usage:") {
+				t.Fatalf("unexpected help output for %v:\n%s", tc.args, got)
+			}
+			if hits != 0 {
+				t.Fatalf("help invocation %v unexpectedly made %d HTTP call(s)", tc.args, hits)
+			}
+		})
+	}
+
+	t.Run("zh-CN localized help", func(t *testing.T) {
+		t.Setenv("CLOWDER_LOCALE", "zh-CN")
+		var out bytes.Buffer
+		if err := runAgentCLI([]string{"create", "--help"}, "", nil, &out); err != nil {
+			t.Fatalf("create --help err: %v", err)
+		}
+		if !strings.Contains(out.String(), "用法:") || !strings.Contains(out.String(), "clowder agent create") {
+			t.Fatalf("unexpected zh-CN help:\n%s", out.String())
+		}
+	})
+
+	t.Run("double dash stops help parsing on create", func(t *testing.T) {
+		var out bytes.Buffer
+		err := runAgentCLI([]string{"create", "--", "--help"}, "", nil, &out)
+		if err == nil || !strings.Contains(err.Error(), "invalid JSON payload") {
+			t.Fatalf("expected JSON error after --, got err=%v out=%q", err, out.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected no help output after --, got %q", out.String())
+		}
+	})
+
+	t.Run("double dash stops help parsing on update", func(t *testing.T) {
+		var out bytes.Buffer
+		err := runAgentCLI([]string{"update", "--", "--help"}, "", nil, &out)
+		if err == nil || !strings.Contains(err.Error(), "no fields provided for agent update") {
+			t.Fatalf("expected no-fields error after --, got err=%v out=%q", err, out.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected no help output after --, got %q", out.String())
+		}
+	})
+
+	t.Run("flag value --help does not trigger help", func(t *testing.T) {
+		var out bytes.Buffer
+		if err := runAgentCLI([]string{"update", "cat", "--display-name", "--help"}, "", nil, &out); err != nil {
+			t.Fatalf("expected update with --display-name --help to succeed, got %v", err)
+		}
+		if hits < 2 {
+			t.Fatalf("expected GET + PATCH calls, got %d", hits)
+		}
+	})
+}
+
+func TestHandParsedSubcommandsHelp(t *testing.T) {
+	t.Run("migrate subcommands", func(t *testing.T) {
+		cases := [][]string{
+			{"-h"},
+			{"--help"},
+			{"help"},
+			{"detect", "--help"},
+			{"detect", t.TempDir(), "-h"},
+			{"start", "--help"},
+			{"import-providers", "-h"},
+			{"import-avatar", "--help"},
+			{"import-avatar", t.TempDir(), "cat", "-h"},
+		}
+		for _, args := range cases {
+			var out bytes.Buffer
+			if err := runMigrateCLI(args, "", &out); err != nil {
+				t.Fatalf("runMigrateCLI(%v) returned err=%v", args, err)
+			}
+			if !strings.Contains(out.String(), "clowder migrate detect") {
+				t.Fatalf("runMigrateCLI(%v) missing usage:\n%s", args, out.String())
+			}
+		}
+
+		// After --, --help is treated as positional argument, not help flag.
+		var out bytes.Buffer
+		if err := runMigrateCLI([]string{"import-avatar", "--", "--help"}, "", &out); err == nil {
+			t.Fatalf("expected usage error for import-avatar -- --help, got nil")
+		}
+	})
+
+	t.Run("service subcommands", func(t *testing.T) {
+		for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}} {
+			var out bytes.Buffer
+			if err := runServiceCLI(args, "", &out); err != nil {
+				t.Fatalf("runServiceCLI(%v) returned err=%v", args, err)
+			}
+			if !strings.Contains(out.String(), "clowder service") {
+				t.Fatalf("runServiceCLI(%v) missing usage: %q", args, out.String())
+			}
+		}
+		for _, sub := range []string{"uninstall", "status"} {
+			var out bytes.Buffer
+			err := runServiceCLI([]string{sub, "--help"}, "", &out)
+			if !errors.Is(err, flag.ErrHelp) {
+				t.Fatalf("runServiceCLI(%s --help) expected flag.ErrHelp, got %v", sub, err)
+			}
+		}
+	})
+
+	t.Run("companion memory and loop help", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"memory", "--help"},
+			{"memory", "-h"},
+			{"loop", "--help"},
+			{"loop", "-h"},
+		} {
+			var out bytes.Buffer
+			if err := runCompanionCLI(args, "", &out); err != nil {
+				t.Fatalf("runCompanionCLI(%v) returned err=%v", args, err)
+			}
+			if !strings.Contains(out.String(), "clowder companion") {
+				t.Fatalf("runCompanionCLI(%v) missing usage:\n%s", args, out.String())
+			}
+		}
+	})
+
+	t.Run("library hand-parsed subcommands help", func(t *testing.T) {
+		mgr := library.NewManager(t.TempDir())
+		for _, args := range [][]string{
+			{"instructions", "--help"},
+			{"instructions", "toggle", "--help"},
+			{"mcp", "--help"},
+			{"mcp", "show", "-h"},
+			{"mcp", "router", "--help"},
+			{"skill", "--help"},
+			{"skill", "how", "--help"},
+			{"project", "--help"},
+			{"project", "add", "-h"},
+		} {
+			var out bytes.Buffer
+			if err := runLibraryWithManager(mgr, args, nil, &out); err != nil {
+				t.Fatalf("runLibraryWithManager(%v) returned err=%v", args, err)
+			}
+			if out.Len() == 0 {
+				t.Fatalf("runLibraryWithManager(%v) produced empty help output", args)
+			}
+		}
+	})
+
+	t.Run("reorderFlagsFirst hoists help before double dash", func(t *testing.T) {
+		got := reorderFlagsFirst([]string{"pos1", "--help"}, nil, nil)
+		if len(got) != 2 || got[0] != "--help" || got[1] != "pos1" {
+			t.Fatalf("unexpected reordered args: %v", got)
+		}
+		gotAfterDD := reorderFlagsFirst([]string{"pos1", "--", "--help"}, nil, nil)
+		if len(gotAfterDD) != 2 || gotAfterDD[0] != "pos1" || gotAfterDD[1] != "--help" {
+			t.Fatalf("unexpected reordered args after --: %v", gotAfterDD)
+		}
+	})
 }

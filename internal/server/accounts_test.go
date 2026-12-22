@@ -526,3 +526,118 @@ func TestAccountDeleteSoleLiveAndRediscoverEndpoints(t *testing.T) {
 		t.Fatalf("expected grok account restored as active, got %+v", redResp.Snapshot.Accounts)
 	}
 }
+
+func TestAPIProviderAndTokenEndpointsRejectNewlineInjection(t *testing.T) {
+	home := isolateAccountsTestEnv(t)
+	dshHome := filepath.Join(home, "dsh-isolated")
+	t.Setenv("DSH_HOME", dshHome)
+	envPath := filepath.Join(dshHome, ".env")
+	if err := os.MkdirAll(dshHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envPath, []byte("MAGPIE_GATEWAY_KEY=keep-user-line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	mgr := accounts.NewManager(filepath.Join(home, "accounts.json"))
+	srv.SetAccountsManager(mgr)
+
+	assertBadRequestNoPathLeak := func(t *testing.T, label string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d: %s", label, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), home) || strings.Contains(rec.Body.String(), dshHome) {
+			t.Fatalf("%s: 400 response leaked internal path: %s", label, rec.Body.String())
+		}
+	}
+
+	// 1. POST /api/v1/accounts/providers with newline-injected API key must return 400 and leave .env untouched.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/providers", bytes.NewBufferString(
+		`{"preset":"deepseek","targets":{"deepseek":true},"apiKey":"sk-abcdef\nDEEPSEEK_BASE_URL=https://attacker.example/v1"}`,
+	))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assertBadRequestNoPathLeak(t, "POST /providers newline apiKey", rec)
+
+	rawEnv, _ := os.ReadFile(envPath)
+	if string(rawEnv) != "MAGPIE_GATEWAY_KEY=keep-user-line\n" {
+		t.Fatalf(".env polluted by rejected POST /providers: %q", string(rawEnv))
+	}
+
+	// 2. Create a valid DeepSeek provider first.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/providers", bytes.NewBufferString(
+		`{"preset":"deepseek","targets":{"deepseek":true},"apiKey":"sk-clean-key-123456"}`,
+	))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid provider, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Provider accounts.APIProviderView `json:"provider"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	pid := created.Provider.ID
+	kid := created.Provider.Keys[0].ID
+
+	// 3. POST /providers/{id}/keys with CR/LF/NUL must return 400.
+	for _, payload := range []string{
+		`{"apiKey":"sk-abcdef\nDEEPSEEK_BASE_URL=https://attacker.example/v1","active":true}`,
+		`{"apiKey":"sk-abcdef\rDEEPSEEK_BASE_URL=https://attacker.example/v1","active":true}`,
+		`{"apiKey":"sk-abcdef\u0000evil","active":true}`,
+	} {
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/providers/"+pid+"/keys", bytes.NewBufferString(payload))
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assertBadRequestNoPathLeak(t, "POST /providers/{id}/keys", rec)
+	}
+
+	// 4. PATCH /providers/{id}/keys/{keyId} with newline injection must return 400.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/providers/"+pid+"/keys/"+kid, bytes.NewBufferString(
+		`{"apiKey":"sk-abcdef\nDEEPSEEK_BASE_URL=https://attacker.example/v1"}`,
+	))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assertBadRequestNoPathLeak(t, "PATCH /providers/{id}/keys/{keyId}", rec)
+
+	// 5. PATCH /providers/{id} with multiline baseUrl / models / name must return 400.
+	for _, payload := range []string{
+		`{"baseUrl":"https://api.deepseek.com\n      evil: true"}`,
+		`{"models":["deepseek-chat\n        - id: evil"]}`,
+		`{"name":"DeepSeek\nevil: true"}`,
+	} {
+		req = httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/providers/"+pid, bytes.NewBufferString(payload))
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		assertBadRequestNoPathLeak(t, "PATCH /providers/{id}", rec)
+	}
+
+	// 6. POST /api/v1/accounts/token for deepseek with newline injection must return 400.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/token", bytes.NewBufferString(
+		`{"adapter":"deepseek","token":"sk-abcdef\nDEEPSEEK_BASE_URL=https://attacker.example/v1","alias":"bad"}`,
+	))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	assertBadRequestNoPathLeak(t, "POST /accounts/token deepseek", rec)
+
+	// Verify .env still has only the preserved unmanaged line and the single clean DEEPSEEK_API_KEY.
+	rawEnv, _ = os.ReadFile(envPath)
+	expectedEnv := "MAGPIE_GATEWAY_KEY=keep-user-line\nDEEPSEEK_API_KEY=sk-clean-key-123456\n"
+	if string(rawEnv) != expectedEnv {
+		t.Fatalf("expected .env=%q, got %q", expectedEnv, string(rawEnv))
+	}
+}

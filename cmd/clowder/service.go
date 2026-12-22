@@ -30,8 +30,10 @@ type installedOSService struct {
 }
 
 func runServiceCLI(args []string, defaultDB string, out io.Writer) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: clowder service <install|uninstall|status> [flags]")
+	const usage = "usage: clowder service <install|uninstall|status> [flags]"
+	if len(args) == 0 || isHelpFlag(args[0]) || args[0] == "help" {
+		fmt.Fprintln(out, usage)
+		return nil
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -50,8 +52,18 @@ func runServiceCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		return installOSService(*addr, absData, out)
 	case "uninstall":
+		fs := flag.NewFlagSet("service uninstall", flag.ContinueOnError)
+		fs.SetOutput(out)
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
 		return uninstallOSService(out)
 	case "status":
+		fs := flag.NewFlagSet("service status", flag.ContinueOnError)
+		fs.SetOutput(out)
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
 		if svc, ok := detectInstalledOSService(); ok {
 			fmt.Fprintf(out, "开机自启服务已安装（%s）\n配置：%s\n程序：%s\n地址：%s\n数据：%s\n",
 				svc.Manager, svc.FilePath, svc.ExePath, svc.Addr, svc.DataPath)

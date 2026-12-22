@@ -350,7 +350,7 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 		MaxWakesPerHour  int             `json:"maxWakesPerHour"`
 		Enabled          *bool           `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -414,7 +414,7 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 		MaxWakesPerHour  *int             `json:"maxWakesPerHour"`
 		Enabled          *bool            `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

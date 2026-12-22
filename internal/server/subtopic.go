@@ -6,18 +6,34 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 	sourceTopicID := strings.TrimSpace(r.PathValue("id"))
-	var body engine.SpawnSubtopicRequest
+	var body struct {
+		engine.SpawnSubtopicRequest
+		ProjectPaths []string `json:"projectPaths"`
+	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if relay.IsRemoteTunnel(r.Context()) {
+		if len(body.ProjectPaths) > 0 {
+			writePermissionDenied(w, errRemoteProjectPathForbidden.Error())
+			return
+		}
+		validatedPIDs, err := s.validateRemoteProjectIDs(r.Context(), body.ProjectIDs)
+		if err != nil {
+			writeEnsureProjectErr(w, err)
+			return
+		}
+		body.ProjectIDs = validatedPIDs
+	}
 	body.SourceTopicID = sourceTopicID
-	res, err := s.engine.SpawnSubtopic(r.Context(), body)
+	res, err := s.engine.SpawnSubtopic(r.Context(), body.SpawnSubtopicRequest)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return

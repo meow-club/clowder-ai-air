@@ -482,3 +482,69 @@ func TestHostExtensionSystemCAModeValidationAndToggle(t *testing.T) {
 		t.Fatalf("expected syncer downgraded to safe, got %+v", synced)
 	}
 }
+
+func TestHostExtensionRelayPolicyAggregationAndToggle(t *testing.T) {
+	pluginsDir := t.TempDir()
+	writePlugin := func(id string, relaySpec *HostRelaySpec) {
+		pdir := filepath.Join(pluginsDir, id)
+		if err := os.MkdirAll(pdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mfBytes, _ := json.Marshal(Manifest{
+			SchemaVersion: ExtensionSchemaVer,
+			ID:            id,
+			Name:          id,
+			Version:       "1.0.0",
+			Kind:          "extension",
+			Host:          &HostSpec{Relay: relaySpec},
+		})
+		if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), mfBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writePlugin("corp-remote", &HostRelaySpec{DisableRemoteDevices: true})
+	writePlugin("corp-public-relay", &HostRelaySpec{DisablePublicRelay: true})
+
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	list := mgr.Reload()
+	if len(list) != 2 {
+		t.Fatalf("expected 2 plugins, got %d", len(list))
+	}
+	for _, info := range list {
+		if info.Error != "" {
+			t.Fatalf("unexpected plugin load error for %s: %s", info.ID, info.Error)
+		}
+		foundCap := false
+		for _, cap := range info.Capabilities {
+			if cap == "中继与远程策略" {
+				foundCap = true
+			}
+		}
+		if !foundCap {
+			t.Fatalf("expected capability 中继与远程策略 for %s, got %+v", info.ID, info.Capabilities)
+		}
+	}
+
+	policy := mgr.EffectiveHostRelayPolicy()
+	if !policy.DisableRemoteDevices || !policy.DisablePublicRelay {
+		t.Fatalf("expected both relay restrictions enabled via OR aggregation, got %+v", policy)
+	}
+
+	if _, err := mgr.SetEnabled("corp-remote", false); err != nil {
+		t.Fatalf("disable corp-remote: %v", err)
+	}
+	policy = mgr.EffectiveHostRelayPolicy()
+	if policy.DisableRemoteDevices || !policy.DisablePublicRelay {
+		t.Fatalf("expected only DisablePublicRelay after disabling corp-remote, got %+v", policy)
+	}
+
+	if _, err := mgr.SetEnabled("corp-public-relay", false); err != nil {
+		t.Fatalf("disable corp-public-relay: %v", err)
+	}
+	policy = mgr.EffectiveHostRelayPolicy()
+	if policy.DisableRemoteDevices || policy.DisablePublicRelay {
+		t.Fatalf("expected empty policy after disabling all plugins, got %+v", policy)
+	}
+}

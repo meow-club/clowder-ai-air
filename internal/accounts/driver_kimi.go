@@ -137,9 +137,9 @@ func (kimiDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alia
 }
 
 func (kimiDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
-	tok := strings.TrimSpace(token)
-	if len(tok) < 8 {
-		return Account{}, errors.New("无效的 Kimi API Key")
+	tok, err := validateAPIKey(token, 8)
+	if err != nil {
+		return Account{}, errors.New("无效的 Kimi API Key（不能包含换行、空白或控制字符）")
 	}
 	rawCred, _ := json.Marshal(map[string]string{"api_key": tok})
 	user := "kimi-key-" + shortHash([]byte(tok))

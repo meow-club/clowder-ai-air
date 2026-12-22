@@ -27,16 +27,19 @@ func findProviderKeyIdx(keys []APIProviderKey, keyID string) int {
 }
 
 func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderRequest) (APIProviderView, error) {
-	apiKey := strings.TrimSpace(req.APIKey)
-	if len(apiKey) < 6 {
-		return APIProviderView{}, errors.New("请填写有效的 API Key")
+	apiKey, err := validateAPIKey(req.APIKey, 6)
+	if err != nil {
+		return APIProviderView{}, err
 	}
 	presetID := strings.ToLower(strings.TrimSpace(req.Preset))
 	if presetID == "" {
 		presetID = "custom"
 	}
 	preset, hasPreset := findProviderPreset(presetID)
-	name := strings.TrimSpace(req.Name)
+	name, err := validateSingleLineText(req.Name, "服务商名称")
+	if err != nil {
+		return APIProviderView{}, err
+	}
 	if name == "" {
 		if hasPreset && presetID != "custom" {
 			name = preset.Name
@@ -44,7 +47,10 @@ func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderReque
 			return APIProviderView{}, errors.New("请填写服务商名称")
 		}
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	baseURL, err := validateProviderBaseURL(req.BaseURL)
+	if err != nil {
+		return APIProviderView{}, err
+	}
 	if baseURL == "" && hasPreset {
 		baseURL = preset.DefaultBaseURL
 	}
@@ -55,12 +61,18 @@ func (m *Manager) CreateProvider(ctx context.Context, req CreateAPIProviderReque
 	if strings.TrimSpace(req.Protocol) == "" && hasPreset && preset.Protocol != "" {
 		proto = preset.Protocol
 	}
-	models := normalizeModelsList(req.Models)
+	models, err := validateProviderModels(req.Models)
+	if err != nil {
+		return APIProviderView{}, err
+	}
 	if len(models) == 0 && hasPreset && len(preset.DefaultModels) > 0 {
 		models = append([]string{}, preset.DefaultModels...)
 	}
 	targets := m.providerTargets(req.Targets)
-	keyAlias := strings.TrimSpace(req.KeyAlias)
+	keyAlias, err := validateSingleLineText(req.KeyAlias, "Key 备注")
+	if err != nil {
+		return APIProviderView{}, err
+	}
 	if keyAlias == "" {
 		keyAlias = "默认 Key"
 	}
@@ -144,7 +156,11 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, req UpdateAPIPr
 	}
 
 	if req.Name != nil {
-		n := strings.TrimSpace(*req.Name)
+		n, err := validateSingleLineText(*req.Name, "服务商名称")
+		if err != nil {
+			m.mu.Unlock()
+			return APIProviderView{}, err
+		}
 		if n == "" {
 			m.mu.Unlock()
 			return APIProviderView{}, errors.New("服务商名称不能为空")
@@ -155,10 +171,24 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, req UpdateAPIPr
 		p.Protocol = normalizeProtocol(*req.Protocol)
 	}
 	if req.BaseURL != nil {
-		p.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
+		baseURL, err := validateProviderBaseURL(*req.BaseURL)
+		if err != nil {
+			m.mu.Unlock()
+			return APIProviderView{}, err
+		}
+		if p.Preset == "custom" && baseURL == "" {
+			m.mu.Unlock()
+			return APIProviderView{}, errors.New("自定义端点需要填写 Base URL")
+		}
+		p.BaseURL = baseURL
 	}
 	if req.Models != nil {
-		p.Models = normalizeModelsList(*req.Models)
+		models, err := validateProviderModels(*req.Models)
+		if err != nil {
+			m.mu.Unlock()
+			return APIProviderView{}, err
+		}
+		p.Models = models
 	}
 	if req.Targets != nil {
 		p.Targets = m.providerTargets(req.Targets)
@@ -233,9 +263,13 @@ func (m *Manager) DeleteProvider(ctx context.Context, id string) ([]string, erro
 }
 
 func (m *Manager) AddProviderKey(ctx context.Context, providerID string, req AddAPIProviderKeyRequest) (APIProviderView, error) {
-	apiKey := strings.TrimSpace(req.APIKey)
-	if len(apiKey) < 6 {
-		return APIProviderView{}, errors.New("请填写有效的 API Key")
+	apiKey, err := validateAPIKey(req.APIKey, 6)
+	if err != nil {
+		return APIProviderView{}, err
+	}
+	alias, err := validateSingleLineText(req.Alias, "Key 备注")
+	if err != nil {
+		return APIProviderView{}, err
 	}
 
 	m.mu.Lock()
@@ -249,7 +283,6 @@ func (m *Manager) AddProviderKey(ctx context.Context, providerID string, req Add
 
 	p := v.Providers[idx]
 	now := time.Now().UTC()
-	alias := strings.TrimSpace(req.Alias)
 	if alias == "" {
 		alias = fmt.Sprintf("备用 Key %d", len(p.Keys)+1)
 	}
@@ -311,13 +344,18 @@ func (m *Manager) UpdateProviderKey(ctx context.Context, providerID, keyID strin
 	now := time.Now().UTC()
 	needSync := false
 	if req.Alias != nil {
-		p.Keys[kIdx].Alias = strings.TrimSpace(*req.Alias)
+		alias, err := validateSingleLineText(*req.Alias, "Key 备注")
+		if err != nil {
+			m.mu.Unlock()
+			return APIProviderView{}, err
+		}
+		p.Keys[kIdx].Alias = alias
 	}
 	if req.APIKey != nil {
-		nk := strings.TrimSpace(*req.APIKey)
-		if len(nk) < 6 {
+		nk, err := validateAPIKey(*req.APIKey, 6)
+		if err != nil {
 			m.mu.Unlock()
-			return APIProviderView{}, errors.New("API Key 格式无效")
+			return APIProviderView{}, err
 		}
 		p.Keys[kIdx].APIKey = nk
 		delete(m.providerProbes, providerKeyProbeCacheKey(providerID, keyID))

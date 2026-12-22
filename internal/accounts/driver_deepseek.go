@@ -120,24 +120,7 @@ func (deepseekDriver) WriteLive(_ context.Context, m *Manager, acc Account) erro
 	if stored.APIKey == "" {
 		return errors.New("缺少 DeepSeek API Key")
 	}
-	envPath := filepath.Join(dir, ".env")
-	var lines []string
-	replaced := false
-	if raw, err := os.ReadFile(envPath); err == nil {
-		for _, ln := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
-			k, _, ok := strings.Cut(strings.TrimSpace(ln), "=")
-			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
-				lines = append(lines, "DEEPSEEK_API_KEY="+stored.APIKey)
-				replaced = true
-			} else if ln != "" {
-				lines = append(lines, ln)
-			}
-		}
-	}
-	if !replaced {
-		lines = append(lines, "DEEPSEEK_API_KEY="+stored.APIKey)
-	}
-	return writeFileAtomic(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	return syncDSHEnvFile(filepath.Join(dir, ".env"), map[string]string{"DEEPSEEK_API_KEY": stored.APIKey}, nil)
 }
 
 func (deepseekDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
@@ -149,9 +132,9 @@ func (deepseekDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, _, _ 
 }
 
 func (deepseekDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
-	key := strings.TrimSpace(token)
-	if len(key) < 8 {
-		return Account{}, errors.New("无效的 DeepSeek API Key")
+	key, err := validateAPIKey(token, 8)
+	if err != nil {
+		return Account{}, errors.New("无效的 DeepSeek API Key（不能包含换行、空白或控制字符）")
 	}
 	user := "dsh-" + shortHash([]byte(key))
 	blob, _ := json.Marshal(dshStoredAuth{APIKey: key})

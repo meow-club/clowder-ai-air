@@ -121,8 +121,8 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		LANPort       *int      `json:"lanPort"`
 		ExtraLANAddrs *[]string `json:"extraLanAddrs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	if (body.DefaultCatID != nil || body.ExposedCatIDs != nil) && !isTrustedFriendOwnerChannel(r.Context()) {
@@ -167,8 +167,8 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		Code  string `json:"code"`
 		Alias string `json:"alias,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	fv, via, err := s.friends.AddByInvite(r.Context(), body.Code, body.Alias)
@@ -200,8 +200,8 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 		ShareNote      *string   `json:"shareNote"`
 		ExposedCatIDs  *[]string `json:"exposedCatIds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	sensitive := body.ReplyPolicy != nil || body.ShareNote != nil || body.ExposedCatIDs != nil
@@ -308,8 +308,8 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		TopicID  string `json:"topicId,omitempty"`
 		AgentID  string `json:"agentId,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 

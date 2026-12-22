@@ -173,7 +173,7 @@ func (s *Server) handleSetAutoCheck(w http.ResponseWriter, r *http.Request) {
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		writeDecodeErr(w, err, "enabled must be a boolean")
 		return
 	}
 	if err := s.store.SetSetting(r.Context(), autoCheckKey, strconv.FormatBool(*body.Enabled)); err != nil {
@@ -199,7 +199,7 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 		Channel *string `json:"channel"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Channel == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("channel must be \"stable\" or \"beta\""))
+		writeDecodeErr(w, err, "channel must be \"stable\" or \"beta\"")
 		return
 	}
 	raw := strings.TrimSpace(*body.Channel)

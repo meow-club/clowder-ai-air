@@ -3,9 +3,13 @@ package accounts
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 type providerTargetSyncer struct {
@@ -225,6 +229,108 @@ func sanitizeProviderSlug(raw string) string {
 		out = strings.Trim(out[:32], "-")
 	}
 	return out
+}
+
+func hasControlOrLineBreak(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAPIKey(raw string, minLen int) (string, error) {
+	if strings.ContainsAny(raw, "\r\n\x00") || hasControlOrLineBreak(raw) {
+		return "", errors.New("API Key 不能包含换行或控制字符")
+	}
+	key := strings.TrimSpace(raw)
+	if len(key) < minLen {
+		return "", errors.New("请填写有效的 API Key")
+	}
+	if len(key) > 4096 {
+		return "", errors.New("API Key 长度超出限制")
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", errors.New("API Key 不能包含空白、换行或控制字符")
+		}
+	}
+	return key, nil
+}
+
+func validateEnvKey(key string) error {
+	if key == "" {
+		return errors.New("环境变量名不能为空")
+	}
+	for i := 0; i < len(key); i++ {
+		b := key[i]
+		isLetter := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_'
+		isDigit := b >= '0' && b <= '9'
+		if i == 0 && !isLetter {
+			return errors.New("环境变量名格式无效")
+		}
+		if !isLetter && !isDigit {
+			return errors.New("环境变量名格式无效")
+		}
+	}
+	return nil
+}
+
+func validateEnvValue(val string) error {
+	if val == "" {
+		return errors.New("环境变量值不能为空")
+	}
+	for i := 0; i < len(val); i++ {
+		if val[i] < 0x21 || val[i] > 0x7e {
+			return errors.New("环境变量值包含非法换行、空白或控制字符")
+		}
+	}
+	return nil
+}
+
+func validateSingleLineText(raw, fieldLabel string) (string, error) {
+	if hasControlOrLineBreak(raw) {
+		return "", fmt.Errorf("%s不能包含换行或控制字符", fieldLabel)
+	}
+	return strings.TrimSpace(raw), nil
+}
+
+func validateProviderBaseURL(raw string) (string, error) {
+	if hasControlOrLineBreak(raw) {
+		return "", errors.New("Base URL 不能包含换行或控制字符")
+	}
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" {
+		return "", nil
+	}
+	for _, r := range u {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", errors.New("Base URL 不能包含空白或控制字符")
+		}
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errors.New("Base URL 格式无效，仅支持 http:// 或 https:// 地址")
+	}
+	return u, nil
+}
+
+func validateProviderModels(models []string) ([]string, error) {
+	for _, raw := range models {
+		if hasControlOrLineBreak(raw) {
+			return nil, errors.New("模型名称不能包含换行或控制字符")
+		}
+	}
+	out := normalizeModelsList(models)
+	for _, mid := range out {
+		for _, r := range mid {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return nil, errors.New("模型名称不能包含空白、换行或控制字符")
+			}
+		}
+	}
+	return out, nil
 }
 
 func normalizeModelsList(models []string) []string {

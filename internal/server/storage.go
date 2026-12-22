@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -145,7 +143,7 @@ func (s *Server) registerStorage() {
 			PriorityPath string `json:"priorityPath"`
 			Auto         bool   `json:"auto"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeOptionalJSONWithLimit(r, &req, 64<<10); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
@@ -186,10 +184,7 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Targets []storage.Target `json:"targets"`
 		}
-		defer r.Body.Close()
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
+		if err := decodeStrictJSONWithLimit(r, &req, largeJSONBodyLimitBytes); err != nil {
 			writeErr(w, 400, err)
 			return
 		}

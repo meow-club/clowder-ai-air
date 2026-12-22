@@ -5,6 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import { detectInviteInput } from "./friendsUtils";
 
 export interface AddFriendModalProps {
+  publicRelayDisabled?: boolean;
   onClose: () => void;
   onAdded: (deviceId: string, snapshot: FriendsSnapshot) => void;
   onFlashNotice: (text: string, isError?: boolean) => void;
@@ -51,7 +52,7 @@ function InviteDetectHint({ detected }: { detected: ReturnType<typeof detectInvi
   );
 }
 
-export function AddFriendModal({ onClose, onAdded, onFlashNotice }: AddFriendModalProps) {
+export function AddFriendModal({ publicRelayDisabled, onClose, onAdded, onFlashNotice }: AddFriendModalProps) {
   const { L } = useI18n();
   const [addCode, setAddCode] = useState("");
   const [addAlias, setAddAlias] = useState("");
@@ -89,10 +90,15 @@ export function AddFriendModal({ onClose, onAdded, onFlashNotice }: AddFriendMod
         </div>
         <div className="friends-modal-body">
           <p className="friends-modal-desc">
-            {L(
-              "输入短码或直接粘贴朋友发来的整段邀请消息，自动按「内网优先 → 官方中继」完成双向加密握手。",
-              "Enter a short code or paste the invite message to complete an E2EE handshake (LAN first, relay fallback).",
-            )}
+            {publicRelayDisabled
+              ? L(
+                  "当前环境仅启用内网直连，请粘贴朋友发来的离线邀请码（clowder-f2://…）完成局域网加密握手。",
+                  "LAN-only mode is active. Paste your friend's offline invite code (clowder-f2://…) to complete a local E2EE handshake.",
+                )
+              : L(
+                  "输入短码或直接粘贴朋友发来的整段邀请消息，自动按「内网优先 → 官方中继」完成双向加密握手。",
+                  "Enter a short code or paste the invite message to complete an E2EE handshake (LAN first, relay fallback).",
+                )}
           </p>
           <div className="friends-add-code-card">
             <textarea

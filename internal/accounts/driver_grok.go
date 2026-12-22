@@ -165,9 +165,9 @@ func (grokDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alia
 }
 
 func (grokDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
-	tok := strings.TrimSpace(token)
-	if len(tok) < 8 {
-		return Account{}, errors.New("无效的 Grok API Key")
+	tok, err := validateAPIKey(token, 8)
+	if err != nil {
+		return Account{}, errors.New("无效的 Grok API Key（不能包含换行、空白或控制字符）")
 	}
 	authBytes, _ := json.Marshal(map[string]string{"key": tok})
 	user := "grok-key-" + shortHash([]byte(tok))
