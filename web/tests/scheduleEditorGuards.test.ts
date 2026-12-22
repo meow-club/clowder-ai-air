@@ -4,6 +4,9 @@ import {
   canCommitTimeForTask,
   createSerialSaveQueue,
   resolveCreateTimeBlock,
+  resolvePropSyncValue,
+  resolveSaveStateAfterPatch,
+  shouldClearTimeSaveError,
   shouldShowSavedFeedback,
 } from "../src/components/schedules/scheduleEditorGuards.ts";
 
@@ -72,4 +75,28 @@ test("createSerialSaveQueue serializes writes and coalesces to latest draft with
     { value: "04:00", hasMore: true },
     { value: "05:00", hasMore: false },
   ]);
+});
+
+test("resolvePropSyncValue preserves user raw input while prop is unchanged and syncs only on external change", () => {
+  // User typed "0 7 * * *" while prop is still "0 3 * * *" -> must NOT revert to "0 3 * * *".
+  assert.equal(resolvePropSyncValue("0 3 * * *", "0 3 * * *", "0 7 * * *", false), "0 7 * * *");
+  // User typed "Asia/Tokyo" while prop is still "UTC" -> must NOT revert to "UTC".
+  assert.equal(resolvePropSyncValue("UTC", "UTC", "Asia/Tokyo", false), "Asia/Tokyo");
+  // External prop actually updated (e.g. visual control committed) and no local error -> sync.
+  assert.equal(resolvePropSyncValue("0 3 * * *", "0 8 * * *", "0 7 * * *", false), "0 8 * * *");
+  // External prop updated while local error exists -> keep user's offending input.
+  assert.equal(resolvePropSyncValue("0 3 * * *", "0 8 * * *", "0 9", true), "0 9");
+});
+
+test("resolveSaveStateAfterPatch returns idle instead of stalling on saving when time gate is invalid or pending", () => {
+  assert.equal(resolveSaveStateAfterPatch({ error: "", pending: false }), "saved");
+  assert.equal(resolveSaveStateAfterPatch({ error: "empty tz", pending: false }), "idle");
+  assert.equal(resolveSaveStateAfterPatch({ error: "", pending: true }), "idle");
+});
+
+test("shouldClearTimeSaveError clears stale validating banner once time gate becomes clean", () => {
+  assert.equal(shouldClearTimeSaveError({ error: "", pending: false }, true), true);
+  assert.equal(shouldClearTimeSaveError({ error: "", pending: true }, true), false);
+  assert.equal(shouldClearTimeSaveError({ error: "bad cron", pending: false }, true), false);
+  assert.equal(shouldClearTimeSaveError({ error: "", pending: false }, false), false);
 });

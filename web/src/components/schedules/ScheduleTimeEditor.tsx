@@ -18,7 +18,7 @@ import {
   type VisualRule,
 } from "../../lib/scheduleCron";
 import { SelectField } from "../../ui/SelectField";
-import type { TimeGateState } from "./scheduleEditorGuards";
+import { resolvePropSyncValue, type TimeGateState } from "./scheduleEditorGuards";
 
 export interface ScheduleTimeEditorProps {
   scheduleId: string;
@@ -482,6 +482,33 @@ function TimezoneSection({
   );
 }
 
+function ReplaceConfirmNotice({
+  cronExpr,
+  onCancel,
+  onConfirm,
+}: {
+  cronExpr: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="tp-notice is-confirm" role="alert">
+      <span className="tp-notice-msg">
+        <span>{L("当前为自定义规则", "Current custom rule")}</span>
+        <code className="tp-notice-code">{cronExpr}</code>
+        <span>{L("，切换将替换为简单规则。", "— switching will replace it with a simple rule.")}</span>
+      </span>
+      <span className="tp-notice-actions">
+        <button type="button" className="btn btn-sm" onClick={onCancel}>{L("取消", "Cancel")}</button>
+        <button type="button" className="btn primary btn-sm" onClick={onConfirm}>
+          {L("使用简单规则替换", "Replace with simple rule")}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 export function ScheduleTimeEditor({
   scheduleId,
   cronExpr,
@@ -516,30 +543,43 @@ export function ScheduleTimeEditor({
     setLocalTzErr,
   });
 
+  const prevCronPropRef = useRef(cronExpr);
   useEffect(() => {
-    if (!localCronErr && rawCron.trim() === cronExpr.trim()) return;
-    if (!localCronErr) setRawCron(cronExpr);
-  }, [cronExpr, localCronErr, rawCron]);
+    const prev = prevCronPropRef.current;
+    prevCronPropRef.current = cronExpr;
+    if (prev !== cronExpr) {
+      setRawCron((cur) => resolvePropSyncValue(prev, cronExpr, cur, Boolean(localCronErr)));
+    }
+  }, [cronExpr, localCronErr]);
 
+  const prevTzPropRef = useRef(timezone);
   useEffect(() => {
-    if (!localTzErr && rawTz.trim() === timezone.trim()) return;
-    if (!localTzErr) setRawTz(timezone);
-  }, [timezone, localTzErr, rawTz]);
+    const prev = prevTzPropRef.current;
+    prevTzPropRef.current = timezone;
+    if (prev !== timezone) {
+      setRawTz((cur) => resolvePropSyncValue(prev, timezone, cur, Boolean(localTzErr)));
+    }
+  }, [timezone, localTzErr]);
 
   useEffect(() => {
     onRegisterFocusError(() => {
-      if (localTzErr || rawTz.trim() !== timezone.trim()) {
+      if (localTzErr || (manualTzOpen && rawTz.trim() !== timezone.trim())) {
         setManualTzOpen(true);
         window.requestAnimationFrame(() => tzInputRef.current?.focus());
         return;
       }
-      if (localCronErr || rawCron.trim() !== cronExpr.trim() || (preview.status === "error" && preview.isValidation)) {
+      if (
+        localCronErr ||
+        rawCron.trim() !== cronExpr.trim() ||
+        preview.status === "loading" ||
+        (preview.status === "error" && preview.isValidation)
+      ) {
         setAdvancedOpen(true);
         window.requestAnimationFrame(() => cronInputRef.current?.focus());
       }
     });
     return () => onRegisterFocusError(null);
-  }, [localTzErr, localCronErr, rawTz, timezone, rawCron, cronExpr, preview, onRegisterFocusError]);
+  }, [localTzErr, localCronErr, manualTzOpen, rawTz, timezone, rawCron, cronExpr, preview, onRegisterFocusError]);
 
   const rawDirtyRef = useRef(false);
   rawDirtyRef.current = rawCron.trim() !== cronExpr.trim() || rawTz.trim() !== timezone.trim();
@@ -582,19 +622,11 @@ export function ScheduleTimeEditor({
       />
 
       {isComplex && pendingReplaceFreq && (
-        <div className="tp-notice is-confirm" role="alert">
-          <span className="tp-notice-msg">
-            <span>{L("当前为自定义规则", "Current custom rule")}</span>
-            <code className="tp-notice-code">{cronExpr}</code>
-            <span>{L("，切换将替换为简单规则。", "— switching will replace it with a simple rule.")}</span>
-          </span>
-          <span className="tp-notice-actions">
-            <button type="button" className="btn btn-sm" onClick={() => setPendingReplaceFreq(null)}>{L("取消", "Cancel")}</button>
-            <button type="button" className="btn primary btn-sm" onClick={() => { applyRule({ ...defaultVisualRule(), freq: pendingReplaceFreq }); setAdvancedOpen(false); }}>
-              {L("使用简单规则替换", "Replace with simple rule")}
-            </button>
-          </span>
-        </div>
+        <ReplaceConfirmNotice
+          cronExpr={cronExpr}
+          onCancel={() => setPendingReplaceFreq(null)}
+          onConfirm={() => { applyRule({ ...defaultVisualRule(), freq: pendingReplaceFreq }); setAdvancedOpen(false); }}
+        />
       )}
 
       {!isComplex && (

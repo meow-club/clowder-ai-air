@@ -82,3 +82,33 @@ export function resolveCreateTimeBlock(state: TimeGateState): "ok" | "error" | "
 export function shouldShowSavedFeedback(state: TimeGateState): boolean {
   return !state.error && !state.pending;
 }
+
+/**
+ * Resolves whether an external prop update should sync into a local text buffer.
+ * Never overwrites the user's in-progress typing when the prop itself did not change.
+ */
+export function resolvePropSyncValue(
+  prevProp: string,
+  nextProp: string,
+  currentInput: string,
+  hasLocalError: boolean,
+): string {
+  if (prevProp === nextProp) return currentInput;
+  return hasLocalError ? currentInput : nextProp;
+}
+
+/**
+ * Computes the next saveState after a PATCH settles successfully.
+ * When time editing is invalid or pending, returns "idle" instead of stalling
+ * at "saving" or flashing a misleading "saved" pill.
+ */
+export function resolveSaveStateAfterPatch(state: TimeGateState): "saved" | "idle" {
+  return shouldShowSavedFeedback(state) ? "saved" : "idle";
+}
+
+export function shouldClearTimeSaveError(
+  gate: TimeGateState,
+  errorFromTimeGate: boolean,
+): boolean {
+  return errorFromTimeGate && !gate.error && !gate.pending;
+}
