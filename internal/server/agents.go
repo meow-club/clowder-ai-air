@@ -167,9 +167,9 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		// Automatic scan: reuse the full Stage 1 + Stage 2 harness probe pipeline so
-		// auto-provisioning never bypasses compatibility checks or invokes unsupported auth subcommands.
-		detected, err := s.getHarnesses(r.Context(), true)
+		// Automatic scan: reuse the full Stage 1 + Stage 2 harness probe pipeline without
+		// premature auto-provisioning so SyncInstalledAgents owns creation and reports `created`.
+		detected, err := s.getHarnessesWithOptions(r.Context(), true, false)
 		if err != nil {
 			writeErr(w, http.StatusRequestTimeout, err)
 			return

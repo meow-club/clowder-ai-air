@@ -105,6 +105,59 @@ func TestEvaluateSingleAgentReadinessOutdatedBeforeAccountBinding(t *testing.T) 
 	}
 }
 
+func TestSyncDetectedAgentsReturnsCreatedOnBlankInstall(t *testing.T) {
+	isolateAccountsTestEnv(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "sync-created.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	srv.detectHarnessesFn = func(_ context.Context) []runtime.DetectedHarness {
+		return []runtime.DetectedHarness{
+			{
+				ID:           "claude",
+				Installed:    true,
+				Path:         "/usr/local/bin/claude",
+				Version:      "v2.1.353",
+				CompatStatus: runtime.CompatStatusCompatible,
+				AuthStatus:   runtime.AuthStateLoggedIn,
+			},
+		}
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/v1/agents/sync-detected", "application/json", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var out struct {
+		Created       []store.Agent `json:"created"`
+		Agents        []store.Agent `json:"agents"`
+		ReadyAdapters []string      `json:"readyAdapters"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Created) != 1 || out.Created[0].Adapter != "claude" {
+		t.Fatalf("expected 1 created claude agent on first blank-install rescan, got %+v", out)
+	}
+	if len(out.Agents) != 1 || len(out.ReadyAdapters) != 1 || out.ReadyAdapters[0] != "claude" {
+		t.Fatalf("unexpected agents/readyAdapters: %+v", out)
+	}
+}
+
 func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 	isolateAccountsTestEnv(t)
 	ctx := context.Background()

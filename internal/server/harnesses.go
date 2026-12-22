@@ -103,6 +103,10 @@ func (s *Server) WarmHarnesses(ctx context.Context) {
 }
 
 func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.DetectedHarness, error) {
+	return s.getHarnessesWithOptions(ctx, refresh, true)
+}
+
+func (s *Server) getHarnessesWithOptions(ctx context.Context, refresh bool, autoProvision bool) ([]runtime.DetectedHarness, error) {
 	for {
 		s.harnessesMu.Lock()
 		if !refresh && len(s.harnessesCache) > 0 {
@@ -125,11 +129,11 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 		s.harnessesInFlight = ch
 		s.harnessesMu.Unlock()
 
-		return s.probeAndCacheHarnesses(refresh, ch)
+		return s.probeAndCacheHarnesses(refresh, autoProvision, ch)
 	}
 }
 
-func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
+func (s *Server) probeAndCacheHarnesses(refresh bool, autoProvision bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
 	finishInFlight := func() {
 		s.harnessesInFlight = nil
 		close(inFlightCh)
@@ -153,7 +157,11 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 		return nil, err
 	}
 	probeCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
-	detected := runtime.DetectLocalHarnesses(probeCtx)
+	detect := runtime.DetectLocalHarnesses
+	if s.detectHarnessesFn != nil {
+		detect = s.detectHarnessesFn
+	}
+	detected := detect(probeCtx)
 	cancel()
 	if err := baseCtx.Err(); err != nil {
 		s.harnessesMu.Lock()
@@ -173,8 +181,10 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 		}
 	}
 	s.syncNewLibraryTargets()
-	s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
-	s.publishAgentsChanged(context.Background(), nil)
+	if autoProvision {
+		s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
+		s.publishAgentsChanged(context.Background(), nil)
+	}
 	return detected, nil
 }
 

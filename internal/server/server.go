@@ -95,6 +95,7 @@ type Server struct {
 	harnessesMu         sync.Mutex
 	harnessesCache      []runtime.DetectedHarness
 	harnessesInFlight   chan struct{}
+	detectHarnessesFn   func(context.Context) []runtime.DetectedHarness
 	autoProvisionMu     sync.Mutex
 	loginMgr            *runtime.LoginManager
 	authFailureMu       sync.RWMutex

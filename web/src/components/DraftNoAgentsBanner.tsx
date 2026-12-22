@@ -448,7 +448,8 @@ export function DraftNoAgentsBanner({
     try {
       const res = await api.syncDetectedAgents();
       if (onAgentsChanged) await onAgentsChanged();
-      if (onRefreshHarnesses) await onRefreshHarnesses(true);
+      // Pull the freshly probed server cache without triggering a second ?refresh=1 full CLI probe.
+      if (onRefreshHarnesses) await onRefreshHarnesses(false);
       if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
         const skipped = res.skippedUnauthenticated ?? [];
         if (skipped.length > 0) {
