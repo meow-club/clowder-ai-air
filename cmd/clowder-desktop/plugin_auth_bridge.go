@@ -20,13 +20,16 @@ type desktopPluginAuthResult struct {
 
 type desktopPluginAuthHandler interface {
 	CapturePluginSourceAuth(ctx context.Context, pluginID, sourceID string) (desktopPluginAuthResult, error)
+	CaptureFeedbackAuth(ctx context.Context, pluginID string) (desktopPluginAuthResult, error)
 }
 
 type desktopPluginAuthController struct {
-	dataPath        string
-	captureMu       sync.Mutex
-	resolveSourceFn func(pluginID, sourceID string) (plugins.ActivePluginSource, bool)
-	captureAuthFn   func(ctx context.Context, src plugins.ActivePluginSource) (*plugins.AppUpdateAuthSession, error)
+	dataPath          string
+	captureMu         sync.Mutex
+	resolveSourceFn   func(pluginID, sourceID string) (plugins.ActivePluginSource, bool)
+	captureAuthFn     func(ctx context.Context, src plugins.ActivePluginSource) (*plugins.AppUpdateAuthSession, error)
+	resolveFeedbackFn func(pluginID string) (plugins.ActiveFeedbackProvider, bool)
+	captureFeedbackFn func(ctx context.Context, prov plugins.ActiveFeedbackProvider) (*plugins.AppUpdateAuthSession, error)
 }
 
 func newDesktopPluginAuthController(dataPath string) *desktopPluginAuthController {
@@ -82,6 +85,50 @@ func (c *desktopPluginAuthController) CapturePluginSourceAuth(
 	}, nil
 }
 
+func (c *desktopPluginAuthController) CaptureFeedbackAuth(
+	ctx context.Context,
+	pluginID string,
+) (desktopPluginAuthResult, error) {
+	pid := strings.ToLower(strings.TrimSpace(pluginID))
+	var (
+		prov plugins.ActiveFeedbackProvider
+		ok   bool
+	)
+	if c.resolveFeedbackFn != nil {
+		prov, ok = c.resolveFeedbackFn(pid)
+	} else {
+		prov, ok = plugins.LoadActiveFeedbackProvider(c.dataPath, pid)
+	}
+	if !ok {
+		return desktopPluginAuthResult{}, fmt.Errorf("%w: 未找到已启用的反馈通道插件", errInvalidSystemRequest)
+	}
+	if !prov.HasBrowserAuth() {
+		return desktopPluginAuthResult{}, fmt.Errorf("%w: 反馈通道 %q 未配置浏览器登录方式", errInvalidSystemRequest, prov.Spec.Provider)
+	}
+
+	c.captureMu.Lock()
+	defer c.captureMu.Unlock()
+
+	captureFn := c.captureFeedbackFn
+	if captureFn == nil {
+		captureFn = captureFeedbackAuth
+	}
+	sess, err := captureFn(ctx, prov)
+	if err != nil {
+		if errors.Is(err, errAuthBrowserCancelled) {
+			return desktopPluginAuthResult{OK: false, Cancelled: true}, nil
+		}
+		return desktopPluginAuthResult{}, err
+	}
+	if err := prov.SaveAuthSession(sess); err != nil {
+		return desktopPluginAuthResult{}, fmt.Errorf("保存登录凭据失败: %w", err)
+	}
+	return desktopPluginAuthResult{
+		OK:         true,
+		CapturedAt: sess.CapturedAt,
+	}, nil
+}
+
 func (b *desktopBridge) SetPluginAuthHandler(h desktopPluginAuthHandler) {
 	b.pluginAuthMu.Lock()
 	b.pluginAuthCtrl = h
@@ -114,6 +161,7 @@ func (b *desktopBridge) handlePluginAuthCapture(w http.ResponseWriter, r *http.R
 		return
 	}
 	var req struct {
+		Kind     string `json:"kind"`
 		PluginID string `json:"pluginId"`
 		SourceID string `json:"sourceId"`
 	}
@@ -121,7 +169,19 @@ func (b *desktopBridge) handlePluginAuthCapture(w http.ResponseWriter, r *http.R
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid plugin auth payload"})
 		return
 	}
-	res, err := h.CapturePluginSourceAuth(r.Context(), req.PluginID, req.SourceID)
+	var (
+		res desktopPluginAuthResult
+		err error
+	)
+	switch strings.ToLower(strings.TrimSpace(req.Kind)) {
+	case "feedback":
+		res, err = h.CaptureFeedbackAuth(r.Context(), req.PluginID)
+	case "", "plugin_source":
+		res, err = h.CapturePluginSourceAuth(r.Context(), req.PluginID, req.SourceID)
+	default:
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported plugin auth kind"})
+		return
+	}
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, errInvalidSystemRequest) {

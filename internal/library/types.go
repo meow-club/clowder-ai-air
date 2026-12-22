@@ -250,14 +250,15 @@ type TargetInfo struct {
 
 // InstrSetView enriches InstrSet with its markdown body and line count for UI/CLI rendering.
 type InstrSetView struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	On      bool     `json:"on"`
-	Agents  []string `json:"agents"`
-	Picked  bool     `json:"picked"`
-	Text    string   `json:"text"`
-	Lines   int      `json:"lines"`
-	Builtin bool     `json:"builtin,omitempty"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	On        bool     `json:"on"`
+	Agents    []string `json:"agents"`
+	Picked    bool     `json:"picked"`
+	Text      string   `json:"text"`
+	Lines     int      `json:"lines"`
+	Builtin   bool     `json:"builtin,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
 }
 
 // SkillView enriches Skill with live description and folder metadata.
@@ -271,6 +272,7 @@ type SkillView struct {
 	Path        string   `json:"path"`
 	HasSkillMD  bool     `json:"hasSkillMd"`
 	UpdatedAt   string   `json:"updatedAt,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
 }
 
 // DiscoveredMCP describes an MCP server found in a local agent config that is not yet in the library.
@@ -298,6 +300,7 @@ type ProjectView struct {
 	Skills      map[string][]string `json:"skills"`
 	Servers     map[string][]string `json:"servers"`
 	PlacedCount int                 `json:"placedCount"`
+	Truncated   bool                `json:"truncated,omitempty"`
 }
 
 // MCPRouterServerInfo reports cached tool count and probe health for one library MCP server.

@@ -55,6 +55,7 @@ type Schedule struct {
 	LastCheckStatus  string            `json:"lastCheckStatus,omitempty"` // "" | "matched" | "skipped" | "error"
 	LastCheckSummary string            `json:"lastCheckSummary,omitempty"`
 	NextRunAt        *time.Time        `json:"nextRunAt,omitempty"`
+	Truncated        bool              `json:"truncated,omitempty"`
 	CreatedAt        time.Time         `json:"createdAt"`
 	UpdatedAt        time.Time         `json:"updatedAt"`
 }
@@ -106,6 +107,7 @@ type IngressSource struct {
 	MaxWakesPerHour  int        `json:"maxWakesPerHour"`
 	Enabled          bool       `json:"enabled"`
 	LastEventAt      *time.Time `json:"lastEventAt,omitempty"`
+	Truncated        bool       `json:"truncated,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 }
@@ -215,6 +217,7 @@ type Agent struct {
 	RuntimeUnavailableKind   string       `json:"runtimeUnavailableKind,omitempty"` // "missing_cli" | "outdated_cli" | "auth"
 	RuntimeUnavailableReason string       `json:"runtimeUnavailableReason,omitempty"`
 	SortOrder                int          `json:"sortOrder"`
+	Truncated                bool         `json:"truncated,omitempty"`
 	CreatedAt                time.Time    `json:"createdAt"`
 	UpdatedAt                time.Time    `json:"updatedAt"`
 }
@@ -225,6 +228,7 @@ type Project struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
 	Path             string    `json:"path"`
+	Truncated        bool      `json:"truncated,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
@@ -289,6 +293,7 @@ type Topic struct {
 	Archived            bool              `json:"archived"`
 	ArchivedAt          *time.Time        `json:"archivedAt,omitempty"`
 	DMCountUsed         int               `json:"dmCountUsed"`
+	Truncated           bool              `json:"truncated,omitempty"`
 	CreatedAt           time.Time         `json:"createdAt"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
 	LastActivityAt      time.Time         `json:"lastActivityAt"`
@@ -475,6 +480,7 @@ type Work struct {
 	LatestVersion int           `json:"latestVersion"`
 	Latest        *WorkVersion  `json:"latest,omitempty"`
 	Versions      []WorkVersion `json:"versions,omitempty"`
+	Truncated     bool          `json:"truncated,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
 	UpdatedAt     time.Time     `json:"updatedAt"`
 }
@@ -616,6 +622,7 @@ type Approval struct {
 	ExecSummary     string               `json:"execSummary,omitempty"`
 	ExecError       string               `json:"execError,omitempty"`
 	WakePolicy      ApprovalWakePolicy   `json:"wakePolicy"`
+	Truncated       bool                 `json:"truncated,omitempty"`
 	CreatedAt       time.Time            `json:"createdAt"`
 	UpdatedAt       time.Time            `json:"updatedAt"`
 }

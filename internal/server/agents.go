@@ -30,6 +30,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipAgentsForRead(agents)
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
@@ -61,6 +62,25 @@ func (s *Server) validateAgentNameUnique(ctx context.Context, candidate store.Ag
 	return existing, nil
 }
 
+func validateAgentTextFields(a store.Agent) error {
+	if err := store.CheckMaxRunes("name", a.Name, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("displayName", a.DisplayName, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("avatar", a.Avatar, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("color", a.Color, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("model", a.Model, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	return store.CheckMaxRuneList("aliases", a.Aliases, store.MaxTitleRunes)
+}
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	var in store.Agent
 	if err := decodeJSONWithLimit(r, &in, largeJSONBodyLimitBytes); err != nil {
@@ -75,6 +95,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.DisplayName == "" {
 		in.DisplayName = in.Name
+	}
+	if err := validateAgentTextFields(in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	if _, err := s.runners.Get(in.Adapter); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -123,7 +147,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.store.CreateAgent(r.Context(), in)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.publishAgentsChanged(r.Context(), nil)
@@ -339,7 +363,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
@@ -408,6 +432,9 @@ func (s *Server) prepareAgentPatch(
 		patch.AccountID = ""
 	}
 	if err := s.validateAgentAccountBinding(ctx, patch.Adapter, patch.AccountID); err != nil {
+		return store.Agent{}, err
+	}
+	if err := validateAgentTextFields(patch); err != nil {
 		return store.Agent{}, err
 	}
 	return patch, nil

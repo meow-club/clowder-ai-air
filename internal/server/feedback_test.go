@@ -783,3 +783,170 @@ process.stdin.on("end", () => {
 		t.Fatalf("expected system prompt to use plugin feedback target:\n%s", prompt)
 	}
 }
+
+func TestFeedbackHostPluginBrowserAuthFlow(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatalf("node is required for plugin hook test: %v", err)
+	}
+	t.Cleanup(func() { engine.SetFeedbackTargetOverride(nil) })
+
+	srv, dir := newFeedbackTestServer(t)
+	pluginsDir := filepath.Join(dir, "plugins")
+	pdir := filepath.Join(pluginsDir, "forge-auth-fb")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", c => buf += c);
+process.stdin.on("end", () => {
+  const req = JSON.parse(buf || "{}");
+  const cookies = (req.payload && req.payload.credentials && req.payload.credentials.cookies) || [];
+  const sid = (cookies.find(c => c.name === "sso_sid") || {}).value || "";
+  if (req.action === "feedback_status") {
+    if (sid === "valid-cookie") {
+      console.log(JSON.stringify({ ok: true, result: { installed: false, loggedIn: true, authMethod: "browser" } }));
+      return;
+    }
+    if (sid === "expired-cookie") {
+      console.log(JSON.stringify({
+        ok: true,
+        result: { installed: false, loggedIn: false, authExpired: true, authMessage: "登录状态已过期，请重新登录" }
+      }));
+      return;
+    }
+    console.log(JSON.stringify({ ok: true, result: { installed: false, loggedIn: false } }));
+    return;
+  }
+  if (req.action === "feedback_submit") {
+    if (sid !== "valid-cookie") {
+      console.log(JSON.stringify({
+        ok: true,
+        result: { authRequired: true, authMessage: "登录已失效，请重新登录" }
+      }));
+      return;
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      result: { number: 88, url: "https://git.example.com/org/clowder-ai/issues/88" }
+    }));
+    return;
+  }
+  console.log(JSON.stringify({ ok: false, error: "unknown" }));
+});
+`
+	if err := os.WriteFile(filepath.Join(pdir, "hook.mjs"), []byte(hookScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf := plugins.Manifest{
+		SchemaVersion: plugins.ExtensionSchemaVer,
+		ID:            "forge-auth-fb",
+		Name:          "GitForge Browser Auth",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Hook: &plugins.HookSpec{
+			Command: []string{"node", "hook.mjs"},
+			Actions: []string{"feedback_status", "feedback_submit"},
+		},
+		Host: &plugins.HostSpec{
+			Feedback: &plugins.HostFeedbackSpec{
+				Provider:    "GitForge",
+				Repo:        "org/clowder-ai",
+				RepoURL:     "https://git.example.com/org/clowder-ai",
+				IssuesURL:   "https://git.example.com/org/clowder-ai/issues",
+				NewIssueURL: "https://git.example.com/org/clowder-ai/issues/new",
+				CLIName:     "forge-cli",
+				Auth: &plugins.HostAppUpdateAuthSpec{
+					LoginURL:        "https://git.example.com/org/clowder-ai/issues",
+					CookieURL:       "https://git.example.com/",
+					ReadyCookieName: "sso_sid",
+					Label:           "登录 GitForge",
+				},
+			},
+			PluginSources: []plugins.HostPluginSourceSpec{
+				{
+					ID:      "forge-src",
+					Name:    "GitForge 源",
+					RepoURL: "https://git.example.com/org/plugins",
+					Auth: &plugins.HostAppUpdateAuthSpec{
+						LoginURL:        "https://git.example.com/org/plugins",
+						CookieURL:       "https://git.example.com/",
+						ReadyCookieName: "sso_sid",
+					},
+				},
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, plugins.ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pm := plugins.NewManager(pluginsDir, nil)
+	pm.SetBundledDirs()
+	pm.Reload()
+	srv.SetPluginsManager(pm)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. No cookie yet -> directReady=false, canBrowserAuth=true, submit returns 401 authRequired.
+	code, st := doFeedbackRequest(t, ts, http.MethodGet, "/api/v1/feedback/status", nil)
+	if code != http.StatusOK || st["directReady"] != false || st["canBrowserAuth"] != true || st["authLabel"] != "登录 GitForge" {
+		t.Fatalf("unexpected initial status: code=%d body=%v", code, st)
+	}
+	code, sub := doFeedbackRequest(t, ts, http.MethodPost, "/api/v1/feedback/submit", map[string]any{
+		"type":        "bug",
+		"title":       "未登录提交",
+		"description": "应返回 401 authRequired",
+	})
+	if code != http.StatusUnauthorized || sub["authRequired"] != true || sub["canBrowserAuth"] != true || sub["pluginId"] != "forge-auth-fb" {
+		t.Fatalf("expected 401 authRequired, got code=%d body=%v", code, sub)
+	}
+
+	// 2. Saving a cookie via the same-host plugin source immediately makes feedback ready too!
+	srcs := pm.ActivePluginSources()
+	if len(srcs) != 1 {
+		t.Fatalf("expected 1 plugin source, got %d", len(srcs))
+	}
+	if err := srcs[0].SaveAuthSession(&plugins.AppUpdateAuthSession{
+		Cookies: []plugins.AppUpdateCookie{{Name: "sso_sid", Value: "valid-cookie"}},
+	}); err != nil {
+		t.Fatalf("SaveAuthSession: %v", err)
+	}
+	code, st = doFeedbackRequest(t, ts, http.MethodGet, "/api/v1/feedback/status", nil)
+	if code != http.StatusOK || st["directReady"] != true || st["authMethod"] != "browser" || st["cliInstalled"] != false || st["cliLoggedIn"] != false {
+		t.Fatalf("expected browser directReady without CLI, got code=%d body=%v", code, st)
+	}
+	code, sub = doFeedbackRequest(t, ts, http.MethodPost, "/api/v1/feedback/submit", map[string]any{
+		"type":        "bug",
+		"title":       "免 CLI 提交",
+		"description": "复用内置浏览器登录态直接创建 Issue",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("submit failed: code=%d body=%v", code, sub)
+	}
+	rec := feedbackRecordFromResponse(t, sub)
+	if rec["url"] != "https://git.example.com/org/clowder-ai/issues/88" {
+		t.Fatalf("unexpected submitted record: %v", rec)
+	}
+
+	// 3. Expired cookie reports authExpired=true and clears stale session on disk.
+	prov, ok := pm.ActiveFeedbackProvider()
+	if !ok {
+		t.Fatal("expected active feedback provider")
+	}
+	if err := prov.SaveAuthSession(&plugins.AppUpdateAuthSession{
+		Cookies: []plugins.AppUpdateCookie{{Name: "sso_sid", Value: "expired-cookie"}},
+	}); err != nil {
+		t.Fatalf("SaveAuthSession expired: %v", err)
+	}
+	code, st = doFeedbackRequest(t, ts, http.MethodGet, "/api/v1/feedback/status", nil)
+	if code != http.StatusOK || st["directReady"] != false || st["authExpired"] != true {
+		t.Fatalf("expected authExpired=true, got code=%d body=%v", code, st)
+	}
+	if left, _ := prov.LoadAuthSession(); left != nil {
+		t.Fatalf("expected expired session cleared on disk, got %+v", left)
+	}
+}

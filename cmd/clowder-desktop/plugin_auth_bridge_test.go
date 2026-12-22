@@ -103,4 +103,69 @@ func TestDesktopBridgePluginAuthCaptureRoute(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown sourceId, got %d", resp.StatusCode)
 	}
+
+	// 5. Feedback auth capture saves 0600 feedback session & syncs same-host sibling source session.
+	fbProv := plugins.ActiveFeedbackProvider{
+		PluginID:         "corp-ext",
+		PluginsDir:       pluginsDir,
+		SiblingAuthPaths: []string{src.AuthSessionPath()},
+		Spec: plugins.HostFeedbackSpec{
+			Provider: "GitForge",
+			Auth: &plugins.HostAppUpdateAuthSpec{
+				LoginURL:        "https://forge.example.com/org/app/issues",
+				CookieURL:       "https://forge.example.com/",
+				ReadyCookieName: "sso_sid",
+				Label:           "登录 GitForge",
+			},
+		},
+	}
+	ctrl.resolveFeedbackFn = func(pluginID string) (plugins.ActiveFeedbackProvider, bool) {
+		if pluginID == "" || pluginID == "corp-ext" {
+			return fbProv, true
+		}
+		return plugins.ActiveFeedbackProvider{}, false
+	}
+	var fbErr error
+	ctrl.captureFeedbackFn = func(_ context.Context, _ plugins.ActiveFeedbackProvider) (*plugins.AppUpdateAuthSession, error) {
+		if fbErr != nil {
+			return nil, fbErr
+		}
+		return &plugins.AppUpdateAuthSession{
+			Cookies: []plugins.AppUpdateCookie{{Name: "sso_sid", Value: "fb-captured-2"}},
+		}, nil
+	}
+
+	resp = post(br.token, map[string]any{"kind": "feedback", "pluginId": "corp-ext"})
+	var fbOK desktopPluginAuthResult
+	_ = json.NewDecoder(resp.Body).Decode(&fbOK)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !fbOK.OK || fbOK.Cancelled || fbOK.CapturedAt == "" {
+		t.Fatalf("unexpected feedback capture response: status=%d body=%+v", resp.StatusCode, fbOK)
+	}
+	fbSaved, err := fbProv.LoadAuthSession()
+	if err != nil || fbSaved == nil || len(fbSaved.Cookies) != 1 || fbSaved.Cookies[0].Value != "fb-captured-2" {
+		t.Fatalf("expected saved feedback auth session, got %+v err=%v", fbSaved, err)
+	}
+	// Sibling plugin source on same host should also receive the fresh cookie.
+	srcSaved, err := src.LoadAuthSession()
+	if err != nil || srcSaved == nil || len(srcSaved.Cookies) != 1 || srcSaved.Cookies[0].Value != "fb-captured-2" {
+		t.Fatalf("expected sibling plugin source session synced, got %+v err=%v", srcSaved, err)
+	}
+
+	// 6. Feedback auth cancelled -> 200 with cancelled=true.
+	fbErr = errAuthBrowserCancelled
+	resp = post(br.token, map[string]any{"kind": "feedback", "pluginId": "corp-ext"})
+	var fbCancel desktopPluginAuthResult
+	_ = json.NewDecoder(resp.Body).Decode(&fbCancel)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || fbCancel.OK || !fbCancel.Cancelled {
+		t.Fatalf("unexpected feedback cancel response: status=%d body=%+v", resp.StatusCode, fbCancel)
+	}
+
+	// 7. Unsupported kind -> 400.
+	resp = post(br.token, map[string]any{"kind": "unknown"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown kind, got %d", resp.StatusCode)
+	}
 }

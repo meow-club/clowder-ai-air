@@ -178,6 +178,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		s.decorateWork(&list[i])
 	}
+	clipWorksForRead(list)
 	writeJSON(w, http.StatusOK, map[string]any{"works": list})
 }
 
@@ -193,6 +194,7 @@ func (s *Server) handleGetWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.decorateWork(&work)
+	clipWorkForRead(&work)
 	writeJSON(w, http.StatusOK, work)
 }
 
@@ -274,6 +276,12 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 	}
 	agentID, agentName := s.resolveWorkAgentMeta(ctx, in.AgentID)
 	slug, title := buildWorkSlugAndTitle(in.Slug, in.Title, topicID, fileName)
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
+	if err := store.CheckMaxRunes("note", in.Note, store.MaxSummaryRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
 
 	tmpPath, totalSize, writtenTail, status, err := stageWorkUploadTemp(in.Root, head, in.File, maxBytes, kind)
 	if err != nil {
@@ -333,6 +341,9 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		}
 		if createdWorkDir != "" {
 			_ = procutil.Remove(createdWorkDir)
+		}
+		if errors.Is(err, store.ErrFieldTooLong) {
+			return workPublication{}, http.StatusBadRequest, err
 		}
 		if hasHostPathError(err) || strings.Contains(err.Error(), in.Root) {
 			status, safeErr := sanitizeStorageWriteError(err, "failed to save work snapshot")

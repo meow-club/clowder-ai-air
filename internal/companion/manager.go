@@ -553,13 +553,43 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 		item.VisibleAgents = append([]string{}, item.VisibleAgents...)
 		item.Sources = append([]string{}, item.Sources...)
 		item.Title, item.Prompt = LocalizedMemoryDisplay(item, loc)
+		if v, ok := store.ClipRunes(item.Title, store.MaxTitleRunes); ok {
+			item.Title = v
+			item.Truncated = true
+		}
+		if v, ok := store.ClipRunes(item.Prompt, store.MaxPromptRunes); ok {
+			item.Prompt = v
+			item.Truncated = true
+		}
+		if v, ok := store.ClipRunes(item.Content, MaxMaxChars); ok {
+			item.Content = v
+			item.Truncated = true
+		}
 		mems[i] = item
 	}
 	sort.SliceStable(mems, func(i, j int) bool {
 		return mems[i].SortOrder < mems[j].SortOrder
 	})
 	loops := make([]OpenLoop, len(m.loops))
-	copy(loops, m.loops)
+	for i, lp := range m.loops {
+		if v, ok := store.ClipRunes(lp.Title, store.MaxTitleRunes); ok {
+			lp.Title = v
+			lp.Truncated = true
+		}
+		if v, ok := store.ClipRunes(lp.Desc, store.MaxSummaryRunes); ok {
+			lp.Desc = v
+			lp.Truncated = true
+		}
+		if v, ok := store.ClipRunes(lp.WhenLabel, store.MaxTitleRunes); ok {
+			lp.WhenLabel = v
+			lp.Truncated = true
+		}
+		if v, ok := store.ClipRunes(lp.SourceTopicTitle, store.MaxTitleRunes); ok {
+			lp.SourceTopicTitle = v
+			lp.Truncated = true
+		}
+		loops[i] = lp
+	}
 	return Snapshot{
 		Config:     cfg,
 		Organizing: m.organizing,

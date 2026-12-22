@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // CreateMemory appends a new custom living memory definition.
@@ -15,6 +17,15 @@ func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memor
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return Memory{}, errors.New("记忆名称不能为空")
+	}
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return Memory{}, err
+	}
+	if err := store.CheckMaxRunes("prompt", in.Prompt, store.MaxPromptRunes); err != nil {
+		return Memory{}, err
+	}
+	if err := store.CheckMaxBytes("content", in.Content, store.MaxSchedulePromptBytes); err != nil {
+		return Memory{}, err
 	}
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -71,8 +82,35 @@ func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memor
 	return mem, nil
 }
 
+func validateUpdateMemoryInput(in UpdateMemoryInput) error {
+	if in.Title != nil {
+		if err := store.CheckMaxRunes("title", *in.Title, store.MaxTitleRunes); err != nil {
+			return err
+		}
+	}
+	if in.Prompt != nil {
+		if err := store.CheckMaxRunes("prompt", *in.Prompt, store.MaxPromptRunes); err != nil {
+			return err
+		}
+	}
+	if in.Content != nil {
+		if err := store.CheckMaxBytes("content", *in.Content, store.MaxSchedulePromptBytes); err != nil {
+			return err
+		}
+	}
+	if in.Sources != nil {
+		if err := store.CheckMaxRuneList("sources", *in.Sources, store.MaxTitleRunes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // UpdateMemory updates a living memory item (from UI or agent CLI).
 func (m *Manager) UpdateMemory(ctx context.Context, id string, in UpdateMemoryInput) (Memory, error) {
+	if err := validateUpdateMemoryInput(in); err != nil {
+		return Memory{}, err
+	}
 	id = strings.TrimSpace(id)
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -226,7 +264,8 @@ func (m *Manager) syncMemoryToLibrary(ctx context.Context, mem Memory) {
 		}
 	}
 	body := fmt.Sprintf("## %s\n\n%s\n", mem.Title, strings.TrimSpace(mem.Content))
-	_ = syncer.Upsert(setID, "主猫记忆 · "+mem.Title, body, adapters, true)
+	syncTitle, _ := store.ClipRunes("主猫记忆 · "+mem.Title, store.MaxTitleRunes)
+	_ = syncer.Upsert(setID, syncTitle, body, adapters, true)
 }
 
 func (m *Manager) removeMemoryFromLibrary(memID string) {

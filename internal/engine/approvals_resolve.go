@@ -20,6 +20,15 @@ func (e *Engine) ResolveApproval(ctx context.Context, in ResolveApprovalInput) (
 	if id == "" {
 		return store.Approval{}, errors.New("approvalId 不能为空")
 	}
+	if err := store.CheckMaxRunes("option", in.Option, store.MaxTitleRunes); err != nil {
+		return store.Approval{}, err
+	}
+	if err := store.CheckMaxRunes("reason", in.Reason, store.MaxSummaryRunes); err != nil {
+		return store.Approval{}, err
+	}
+	if err := store.CheckMaxRunes("decidedBy", in.DecidedBy, store.MaxTitleRunes); err != nil {
+		return store.Approval{}, err
+	}
 	cur, err := e.store.GetApproval(ctx, id)
 	if err != nil {
 		return store.Approval{}, err
@@ -177,6 +186,9 @@ func (e *Engine) CancelApproval(ctx context.Context, approvalID, reason string) 
 	id := strings.TrimSpace(approvalID)
 	if id == "" {
 		return store.Approval{}, errors.New("approvalId 不能为空")
+	}
+	if err := store.CheckMaxRunes("reason", reason, store.MaxSummaryRunes); err != nil {
+		return store.Approval{}, err
 	}
 	settled, changed, err := e.store.CancelApprovalCAS(ctx, id, reason)
 	if err != nil {

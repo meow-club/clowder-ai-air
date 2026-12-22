@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -113,6 +115,10 @@ func NewPluginAssetDownloader(
 		if onAuthRequired != nil && errors.As(err, &authErr) {
 			sess, capErr := onAuthRequired(ctx, prov)
 			if capErr != nil {
+				if errors.Is(capErr, plugins.ErrAppUpdateAuthCancelled) {
+					_ = prov.ClearAuthSession()
+					return "", authErr
+				}
 				return "", capErr
 			}
 			if saveErr := prov.SaveAuthSession(sess); saveErr != nil {
@@ -120,11 +126,44 @@ func NewPluginAssetDownloader(
 			}
 			res, err = prov.Download(ctx, req)
 		}
+		if errors.As(err, &authErr) {
+			_ = prov.ClearAuthSession()
+		}
 		if err != nil {
 			return "", err
 		}
 		return res.SHA256, nil
 	}
+}
+
+func (s *Server) checkWithPluginProvider(
+	ctx context.Context,
+	mgr *serverUpdateManager,
+	prov plugins.ActiveAppUpdateProvider,
+	curVer string,
+	channel updater.ReleaseChannel,
+) updater.UpdateStatus {
+	res, err := prov.Check(ctx, plugins.AppUpdateCheckRequest{
+		CurrentVersion: curVer,
+		Channel:        string(channel),
+		RuntimeKind:    "server",
+		GOOS:           goruntime.GOOS,
+		GOARCH:         goruntime.GOARCH,
+	})
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	var authErr *plugins.ErrAppUpdateAuthRequired
+	if errors.As(err, &authErr) {
+		return s.recordUpdateCheckAuthRequired(mgr, prov, channel, nowStr, authErr.Error())
+	}
+	if err != nil {
+		return s.recordUpdateCheckError(mgr, nowStr, err)
+	}
+	rel := ConvertPluginRelease(res.Release)
+	if rel == nil || rel.TagName == "" {
+		return s.recordUpdateCheckError(mgr, nowStr, fmt.Errorf("更新源 %s 未返回有效版本信息", prov.EffectiveSourceName()))
+	}
+	loc := s.store.GetResolvedLocale(ctx)
+	return s.recordPluginUpdateCheckSuccess(mgr, prov, loc, curVer, channel, nowStr, rel, res.Releases)
 }
 
 func (s *Server) recordUpdateCheckAuthRequired(
@@ -143,6 +182,28 @@ func (s *Server) recordUpdateCheckAuthRequired(
 	mgr.status.AuthHint = strings.TrimSpace(hint)
 	mgr.status.Available = false
 	mgr.status.ReleaseURL = strings.TrimSpace(prov.Spec.ReleaseURL)
+	mgr.status.Progress = nil
+	mgr.status.Error = ""
+	snap := copyUpdateStatus(mgr.status)
+	mgr.mu.Unlock()
+	s.publishUpdateState(snap)
+	return snap
+}
+
+func (s *Server) recordUpdateDownloadAuthRequired(
+	mgr *serverUpdateManager,
+	prov plugins.ActiveAppUpdateProvider,
+	hint string,
+) updater.UpdateStatus {
+	mgr.mu.Lock()
+	mgr.status.SourceName = prov.EffectiveSourceName()
+	mgr.status.State = updater.UpdateStateAuthRequired
+	mgr.status.AuthRequired = true
+	mgr.status.AuthLabel = prov.EffectiveAuthLabel()
+	mgr.status.AuthHint = strings.TrimSpace(hint)
+	if mgr.status.ReleaseURL == "" {
+		mgr.status.ReleaseURL = strings.TrimSpace(prov.Spec.ReleaseURL)
+	}
 	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)

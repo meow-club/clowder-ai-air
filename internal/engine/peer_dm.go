@@ -19,6 +19,9 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	if content == "" {
 		return PeerDMResult{}, errors.New("DM content cannot be empty")
 	}
+	if err := store.CheckMaxBytes("content", content, store.MaxContentBytes); err != nil {
+		return PeerDMResult{}, err
+	}
 
 	fromTopic, toTopic, fromAgent, toAgent, isCrossTopic, err := e.resolvePeerDMContext(ctx, in)
 	if err != nil {

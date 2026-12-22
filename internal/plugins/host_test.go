@@ -76,6 +76,18 @@ func TestHostExtensionManifestValidation(t *testing.T) {
 	if err := badFeedback.Validate(); err == nil {
 		t.Fatal("expected error for invalid feedback repoUrl")
 	}
+
+	// Invalid feedback browser auth URL must be rejected.
+	badFeedbackAuth := valid
+	badFeedbackAuth.Host = &HostSpec{
+		Feedback: &HostFeedbackSpec{
+			Provider: "GitForge",
+			Auth:     &HostAppUpdateAuthSpec{LoginURL: "javascript:alert(1)"},
+		},
+	}
+	if err := badFeedbackAuth.Validate(); err == nil {
+		t.Fatal("expected error for invalid feedback auth loginUrl")
+	}
 }
 
 func TestBundledPluginsLoadToggleOverrideAndProtectRemove(t *testing.T) {

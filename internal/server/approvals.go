@@ -72,6 +72,9 @@ func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipApprovalsForRead(pending)
+	clipApprovalsForRead(handled)
+	clipTopicsForRead(attention)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pendingApprovals": pending,
 		"handledApprovals": handled,
@@ -97,6 +100,7 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipApprovalsForRead(list)
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
 }
 
@@ -253,6 +257,9 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 	if p.Name == "" {
 		return scheduleCreatePayload{}, errors.New("定时任务名称不能为空")
 	}
+	if err := store.CheckMaxRunes("name", p.Name, store.MaxTitleRunes); err != nil {
+		return scheduleCreatePayload{}, err
+	}
 	p.CronExpr = strings.TrimSpace(p.CronExpr)
 	if p.CronExpr == "" {
 		return scheduleCreatePayload{}, errors.New("Cron 表达式不能为空")
@@ -269,7 +276,13 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 	if p.Prompt == "" {
 		return scheduleCreatePayload{}, errors.New("定时任务执行指令不能为空")
 	}
+	if err := store.CheckMaxBytes("prompt", p.Prompt, store.MaxSchedulePromptBytes); err != nil {
+		return scheduleCreatePayload{}, err
+	}
 	p.CheckCmd = strings.TrimSpace(p.CheckCmd)
+	if err := store.CheckMaxBytes("checkCmd", p.CheckCmd, store.MaxCheckCmdBytes); err != nil {
+		return scheduleCreatePayload{}, err
+	}
 	checkTimeout := scheduler.DefaultCheckTimeoutSec
 	if p.CheckTimeoutSec != nil {
 		checkTimeout = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
@@ -426,6 +439,9 @@ func (h *scheduleUpdateApprovalHandler) DefaultWakePolicy() store.ApprovalWakePo
 func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur store.Schedule, p *scheduleUpdatePayload) (store.Schedule, error) {
 	if p.Name != nil && strings.TrimSpace(*p.Name) != "" {
 		cur.Name = strings.TrimSpace(*p.Name)
+		if err := store.CheckMaxRunes("name", cur.Name, store.MaxTitleRunes); err != nil {
+			return store.Schedule{}, err
+		}
 	}
 	if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
 		cur.CronExpr = strings.TrimSpace(*p.CronExpr)
@@ -449,9 +465,15 @@ func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur sto
 	}
 	if p.Prompt != nil && strings.TrimSpace(*p.Prompt) != "" {
 		cur.Prompt = strings.TrimSpace(*p.Prompt)
+		if err := store.CheckMaxBytes("prompt", cur.Prompt, store.MaxSchedulePromptBytes); err != nil {
+			return store.Schedule{}, err
+		}
 	}
 	if p.CheckCmd != nil {
 		cur.CheckCmd = strings.TrimSpace(*p.CheckCmd)
+		if err := store.CheckMaxBytes("checkCmd", cur.CheckCmd, store.MaxCheckCmdBytes); err != nil {
+			return store.Schedule{}, err
+		}
 		if cur.CheckCmd == "" {
 			cur.LastCheckStatus = ""
 			cur.LastCheckSummary = ""

@@ -56,16 +56,17 @@ type HostAppUpdateAuthSpec struct {
 
 // HostFeedbackSpec describes an external issue tracker channel for Clowder feedback & prompts.
 type HostFeedbackSpec struct {
-	Provider          string `json:"provider,omitempty"`
-	Repo              string `json:"repo,omitempty"`
-	RepoURL           string `json:"repoUrl,omitempty"`
-	IssuesURL         string `json:"issuesUrl,omitempty"`
-	NewIssueURL       string `json:"newIssueUrl,omitempty"`
-	CLIName           string `json:"cliName,omitempty"`
-	CLIInstallURL     string `json:"cliInstallUrl,omitempty"`
-	CLIInstallHint    string `json:"cliInstallHint,omitempty"`
-	CLILoginCmd       string `json:"cliLoginCmd,omitempty"`
-	PromptCommandHint string `json:"promptCommandHint,omitempty"`
+	Provider          string                 `json:"provider,omitempty"`
+	Repo              string                 `json:"repo,omitempty"`
+	RepoURL           string                 `json:"repoUrl,omitempty"`
+	IssuesURL         string                 `json:"issuesUrl,omitempty"`
+	NewIssueURL       string                 `json:"newIssueUrl,omitempty"`
+	CLIName           string                 `json:"cliName,omitempty"`
+	CLIInstallURL     string                 `json:"cliInstallUrl,omitempty"`
+	CLIInstallHint    string                 `json:"cliInstallHint,omitempty"`
+	CLILoginCmd       string                 `json:"cliLoginCmd,omitempty"`
+	PromptCommandHint string                 `json:"promptCommandHint,omitempty"`
+	Auth              *HostAppUpdateAuthSpec `json:"auth,omitempty"`
 }
 
 // HostPluginSourceSpec registers an additional plugin discovery source alongside GitHub.
@@ -90,19 +91,34 @@ type FeedbackCreateRequest struct {
 
 // FeedbackCreateResult is returned by a plugin's `feedback_submit` hook.
 type FeedbackCreateResult struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
+	Number             int                   `json:"number"`
+	URL                string                `json:"url"`
+	AuthRequired       bool                  `json:"authRequired,omitempty"`
+	AuthMessage        string                `json:"authMessage,omitempty"`
+	UpdatedCredentials *AppUpdateAuthSession `json:"updatedCredentials,omitempty"`
+}
+
+// FeedbackStatusResult is returned by a plugin's `feedback_status` hook.
+type FeedbackStatusResult struct {
+	Installed          bool                  `json:"installed"`
+	LoggedIn           bool                  `json:"loggedIn"`
+	AuthMethod         string                `json:"authMethod,omitempty"`
+	AuthExpired        bool                  `json:"authExpired,omitempty"`
+	AuthMessage        string                `json:"authMessage,omitempty"`
+	UpdatedCredentials *AppUpdateAuthSession `json:"updatedCredentials,omitempty"`
 }
 
 // ActiveFeedbackProvider binds an enabled host extension's feedback spec and hook.
 type ActiveFeedbackProvider struct {
-	PluginID  string
-	PluginDir string
-	Spec      HostFeedbackSpec
-	Hook      *HookSpec
+	PluginID         string
+	PluginDir        string
+	PluginsDir       string
+	SiblingAuthPaths []string
+	Spec             HostFeedbackSpec
+	Hook             *HookSpec
 }
 
-// HasStatusHook reports whether this provider supports probing local CLI login state.
+// HasStatusHook reports whether this provider supports probing local CLI or browser auth state.
 func (p ActiveFeedbackProvider) HasStatusHook() bool {
 	return p.Hook.SupportsAction("feedback_status")
 }
@@ -112,30 +128,48 @@ func (p ActiveFeedbackProvider) HasSubmitHook() bool {
 	return p.Hook.SupportsAction("feedback_submit")
 }
 
-// ProbeStatus invokes the plugin's `feedback_status` hook to detect CLI install/login state.
+// ProbeStatus invokes the plugin's `feedback_status` hook to detect CLI/auth state.
 func (p ActiveFeedbackProvider) ProbeStatus(ctx context.Context) (installed, loggedIn bool, err error) {
-	if !p.HasStatusHook() {
-		return false, false, nil
-	}
-	raw, err := invokeHook(ctx, p.PluginDir, p.PluginID, p.Hook, HookRequest{
-		Action: "feedback_status",
-		Payload: map[string]any{
-			"provider": p.Spec.Provider,
-			"repo":     p.Spec.Repo,
-			"cliName":  p.Spec.CLIName,
-		},
-	})
+	res, err := p.ProbeStatusDetail(ctx)
 	if err != nil {
 		return false, false, err
 	}
-	var res struct {
-		Installed bool `json:"installed"`
-		LoggedIn  bool `json:"loggedIn"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return false, false, fmt.Errorf("解析 feedback_status 返回失败: %w", err)
-	}
 	return res.Installed, res.LoggedIn, nil
+}
+
+// ProbeStatusDetail invokes `feedback_status` with persisted browser credentials (when available).
+func (p ActiveFeedbackProvider) ProbeStatusDetail(ctx context.Context) (FeedbackStatusResult, error) {
+	if !p.HasStatusHook() {
+		return FeedbackStatusResult{}, nil
+	}
+	payload := map[string]any{
+		"provider":    p.Spec.Provider,
+		"repo":        p.Spec.Repo,
+		"repoUrl":     p.Spec.RepoURL,
+		"issuesUrl":   p.Spec.IssuesURL,
+		"newIssueUrl": p.Spec.NewIssueURL,
+		"cliName":     p.Spec.CLIName,
+	}
+	if creds, _ := p.LoadAuthSession(); creds != nil && !creds.IsEmpty() {
+		payload["credentials"] = creds
+	}
+	raw, err := invokeHook(ctx, p.PluginDir, p.PluginID, p.Hook, HookRequest{
+		Action:  "feedback_status",
+		Payload: payload,
+	})
+	if err != nil {
+		return FeedbackStatusResult{}, err
+	}
+	var res FeedbackStatusResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return FeedbackStatusResult{}, fmt.Errorf("解析 feedback_status 返回失败: %w", err)
+	}
+	res.AuthMethod = strings.ToLower(strings.TrimSpace(res.AuthMethod))
+	res.AuthMessage = strings.TrimSpace(res.AuthMessage)
+	if res.UpdatedCredentials != nil && !res.UpdatedCredentials.IsEmpty() {
+		_ = p.SaveAuthSession(res.UpdatedCredentials)
+	}
+	return res, nil
 }
 
 // Submit invokes the plugin's `feedback_submit` hook and validates the created issue reference.
@@ -143,15 +177,22 @@ func (p ActiveFeedbackProvider) Submit(ctx context.Context, req FeedbackCreateRe
 	if !p.HasSubmitHook() {
 		return FeedbackCreateResult{}, errors.New("当前反馈插件未提供直接提交能力")
 	}
+	payload := map[string]any{
+		"provider":    p.Spec.Provider,
+		"repo":        p.Spec.Repo,
+		"repoUrl":     p.Spec.RepoURL,
+		"issuesUrl":   p.Spec.IssuesURL,
+		"newIssueUrl": p.Spec.NewIssueURL,
+		"type":        req.Type,
+		"title":       req.Title,
+		"body":        req.Body,
+	}
+	if creds, _ := p.LoadAuthSession(); creds != nil && !creds.IsEmpty() {
+		payload["credentials"] = creds
+	}
 	raw, err := invokeHook(ctx, p.PluginDir, p.PluginID, p.Hook, HookRequest{
-		Action: "feedback_submit",
-		Payload: map[string]any{
-			"provider": p.Spec.Provider,
-			"repo":     p.Spec.Repo,
-			"type":     req.Type,
-			"title":    req.Title,
-			"body":     req.Body,
-		},
+		Action:  "feedback_submit",
+		Payload: payload,
 	})
 	if err != nil {
 		return FeedbackCreateResult{}, err
@@ -159,6 +200,18 @@ func (p ActiveFeedbackProvider) Submit(ctx context.Context, req FeedbackCreateRe
 	var res FeedbackCreateResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return FeedbackCreateResult{}, fmt.Errorf("解析 feedback_submit 返回失败: %w", err)
+	}
+	if res.UpdatedCredentials != nil && !res.UpdatedCredentials.IsEmpty() {
+		_ = p.SaveAuthSession(res.UpdatedCredentials)
+	}
+	if res.AuthRequired {
+		return res, &ErrFeedbackAuthRequired{
+			PluginID:       p.PluginID,
+			Provider:       p.Spec.Provider,
+			AuthLabel:      p.EffectiveAuthLabel(),
+			CanBrowserAuth: p.HasBrowserAuth(),
+			Message:        strings.TrimSpace(res.AuthMessage),
+		}
 	}
 	if res.Number <= 0 {
 		return FeedbackCreateResult{}, errors.New("反馈插件返回的 Issue 编号无效")
@@ -392,6 +445,11 @@ func validateHostSpec(pluginID string, host *HostSpec) error {
 		} {
 			if pair.v != "" && !isValidHTTPURL(pair.v) {
 				return fmt.Errorf("插件 %q 的 host.feedback.%s 无效", pluginID, pair.k)
+			}
+		}
+		if fb.Auth != nil {
+			if err := validateHostBrowserAuthSpec(pluginID, "host.feedback.auth", fb.Auth); err != nil {
+				return err
 			}
 		}
 	}

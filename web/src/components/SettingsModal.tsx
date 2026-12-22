@@ -40,7 +40,6 @@ import { VIEW_CACHE_KEYS, fetchCached, getCached, setCached, subscribeCached, ty
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
-import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { IngressSettingsTab } from "./IngressSettingsTab";
@@ -53,6 +52,9 @@ import "./SettingsModal.css";
 
 const CLIToolsSettingsTab = lazy(() =>
   import("./CLIToolsSettingsTab").then((m) => ({ default: m.CLIToolsSettingsTab })),
+);
+const FeedbackView = lazy(() =>
+  import("./FeedbackView").then((m) => ({ default: m.FeedbackView })),
 );
 
 import type { SettingsTab, ThemePref } from "../lib/settingsTypes";
@@ -402,12 +404,14 @@ function SettingsFramedTabContent(c: SettingsTabContentProps) {
           onOpenCompanionSettings={props.onOpenCompanionSettings}
         />
       ) : tab === "feedback" ? (
-        <FeedbackView
-          agents={props.agents}
-          onOpenTopic={props.onFeedbackOpenTopic}
-          onOpenMemberSettings={() => c.handleSelectTab("members")}
-          onCreateAnalysisTopic={props.onFeedbackCreateAnalysisTopic}
-        />
+        <Suspense fallback={null}>
+          <FeedbackView
+            agents={props.agents}
+            onOpenTopic={props.onFeedbackOpenTopic}
+            onOpenMemberSettings={() => c.handleSelectTab("members")}
+            onCreateAnalysisTopic={props.onFeedbackCreateAnalysisTopic}
+          />
+        </Suspense>
       ) : (
         <GeneralSettingsTab
           migrationAgents={props.agents}

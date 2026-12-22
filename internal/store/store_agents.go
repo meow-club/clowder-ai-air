@@ -398,7 +398,32 @@ func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	return a, err
 }
 
+func validateAgentFields(a Agent) error {
+	if err := CheckMaxRunes("name", a.Name, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("displayName", a.DisplayName, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("avatar", a.Avatar, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("color", a.Color, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("model", a.Model, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRuneList("aliases", a.Aliases, MaxTitleRunes); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
+	if err := validateAgentFields(a); err != nil {
+		return Agent{}, err
+	}
 	now := time.Now().UTC()
 	if strings.TrimSpace(a.ID) == "" {
 		a.ID = uuid.NewString()[:8]
@@ -449,6 +474,9 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 }
 
 func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
+	if err := validateAgentFields(a); err != nil {
+		return Agent{}, err
+	}
 	existing, err := s.GetAgent(ctx, a.ID)
 	if err != nil {
 		return Agent{}, err

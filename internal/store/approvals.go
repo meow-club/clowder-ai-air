@@ -18,7 +18,45 @@ const approvalSelectCols = `
 	a.decided_by, a.decided_at, a.exec_status, a.exec_result_json,
 	a.exec_summary, a.exec_error, a.wake_policy, a.created_at, a.updated_at`
 
+func validateApprovalFields(a Approval) error {
+	if err := CheckMaxRunes("title", a.Title, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("actionType", a.ActionType, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("actionLabel", a.ActionLabel, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("summary", a.Summary, MaxPromptRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("decisionReason", a.DecisionReason, MaxSummaryRunes); err != nil {
+		return err
+	}
+	for _, opt := range a.Options {
+		if err := CheckMaxRunes("options.label", opt.Label, MaxTitleRunes); err != nil {
+			return err
+		}
+		if err := CheckMaxRunes("options.description", opt.Description, MaxSummaryRunes); err != nil {
+			return err
+		}
+	}
+	for _, row := range a.Preview {
+		if err := CheckMaxRunes("preview.label", row.Label, MaxTitleRunes); err != nil {
+			return err
+		}
+		if err := CheckMaxRunes("preview.value", row.Value, MaxSummaryRunes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreateApproval(ctx context.Context, a Approval) (Approval, error) {
+	if err := validateApprovalFields(a); err != nil {
+		return Approval{}, err
+	}
 	now := time.Now().UTC()
 	if strings.TrimSpace(a.ID) == "" {
 		a.ID = "apr_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 var (
@@ -248,6 +249,9 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 	}
 	if deviceName != nil {
 		name := strings.TrimSpace(*deviceName)
+		if err := store.CheckMaxRunes("deviceName", name, store.MaxTitleRunes); err != nil {
+			return Config{}, err
+		}
 		if name == "" {
 			name = defaultDeviceName()
 		}
@@ -407,6 +411,9 @@ func (cs *configStore) RenameClient(clientID, name string) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return errors.New("设备名称不能为空")
+	}
+	if err := store.CheckMaxRunes("name", trimmed, store.MaxTitleRunes); err != nil {
+		return err
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()

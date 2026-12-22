@@ -148,6 +148,130 @@ process.stdin.on("end", () => {
 	}
 }
 
+func TestDesktopUpdaterDownloadAuthRequiredTransitionsCleanlyAndClearsSession(t *testing.T) {
+	nodePath := findNodeForDesktopTest(t)
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+	pluginDir := filepath.Join(pluginsDir, "custom-upd")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := `
+let raw = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", c => raw += c);
+process.stdin.on("end", () => {
+  const req = JSON.parse(raw || "{}");
+  if (req.action === "app_update_download") {
+    process.stdout.write(JSON.stringify({
+      ok: true,
+      result: { authRequired: true, authMessage: "登录状态已过期，请重新登录后继续更新" }
+    }));
+    return;
+  }
+  process.stdout.write(JSON.stringify({ ok: false, error: "unexpected action" }));
+});
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "hook.js"), []byte(hookScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prov := plugins.ActiveAppUpdateProvider{
+		PluginID:   "custom-upd",
+		PluginDir:  pluginDir,
+		PluginsDir: pluginsDir,
+		Spec: plugins.HostAppUpdateSpec{
+			Provider:   "CustomForge",
+			SourceName: "发布源",
+			ReleaseURL: "https://forge.example.com/download",
+			Auth: &plugins.HostAppUpdateAuthSpec{
+				LoginURL: "https://forge.example.com/login",
+				Label:    "登录更新源",
+			},
+		},
+		Hook: &plugins.HookSpec{
+			Command:        []string{nodePath, "hook.js"},
+			TimeoutSeconds: 10,
+			Actions:        []string{"app_update_check", "app_update_download"},
+		},
+	}
+
+	assetName := updater.DesktopAssetName("v2.99.0", runtime.GOOS, runtime.GOARCH)
+	rel := &updater.Release{
+		ID:      "rel-1",
+		TagName: "v2.99.0",
+		Assets:  []updater.Asset{{ID: "pkg-1", Name: assetName}},
+	}
+	install := &updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: filepath.Join(t.TempDir(), "clowder-desktop.exe"),
+	}
+
+	seedAuth := func(t *testing.T) {
+		t.Helper()
+		if err := prov.SaveAuthSession(&plugins.AppUpdateAuthSession{
+			Cookies: []plugins.AppUpdateCookie{{Name: "sid", Value: "expired"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Case 1: User cancels login browser during download -> clean auth_required state, stale creds cleared.
+	seedAuth(t)
+	uCancel := newDesktopUpdater(nil, nil, "http://127.0.0.1:0", nil, nil, nil, "v2.0.0")
+	uCancel.appUpdateProviderFn = func() (plugins.ActiveAppUpdateProvider, bool) { return prov, true }
+	uCancel.captureAuthFn = func(_ context.Context, _ plugins.ActiveAppUpdateProvider) (*plugins.AppUpdateAuthSession, error) {
+		return nil, errAuthBrowserCancelled
+	}
+	uCancel.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateAvailable
+		st.Available = true
+		st.LatestVersion = "v2.99.0"
+		st.CanSelfUpdate = true
+	})
+	uCancel.performUpdate(rel, install)
+	stCancel := uCancel.Status()
+	if stCancel.State != updater.UpdateStateAuthRequired || !stCancel.AuthRequired || !stCancel.Available {
+		t.Fatalf("expected auth_required preserving available=true after cancel, got %+v", stCancel)
+	}
+	if stCancel.Error != "" || stCancel.AuthHint != "登录状态已过期，请重新登录后继续更新" {
+		t.Fatalf("unexpected error/hint after cancel: err=%q hint=%q", stCancel.Error, stCancel.AuthHint)
+	}
+	if sess, _ := prov.LoadAuthSession(); sess != nil {
+		t.Fatalf("expected stale auth session cleared after cancel, got %+v", sess)
+	}
+
+	// Case 2: Re-auth still returns authRequired on retry -> clean auth_required state (no error loop), stale creds cleared.
+	seedAuth(t)
+	uRetryFail := newDesktopUpdater(nil, nil, "http://127.0.0.1:0", nil, nil, nil, "v2.0.0")
+	uRetryFail.appUpdateProviderFn = func() (plugins.ActiveAppUpdateProvider, bool) { return prov, true }
+	captureCalls := 0
+	uRetryFail.captureAuthFn = func(_ context.Context, _ plugins.ActiveAppUpdateProvider) (*plugins.AppUpdateAuthSession, error) {
+		captureCalls++
+		return &plugins.AppUpdateAuthSession{
+			Cookies: []plugins.AppUpdateCookie{{Name: "sid", Value: "still-bad"}},
+		}, nil
+	}
+	uRetryFail.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateAvailable
+		st.Available = true
+		st.LatestVersion = "v2.99.0"
+		st.CanSelfUpdate = true
+	})
+	uRetryFail.performUpdate(rel, install)
+	stRetry := uRetryFail.Status()
+	if captureCalls != 1 {
+		t.Fatalf("expected 1 interactive capture attempt, got %d", captureCalls)
+	}
+	if stRetry.State != updater.UpdateStateAuthRequired || !stRetry.AuthRequired || !stRetry.Available || stRetry.Error != "" {
+		t.Fatalf("expected auth_required preserving available=true after failed retry, got %+v", stRetry)
+	}
+	if stRetry.AuthHint != "登录状态已过期，请重新登录后继续更新" {
+		t.Fatalf("unexpected authHint: %q", stRetry.AuthHint)
+	}
+	if sess, _ := prov.LoadAuthSession(); sess != nil {
+		t.Fatalf("expected stale auth session cleared after failed retry, got %+v", sess)
+	}
+}
+
 func findNodeForDesktopTest(t *testing.T) string {
 	t.Helper()
 	candidates := []string{"node"}

@@ -283,18 +283,23 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
   const st = updateState.status.state;
   const isBusyOrReady = busyStates.has(st) || updateState.reloadNeeded;
   const isError = st === "error";
-  const showDirectAction = isBusyOrReady || isError || Boolean(updateState.autoCheck && updateState.status.available);
+  const isDownloadAuthRequired = st === "auth_required" && updateState.status.available;
+  const isCheckAuthRequired = st === "auth_required" && !updateState.status.available;
+  const showDirectAction =
+    isBusyOrReady || isError || isDownloadAuthRequired || Boolean(updateState.autoCheck && updateState.status.available);
   const directLabel = isBusyOrReady
     ? st === "waiting_idle"
       ? L("查看并重启", "Restart")
       : L("查看进度", "Progress")
-    : isError
-      ? L("查看并重试", "Retry")
-      : L("查看更新", "View update");
+    : isDownloadAuthRequired
+      ? L("重新登录并更新", "Sign in & update")
+      : isError
+        ? L("查看并重试", "Retry")
+        : L("查看更新", "View update");
 
   const hintColor = isError
     ? "var(--danger)"
-    : isStalled
+    : isStalled || isDownloadAuthRequired
       ? "var(--amber)"
       : undefined;
 
@@ -314,7 +319,7 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
         </button>
         <button
           type="button"
-          className={updateState.status.state === "auth_required" ? "btn btn-sm primary" : "btn btn-sm"}
+          className={isCheckAuthRequired ? "btn btn-sm primary" : "btn btn-sm"}
           disabled={updateState.reloadNeeded || updateState.checking || busyStates.has(st)}
           onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
         >
@@ -322,7 +327,7 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
           <span>
             {updateState.checking
               ? t("general.update.checking")
-              : updateState.status.state === "auth_required"
+              : isCheckAuthRequired
                 ? updateState.status.authLabel || L("登录检查更新", "Sign in to check")
                 : t("general.update.checkNow")}
           </span>

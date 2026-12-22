@@ -21,7 +21,7 @@ func supportsPluginAuthBrowserPlatform() bool {
 const authBrowserDefaultTimeout = 5 * time.Minute
 
 var (
-	errAuthBrowserCancelled   = errors.New("已取消登录")
+	errAuthBrowserCancelled   = plugins.ErrAppUpdateAuthCancelled
 	errAuthBrowserUnsupported = errors.New("当前系统暂不支持内置浏览器登录")
 )
 
@@ -159,6 +159,15 @@ func capturePluginSourceAuth(ctx context.Context, src plugins.ActivePluginSource
 		return nil, errors.New("当前插件源未配置浏览器登录方式")
 	}
 	return captureHostBrowserAuth(ctx, src.Spec.Name, src.Spec.Auth, src.EffectiveCookieURL())
+}
+
+// captureFeedbackAuth opens the desktop built-in browser to perform interactive login
+// and returns the captured cookies and localStorage values for prov.
+func captureFeedbackAuth(ctx context.Context, prov plugins.ActiveFeedbackProvider) (*plugins.AppUpdateAuthSession, error) {
+	if prov.Spec.Auth == nil {
+		return nil, errors.New("当前反馈通道未配置浏览器登录方式")
+	}
+	return captureHostBrowserAuth(ctx, prov.Spec.Provider, prov.Spec.Auth, prov.EffectiveCookieURL())
 }
 
 func captureHostBrowserAuth(

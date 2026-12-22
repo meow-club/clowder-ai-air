@@ -459,6 +459,8 @@ func (u *desktopUpdater) Apply() (updater.UpdateStatus, error) {
 
 	snap := u.updateStatus(func(st *updater.UpdateStatus) {
 		st.State = updater.UpdateStateDownloading
+		st.AuthRequired = false
+		st.AuthHint = ""
 		st.Progress = nil
 		st.Error = ""
 	})
@@ -529,12 +531,22 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 		StartedAt:      startedAt,
 		OnProgress:     onProgress,
 	}
-	if prov, ok := u.resolveAppUpdateProvider(); ok {
+	var (
+		prov    plugins.ActiveAppUpdateProvider
+		hasProv bool
+	)
+	if p, ok := u.resolveAppUpdateProvider(); ok {
+		prov, hasProv = p, true
 		dlOpts.Release = rel
 		dlOpts.DownloadAsset = u.makePluginAssetDownloader(prov)
 	}
 	tag, err := updater.UpdateDesktopFromGitHubRelease(dlOpts)
 	if err != nil {
+		var authErr *plugins.ErrAppUpdateAuthRequired
+		if hasProv && errors.As(err, &authErr) {
+			u.handleDownloadAuthRequired(prov, authErr.Error())
+			return
+		}
 		u.setMenuLabel(dt("发现新版本 "+rel.TagName+"…", "Update Available: "+rel.TagName+"…"), true)
 		u.updateStatus(func(st *updater.UpdateStatus) {
 			var failedPhase updater.UpdateProgressPhase

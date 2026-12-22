@@ -17,6 +17,7 @@ export interface FeedbackRecord {
 export interface FeedbackStatus {
   version?: string;
   os?: string;
+  pluginId?: string;
   provider?: string;
   repo?: string;
   repoUrl?: string;
@@ -30,10 +31,17 @@ export interface FeedbackStatus {
   cliLoggedIn?: boolean;
   ghInstalled: boolean;
   ghLoggedIn: boolean;
+  canBrowserAuth?: boolean;
+  authLabel?: string;
+  authMethod?: string;
+  authExpired?: boolean;
+  authMessage?: string;
+  directReady?: boolean;
   records?: FeedbackRecord[];
 }
 
 export interface ResolvedFeedbackChannel {
+  pluginId: string;
   provider: string;
   isGitHub: boolean;
   repo: string;
@@ -46,6 +54,12 @@ export interface ResolvedFeedbackChannel {
   cliLoginCmd: string;
   cliInstalled: boolean;
   cliLoggedIn: boolean;
+  canBrowserAuth: boolean;
+  authLabel: string;
+  authMethod: string;
+  authExpired: boolean;
+  authMessage: string;
+  directReady: boolean;
 }
 
 export interface FeedbackSubmitRequest {
@@ -92,6 +106,7 @@ const FEEDBACK_MAX_EXTERNAL_URL = 4096;
 export const FEEDBACK_DRAFT_STORAGE_KEY = "clowder-feedback-draft-v1";
 
 export function resolveFeedbackChannel(status?: FeedbackStatus | null): ResolvedFeedbackChannel {
+  const pluginId = (status?.pluginId || "").trim();
   const provider = (status?.provider || "").trim() || "GitHub";
   const isGitHub = provider.toLowerCase() === "github";
   const repo = (status?.repo || "").trim() || (isGitHub ? FEEDBACK_REPO : "");
@@ -108,7 +123,15 @@ export function resolveFeedbackChannel(status?: FeedbackStatus | null): Resolved
   const cliLoginCmd = (status?.cliLoginCmd || "").trim() || (isGitHub ? "gh auth login" : "");
   const cliInstalled = Boolean(status?.cliInstalled ?? status?.ghInstalled);
   const cliLoggedIn = Boolean(status?.cliLoggedIn ?? status?.ghLoggedIn);
+  const canBrowserAuth = Boolean(status?.canBrowserAuth);
+  const authLabel = (status?.authLabel || "").trim() || tr(`登录 ${provider}`, `Sign in to ${provider}`);
+  const authMethod = (status?.authMethod || "").trim().toLowerCase();
+  const authExpired = Boolean(status?.authExpired);
+  const authMessage = (status?.authMessage || "").trim();
+  const directReady =
+    typeof status?.directReady === "boolean" ? status.directReady : Boolean(cliInstalled && cliLoggedIn);
   return {
+    pluginId,
     provider,
     isGitHub,
     repo,
@@ -121,6 +144,12 @@ export function resolveFeedbackChannel(status?: FeedbackStatus | null): Resolved
     cliLoginCmd,
     cliInstalled,
     cliLoggedIn,
+    canBrowserAuth,
+    authLabel,
+    authMethod,
+    authExpired,
+    authMessage,
+    directReady,
   };
 }
 

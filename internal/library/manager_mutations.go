@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // ============================================================================
@@ -27,6 +28,12 @@ func (m *Manager) CreateInstructionSet(name, text string, agents []string, on bo
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return InstrSet{}, SyncResult{}, errors.New("instruction set name is required")
+	}
+	if err := store.CheckMaxRunes("name", name, store.MaxTitleRunes); err != nil {
+		return InstrSet{}, SyncResult{}, err
+	}
+	if err := store.CheckMaxBytes("text", text, store.MaxContentBytes); err != nil {
+		return InstrSet{}, SyncResult{}, err
 	}
 	id := generateShortID()
 	var created InstrSet
@@ -62,6 +69,16 @@ type UpdateInstrSetInput struct {
 }
 
 func (m *Manager) UpdateInstructionSet(id string, in UpdateInstrSetInput) (SyncResult, error) {
+	if in.Name != nil {
+		if err := store.CheckMaxRunes("name", *in.Name, store.MaxTitleRunes); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	if in.Text != nil {
+		if err := store.CheckMaxBytes("text", *in.Text, store.MaxContentBytes); err != nil {
+			return SyncResult{}, err
+		}
+	}
 	if strings.TrimSpace(id) == "" {
 		id = DefaultSetID
 	}
@@ -174,6 +191,12 @@ func (m *Manager) UpsertManagedInstructionSet(id, name, text string, agents []st
 	if name == "" {
 		name = id
 	}
+	if clipped, ok := store.ClipRunes(name, store.MaxTitleRunes); ok {
+		name = clipped
+	}
+	if err := store.CheckMaxBytes("text", text, store.MaxContentBytes); err != nil {
+		return SyncResult{}, err
+	}
 	return m.mutateAndSync(func(lib *Library) error {
 		if err := m.writeSetText(id, text); err != nil {
 			return err
@@ -248,6 +271,15 @@ func (m *Manager) UpsertBuiltinMCP(srv MCPServer) (SyncResult, error) {
 func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 	srv.Name = strings.TrimSpace(srv.Name)
 	if err := validateServerName(srv.Name); err != nil {
+		return SyncResult{}, err
+	}
+	if err := store.CheckMaxRunes("note", srv.Note, store.MaxSummaryRunes); err != nil {
+		return SyncResult{}, err
+	}
+	if err := store.CheckMaxRunes("command", srv.Command, store.MaxSummaryRunes); err != nil {
+		return SyncResult{}, err
+	}
+	if err := store.CheckMaxRunes("url", srv.URL, store.MaxSummaryRunes); err != nil {
 		return SyncResult{}, err
 	}
 	transport, err := parseTransport(srv)
@@ -503,6 +535,9 @@ func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
 }
 
 func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (SyncResult, error) {
+	if err := store.CheckMaxBytes("instr", instr, store.MaxContentBytes); err != nil {
+		return SyncResult{}, err
+	}
 	abs, err := filepath.Abs(expandHome(strings.TrimSpace(dir), m.homeDir))
 	if err != nil {
 		return SyncResult{}, err

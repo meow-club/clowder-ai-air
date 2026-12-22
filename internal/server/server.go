@@ -137,6 +137,8 @@ type Server struct {
 	clientErrCount       int
 	clientErrLogFn       func(string)
 
+	ingestLimiter *ingestRateLimiter
+
 	feedbackMu       sync.Mutex
 	feedbackDataPath string
 }
@@ -221,6 +223,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		lifeCtx:              lifeCtx,
 		lifeCancel:           lifeCancel,
 		sseStopCh:            make(chan struct{}),
+		ingestLimiter:        newIngestRateLimiter(defaultIngestRateLimit, defaultIngestRateWindow),
 	}
 
 	if eng != nil {

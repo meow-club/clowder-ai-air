@@ -142,6 +142,9 @@ func (s *Store) CreateIngressSource(ctx context.Context, src IngressSourceSecret
 	if name == "" {
 		name = id
 	}
+	if err := CheckMaxRunes("name", name, MaxTitleRunes); err != nil {
+		return IngressSource{}, err
+	}
 	maxWakes := src.MaxWakesPerHour
 	if maxWakes == 0 {
 		maxWakes = DefaultMaxWakesPerHour
@@ -185,6 +188,9 @@ func (s *Store) UpdateIngressSource(ctx context.Context, src IngressSourceSecret
 	name := strings.TrimSpace(src.Name)
 	if name == "" {
 		name = existing.Name
+	}
+	if err := CheckMaxRunes("name", name, MaxTitleRunes); err != nil {
+		return IngressSource{}, err
 	}
 	tokenPrefix := existing.TokenPrefix
 	tokenHash := existing.TokenHash

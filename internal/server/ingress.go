@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -184,6 +185,13 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, retryAfter := s.ingestLimiter.Allow(src.ID); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeErr(w, http.StatusTooManyRequests, fmt.Errorf("rate limit exceeded for ingress source %q; retry after %ds", src.ID, secs))
+		return
+	}
+
 	var p ingestPayload
 	if err := json.Unmarshal(rawBody, &p); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid JSON payload: %w", err))
@@ -335,6 +343,7 @@ func (s *Server) handleListIngressSources(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipIngressSourcesForRead(sources)
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 
@@ -493,5 +502,6 @@ func (s *Server) handleDeleteIngressSource(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.ingestLimiter.Delete(id)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }

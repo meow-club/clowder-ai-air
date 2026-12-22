@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
@@ -397,15 +398,25 @@ func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool, loc i18n.Locale
 		if isBuiltin {
 			name = localizedBuiltinSetName(name, tpl, loc)
 		}
+		truncated := false
+		if v, ok := store.ClipRunes(name, store.MaxTitleRunes); ok {
+			name = v
+			truncated = true
+		}
+		if v, ok := store.ClipBytes(text, store.MaxContentBytes); ok {
+			text = v
+			truncated = true
+		}
 		sets = append(sets, InstrSetView{
-			ID:      s.ID,
-			Name:    name,
-			On:      s.On,
-			Agents:  nonNilStrings(s.Agents),
-			Picked:  s.Picked,
-			Text:    text,
-			Lines:   countNonEmptyLines(text),
-			Builtin: isBuiltin,
+			ID:        s.ID,
+			Name:      name,
+			On:        s.On,
+			Agents:    nonNilStrings(s.Agents),
+			Picked:    s.Picked,
+			Text:      text,
+			Lines:     countNonEmptyLines(text),
+			Builtin:   isBuiltin,
+			Truncated: truncated,
 		})
 	}
 	return sets
@@ -448,6 +459,11 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 		if liveDesc != "" {
 			desc = liveDesc
 		}
+		truncated := false
+		if v, ok := store.ClipRunes(desc, store.MaxSummaryRunes); ok {
+			desc = v
+			truncated = true
+		}
 		skills = append(skills, SkillView{
 			Name:        sk.Name,
 			Description: desc,
@@ -458,6 +474,7 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 			Path:        p,
 			HasSkillMD:  hasMD,
 			UpdatedAt:   sk.UpdatedAt,
+			Truncated:   truncated,
 		})
 	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
@@ -468,6 +485,9 @@ func buildMCPViews(lib *Library) []MCPServer {
 	mcpList := make([]MCPServer, len(lib.MCP))
 	for i, srv := range lib.MCP {
 		mcpList[i] = cloneMCPServer(srv)
+		if v, ok := store.ClipRunes(mcpList[i].Note, store.MaxSummaryRunes); ok {
+			mcpList[i].Note = v
+		}
 	}
 	sort.Slice(mcpList, func(i, j int) bool { return mcpList[i].Name < mcpList[j].Name })
 	return mcpList
@@ -479,17 +499,24 @@ func buildProjectViews(lib *Library) []ProjectView {
 		fi, serr := os.Stat(p.Dir)
 		exists := serr == nil && fi.IsDir()
 		_, inGit := gitOf(p.Dir)
+		instr := p.Instr
+		truncated := false
+		if v, ok := store.ClipBytes(instr, store.MaxContentBytes); ok {
+			instr = v
+			truncated = true
+		}
 		projects = append(projects, ProjectView{
 			Dir:         p.Dir,
 			Name:        filepath.Base(p.Dir),
 			Exists:      exists,
 			InGit:       inGit,
 			Copy:        p.Copy,
-			Instr:       p.Instr,
+			Instr:       instr,
 			InstrAgents: nonNilStrings(p.InstrAgents),
 			Skills:      cloneStringSliceMap(p.Skills),
 			Servers:     cloneStringSliceMap(p.Servers),
 			PlacedCount: len(p.Placed) + len(p.MadeFiles) + len(p.InstrFiles),
+			Truncated:   truncated,
 		})
 	}
 	return projects

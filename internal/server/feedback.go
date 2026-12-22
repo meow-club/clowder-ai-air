@@ -55,6 +55,7 @@ type feedbackHistoryFile struct {
 type feedbackStatusResponse struct {
 	Version        string           `json:"version"`
 	OS             string           `json:"os"`
+	PluginID       string           `json:"pluginId,omitempty"`
 	Provider       string           `json:"provider,omitempty"`
 	Repo           string           `json:"repo,omitempty"`
 	RepoURL        string           `json:"repoUrl,omitempty"`
@@ -68,6 +69,12 @@ type feedbackStatusResponse struct {
 	CLILoggedIn    bool             `json:"cliLoggedIn"`
 	GHInstalled    bool             `json:"ghInstalled"`
 	GHLoggedIn     bool             `json:"ghLoggedIn"`
+	CanBrowserAuth bool             `json:"canBrowserAuth,omitempty"`
+	AuthLabel      string           `json:"authLabel,omitempty"`
+	AuthMethod     string           `json:"authMethod,omitempty"`
+	AuthExpired    bool             `json:"authExpired,omitempty"`
+	AuthMessage    string           `json:"authMessage,omitempty"`
+	DirectReady    bool             `json:"directReady"`
 	Records        []feedbackRecord `json:"records"`
 }
 
@@ -146,9 +153,12 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var resp feedbackStatusResponse
 	if prov, ok := s.activeFeedbackProvider(); ok {
-		installed, loggedIn, err := prov.ProbeStatus(r.Context())
+		statusRes, err := prov.ProbeStatusDetail(r.Context())
 		if err != nil {
 			applog.Warn("feedback", "plugin.status_failed", "plugin", prov.PluginID, "err", applog.Clip(err.Error(), 160))
+		}
+		if statusRes.AuthExpired {
+			_ = prov.ClearAuthSession()
 		}
 		repoURL := strings.TrimSpace(prov.Spec.RepoURL)
 		issuesURL := strings.TrimSpace(prov.Spec.IssuesURL)
@@ -159,7 +169,14 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 		if newIssueURL == "" && issuesURL != "" {
 			newIssueURL = strings.TrimRight(issuesURL, "/") + "/new"
 		}
+		cliLoggedIn := statusRes.LoggedIn && statusRes.AuthMethod != "browser"
+		canBrowserAuth := prov.HasBrowserAuth()
+		authLabel := ""
+		if canBrowserAuth {
+			authLabel = prov.EffectiveAuthLabel()
+		}
 		resp = feedbackStatusResponse{
+			PluginID:       prov.PluginID,
 			Provider:       prov.Spec.Provider,
 			Repo:           prov.Spec.Repo,
 			RepoURL:        repoURL,
@@ -169,10 +186,16 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 			CLIInstallURL:  prov.Spec.CLIInstallURL,
 			CLIInstallHint: prov.Spec.CLIInstallHint,
 			CLILoginCmd:    prov.Spec.CLILoginCmd,
-			CLIInstalled:   installed,
-			CLILoggedIn:    loggedIn,
-			GHInstalled:    installed,
-			GHLoggedIn:     loggedIn,
+			CLIInstalled:   statusRes.Installed,
+			CLILoggedIn:    cliLoggedIn,
+			GHInstalled:    statusRes.Installed,
+			GHLoggedIn:     cliLoggedIn,
+			CanBrowserAuth: canBrowserAuth,
+			AuthLabel:      authLabel,
+			AuthMethod:     statusRes.AuthMethod,
+			AuthExpired:    statusRes.AuthExpired,
+			AuthMessage:    statusRes.AuthMessage,
+			DirectReady:    statusRes.LoggedIn,
 		}
 	} else {
 		ctx, cancel := context.WithTimeout(r.Context(), feedbackGHStatusTimeout)
@@ -183,6 +206,10 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 		resp.CLILoggedIn = loggedIn
 		resp.GHInstalled = installed
 		resp.GHLoggedIn = loggedIn
+		resp.DirectReady = installed && loggedIn
+		if resp.DirectReady {
+			resp.AuthMethod = "cli"
+		}
 	}
 	resp.Version = feedbackVersionLabel(s.version)
 	resp.OS = goruntime.GOOS
@@ -235,7 +262,24 @@ func (s *Server) handleFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
 			Body:  prepared.Body,
 		})
 		if subErr != nil {
+			var authErr *plugins.ErrFeedbackAuthRequired
+			if errors.As(subErr, &authErr) {
+				_ = prov.ClearAuthSession()
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"error":          authErr.Error(),
+					"authRequired":   true,
+					"pluginId":       authErr.PluginID,
+					"provider":       authErr.Provider,
+					"authLabel":      authErr.AuthLabel,
+					"canBrowserAuth": authErr.CanBrowserAuth,
+				})
+				return
+			}
 			applog.Warn("feedback", "plugin.submit_failed", "plugin", prov.PluginID, "err", applog.Clip(subErr.Error(), 180))
+			if prov.HasBrowserAuth() {
+				writeErr(w, http.StatusBadGateway, fmt.Errorf("创建 %s Issue 失败，请确认已登录后重试（草稿已保留）", prov.Spec.Provider))
+				return
+			}
 			cliLabel := strings.TrimSpace(prov.Spec.CLIName)
 			if cliLabel == "" {
 				cliLabel = prov.Spec.Provider + " CLI"

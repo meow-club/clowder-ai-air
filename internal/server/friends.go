@@ -129,6 +129,12 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		writeFriendOwnerForbidden(w)
 		return
 	}
+	if body.DisplayName != nil {
+		if err := store.CheckMaxRunes("displayName", *body.DisplayName, store.MaxTitleRunes); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	snap, err := s.friends.UpdateProfile(
 		r.Context(),
 		body.DisplayName,
@@ -171,6 +177,10 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
+	if err := store.CheckMaxRunes("alias", body.Alias, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	fv, via, err := s.friends.AddByInvite(r.Context(), body.Code, body.Alias)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -208,6 +218,12 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	if sensitive && !isTrustedFriendOwnerChannel(r.Context()) {
 		writeFriendOwnerForbidden(w)
 		return
+	}
+	if body.Name != nil {
+		if err := store.CheckMaxRunes("name", *body.Name, store.MaxTitleRunes); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	snap, err := s.friends.UpdateFriendFields(r.Context(), id, body.Name, body.ManualLANAddrs, body.ReplyPolicy, body.ShareNote, body.ExposedCatIDs)
 	if err != nil {

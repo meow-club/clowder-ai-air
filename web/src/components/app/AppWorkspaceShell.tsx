@@ -156,6 +156,9 @@ function AppSidebarSlot({
         width={prefs.effectiveSidebarWidth}
         topics={workspace.topics}
         archivedTopics={workspace.archivedTopics}
+        archivedTopicsCount={workspace.archivedTopicsCount}
+        archivedTopicsLoading={workspace.archivedTopicsLoading}
+        onEnsureArchivedTopics={workspace.ensureArchivedTopicsLoaded}
         agents={workspace.agents}
         activeTopicId={nav.activeTopicId}
         chatViewActive={nav.chatViewActive}

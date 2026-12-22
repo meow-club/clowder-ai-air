@@ -46,6 +46,14 @@
   display: flex; flex-direction: column; gap: 5px; padding: 7px 9px; border-radius: 8px;
   background: var(--amber-tint); color: var(--ink-2); font-size: 0.85714rem; min-width: 0;
 }
+.feedback-auth-guide {
+  display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border-radius: 8px;
+  background: var(--blue-tint); color: var(--ink-2); font-size: 0.85714rem; line-height: 1.45; min-width: 0;
+}
+.feedback-auth-guide svg { color: var(--blue); flex-shrink: 0; margin-top: 2px; }
+.feedback-auth-guide > span { min-width: 0; overflow-wrap: anywhere; }
+.feedback-auth-guide.is-expired { background: var(--amber-tint); }
+.feedback-auth-guide.is-expired svg { color: var(--amber); }
 .feedback-linked-info { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .feedback-linked-info svg { color: var(--amber); flex-shrink: 0; }
 .feedback-linked-info strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-strong); font-weight: 500; }

@@ -56,14 +56,16 @@ function resolveAppUpdateLabel(
   const isDesktop = status.runtimeKind === "desktop";
   const prog = isBusy && status.state !== "restarting" ? formatUpdateProgressHeadline(status) : null;
   const betaExpiry = getBetaExpiryInfo(status.currentVersion, status.buildDate);
+  const isDownloadAuthRequired = status.state === "auth_required" && status.available;
   const showBetaExpired =
     Boolean(betaExpiry?.expired) &&
     !reloadNeeded &&
     !isBusy &&
     !isWaitingIdle &&
+    !isDownloadAuthRequired &&
     status.state !== "error" &&
     !(update.autoCheck && status.available);
-  const isWarn = Boolean(prog?.tone === "warn") || showBetaExpired;
+  const isWarn = Boolean(prog?.tone === "warn") || isDownloadAuthRequired || showBetaExpired;
 
   let label = L("发现新版本", "Update available");
   if (reloadNeeded) {
@@ -84,6 +86,10 @@ function resolveAppUpdateLabel(
     label = latestTag
       ? L(`新版本 ${latestTag} 已就绪`, `${latestTag} is ready`)
       : L("新版本已就绪", "Update ready");
+  } else if (isDownloadAuthRequired) {
+    label = latestTag
+      ? L(`更新 ${latestTag} 需重新登录`, `Sign in to update to ${latestTag}`)
+      : L("需要登录以继续更新", "Sign in required to update");
   } else if (status.state === "error") {
     label = status.available
       ? latestTag
@@ -110,11 +116,13 @@ function resolveAppUpdateLabel(
       ? L("查看进度", "Progress")
       : isWaitingIdle
         ? L("立即重启", "Restart now")
-        : status.state === "error"
-          ? L("查看原因", "Details")
-          : showBetaExpired
-            ? L("检查更新", "Check updates")
-            : L("查看更新", "View update");
+        : isDownloadAuthRequired
+          ? L("重新登录", "Sign in")
+          : status.state === "error"
+            ? L("查看原因", "Details")
+            : showBetaExpired
+              ? L("检查更新", "Check updates")
+              : L("查看更新", "View update");
 
   return { label, actionLabel, isBusy, isWarn, isWaitingIdle };
 }

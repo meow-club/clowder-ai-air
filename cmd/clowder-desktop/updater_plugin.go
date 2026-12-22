@@ -133,6 +133,26 @@ func (u *desktopUpdater) handleCheckSyncAuthRequired(
 	})
 }
 
+func (u *desktopUpdater) handleDownloadAuthRequired(
+	prov plugins.ActiveAppUpdateProvider,
+	hint string,
+) updater.UpdateStatus {
+	label := prov.EffectiveAuthLabel()
+	u.setMenuLabel(label, true)
+	return u.updateStatus(func(st *updater.UpdateStatus) {
+		st.SourceName = prov.EffectiveSourceName()
+		st.State = updater.UpdateStateAuthRequired
+		st.AuthRequired = true
+		st.AuthLabel = label
+		st.AuthHint = strings.TrimSpace(hint)
+		if st.ReleaseURL == "" {
+			st.ReleaseURL = strings.TrimSpace(prov.Spec.ReleaseURL)
+		}
+		st.Progress = nil
+		st.Error = ""
+	})
+}
+
 func (u *desktopUpdater) makePluginAssetDownloader(prov plugins.ActiveAppUpdateProvider) updater.AssetDownloadFunc {
 	return server.NewPluginAssetDownloader(prov, "desktop", runtime.GOOS, runtime.GOARCH, u.capturePluginAuth)
 }

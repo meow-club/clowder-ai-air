@@ -78,8 +78,15 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	}
 
 	cleanName := strings.TrimSpace(name)
-	if cleanName == "" {
+	if cleanName != "" {
+		if err := CheckMaxRunes("name", cleanName, MaxTitleRunes); err != nil {
+			return Project{}, err
+		}
+	} else {
 		cleanName = filepath.Base(cleanPath)
+		if clipped, ok := ClipRunes(cleanName, MaxTitleRunes); ok {
+			cleanName = clipped
+		}
 	}
 
 	// Atomically insert-or-ignore on UNIQUE(path), then read back the authoritative row so
@@ -131,8 +138,15 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 // --- Topics (M:N with Projects) ---
 
+// TopicListOptions configures optional SQL-level pagination for topic queries.
+// A zero Limit returns all matching topics for backward compatibility.
+type TopicListOptions struct {
+	Limit  int
+	Offset int
+}
+
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, TopicListOptions{})
 }
 
 // ListAttentionTopics returns active (non-archived) topics that need user attention
@@ -143,18 +157,42 @@ func (s *Store) ListAttentionTopics(ctx context.Context) ([]Topic, error) {
 		ctx,
 		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error')`,
 		topicActiveOrderClause,
+		TopicListOptions{},
 	)
 }
 
 func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, TopicListOptions{})
 }
 
 func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, ``, topicActiveOrderClause)
+	return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, TopicListOptions{})
 }
 
-func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string) ([]Topic, error) {
+// ListTopicsPage returns topics filtered by archived mode ("", "only", "all")
+// with optional SQL-level LIMIT/OFFSET pagination.
+func (s *Store) ListTopicsPage(ctx context.Context, archived string, opts TopicListOptions) ([]Topic, error) {
+	switch strings.TrimSpace(archived) {
+	case "only":
+		return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, opts)
+	case "all":
+		return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, opts)
+	default:
+		return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, opts)
+	}
+}
+
+// CountArchivedTopics returns the total count of archived topics using the
+// idx_topics_archived_status covering index without scanning topic rows or messages.
+func (s *Store) CountArchivedTopics(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM topics WHERE archived_at > ''`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string, opts TopicListOptions) ([]Topic, error) {
 	query := `SELECT ` + topicSelectCols + ` FROM topics t`
 	if whereClause != "" {
 		query += ` ` + whereClause
@@ -162,7 +200,19 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	if orderClause != "" {
 		query += ` ` + orderClause
 	}
-	rows, err := s.db.QueryContext(ctx, query)
+	var args []any
+	switch {
+	case opts.Limit > 0 && opts.Offset > 0:
+		query += ` LIMIT ? OFFSET ?`
+		args = []any{opts.Limit, opts.Offset}
+	case opts.Limit > 0:
+		query += ` LIMIT ?`
+		args = []any{opts.Limit}
+	case opts.Offset > 0:
+		query += ` LIMIT -1 OFFSET ?`
+		args = []any{opts.Offset}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +437,26 @@ func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Projec
 	return out, rows.Err()
 }
 
+func validateTopicFields(t Topic) error {
+	if err := CheckMaxRunes("title", t.Title, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("statusNote", t.StatusNote, MaxSummaryRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("needsReplyNote", t.NeedsReplyNote, MaxSummaryRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("endlessGoal", t.EndlessGoal, MaxSummaryRunes); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (Topic, error) {
+	if err := validateTopicFields(t); err != nil {
+		return Topic{}, err
+	}
 	now := time.Now().UTC()
 	if strings.TrimSpace(t.ID) == "" {
 		t.ID = uuid.NewString()
@@ -455,6 +524,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 }
 
 func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
+	if err := validateTopicFields(t); err != nil {
+		return Topic{}, err
+	}
 	existing, err := s.GetTopic(ctx, t.ID)
 	if err != nil {
 		return Topic{}, err

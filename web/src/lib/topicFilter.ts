@@ -146,6 +146,7 @@ export function collectFilterProjects(pool: Topic[]): {
 export function computeTopicStatusCounts(
   activeTopics: Topic[],
   archivedTopics: Topic[],
+  archivedCountOverride?: number,
 ) {
   let working = 0;
   let unread = 0;
@@ -164,7 +165,78 @@ export function computeTopicStatusCounts(
     unread,
     needsReply,
     pinned,
-    archived: archivedTopics.length,
+    archived:
+      typeof archivedCountOverride === "number"
+        ? Math.max(0, archivedCountOverride)
+        : archivedTopics.length,
+  };
+}
+
+export interface ArchivedTopicsCacheState {
+  archivedTopics: Topic[];
+  archivedCount: number;
+  archivedLoaded: boolean;
+}
+
+export function applyArchivedTopicUpdated(
+  state: ArchivedTopicsCacheState,
+  prevTopic: Topic | undefined,
+  updated: Topic,
+): ArchivedTopicsCacheState {
+  if (updated.archived) {
+    if (state.archivedLoaded) {
+      const exists = state.archivedTopics.some((t) => t.id === updated.id);
+      const archivedTopics = exists
+        ? state.archivedTopics.map((t) => (t.id === updated.id ? updated : t))
+        : [updated, ...state.archivedTopics];
+      return {
+        archivedTopics,
+        archivedCount: archivedTopics.length,
+        archivedLoaded: true,
+      };
+    }
+    const wasArchived = Boolean(prevTopic?.archived);
+    return {
+      archivedTopics: state.archivedTopics,
+      archivedCount: wasArchived ? state.archivedCount : state.archivedCount + 1,
+      archivedLoaded: false,
+    };
+  }
+
+  if (state.archivedLoaded) {
+    const archivedTopics = state.archivedTopics.filter((t) => t.id !== updated.id);
+    return {
+      archivedTopics,
+      archivedCount: archivedTopics.length,
+      archivedLoaded: true,
+    };
+  }
+  const wasArchived = Boolean(prevTopic?.archived);
+  return {
+    archivedTopics: state.archivedTopics,
+    archivedCount: wasArchived ? Math.max(0, state.archivedCount - 1) : state.archivedCount,
+    archivedLoaded: false,
+  };
+}
+
+export function applyArchivedTopicDeleted(
+  state: ArchivedTopicsCacheState,
+  prevTopic: Topic | undefined,
+  topicId: string,
+): ArchivedTopicsCacheState {
+  if (state.archivedLoaded) {
+    const archivedTopics = state.archivedTopics.filter((t) => t.id !== topicId);
+    return {
+      archivedTopics,
+      archivedCount: archivedTopics.length,
+      archivedLoaded: true,
+    };
+  }
+  const wasArchived = Boolean(prevTopic?.archived);
+  return {
+    archivedTopics: state.archivedTopics,
+    archivedCount: wasArchived ? Math.max(0, state.archivedCount - 1) : state.archivedCount,
+    archivedLoaded: false,
   };
 }
 
