@@ -826,9 +826,9 @@ test("debt-markers gate counts oxlint-disable directives independently without T
   assert.equal(withDisable.summary.debtMarkers, 2);
   const res = evaluateRatchet(withDisable, ratchet);
   assert.equal(res.passed, false);
-  assert.equal(res.violations.length, 1);
-  assert.equal(res.violations[0].rule, "debt-markers");
-  assert.equal(res.violations[0].actual, 2);
+  const rules = new Map(res.violations.map((v) => [v.rule, v.actual]));
+  assert.equal(rules.get("code-debt-markers"), 2);
+  assert.equal(rules.get("debt-markers"), 2);
 });
 
 test("dup-lines ratchet blocks new cross-file copy-paste and tightens strictly downward", (t) => {
@@ -1350,7 +1350,7 @@ test("debt split ignores SkippedCount, isolates t.Skip to test files, and blocks
   assert.ok(res.violations.some((v) => v.rule === "debt-markers"));
 });
 
-test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no keyframes/setInterval, has 3-cabin evoCabin", () => {
+test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no undefined CSS vars/badge-danger, no keyframes/setInterval", () => {
   const dir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   const tpl = fs.readFileSync(path.join(dir, "template.html"), "utf8");
   const css = fs.readFileSync(path.join(dir, "health.css"), "utf8");
@@ -1358,7 +1358,13 @@ test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no keyframe
   assert.ok(tpl.includes('data-cabin="evo"') && tpl.includes('id="evoCabin"'));
   assert.ok(!js.includes("?? 60"), "must not fall back to fake 60 fps");
   assert.ok(!js.includes("streamTbtMs ?? 0"), "must not fall back to fake 0 TBT");
+  assert.ok(!js.includes("badge-danger"), "must use defined .badge-red instead of .badge-danger");
   assert.ok(!css.includes("@keyframes"), "must not add bare infinite @keyframes");
   assert.ok(!js.includes("setInterval("), "must not add setInterval timers");
   assert.ok(js.includes("requestAnimationFrame"), "resize handler should coalesce via single rAF");
+
+  const definedVars = new Set([...css.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+  const usedVars = [...css.matchAll(/var\(\s*(--[a-z0-9-]+)\b/gi)].map((m) => m[1]);
+  const missingVars = [...new Set(usedVars.filter((v) => !definedVars.has(v)))];
+  assert.deepEqual(missingVars, [], `undefined CSS custom properties in health.css: ${missingVars.join(", ")}`);
 });

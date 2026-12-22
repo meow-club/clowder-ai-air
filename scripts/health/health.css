@@ -516,9 +516,8 @@ a:hover { text-decoration: underline; }
 .kpi-sub {
   font-size: 11.5px;
   color: var(--ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 /* Main Chart Card */
@@ -883,9 +882,8 @@ a:hover { text-decoration: underline; }
 .perf-kpi-sub {
   font-size: 11.5px;
   color: var(--ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .perf-kpi-meter {
   height: 3px;
@@ -1024,7 +1022,7 @@ a:hover { text-decoration: underline; }
   margin-bottom: 14px;
 }
 .evo-stat-card {
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--hairline);
   border-radius: 12px;
   padding: 12px 14px;
@@ -1096,7 +1094,7 @@ a:hover { text-decoration: underline; }
   margin-top: 10px;
 }
 .evo-boundary-box {
-  background: var(--bg-soft, rgba(127, 127, 127, 0.05));
+  background: var(--canvas);
   border: 1px solid var(--hairline);
   border-radius: 10px;
   padding: 12px 14px;
@@ -1146,8 +1144,40 @@ a:hover { text-decoration: underline; }
     grid-template-columns: 1fr;
   }
 }
+.evo-row {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.evo-row-main {
+  flex: 1 1 200px;
+  min-width: 0;
+  text-decoration: none;
+}
+.evo-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
 @media (max-width: 480px) {
   .evo-headroom-bar {
     display: none;
+  }
+  .evo-row-main {
+    flex: 1 1 100%;
+  }
+  .evo-row-meta {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .evo-path-wrap {
+    flex-wrap: wrap;
+  }
+  .evo-path-file {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }

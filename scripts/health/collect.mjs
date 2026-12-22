@@ -376,6 +376,14 @@ async function fetchGithubJSON(urlPath) {
   }
 }
 
+function applyNormalizedCiMap(cache) {
+  const out = {};
+  for (const sha of Object.keys(cache || {})) {
+    out[sha] = normalizeCacheEntry(cache[sha]);
+  }
+  return out;
+}
+
 async function fetchRealCIDurations(repoSlug, cachePath, limit) {
   let cache = {};
   if (fs.existsSync(cachePath)) {
@@ -391,10 +399,7 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
   );
   if (!runsData || !Array.isArray(runsData.workflow_runs)) {
     console.error("[health] GitHub Actions API unavailable; using cached CI durations only.");
-    for (const sha of Object.keys(cache)) {
-      cache[sha] = normalizeCacheEntry(cache[sha]);
-    }
-    return cache;
+    return applyNormalizedCiMap(cache);
   }
 
   const runs = runsData.workflow_runs;
@@ -436,16 +441,14 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
     }
   }
 
-  for (const sha of Object.keys(cache)) {
-    cache[sha] = normalizeCacheEntry(cache[sha]);
-  }
-
+  // Persist raw cache WITHOUT overwriting unrefreshed legacy webSec: 0 entries,
+  // so partial API failures keep their retry eligibility on the next run.
   if (fetched > 0) {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, JSON.stringify(cache, null, 2), "utf8");
     console.error(`[health] Fetched ${fetched} new CI duration records (total cached: ${Object.keys(cache).length}).`);
   }
-  return cache;
+  return applyNormalizedCiMap(cache);
 }
 
 function median(arr) {
@@ -591,6 +594,15 @@ async function main() {
         knownWebFiles.delete(oldP);
         webImportsByFile.delete(oldP);
         dupTracker.updateFile(oldP, null);
+        if (churnByFile.has(oldP)) {
+          const prevChurn = churnByFile.get(oldP);
+          const curChurn = churnByFile.get(newP) || { fixCount: 0, totalCount: 0 };
+          churnByFile.set(newP, {
+            fixCount: curChurn.fixCount + prevChurn.fixCount,
+            totalCount: curChurn.totalCount + prevChurn.totalCount,
+          });
+          churnByFile.delete(oldP);
+        }
       } else {
         nextVal = Math.max(0, (fileLines.get(newP) || 0) + a - d);
       }
@@ -732,6 +744,9 @@ async function main() {
     const subj = c.subject || "";
     const isFix = /^(fix|hotfix|bugfix)(\(|:|\s)/i.test(subj) || subj.includes("修复");
     const isRefactor = /^(refactor|chore|cleanup|simplify)(\(|:|\s)/i.test(subj) || (addedCode - deletedCode < -80);
+    // Rolling 20-commit rework rate: fraction of commits in the trailing 20-commit window
+    // that are fix commits touching any non-test source file also modified within the
+    // preceding 20 commits (denominator = trailing window length, max 20 -> 5% step).
     let isRework = false;
     if (isFix && touchedBizFiles.size > 0) {
       outer: for (const f of touchedBizFiles) {
@@ -901,7 +916,7 @@ async function main() {
   const topDuplicates = dupTracker.getTopPairs({ top: 15 });
 
   const fixHotspots = [...churnByFile.entries()]
-    .filter(([, v]) => v.fixCount > 0)
+    .filter(([p, v]) => v.fixCount > 0 && fileLines.has(p))
     .map(([p, v]) => ({
       path: p,
       fixCount: v.fixCount,
@@ -950,9 +965,6 @@ async function main() {
   const js = fs.readFileSync(jsPath, "utf8");
   const tpl = fs.readFileSync(tplPath, "utf8");
 
-  fs.writeFileSync(path.join(args.outDir, "health.css"), css, "utf8");
-  fs.writeFileSync(path.join(args.outDir, "health.js"), js, "utf8");
-
   let rendered;
   if (args.inline) {
     const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
@@ -963,6 +975,8 @@ async function main() {
         () => `<script>\nconst INLINE_DATA = ${safeJson};\n${js}\n</script>`
       );
   } else {
+    fs.writeFileSync(path.join(args.outDir, "health.css"), css, "utf8");
+    fs.writeFileSync(path.join(args.outDir, "health.js"), js, "utf8");
     rendered = tpl
       .replace("<!--__HEALTH_STYLE__-->", () => `<link rel="stylesheet" href="./health.css" />`)
       .replace(
@@ -1054,7 +1068,7 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
   const { tightenCount100, graduated } = computeRatchetHistoryStats(repoRoot, ratchet);
 
   const webBenchCount = benchHistory.filter(
-    (r) => r?.web && (r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0)
+    (r) => r?.web && Object.keys(r.web).length > 0
   ).length;
   const benchTotal = benchHistory.length;
   const webBenchCoverage = benchTotal > 0 ? Number(((webBenchCount / benchTotal) * 100).toFixed(1)) : 0;

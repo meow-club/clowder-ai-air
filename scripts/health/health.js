@@ -76,7 +76,11 @@ const KPI_METRICS = [
       const goStr = latestMeasured.goTestSec != null ? fmtSec(latestMeasured.goTestSec) : "未采集";
       const webStr = latestMeasured.webTestSec != null ? fmtSec(latestMeasured.webTestSec) : "未采集";
       const note = latestMeasured.goTestSec != null && latestMeasured.webTestSec != null ? " · 两步累计" : "";
-      return `Go ${goStr} · Web ${webStr}${note}`;
+      const repoSlug = DATA.repo || "meow-club/clowder-ai-air";
+      const runLink = latestMeasured.ciRunId
+        ? ` · <a class="perf-cov-link" href="https://github.com/${repoSlug}/actions/runs/${latestMeasured.ciRunId}" target="_blank" rel="noopener">Run ↗</a>`
+        : "";
+      return `Go ${goStr} · Web ${webStr}${note}${runLink}`;
     }
   },
   {
@@ -95,12 +99,12 @@ const KPI_METRICS = [
   {
     key: "reworkRate",
     name: "同文件重复修复占比",
-    color: "#bd3b1a",
-    desc: "近 20 次提交中触碰近期已改非测试源码文件的修复占比（观察线索，不设惩罚红灯）",
-    higherIsWorse: true,
+    color: "#84684c",
+    desc: "近 20 次先序提交中触碰前 20 次已改非测试源码文件的修复提交占比（观察线索，不设惩罚红灯）",
+    neutral: true,
     fmt: v => v === null || v === undefined ? "—" : v.toFixed(0) + "%",
     fmtShort: v => (v ?? 0).toFixed(0) + "%",
-    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "%",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(0) + "%",
     sub: c => {
       const debtText = typeof c.codeDebt === "number"
         ? `业务债务 ${c.codeDebt} · 跳过 ${c.testSkips ?? 0}`
@@ -302,7 +306,8 @@ function deltaBadge(metric, delta) {
   }
   if (Math.abs(delta) < 1e-6) return `<span class="badge badge-neutral mono">0</span>`;
   let cls = "badge-neutral";
-  if (metric.higherIsWorse) cls = delta > 0 ? "badge-red" : "badge-green";
+  if (metric.neutral) cls = "badge-neutral";
+  else if (metric.higherIsWorse) cls = delta > 0 ? "badge-red" : "badge-green";
   else if (metric.higherIsGood) cls = delta > 0 ? "badge-green" : "badge-red";
   else cls = delta > 0 ? "badge-blue" : "badge-green";
   return `<span class="badge ${cls} mono">${metric.fmtDelta(delta)}</span>`;
@@ -644,10 +649,12 @@ function renderPerfCabin() {
   const host = document.getElementById("perfCabin");
   const records = Array.isArray(DATA.benchHistory) ? DATA.benchHistory : [];
   if (records.length === 0) {
+    const repoSlug = DATA.repo || "meow-club/clowder-ai-air";
+    const workflowUrl = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
     host.innerHTML = `
       <div class="card perf-empty-card">
         <div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">尚未采集到性能基准历史</div>
-        <div style="font-size:13px">在仓库执行 <code>make bench-record</code> 或合入 <code>main</code> 触发 CI 后，这里将自动呈现 Commit 级性能演化曲线与区间对比战报。</div>
+        <div style="font-size:13px">前往 <a class="perf-cov-link" href="${workflowUrl}" target="_blank" rel="noopener">Health Dashboard 工作流 ↗</a> 手动触发采集，或在仓库执行 <code>make bench-record</code>。</div>
       </div>`;
     return;
   }
@@ -923,7 +930,8 @@ function renderEvoCabin() {
   const workflowUrl = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
 
   if (!rsi) {
-    host.innerHTML = `<div class="card perf-empty-card"><div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">进化闭环摘要尚未生成</div><div style="font-size:13px">重新运行 <code>scripts/health/collect.mjs</code> 后将展示棘轮余量、高频修复热点与公私闭环边界。</div></div>`;
+    const workflowUrlFallback = `https://github.com/${repoSlug}/actions/workflows/health-dashboard.yml`;
+    host.innerHTML = `<div class="card perf-empty-card"><div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">进化闭环摘要尚未生成</div><div style="font-size:13px">前往 <a class="perf-cov-link" href="${workflowUrlFallback}" target="_blank" rel="noopener">Health Dashboard 工作流 ↗</a> 更新快照，或在本地运行 <code>node scripts/health/collect.mjs</code>。</div></div>`;
     return;
   }
 
@@ -939,11 +947,13 @@ function renderEvoCabin() {
         const cls = f.headroom <= 0 ? "is-over" : f.headroom <= 15 ? "is-tight" : "";
         const headroomLabel = f.headroom <= 0 ? `超 ${Math.abs(f.headroom)} 行` : `余 ${f.headroom} 行`;
         return `
-          <div class="clean-row">
-            <a href="${blobBase}/${encodeURI(f.path)}" target="_blank" rel="noopener" style="flex:1;min-width:0;text-decoration:none">${renderEvoPathHtml(f.path)}</a>
-            <div class="evo-headroom-bar" title="${pct}% (${f.loc}/${f.limit})"><div class="evo-headroom-fill ${cls}" style="width:${pct}%"></div></div>
-            <span class="mono" style="font-size:12px;color:var(--ink-2);min-width:96px;text-align:right;font-variant-numeric:tabular-nums">${f.loc.toLocaleString("zh-CN")}/${f.limit.toLocaleString("zh-CN")}</span>
-            <span class="badge ${f.headroom <= 0 ? "badge-danger" : f.headroom <= 15 ? "badge-amber" : "badge-green"} mono" style="min-width:68px;justify-content:center">${headroomLabel}</span>
+          <div class="clean-row evo-row">
+            <a class="evo-row-main" href="${blobBase}/${encodeURI(f.path)}" target="_blank" rel="noopener">${renderEvoPathHtml(f.path)}</a>
+            <div class="evo-row-meta">
+              <div class="evo-headroom-bar" title="${pct}% (${f.loc}/${f.limit})"><div class="evo-headroom-fill ${cls}" style="width:${pct}%"></div></div>
+              <span class="mono" style="font-size:12px;color:var(--ink-2);min-width:86px;text-align:right;font-variant-numeric:tabular-nums">${f.loc.toLocaleString("zh-CN")}/${f.limit.toLocaleString("zh-CN")}</span>
+              <span class="badge ${f.headroom <= 0 ? "badge-red" : f.headroom <= 15 ? "badge-amber" : "badge-green"} mono" style="min-width:68px;justify-content:center">${headroomLabel}</span>
+            </div>
           </div>`;
       }).join("")
     : `<div style="font-size:12.5px;color:var(--ink-3);padding:10px 0">当前无超长豁免文件 🎉</div>`;
@@ -958,24 +968,31 @@ function renderEvoCabin() {
         const [bCls, bLabel] = kindBadge[t.kind] || ["badge-blue", t.kind || "靶点"];
         const lineSuffix = t.line && t.line > 1 ? `#L${t.line}` : "";
         return `
-          <div class="clean-row">
+          <div class="clean-row evo-row">
             <span class="badge ${bCls}" style="flex-shrink:0">${bLabel}</span>
-            <a href="${blobBase}/${encodeURI(t.path)}${lineSuffix}" target="_blank" rel="noopener" style="flex:1;min-width:0;text-decoration:none">
+            <a class="evo-row-main" href="${blobBase}/${encodeURI(t.path)}${lineSuffix}" target="_blank" rel="noopener">
               ${renderEvoPathHtml(t.path)}
               <div style="font-size:11.5px;color:var(--ink-3);margin-top:1px">${escapeHtml(t.reason || "")}</div>
             </a>
-            <span class="mono" style="font-size:12px;color:var(--ink-strong);text-align:right;flex-shrink:0;font-variant-numeric:tabular-nums">${escapeHtml(t.metric || "")}</span>
+            <div class="evo-row-meta">
+              <span class="mono" style="font-size:12px;color:var(--ink-strong);text-align:right;font-variant-numeric:tabular-nums">${escapeHtml(t.metric || "")}</span>
+            </div>
           </div>`;
       }).join("")
     : `<div style="font-size:12.5px;color:var(--ink-3);padding:10px 0">暂无明显进化靶点</div>`;
 
-  const hotspotRowsHtml = hotspots.length > 0
-    ? hotspots.map(h => `
-        <div class="clean-row">
-          <a href="${blobBase}/${encodeURI(h.path)}" target="_blank" rel="noopener" style="flex:1;min-width:0;text-decoration:none">${renderEvoPathHtml(h.path)}</a>
-          <span class="mono" style="font-size:12px;color:var(--ink-strong);min-width:64px;text-align:right;font-variant-numeric:tabular-nums">修复 ${h.fixCount} 次</span>
-          <span class="mono" style="font-size:11.5px;color:var(--ink-3);min-width:56px;text-align:right;font-variant-numeric:tabular-nums">共改 ${h.totalCount}</span>
-          <span class="mono" style="font-size:11.5px;color:var(--ink-3);min-width:58px;text-align:right;font-variant-numeric:tabular-nums">${(h.loc || 0).toLocaleString("zh-CN")} 行</span>
+  const targetPathSet = new Set(targets.map(t => t.path));
+  const extraHotspots = hotspots.filter(h => !targetPathSet.has(h.path));
+  const displayHotspots = extraHotspots.length > 0 ? extraHotspots : hotspots.slice(0, 5);
+  const hotspotRowsHtml = displayHotspots.length > 0
+    ? displayHotspots.map(h => `
+        <div class="clean-row evo-row">
+          <a class="evo-row-main" href="${blobBase}/${encodeURI(h.path)}" target="_blank" rel="noopener">${renderEvoPathHtml(h.path)}</a>
+          <div class="evo-row-meta">
+            <span class="mono" style="font-size:12px;color:var(--ink-strong);min-width:62px;text-align:right;font-variant-numeric:tabular-nums">修复 ${h.fixCount} 次</span>
+            <span class="mono" style="font-size:11.5px;color:var(--ink-3);min-width:54px;text-align:right;font-variant-numeric:tabular-nums">共改 ${h.totalCount}</span>
+            <span class="mono" style="font-size:11.5px;color:var(--ink-3);min-width:56px;text-align:right;font-variant-numeric:tabular-nums">${(h.loc || 0).toLocaleString("zh-CN")} 行</span>
+          </div>
         </div>`).join("")
     : `<div style="font-size:12.5px;color:var(--ink-3);padding:10px 0">近 100 次提交无高频修复聚集</div>`;
 
@@ -993,7 +1010,7 @@ function renderEvoCabin() {
         <div class="evo-stat-sub">余量 ≤5 行：${r.headroomZero ?? 0} 份</div>
       </div>
       <div class="evo-stat-card">
-        <div class="evo-stat-label">近 100 次棘轮收紧</div>
+        <div class="evo-stat-label">历史棘轮更新</div>
         <div class="evo-stat-val">${r.tightenCount100 ?? 0}</div>
         <div class="evo-stat-sub">业务债务上限 ${r.maxCodeDebtMarkers ?? 0}</div>
       </div>
@@ -1142,6 +1159,9 @@ function renderAll() {
     `;
   }).join("");
 
+  strip.querySelectorAll(".kpi-sub a").forEach(a => {
+    a.addEventListener("click", (e) => e.stopPropagation());
+  });
   strip.querySelectorAll("[data-metric]").forEach(btn => {
     btn.addEventListener("click", (e) => {
       const k = btn.dataset.metric;
@@ -1224,7 +1244,11 @@ function drawHeroChart(list, m1, m2) {
   const inkStrong = cssVar("--ink-strong");
   const greenInk = cssVar("--green-ink");
 
-  const valid1 = list.map((c, idx) => ({ idx, c, v: c[m1.key] })).filter(p => p.v !== null && p.v !== undefined);
+  const metricValOf = (c, key) => {
+    if (key === "testSec") return c.testSec ?? c.goTestSec ?? c.webTestSec ?? null;
+    return c[key];
+  };
+  const valid1 = list.map((c, idx) => ({ idx, c, v: metricValOf(c, m1.key) })).filter(p => p.v !== null && p.v !== undefined);
   if (valid1.length === 0) {
     svg.innerHTML = `<text x="${W/2}" y="${H/2}" text-anchor="middle" fill="${axisInk}" font-size="13">当前窗口内暂无 ${m1.name} 实测记录，可切换“全量”查看</text>`;
     return;
@@ -1248,7 +1272,7 @@ function drawHeroChart(list, m1, m2) {
 
   const ptByLocal = list.map((c, idx) => {
     const x = xAt(c, idx);
-    const v = c[m1.key];
+    const v = metricValOf(c, m1.key);
     return { x, y: (v !== null && v !== undefined) ? y1At(v) : null, c };
   });
 
@@ -1636,8 +1660,16 @@ function renderInspector(list) {
   const a = AUTHOR_MAP[c.a] || { name: c.a };
   const minGlobal = list[0].i - 1;
   const maxGlobal = list[list.length - 1].i - 1;
+  const ciPartial = c.testSec == null && (c.goTestSec != null || c.webTestSec != null);
+  const ciBadgeVal = c.testSec != null
+    ? fmtSec(c.testSec)
+    : c.goTestSec != null
+      ? `Go ${fmtSec(c.goTestSec)} · Web 未采集`
+      : c.webTestSec != null
+        ? `Go 未采集 · Web ${fmtSec(c.webTestSec)}`
+        : "—";
   const ciLink = c.ciRunId
-    ? `<a class="badge badge-amber mono" href="${repoBase}/actions/runs/${c.ciRunId}" target="_blank" rel="noopener" title="查看 GitHub Actions 实测日志">CI ${fmtSec(c.testSec)} ↗</a>`
+    ? `<a class="badge badge-amber mono" href="${repoBase}/actions/runs/${c.ciRunId}" target="_blank" rel="noopener" title="${ciPartial ? "部分采集，点击查看 GitHub Actions 日志" : "查看 GitHub Actions 实测日志"}">CI ${ciBadgeVal} ↗</a>`
     : "";
 
   el.innerHTML = `
