@@ -35,6 +35,7 @@ import { collectFailedMcpAgents } from "./mcpDedupHelpers";
 import { McpRouterSubpage } from "./McpRouterSubpage";
 import {
   defaultBrowserUninstallState,
+  resolveBrowserConnState,
   type LibraryNotice,
   type RunLibraryMutation,
 } from "./helpers";
@@ -93,16 +94,25 @@ function McpServerTags({
         </span>
       )}
       {isBuiltInMemory && memoryTags}
-      {isBuiltInBrowser && browserStatus && (
-        <span className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}>
-          {browserStatus.connected
-            ? L(
-                `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`,
-                `Connected ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "Browser"}`,
-              )
-            : L("等待扩展连接", "Waiting for extension")}
-        </span>
-      )}
+      {isBuiltInBrowser && browserStatus && (() => {
+        const { embeddedConnected, extensionConnected, extensionNames } = resolveBrowserConnState(browserStatus);
+        const extText = extensionNames.join(" / ") || "Chrome / Edge";
+        if (embeddedConnected && extensionConnected) {
+          return (
+            <>
+              <span className="lib-tag is-green">{L("内置浏览器", "Built-in browser")}</span>
+              <span className="lib-tag is-green">{L(`外置扩展 · ${extText}`, `Extension · ${extText}`)}</span>
+            </>
+          );
+        }
+        if (embeddedConnected) {
+          return <span className="lib-tag is-green">{L("已连接 · 内置浏览器", "Connected · Built-in")}</span>;
+        }
+        if (extensionConnected) {
+          return <span className="lib-tag is-green">{L(`已连接 ${extText}`, `Connected ${extText}`)}</span>;
+        }
+        return <span className="lib-tag is-warn">{L("等待扩展连接", "Waiting for extension")}</span>;
+      })()}
       {isBuiltInSearch && webSearchStatus && (
         <span className={`lib-tag${webSearchStatus.ready ? " is-green" : " is-warn"}`}>
           {webSearchStatus.ready
@@ -298,9 +308,10 @@ function McpServerRow({
     (isBuiltInMemory && L("本机记忆可按需读写，自动摘要需单独设置。", "Local memory is available on demand. Set up auto summary separately."));
   const summary = isRemote ? srv.url : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
 
+  const browserConn = resolveBrowserConnState(browserStatus);
   const handleDelete = () => {
     if (isBuiltInBrowser) {
-      onUninstallBrowser(defaultBrowserUninstallState(Boolean(browserStatus?.connected)));
+      onUninstallBrowser(defaultBrowserUninstallState(browserConn.extensionConnected));
       return;
     }
     if (isArtifacts) { void onToggleArtifacts(false); return; }

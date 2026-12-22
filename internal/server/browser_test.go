@@ -257,9 +257,16 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 
 	extDir := browser.DefaultDir()
 
-	// 1. Empty JSON body `{}` defaults removeFolder to false: withdraws MCP and keeps extension dir intact.
+	// 1. enable-mcp with openGuide=false registers MCP without writing the extension dir;
+	// explicit install writes it, and empty JSON body `{}` defaults removeFolder to false.
 	if rec := doReq(http.MethodPost, "/api/v1/browser/enable-mcp", `{"openGuide": false}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST enable-mcp: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected enable-mcp(openGuide=false) not to extract extension dir, err=%v", err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/browser/install", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST install: %d %s", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
 		t.Fatalf("expected manifest.json in default dir: %v", err)
@@ -389,5 +396,78 @@ func TestDesktopBrowserCredential(t *testing.T) {
 	}
 	if err := s.initDesktopBrowser(db); err != nil || string(b) == s.DesktopBrowserToken() {
 		t.Fatal("credential did not rotate", err)
+	}
+}
+
+func TestEmbeddedBrowserAutoRegisterAndOptOut(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	defer srv.Close()
+
+	hasBrowserMCP := func() bool {
+		v, err := mgr.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range v.MCP {
+			if m.Name == "clowder-browser" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Fresh embedded connect auto-registers clowder-browser without opt-out.
+	srv.autoRegisterEmbeddedBrowserMCP()
+	if !hasBrowserMCP() {
+		t.Fatal("expected autoRegisterEmbeddedBrowserMCP to register clowder-browser")
+	}
+
+	// 2. Explicit uninstall sets opt-out so subsequent reconnect does NOT re-register.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/browser/uninstall", strings.NewReader(`{}`))
+	req.Host = "127.0.0.1:3030"
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("uninstall failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if hasBrowserMCP() {
+		t.Fatal("expected clowder-browser to be removed after uninstall")
+	}
+	srv.autoRegisterEmbeddedBrowserMCP()
+	if hasBrowserMCP() {
+		t.Fatal("expected opt-out to prevent auto-register after explicit uninstall")
+	}
+
+	// 3. Explicit enable clears opt-out and re-registers clowder-browser.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/browser/enable-mcp", strings.NewReader(`{"openGuide":false}`))
+	req.Host = "127.0.0.1:3030"
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable-mcp failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !hasBrowserMCP() {
+		t.Fatal("expected clowder-browser to be re-registered after enable-mcp")
+	}
+	if optOut, _ := st.GetSetting(req.Context(), browserAutoRegisterOptOutKey); optOut != "" {
+		t.Fatalf("expected enable-mcp to clear opt-out, got %q", optOut)
 	}
 }

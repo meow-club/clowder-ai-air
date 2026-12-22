@@ -12,9 +12,11 @@ import (
 )
 
 type browserAgentKey struct{}
+type browserTopicKey struct{}
 
 const (
 	agentHeader = "X-Clowder-Agent-Id"
+	topicHeader = "X-Clowder-Topic-Id"
 	// SessionHeader identifies an agent session so tabs stay isolated and can be reaped cleanly.
 	SessionHeader = "X-Clowder-Browser-Session"
 )
@@ -171,6 +173,7 @@ func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
 				return mcpstdio.OK(rpc.ID, map[string]any{"tools": Tools()})
 			case "tools/call":
 				ctx = context.WithValue(ctx, browserAgentKey{}, httpReq.Header.Get(agentHeader))
+				ctx = context.WithValue(ctx, browserTopicKey{}, strings.TrimSpace(httpReq.Header.Get(topicHeader)))
 				return r.serveMCPToolCall(ctx, sessionID, rpc)
 			default:
 				return mcpstdio.Fail(rpc.ID, -32601, fmt.Sprintf("method not found: %s", rpc.Method))

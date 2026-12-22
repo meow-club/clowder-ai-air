@@ -137,10 +137,17 @@ func (r *Relay) SetDesktopToken(token string) {
 	r.desktopToken = token
 }
 
+func (r *Relay) SetOnEmbeddedConnected(fn func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onEmbeddedConnected = fn
+}
+
 // Relay routes calls and manages tab ownership across desktop and extension connections.
 type Relay struct {
-	desktopToken string
-	mu           sync.Mutex
+	desktopToken        string
+	onEmbeddedConnected func()
+	mu                  sync.Mutex
 	conns        []*extConn
 	chosen       map[string]string // sessionID -> preferred browser conn
 	pending      map[string]pendingCall
@@ -301,9 +308,13 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		ec.id = fmt.Sprintf("b%d", r.connSeq.Add(1))
 	}
 	r.conns = append(r.conns, ec)
+	onEmbedded := r.onEmbeddedConnected
 	r.mu.Unlock()
 	if old != nil {
 		old.conn.CloseNow()
+	}
+	if desktop && onEmbedded != nil {
+		go onEmbedded()
 	}
 	applog.Info("browser", "ext.connected", "conn", ec.id)
 
@@ -535,6 +546,7 @@ func (r *Relay) Call(ctx context.Context, sessionID, tool string, args map[strin
 		"id":        callID,
 		"sessionId": sessionID,
 		"agentId":   ctx.Value(browserAgentKey{}),
+		"topicId":   ctx.Value(browserTopicKey{}),
 		"tool":      tool,
 		"args":      args,
 	}); err != nil {

@@ -15,8 +15,8 @@ import (
 )
 
 type browserRequest struct {
-	Type, ID, SessionID, AgentID, Tool string
-	TabIDs                             []int
+	Type, ID, SessionID, AgentID, TopicID, Tool string
+	TabIDs                                      []int
 	Args                               struct {
 		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level, PromptText string
 		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front                bool
@@ -35,8 +35,15 @@ func (h *browserHost) reap(req browserRequest) browserMap {
 	}
 	var closed []int
 	for _, t := range h.tabs {
-		if t.Owner == "" && t.deferral != nil && (req.Type == "clean_all" || req.Type == "reap_session" && t.lastSession == req.SessionID) {
-			t.fail(t.answerDialog(false, ""))
+		if t.Owner == "" && (req.Type == "clean_all" || req.Type == "reap_session" && t.lastSession == req.SessionID) {
+			if t.deferral != nil {
+				t.fail(t.answerDialog(false, ""))
+			}
+			if t.collabHold != nil || (t.Operator != "" && t.Operation == "") {
+				t.stopCollabHold()
+				t.Operator = ""
+				t.emit()
+			}
 		}
 		if t.Owner == "" || t.Paused {
 			continue
@@ -76,7 +83,7 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 		}
 		h.dropTab(oldest)
 	}
-	t := &browserTab{host: h, used: time.Now(), browserState: browserState{TabID: fmt.Sprintf("agent-%d", h.seq+1), URL: u, Owner: req.SessionID, Loading: true, Front: req.Args.Front}}
+	t := &browserTab{host: h, used: time.Now(), browserState: browserState{TabID: fmt.Sprintf("agent-%d", h.seq+1), TopicID: req.TopicID, URL: u, Owner: req.SessionID, Loading: true, Front: req.Args.Front}}
 	if h.tabs[t.TabID] != nil {
 		return nil, errors.New("tab id conflict")
 	}

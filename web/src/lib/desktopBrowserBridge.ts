@@ -1,11 +1,14 @@
 export interface BrowserState {
   browserId?: number;
+  topicId?: string;
   owner?: string;
   operator?: string;
   operation?: string;
   paused?: boolean;
   front?: boolean;
+  managedCount?: number;
   limit?: { tabId: string; title: string; pinned: boolean }[];
+  tabs?: BrowserState[];
   tabId: string;
   url: string;
   title: string;
@@ -28,4 +31,5 @@ export interface BrowserEvents {
   browser_key?: (data: { tabId: string; key: string }) => void;
   browser_open?: (data: { tabId: string; url: string }) => void;
   reconnect?: () => void;
+  disconnect?: () => void;
 }

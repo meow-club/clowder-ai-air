@@ -5,6 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import {
   detectClientBrowserHint,
   isMacPlatform,
+  resolveBrowserConnState,
   tildePath,
   type BrowserUninstallState,
   type LibraryNotice,
@@ -272,22 +273,24 @@ function BrowserGuideStepExtract({
 
 function BrowserGuideStepStatus({ browserStatus }: { browserStatus: BrowserStatus | null }) {
   const { L } = useI18n();
+  const { extensionConnected, extensionNames } = resolveBrowserConnState(browserStatus);
+  const extText = extensionNames.join(" / ") || "Chrome / Edge";
   return (
-    <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
-      <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
-        {browserStatus?.connected ? <Check size={12} /> : "3"}
+    <div className={`lib-guide-step${extensionConnected ? " is-done" : ""}`}>
+      <span className={`lib-step-badge${extensionConnected ? " is-done" : ""}`}>
+        {extensionConnected ? <Check size={12} /> : "3"}
       </span>
       <div className="lib-guide-step-body">
         <div className="lib-guide-step-title">
-          {browserStatus?.connected
+          {extensionConnected
             ? L(
-                `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`,
-                `Connected to ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")} — ready to use`,
+                `已连接 ${extText}，可以开始使用了`,
+                `Connected to ${extText} — ready to use`,
               )
             : L("正在自动检测浏览器扩展连接…", "Waiting for browser extension connection…")}
         </div>
         <div className="lib-aside">
-          {browserStatus?.connected
+          {extensionConnected
             ? L("Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。", "Tabs opened by agents stay in a Clowder tab group and close automatically when idle or done.")
             : L("拖入完成后无需刷新，这里会自动亮绿灯。", "Once dropped in, this indicator turns green automatically.")}
         </div>

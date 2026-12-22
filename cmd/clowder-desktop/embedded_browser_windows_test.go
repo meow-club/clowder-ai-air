@@ -156,3 +156,61 @@ func TestEmbeddedBrowserOwnership(t *testing.T) {
 		t.Fatal("user tab not preserved")
 	}
 }
+
+func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
+	h := &browserHost{
+		relayHost: relayHost{selected: map[string]int{}, collaboration: true},
+		bridge:    &desktopBridge{},
+		tabs:      map[string]*browserTab{},
+		starting:  true,
+	}
+	user := &browserTab{host: h, browserState: browserState{TabID: "u1", URL: "https://a.example/"}}
+	h.addTab(user)
+	// Mode A: short-command gap retains Operator until reap_session / hold expiry.
+	req := browserRequest{Type: "call", SessionID: "s1", AgentID: "agent-a", TopicID: "topic-42", Tool: "browser_snapshot"}
+	if err := user.begin(req, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	user.finish()
+	if user.Operation != "" || user.Operator != "agent-a" {
+		t.Fatalf("expected hold to keep operator after finish, got op=%q operator=%q", user.Operation, user.Operator)
+	}
+	user.stopCollabHold()
+	h.reap(browserRequest{Type: "reap_session", SessionID: "s1"})
+	if user.Operator != "" {
+		t.Fatalf("expected reap_session to clear collab hold, got operator=%q", user.Operator)
+	}
+
+	// Managed tab inherits TopicID and Front.
+	req.Args.URL = "https://b.example/"
+	req.Args.Front = true
+	managed, err := h.newManaged(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if managed.TopicID != "topic-42" {
+		t.Fatalf("expected TopicID=topic-42, got %q", managed.TopicID)
+	}
+
+	// List reports managed count and tabs.
+	listState, err := h.command(browserCommand{Action: "list"})
+	if err != nil || listState.ManagedCount != 1 || len(listState.Tabs) != 2 {
+		t.Fatalf("unexpected list state: %+v err=%v", listState, err)
+	}
+
+	// When user tabs are full (3/3), keep returns Limit choices without error or dropping managed tab.
+	for _, id := range []string{"u2", "u3"} {
+		ut := &browserTab{host: h, browserState: browserState{TabID: id, URL: "https://u.example/"}}
+		h.addTab(ut)
+	}
+	kept, err := h.control(managed, "keep")
+	if err != nil || len(kept.Limit) == 0 || managed.Owner != "s1" {
+		t.Fatalf("expected keep on full user tabs to return limit choices safely, got state=%+v err=%v owner=%q", kept, err, managed.Owner)
+	}
+
+	// clean_managed closes only unpaused managed tabs and preserves user tabs.
+	cleaned, err := h.command(browserCommand{Action: "clean_managed"})
+	if err != nil || cleaned.ManagedCount != 0 || h.userCount() != 3 {
+		t.Fatalf("unexpected clean_managed result: %+v userCount=%d err=%v", cleaned, h.userCount(), err)
+	}
+}

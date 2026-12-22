@@ -1,5 +1,22 @@
-import type { LibraryProblem, LibraryViewData } from "../../lib/api";
+import type { BrowserStatus, LibraryProblem, LibraryViewData } from "../../lib/api";
 import type { SelectOption } from "../../ui/SelectField";
+
+export function resolveBrowserConnState(browserStatus: BrowserStatus | null) {
+  const list = browserStatus?.browsers ?? [];
+  const embeddedConnected = Boolean(
+    browserStatus?.embeddedConnected || list.some((b) => b.kind === "embedded"),
+  );
+  const extensionConnected = Boolean(
+    browserStatus?.extensionConnected ||
+      list.some((b) => b.kind === "extension" || (!b.kind && b.browser !== "Clowder")),
+  );
+  const connected = Boolean(browserStatus?.connected || embeddedConnected || extensionConnected);
+  const extensionNames = list
+    .filter((b) => b.kind === "extension" || (!b.kind && b.browser !== "Clowder"))
+    .map((b) => b.browser)
+    .filter(Boolean);
+  return { embeddedConnected, extensionConnected, connected, extensionNames };
+}
 
 export type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 

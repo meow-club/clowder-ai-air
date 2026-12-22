@@ -582,6 +582,13 @@ export function subscribeBrowser(events: BrowserEvents) {
   return subscribeDesktopBridge(events);
 }
 
+export function reconnectDesktopBridge(): void {
+  const info = getDesktopBridgeInfo();
+  if (!info || typeof EventSource === "undefined") return;
+  closeSharedDesktopBridgeES();
+  ensureSharedDesktopBridgeES(`${info.bridgeUrl}/events?token=${encodeURIComponent(info.token)}`);
+}
+
 interface DesktopBridgeSub extends BrowserEvents {
   onUpdateState?: (st: UpdateStatus) => void;
   onUpdateProgress?: (ev: UpdateProgressEvent) => void;
@@ -653,6 +660,9 @@ function ensureSharedDesktopBridgeES(url: string): void {
   sharedDesktopBridgeUrl = url;
   es.addEventListener("open", () => {
     for (const sub of desktopBridgeSubs) sub.reconnect?.();
+  });
+  es.addEventListener("error", () => {
+    for (const sub of desktopBridgeSubs) sub.disconnect?.();
   });
   for (const name of ["browser_state", "browser_closed", "browser_download", "browser_key", "browser_open"] as const) {
     es.addEventListener(name, (event) => {

@@ -10,6 +10,7 @@ import {
   defaultBrowserUninstallState,
   getBrowserIdleMinPresets,
   getBrowserMaxTabsPresets,
+  resolveBrowserConnState,
   tildePath,
   type LibraryNotice,
 } from "./helpers";
@@ -90,23 +91,6 @@ function BuiltinBrowserPolicyFields({
       </button>
     </div>
   );
-}
-
-function resolveBrowserConnState(browserStatus: BrowserStatus | null) {
-  const list = browserStatus?.browsers ?? [];
-  const embeddedConnected = Boolean(
-    browserStatus?.embeddedConnected || list.some((b) => b.kind === "embedded"),
-  );
-  const extensionConnected = Boolean(
-    browserStatus?.extensionConnected ||
-      list.some((b) => b.kind === "extension" || (!b.kind && b.browser !== "Clowder")),
-  );
-  const connected = Boolean(browserStatus?.connected || embeddedConnected || extensionConnected);
-  const extensionNames = list
-    .filter((b) => b.kind === "extension" || (!b.kind && b.browser !== "Clowder"))
-    .map((b) => b.browser)
-    .filter(Boolean);
-  return { embeddedConnected, extensionConnected, connected, extensionNames };
 }
 
 function BuiltinBrowserDetail({
@@ -308,17 +292,19 @@ function BuiltinBrowserSummary({
       <div className="lib-name-line">
         <span className="lib-name">Clowder Browser</span>
         <ChevronRight size={13} className="lib-browser-chev" aria-hidden="true" />
-        {embeddedConnected && extensionConnected ? (
+        {hasBrowserMCP && embeddedConnected && extensionConnected ? (
           <>
             <span className="lib-tag is-green">{L("内置浏览器", "Built-in browser")}</span>
             <span className="lib-tag is-green">{L(`外置扩展 · ${extText}`, `Extension · ${extText}`)}</span>
           </>
-        ) : embeddedConnected ? (
+        ) : hasBrowserMCP && embeddedConnected ? (
           <span className="lib-tag is-green">{L("已连接 · 内置浏览器", "Connected · Built-in")}</span>
-        ) : extensionConnected ? (
+        ) : hasBrowserMCP && extensionConnected ? (
           <span className="lib-tag is-green">{L(`已连接 ${extText}`, `Connected ${extText}`)}</span>
         ) : hasBrowserMCP ? (
           <span className="lib-tag is-warn">{L("等待扩展连接", "Waiting for extension")}</span>
+        ) : embeddedConnected ? (
+          <span className="lib-tag">{L("内置已连 · 未添加", "Built-in ready · Not added")}</span>
         ) : (
           <span className="lib-tag">{L("内置", "Built-in")}</span>
         )}
@@ -415,7 +401,7 @@ export function BuiltinBrowserRow({
       >
         <span className="lib-glyph lib-browser-glyph">
           <Globe size={14} />
-          <span className={`lib-browser-dot${connected ? " is-on" : ""}`} />
+          <span className={`lib-browser-dot${hasBrowserMCP && connected ? " is-on" : ""}`} />
         </span>
         <BuiltinBrowserSummary
           hasBrowserMCP={hasBrowserMCP}

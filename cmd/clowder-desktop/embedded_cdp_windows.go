@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser/cdpengine"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	w "github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
@@ -29,6 +30,8 @@ func (t *browserTab) backgroundBounds() w.RECT {
 
 var errModal = errors.New("dialog pending")
 
+const collabHoldDuration = 30 * time.Second
+
 type relayTab struct {
 	receiverStart        int
 	dialogArgs, deferral *wvObject
@@ -38,9 +41,17 @@ type relayTab struct {
 	updates              chan struct{}
 	gone                 chan struct{}
 	cancel               context.CancelFunc
+	collabHold           *time.Timer
 	reset                atomic.Bool
 	listening            bool
 	lastSession          string
+}
+
+func (t *browserTab) stopCollabHold() {
+	if t.collabHold != nil {
+		t.collabHold.Stop()
+		t.collabHold = nil
+	}
 }
 
 func (h *browserHost) addTab(t *browserTab) {
@@ -73,6 +84,7 @@ func (t *browserTab) detachRelay() {
 	if t.deferral != nil {
 		_ = t.answerDialog(false, "")
 	}
+	t.stopCollabHold()
 	if t.cancel != nil {
 		t.cancel()
 	}
@@ -252,6 +264,7 @@ func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error 
 			return err
 		}
 	}
+	t.stopCollabHold()
 	t.Operator = req.AgentID
 	t.Operation = req.Tool
 	t.used = time.Now()
@@ -272,9 +285,27 @@ func (t *browserTab) finish() {
 	if (t.Owner == "" || t.Paused) && len(t.engine.Dialog()) == 0 {
 		t.unsubscribe()
 	}
-	t.Operator = ""
 	t.Operation = ""
 	t.cancel = nil
+	t.stopCollabHold()
+	if t.Owner == "" && !t.Paused && t.Operator != "" {
+		// Keep Mode A collaboration strip visible during short-command gaps.
+		t.collabHold = time.AfterFunc(collabHoldDuration, func() {
+			if application.Get() == nil {
+				return
+			}
+			application.InvokeAsync(func() {
+				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
+					return
+				}
+				t.Operator = ""
+				t.collabHold = nil
+				t.emit()
+			})
+		})
+	} else {
+		t.Operator = ""
+	}
 	t.emit()
 	t.scheduleSuspend()
 }

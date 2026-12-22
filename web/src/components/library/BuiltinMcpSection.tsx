@@ -158,8 +158,8 @@ function BuiltinWebSearchRow({
                   {L("清理", "Clean up")}
                 </button>
               ) : (
-                <button type="button" className="btn ghost btn-sm" onClick={() => setWebSearchOpen(true)}>
-                  {L("配置", "Configure")}
+                <button type="button" className="btn btn-sm" onClick={() => setWebSearchOpen(true)}>
+                  {L("管理", "Manage")}
                 </button>
               )}
               <button

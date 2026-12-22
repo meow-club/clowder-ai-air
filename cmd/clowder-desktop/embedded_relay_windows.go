@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -226,18 +226,38 @@ func (h *browserHost) userCount() int {
 	}
 	return n
 }
+func (h *browserHost) managedCount() int {
+	return len(h.tabs) - h.userCount()
+}
+func (h *browserHost) snapshotTabs() []browserState {
+	mc := h.managedCount()
+	out := make([]browserState, 0, len(h.tabs))
+	for _, t := range h.tabs {
+		s := t.browserState
+		s.ManagedCount = mc
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].BrowserID < out[j].BrowserID })
+	return out
+}
 func (h *browserHost) control(t *browserTab, action string) (browserState, error) {
 	if t == nil {
 		return browserState{}, errors.New("missing tab")
 	}
 	if action == "keep" && t.Owner != "" {
 		if h.userCount() >= 3 {
-			return t.browserState, fmt.Errorf("CAPACITY: user tabs full")
+			s := t.browserState
+			s.ManagedCount = h.managedCount()
+			s.Limit = h.choices()
+			return s, nil
 		}
 		t.Owner = ""
 		t.scheduleSuspend()
 	}
 	t.Paused = action != "resume"
+	if t.Paused || action == "keep" {
+		t.stopCollabHold()
+	}
 	defer t.emit()
 	if t.Paused && t.cancel != nil {
 		t.cancel()
@@ -252,5 +272,6 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 	if t.Paused && t.Operation == "" {
 		t.unsubscribe()
 	}
+	t.ManagedCount = h.managedCount()
 	return t.browserState, err
 }
