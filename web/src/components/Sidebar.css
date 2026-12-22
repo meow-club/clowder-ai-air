@@ -115,6 +115,22 @@
   outline: none;
 }
 
+/* Keep keyboard focus rings inset inside overflow-hidden / content-visibility sidebar rows. */
+.sb-partner-card:focus-visible,
+.sb-partner-hit:focus-visible,
+.topic-row:focus-visible,
+.sb-proj-group-row:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.sb-new-topic-btn:focus-visible,
+.sb-search-strip .icon-btn:focus-visible,
+.sb-search-kbd:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -1px;
+}
+
 :root[data-theme="dark"] .sb-partner-card {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }

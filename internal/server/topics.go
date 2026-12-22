@@ -276,6 +276,10 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
 		return
 	}
+	if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, nil); err != nil {
+		writeTopicValidationErr(w, err)
+		return
+	}
 
 	pids, err := s.resolveTopicProjectIDs(r.Context(), body.ProjectIDs, body.ProjectPaths)
 	if err != nil {
@@ -377,8 +381,18 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if body.AgentEfforts != nil {
+		if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, existing.AgentEfforts); err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+	}
 	if err := applyTopicUpdatePatch(&existing, body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.Status != nil && existing.Status == store.TopicIdle && len(s.engine.ActiveAgents(id)) > 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("cannot set topic status to idle while agents are active; use POST /api/v1/topics/{id}/cancel"))
 		return
 	}
 
@@ -429,7 +443,15 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		existing.TitleSource = store.TitleSourceManual
 	}
 	if body.Status != nil {
-		existing.Status = *body.Status
+		nextStatus, err := validateTopicPatchStatus(*body.Status)
+		if err != nil {
+			return err
+		}
+		if existing.Status != nextStatus {
+			existing.StatusNote = ""
+		}
+		existing.Status = nextStatus
+		existing.NeedsReplyNote = ""
 	}
 	if body.StatusNote != nil {
 		nextNote := strings.TrimSpace(*body.StatusNote)

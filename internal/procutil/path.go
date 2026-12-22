@@ -10,19 +10,36 @@ import (
 // IsUNCOrDevicePath reports whether raw looks like a Windows UNC/network path
 // (\\server\share, //server/share, /\server/share, \/server\share),
 // a Windows device or NT object manager namespace path
-// (\\?\..., \\.\..., \??\..., /??/...), or a remote/UNC file:// URI
+// (\\?\..., \\.\..., \??\..., /??/...), or a remote/UNC/malformed file:// URI
 // (file://host/..., file:////host/..., file:///\\host\...).
-// Rejecting these before touching the filesystem prevents blocking SMB/MUP
-// timeouts (~21s) and NetNTLMv2 credential leaks on Windows.
+// Local file:// URIs including POSIX paths, localhost, file:///C:/..., and
+// two-slash Windows drive URIs (file://C:/...) return false.
+// Rejecting remote/UNC/device paths before touching the filesystem prevents
+// blocking SMB/MUP timeouts (~21s) and NetNTLMv2 credential leaks on Windows.
 func IsUNCOrDevicePath(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return false
 	}
 	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
-		return isRemoteOrUNCFileURI(s)
+		_, _, ok := ParseLocalFileURI(s)
+		return !ok
 	}
 	return hasUNCOrDevicePrefix(s)
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+// isWindowsDriveHost reports whether h is a bare Windows drive specifier like "C:" or "c:".
+func isWindowsDriveHost(h string) bool {
+	return len(h) == 2 && isASCIILetter(h[0]) && h[1] == ':'
+}
+
+// hasWindowsDriveRootPrefix reports whether s starts with a Windows drive root ("C:/" or "C:\").
+func hasWindowsDriveRootPrefix(s string) bool {
+	return len(s) >= 3 && isASCIILetter(s[0]) && s[1] == ':' && (s[2] == '/' || s[2] == '\\')
 }
 
 func hasUNCOrDevicePrefix(s string) bool {
@@ -37,30 +54,76 @@ func hasUNCOrDevicePrefix(s string) bool {
 	return false
 }
 
-func isRemoteOrUNCFileURI(s string) bool {
+// ParseLocalFileURI parses a local file:// URI into a decoded local filesystem path
+// and optional URL fragment (without '#').
+//
+// Supported local forms:
+//   - file:///Users/alice/file.md
+//   - file://localhost/Users/alice/file.md
+//   - file:///C:/Users/alice/file.md
+//   - file://localhost/C:/Users/alice/file.md
+//   - file://C:/Users/alice/file.md (and lowercase drive letters)
+//
+// Remote hosts, UNC/device namespaces, userinfo authorities, malformed URIs,
+// and empty paths are rejected (ok == false).
+func ParseLocalFileURI(raw string) (localPath string, fragment string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 7 || !strings.EqualFold(s[:7], "file://") || strings.ContainsRune(s, 0) {
+		return "", "", false
+	}
 	after := s[7:]
 	if hasUNCOrDevicePrefix(after) {
-		return true
+		return "", "", false
 	}
 	trimmedLeft := strings.TrimLeft(after, "/")
 	if strings.HasPrefix(trimmedLeft, `\`) || hasUNCOrDevicePrefix(trimmedLeft) {
-		return true
+		return "", "", false
 	}
 	u, err := url.Parse(s)
-	if err != nil {
-		return true
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.User != nil {
+		return "", "", false
 	}
-	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		return true
+	if u.Host != "" && len(after) >= len(u.Host) && strings.EqualFold(after[:len(u.Host)], u.Host) {
+		afterHost := after[len(u.Host):]
+		if hasUNCOrDevicePrefix(afterHost) {
+			return "", "", false
+		}
+		trimmedAfterHost := strings.TrimLeft(afterHost, "/")
+		if strings.HasPrefix(trimmedAfterHost, `\`) || hasUNCOrDevicePrefix(trimmedAfterHost) {
+			return "", "", false
+		}
 	}
 	if hasUNCOrDevicePrefix(u.Path) {
-		return true
+		return "", "", false
 	}
 	trimmedPath := strings.TrimLeft(u.Path, "/")
 	if strings.HasPrefix(trimmedPath, `\`) || hasUNCOrDevicePrefix(trimmedPath) {
-		return true
+		return "", "", false
 	}
-	return false
+
+	var p string
+	switch {
+	case u.Host == "" || strings.EqualFold(u.Host, "localhost"):
+		if u.Path == "" {
+			return "", "", false
+		}
+		p = u.Path
+		if len(p) >= 4 && p[0] == '/' && hasWindowsDriveRootPrefix(p[1:]) {
+			p = p[1:]
+		}
+	case isWindowsDriveHost(u.Host):
+		if !strings.HasPrefix(u.Path, "/") {
+			return "", "", false
+		}
+		p = u.Host + u.Path
+	default:
+		return "", "", false
+	}
+
+	if p == "" || hasUNCOrDevicePrefix(p) {
+		return "", "", false
+	}
+	return p, u.Fragment, true
 }
 
 // PathKey returns a normalized comparison key for an OS file path.

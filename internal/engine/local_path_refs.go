@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -139,19 +138,12 @@ func resolveExplicitExistingLocalPath(raw string) (string, bool) {
 		return "", false
 	}
 
-	if strings.HasPrefix(strings.ToLower(s), "file://") {
-		if loc := reRefHashLines.FindStringIndex(s); loc != nil {
-			s = s[:loc[0]]
-		}
-		u, err := url.Parse(s)
-		if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
+		localPath, _, ok := procutil.ParseLocalFileURI(s)
+		if !ok {
 			return "", false
 		}
-		p := u.Path
-		if len(p) >= 3 && p[0] == '/' && reWinDrivePrefix.MatchString(p[1:]) {
-			p = p[1:]
-		}
-		s = p
+		s = localPath
 	} else {
 		if loc := reRefHashLines.FindStringIndex(s); loc != nil {
 			s = s[:loc[0]]

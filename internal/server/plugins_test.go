@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -221,5 +223,104 @@ func TestPluginHTTPConcurrentInstallRevision(t *testing.T) {
 	}
 	if latestCount != count {
 		t.Fatalf("expected latest revision (%d) to contain %d plugins, got %d", maxRev, count, latestCount)
+	}
+}
+
+func TestPluginHTTPInstallLocalGitFileURI(t *testing.T) {
+	t.Cleanup(func() {
+		runtime.RegisterPluginSpecs(nil)
+		store.RegisterPluginCatCafePresets(nil)
+		library.RegisterPluginTargets(nil)
+		accounts.RegisterPluginDrivers(nil)
+		accounts.RegisterPluginProviderSyncers(nil)
+		usage.RegisterPluginQuotaSpecs(nil)
+		cliupdate.RegisterPluginSpecs(nil)
+	})
+
+	repoDir := filepath.Join(t.TempDir(), "plugin-file-url-repo")
+	pluginDir := filepath.Join(repoDir, "probe-plugin")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mf := `{"schemaVersion":1,"id":"probe-plugin","version":"1.0.0","name":"Probe Plugin","binary":{"name":"probe-plugin"},"runtime":{"protocol":"acp"}}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "clowder-plugin.json"), []byte(mf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	pm := plugins.NewManager(filepath.Join(t.TempDir(), "plugins"), reg)
+	srv.SetPluginsManager(pm)
+	h := srv.Handler()
+
+	slashPath := filepath.ToSlash(repoDir)
+	twoSlashURI := "file://" + slashPath
+	threeSlashURI := "file:///" + strings.TrimPrefix(slashPath, "/")
+
+	for _, tc := range []struct {
+		name   string
+		source string
+	}{
+		{name: "two-slash file URI", source: twoSlashURI},
+		{name: "three-slash file URI", source: threeSlashURI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"source": tc.source, "subpath": "probe-plugin"})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/plugins/install", bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/v1/plugins/install (%q) returned %d: %s", tc.source, rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Installed []plugins.PluginInfo `json:"installed"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal response: %v (%s)", err, rec.Body.String())
+			}
+			if len(resp.Installed) != 1 || resp.Installed[0].ID != "probe-plugin" || resp.Installed[0].SourceType != "git" {
+				t.Fatalf("unexpected install result for %q: %+v", tc.source, resp.Installed)
+			}
+		})
+	}
+
+	for _, bad := range []string{
+		"file://192.0.2.1/share/repo",
+		"file:////192.0.2.1/share/repo",
+		`file://C://192.0.2.1/share/repo`,
+		`file://C:\\192.0.2.1\share`,
+	} {
+		body, _ := json.Marshal(map[string]any{"source": bad})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/plugins/install", bytes.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/v1/plugins/install (%q) returned %d, want 400: %s", bad, rec.Code, rec.Body.String())
+		}
 	}
 }

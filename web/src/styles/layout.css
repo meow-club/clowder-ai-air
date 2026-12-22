@@ -89,6 +89,10 @@
   background: var(--subtle);
 }
 
+.title-input:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+}
+
 .title-input.is-editing {
   flex: 1 1 0;
   min-width: 48px;

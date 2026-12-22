@@ -586,37 +586,17 @@ func isPathWithin(target, root string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func normalizeFileURIPath(host, uPath string) string {
-	// Handle file://server/share/file.txt (Windows UNC) while ignoring file://localhost/...
-	if host != "" && !strings.EqualFold(host, "localhost") {
-		return "//" + host + uPath
-	}
-	// Handle file:///C:/Users/... -> C:/Users/...
-	if len(uPath) >= 3 && uPath[0] == '/' &&
-		((uPath[1] >= 'A' && uPath[1] <= 'Z') || (uPath[1] >= 'a' && uPath[1] <= 'z')) &&
-		uPath[2] == ':' {
-		return uPath[1:]
-	}
-	return uPath
-}
-
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	s := strings.TrimSpace(raw)
 	if procutil.IsUNCOrDevicePath(s) {
 		return s, 0, 0
 	}
 	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
-		if u, err := url.Parse(s); err == nil {
-			if u.Fragment != "" {
-				startLine, endLine = parseLineFragment(u.Fragment)
+		if localPath, frag, ok := procutil.ParseLocalFileURI(s); ok {
+			if frag != "" {
+				startLine, endLine = parseLineFragment(frag)
 			}
-			if u.Path != "" {
-				s = normalizeFileURIPath(u.Host, u.Path)
-			} else {
-				s = s[7:]
-			}
-		} else {
-			s = s[7:]
+			s = localPath
 		}
 	}
 

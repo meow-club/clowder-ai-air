@@ -558,7 +558,14 @@ func TestAPIProviderAndTokenEndpointsRejectNewlineInjection(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: expected 400, got %d: %s", label, rec.Code, rec.Body.String())
 		}
-		if strings.Contains(rec.Body.String(), home) || strings.Contains(rec.Body.String(), dshHome) {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+			t.Fatalf("%s: decode 400 error body: %v raw=%s", label, err, rec.Body.String())
+		}
+		if strings.Contains(errBody.Error, home) || strings.Contains(errBody.Error, dshHome) ||
+			strings.Contains(rec.Body.String(), home) || strings.Contains(rec.Body.String(), dshHome) {
 			t.Fatalf("%s: 400 response leaked internal path: %s", label, rec.Body.String())
 		}
 	}

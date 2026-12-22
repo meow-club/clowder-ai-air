@@ -263,12 +263,14 @@ func resolveToolImageLocalPath(rawPath, cwd string) string {
 	if p == "" || procutil.IsUNCOrDevicePath(p) {
 		return ""
 	}
-	if strings.HasPrefix(p, "file://") {
-		if u, err := url.Parse(p); err == nil && u.Path != "" {
-			p = u.Path
+	if len(p) >= 7 && strings.EqualFold(p[:7], "file://") {
+		localPath, _, ok := procutil.ParseLocalFileURI(p)
+		if !ok {
+			return ""
 		}
+		p = localPath
 	}
-	if strings.HasPrefix(p, "~/") {
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			p = filepath.Join(home, p[2:])
 		}

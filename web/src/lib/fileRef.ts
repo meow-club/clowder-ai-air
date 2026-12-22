@@ -359,6 +359,8 @@ export function parseLocalFileRef(raw: string): ParsedLocalFileRef {
     // Strip optional `localhost` host: file://localhost/Users/... -> /Users/...
     if (/^localhost\//i.test(rest)) {
       rest = rest.slice("localhost".length);
+    } else if (/^[A-Za-z]:\//.test(rest)) {
+      // Two-slash Windows drive URI: file://C:/Users/... -> C:/Users/...
     } else if (!rest.startsWith("/") && rest.includes("/")) {
       // UNC host: file://server/share/file.txt -> //server/share/file.txt
       rest = "//" + rest;

@@ -170,11 +170,25 @@ test("parseLocalFileRef and canonicalizeFileRef deduplicate POSIX & Windows refs
     "file:///C:/Users/alice/clowder-ai/DESIGN.md#L5",
     winProjects,
   );
+  const winFromTwoSlashURI = canonicalizeFileRef(
+    "file://C:/Users/alice/clowder-ai/DESIGN.md#L5",
+    winProjects,
+  );
+  const winFromLowerTwoSlashURI = parseLocalFileRef(
+    "file://c:/Users/alice/clowder-ai/DESIGN.md#L5",
+  );
   const winFromAbs = canonicalizeFileRef("C:\\Users\\alice\\clowder-ai\\DESIGN.md", winProjects);
   const winFromRel = canonicalizeFileRef("DESIGN.md", winProjects);
   assert.equal(winFromURI, "C:/Users/alice/clowder-ai/DESIGN.md");
+  assert.equal(winFromTwoSlashURI, winFromURI);
+  assert.equal(winFromLowerTwoSlashURI.path, "c:/Users/alice/clowder-ai/DESIGN.md");
+  assert.equal(winFromLowerTwoSlashURI.startLine, 5);
   assert.equal(winFromAbs, winFromURI);
   assert.equal(winFromRel, winFromURI);
+
+  const uncFromURI = parseLocalFileRef("file://server/share/my%20file.md#L12");
+  assert.equal(uncFromURI.path, "//server/share/my file.md");
+  assert.equal(uncFromURI.startLine, 12);
 
   const winMatched = matchProjectRelativePath("file:///C:/Users/alice/clowder-ai/web/src/App.tsx", winProjects);
   assert.ok(winMatched);

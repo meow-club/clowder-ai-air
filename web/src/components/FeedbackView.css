@@ -101,6 +101,7 @@
   background: var(--paper); color: var(--ink); font-family: var(--font-code); font-size: 0.89286rem;
   line-height: 1.5; resize: vertical; overflow-wrap: anywhere; outline: none;
 }
+.feedback-manual-copy:focus-visible { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-tint); }
 
 .feedback-section-title { display: inline-flex; align-items: center; gap: 6px; font-size: 0.89286rem; font-weight: 600; line-height: 1.35; color: var(--ink-strong); }
 .feedback-section-title svg { color: var(--ink-3); flex-shrink: 0; }

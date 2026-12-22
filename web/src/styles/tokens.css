@@ -250,6 +250,12 @@ button {
   padding: 0;
 }
 
+/* Global keyboard focus fallback — mouse clicks stay quiet while Tab navigation stays visible. */
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
 /* Native desktop text selection: only editable controls and preformatted blocks opt in globally. */
 input,
 textarea,

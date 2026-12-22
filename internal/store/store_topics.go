@@ -446,6 +446,11 @@ func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Projec
 }
 
 func validateTopicFields(t Topic) error {
+	if t.Status != "" {
+		if err := ValidateTopicStatus(t.Status); err != nil {
+			return err
+		}
+	}
 	if err := CheckMaxRunes("title", t.Title, MaxTitleRunes); err != nil {
 		return err
 	}

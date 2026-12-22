@@ -335,7 +335,8 @@
 
 .sched-name-input:focus {
   background: var(--card);
-  border-color: var(--hairline-strong);
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-tint);
 }
 
 .sched-subtitle {
@@ -539,6 +540,11 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.sched-prompt-wrap:has(textarea:focus-visible) {
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+  border-radius: inherit;
 }
 
 .sched-prompt-head {

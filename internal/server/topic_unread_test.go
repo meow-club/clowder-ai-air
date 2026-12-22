@@ -318,3 +318,124 @@ func TestOptionalJSONEndpointsRejectMalformedBody(t *testing.T) {
 		}
 	}
 }
+
+func TestTopicReadClampsFutureUpToSeq(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "read-clamp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "上界钳制回归"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postRead := func(payload string) store.Topic {
+		t.Helper()
+		resp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/read", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /read %q: expected 200 OK, got %d", payload, resp.StatusCode)
+		}
+		var out store.Topic
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	getTopic := func() store.Topic {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /topics/%s: expected 200 OK, got %d", tp.ID, resp.StatusCode)
+		}
+		var env struct {
+			Topic store.Topic `json:"topic"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+			t.Fatal(err)
+		}
+		return env.Topic
+	}
+
+	// 1. Empty topic with huge upToSeq must clamp to 0 instead of pushing watermark into the future.
+	got := postRead(`{"upToSeq":999999}`)
+	if got.LastReadSeq != 0 || got.UnreadCount != 0 {
+		t.Fatalf("empty topic huge upToSeq: expected lastReadSeq=0 unread=0, got lastReadSeq=%d unread=%d",
+			got.LastReadSeq, got.UnreadCount)
+	}
+
+	// Subsequent agent/event/schedule messages must produce unreadCount > 0.
+	var lastMsg store.Message
+	for idx, sender := range []store.SenderType{store.SenderAgent, store.SenderEvent, store.SenderSchedule} {
+		m := store.Message{
+			TopicID:    tp.ID,
+			Channel:    store.ChannelPublic,
+			SenderType: sender,
+			Content:    "新消息",
+			Status:     store.StatusComplete,
+		}
+		if sender == store.SenderAgent {
+			m.AgentID = "pi"
+		}
+		created, err := st.CreateMessage(ctx, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastMsg = created
+		cur := getTopic()
+		if cur.LastReadSeq != 0 || cur.UnreadCount != idx+1 {
+			t.Fatalf("after %s message: expected lastReadSeq=0 unread=%d, got lastReadSeq=%d unread=%d",
+				sender, idx+1, cur.LastReadSeq, cur.UnreadCount)
+		}
+	}
+
+	// 2. Non-empty topic with huge upToSeq must clamp to current maxSeq.
+	got = postRead(`{"upToSeq":999999}`)
+	if got.LastReadSeq != lastMsg.Seq || got.UnreadCount != 0 {
+		t.Fatalf("non-empty topic huge upToSeq: expected lastReadSeq=%d unread=0, got lastReadSeq=%d unread=%d",
+			lastMsg.Seq, got.LastReadSeq, got.UnreadCount)
+	}
+
+	// Lower upToSeq does not regress watermark.
+	got = postRead(`{"upToSeq":1}`)
+	if got.LastReadSeq != lastMsg.Seq || got.UnreadCount != 0 {
+		t.Fatalf("monotonic read: expected lastReadSeq=%d unread=0, got lastReadSeq=%d unread=%d",
+			lastMsg.Seq, got.LastReadSeq, got.UnreadCount)
+	}
+
+	// A new agent message arriving after huge upToSeq must increment unreadCount to 1.
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "pi",
+		Content:    "越界读之后的新回复",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterNew := getTopic()
+	if afterNew.LastReadSeq != lastMsg.Seq || afterNew.UnreadCount != 1 {
+		t.Fatalf("after new agent msg: expected lastReadSeq=%d unread=1, got lastReadSeq=%d unread=%d",
+			lastMsg.Seq, afterNew.LastReadSeq, afterNew.UnreadCount)
+	}
+}

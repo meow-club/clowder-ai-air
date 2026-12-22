@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -2086,5 +2087,68 @@ func TestAgentTierMigration(t *testing.T) {
 		if err != nil || got.CodexServiceTier != tier {
 			t.Fatal(got, err)
 		}
+	}
+}
+
+func TestTopicStatusEnumValidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-status-enum.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	// CreateTopic rejects arbitrary invalid statuses.
+	for _, bad := range []TopicStatus{"banana", "done", "IDLE", "working "} {
+		if _, err := s.CreateTopic(ctx, Topic{Title: "bad", Status: bad}, nil); !errors.Is(err, ErrInvalidTopicStatus) {
+			t.Fatalf("CreateTopic(%q) err=%v want ErrInvalidTopicStatus", bad, err)
+		}
+	}
+
+	// Empty status defaults to idle; all 4 valid enum statuses succeed via UpdateTopic & UpdateTopicStatus.
+	tp, err := s.CreateTopic(ctx, Topic{Title: "ok"}, nil)
+	if err != nil {
+		t.Fatalf("create valid topic: %v", err)
+	}
+	if tp.Status != TopicIdle {
+		t.Fatalf("expected default idle status, got %q", tp.Status)
+	}
+
+	for _, valid := range []TopicStatus{TopicWorking, TopicNeedsReply, TopicError, TopicIdle} {
+		tp.Status = valid
+		got, err := s.UpdateTopic(ctx, tp)
+		if err != nil || got.Status != valid {
+			t.Fatalf("UpdateTopic(%q) got=%q err=%v", valid, got.Status, err)
+		}
+		got2, err := s.UpdateTopicStatus(ctx, tp.ID, valid, "note", "")
+		if err != nil || got2.Status != valid {
+			t.Fatalf("UpdateTopicStatus(%q) got=%q err=%v", valid, got2.Status, err)
+		}
+	}
+
+	// UpdateTopic rejects invalid status and preserves persisted status.
+	tp.Status = TopicStatus("nonsense-status")
+	if _, err := s.UpdateTopic(ctx, tp); !errors.Is(err, ErrInvalidTopicStatus) {
+		t.Fatalf("UpdateTopic(invalid) err=%v want ErrInvalidTopicStatus", err)
+	}
+
+	// UpdateTopicStatus rejects invalid and empty status.
+	for _, bad := range []TopicStatus{"", "banana", "done"} {
+		if _, err := s.UpdateTopicStatus(ctx, tp.ID, bad, "", ""); !errors.Is(err, ErrInvalidTopicStatus) {
+			t.Fatalf("UpdateTopicStatus(%q) err=%v want ErrInvalidTopicStatus", bad, err)
+		}
+	}
+
+	// UpdateTopicStatusIfEndless rejects invalid and empty status.
+	for _, bad := range []TopicStatus{"", "banana"} {
+		if _, updated, err := s.UpdateTopicStatusIfEndless(ctx, tp.ID, bad, ""); !errors.Is(err, ErrInvalidTopicStatus) || updated {
+			t.Fatalf("UpdateTopicStatusIfEndless(%q) updated=%v err=%v want ErrInvalidTopicStatus", bad, updated, err)
+		}
+	}
+
+	after, err := s.GetTopic(ctx, tp.ID)
+	if err != nil || after.Status != TopicIdle {
+		t.Fatalf("expected topic status unchanged at idle, got %q err=%v", after.Status, err)
 	}
 }

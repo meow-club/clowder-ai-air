@@ -728,3 +728,41 @@ func TestConcurrentInstallSamePluginID(t *testing.T) {
 		t.Fatalf("unexpected plugin state after same-id concurrent install: %+v", list)
 	}
 }
+
+func TestNormalizeSourceAndInstallWindowsFileURIs(t *testing.T) {
+	t.Parallel()
+	allowed := []string{
+		"file://C:/Users/alice/plugin-repo",
+		"file://c:/Users/alice/plugin-repo",
+		"file:///C:/Users/alice/plugin-repo",
+		"file://localhost/C:/Users/alice/plugin-repo",
+		"FILE://D:/repos/clowder-plugin",
+	}
+	for _, raw := range allowed {
+		srcType, norm := normalizeSource(raw)
+		if srcType != "git" || norm != raw {
+			t.Errorf("normalizeSource(%q) = (%q, %q), want (\"git\", %q)", raw, srcType, norm, raw)
+		}
+	}
+
+	mgr := NewManager(t.TempDir(), nil)
+	blocked := []string{
+		"file://192.0.2.1/share/repo",
+		"file:////192.0.2.1/share/repo",
+		`file:///\\192.0.2.1\share\repo`,
+		`file://C:\\192.0.2.1\share`,
+		`file://C://192.0.2.1/share`,
+		`file://C:/\\192.0.2.1\share`,
+		`file://C:/??/C:/Windows`,
+		"file://C:80/share",
+		"file://user@C:/Users/alice/repo",
+	}
+	for _, raw := range blocked {
+		if srcType, norm := normalizeSource(raw); srcType != "" || norm != "" {
+			t.Errorf("normalizeSource(%q) = (%q, %q), want empty", raw, srcType, norm)
+		}
+		if _, err := mgr.Install(context.Background(), InstallRequest{Source: raw}); err == nil {
+			t.Errorf("Install(%q) unexpectedly succeeded", raw)
+		}
+	}
+}

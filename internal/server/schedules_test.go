@@ -618,21 +618,23 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	// 5a. Saved test-check without body returns structured CheckStatusError without falling back to home.
 	savedTestCode, savedTestRaw := postJSON("/api/v1/schedules/"+created.ID+"/test-check", map[string]any{})
 	var savedTestRes scheduler.CheckResult
-	_ = json.Unmarshal(savedTestRaw, &savedTestRes)
+	if err := json.Unmarshal(savedTestRaw, &savedTestRes); err != nil {
+		t.Fatalf("decode saved test-check body: %v raw=%s", err, string(savedTestRaw))
+	}
 	if savedTestCode != http.StatusOK || savedTestRes.Status != scheduler.CheckStatusError || savedTestRes.WorkingDir != "" || !strings.Contains(savedTestRes.Summary, ephemeralDir) {
 		t.Fatalf("expected saved test-check error without workingDir, got %d %+v", savedTestCode, savedTestRes)
 	}
 
 	// 5b. RunNow fails with 400, creates no topic, and persists lastStatus=error + lastError + lastCheckStatus=error.
 	runCode, runRaw := postJSON("/api/v1/schedules/"+created.ID+"/run", map[string]any{})
-	var runErr struct {
+	var runErrBody struct {
 		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(runRaw, &runErr); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(runRaw, &runErrBody); err != nil {
+		t.Fatalf("decode RunNow error body: %v raw=%s", err, string(runRaw))
 	}
-	if runCode != http.StatusBadRequest || !strings.Contains(runErr.Error, ephemeralDir) {
-		t.Fatalf("expected 400 on RunNow after dir deleted, got %d body=%s", runCode, string(runRaw))
+	if runCode != http.StatusBadRequest || !strings.Contains(runErrBody.Error, ephemeralDir) {
+		t.Fatalf("expected 400 on RunNow after dir deleted, got %d error=%q body=%s", runCode, runErrBody.Error, string(runRaw))
 	}
 	runSkipCode, _ := postJSON("/api/v1/schedules/"+created.ID+"/run", map[string]any{"skipCheck": true})
 	if runSkipCode != http.StatusBadRequest {
