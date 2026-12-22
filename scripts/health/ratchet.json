@@ -12,6 +12,7 @@
     "maxCouplingEdges": 7,
     "maxChainDepth": 7,
     "maxDebtMarkers": 40,
+    "maxCodeDebtMarkers": 0,
     "maxGoLoopStringConcat": 22,
     "maxWebCouplingEdges": 22,
     "maxWebCycleNodes": 0,

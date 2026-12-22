@@ -228,7 +228,7 @@ health-ratchet:
 
 # Generate local anti-rot health monitor page (with real Git history, CI timings & bench history) into dist/health/.
 health-report:
-	node scripts/health/collect.mjs --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json" --bench-history "$(HOME)/.cache/clowder-health/bench-history.json"
+	node scripts/health/collect.mjs --inline --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json" --bench-history "$(HOME)/.cache/clowder-health/bench-history.json"
 
 # Run Go hot-path benchmarks (CPU/op, B/op, allocs/op) across core packages.
 # Usage: make bench [COUNT=5] [BENCH=.] [BENCHTIME=500ms] [SAVE=before.txt]

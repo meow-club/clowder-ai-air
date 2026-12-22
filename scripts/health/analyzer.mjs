@@ -352,7 +352,9 @@ export function analyzeGoSources(buffers, { historical = false } = {}) {
 
 // TypeScript / TSX parsing is handled by the shared zero-dependency scanner in `./ts_scan.mjs`.
 
-export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|t\.Skip)/g;
+export const CODE_DEBT_RE = /\b(?:TODO|FIXME|HACK)\b|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable/g;
+export const TEST_SKIP_RE = /\bt\.Skip(?:f|Now)?\s*\(/g;
+export const DEBT_MARKER_RE = /\b(?:TODO|FIXME|HACK)\b|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|\bt\.Skip(?:f|Now)?\s*\(/g;
 
 export const DUP_WINDOW = 12;
 export const DUP_MIN_WINDOW_CHARS = 220;
@@ -674,10 +676,29 @@ export function countLines(text) {
   return n;
 }
 
-export function countDebtMarkers(text) {
+export function isTestFile(filePath) {
+  const { cat } = classifyFile(filePath);
+  return cat === "go_test" || cat === "web_test";
+}
+
+export function countCodeDebtMarkers(text) {
   if (!text) return 0;
-  const m = text.match(DEBT_MARKER_RE);
+  const m = text.match(CODE_DEBT_RE);
   return m ? m.length : 0;
+}
+
+export function countTestSkips(text) {
+  if (!text) return 0;
+  const m = text.match(TEST_SKIP_RE);
+  return m ? m.length : 0;
+}
+
+export function countDebtMarkers(text, filePath = null) {
+  if (!text) return 0;
+  if (filePath !== null) {
+    return countCodeDebtMarkers(text) + (isTestFile(filePath) ? countTestSkips(text) : 0);
+  }
+  return countCodeDebtMarkers(text) + countTestSkips(text);
 }
 
 /**
@@ -697,6 +718,8 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       webImports: [],
       states: 0,
       effects: 0,
+      codeDebtCount: 0,
+      testSkipCount: 0,
       debtCount: 0,
       goFuncDetails: [],
       webFuncDetails: [],
@@ -717,7 +740,9 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   const goPerfIssues = [];
   let states = 0;
   let effects = 0;
-  const debtCount = isDebtTracked(filePath) ? countDebtMarkers(text) : 0;
+  const codeDebtCount = isDebtTracked(filePath) ? countCodeDebtMarkers(text) : 0;
+  const testSkipCount = isDebtTracked(filePath) && isTestFile(filePath) ? countTestSkips(text) : 0;
+  const debtCount = codeDebtCount + testSkipCount;
 
   if (filePath.endsWith(".go") && !filePath.endsWith("_test.go")) {
     const seen = new Map();
@@ -776,6 +801,8 @@ export function analyzeSourceBuffer(filePath, buf, go) {
     webImports,
     states,
     effects,
+    codeDebtCount,
+    testSkipCount,
     debtCount,
     goFuncDetails,
     webFuncDetails,

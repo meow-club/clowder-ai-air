@@ -31,7 +31,11 @@ import {
   buildWebModuleEdgeSet,
   classifyFile,
   computeComplexityIndex,
+  countCodeDebtMarkers,
+  countTestSkips,
   isComplexityTracked,
+  isDebtTracked,
+  isTestFile,
   topModule,
 } from "./analyzer.mjs";
 
@@ -45,6 +49,7 @@ function parseArgs(argv) {
     benchHistory: "",
     skipCI: false,
     ciLimit: 100,
+    inline: false,
     repoSlug: "meow-club/clowder-ai-air",
   };
   for (let i = 2; i < argv.length; i++) {
@@ -53,6 +58,7 @@ function parseArgs(argv) {
     else if (k === "--ci-cache" && argv[i + 1]) args.ciCache = path.resolve(argv[++i]);
     else if (k === "--bench-history" && argv[i + 1]) args.benchHistory = path.resolve(argv[++i]);
     else if (k === "--skip-ci") args.skipCI = true;
+    else if (k === "--inline") args.inline = true;
     else if (k === "--ci-limit" && argv[i + 1]) args.ciLimit = parseInt(argv[++i], 10) || 100;
     else if (k === "--repo" && argv[i + 1]) args.repoSlug = argv[++i];
   }
@@ -290,19 +296,57 @@ function sumGrepCounts(out, filterFn = null) {
   return sum;
 }
 
-function countTestsAndDebt(hash) {
+function countTests(hash) {
   const goOut = tryExecText("git", ["grep", "-c", "-E", "^func Test", hash, "--", "*_test.go"]);
   const webOut = tryExecText("git", [
     "grep", "-c", "-E", "(^|[^a-zA-Z0-9_])(it|test)\\(", hash, "--", "web/tests/", "web/src/",
   ]);
-  const debtOut = tryExecText("git", [
-    "grep", "-c", "-E", "(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\\.Skip)",
-    hash, "--", "internal/", "cmd/", "web/src/",
-  ]);
   const goTests = sumGrepCounts(goOut);
   const webTests = sumGrepCounts(webOut, (f) => f.includes(".test.") || f.includes(".spec.") || f.includes("/tests/"));
-  const debt = sumGrepCounts(debtOut);
-  return { goTests, webTests, debt };
+  return { goTests, webTests };
+}
+
+function countSnapshotDebtViaAnalyzer(hash, fileAnalysis) {
+  let codeDebt = 0;
+  let testSkips = 0;
+  for (const [p, info] of fileAnalysis.entries()) {
+    if (!isDebtTracked(p)) continue;
+    codeDebt += info.codeDebtCount || 0;
+    testSkips += info.testSkipCount || 0;
+  }
+  const candOut = tryExecText("git", [
+    "grep", "-l", "-E", "TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|t\\.Skip",
+    hash, "--", "internal/", "cmd/", "web/src/",
+  ]);
+  const extraSpecs = [];
+  const extraPaths = [];
+  for (const line of candOut.split("\n")) {
+    const idx = line.indexOf(":");
+    const rel = idx >= 0 ? line.slice(idx + 1).trim() : line.trim();
+    if (!rel || fileAnalysis.has(rel) || !isDebtTracked(rel)) continue;
+    if (!/\.(go|ts|tsx|mts|cts|js|jsx)$/.test(rel)) continue;
+    extraSpecs.push(`${hash}:${rel}`);
+    extraPaths.push(rel);
+  }
+  if (extraSpecs.length > 0) {
+    const extraBlobs = batchReadGitBlobs(extraSpecs);
+    for (let i = 0; i < extraPaths.length; i++) {
+      const buf = extraBlobs.get(extraSpecs[i]);
+      if (!buf) continue;
+      const txt = buf.toString("utf8");
+      codeDebt += countCodeDebtMarkers(txt);
+      if (isTestFile(extraPaths[i])) testSkips += countTestSkips(txt);
+    }
+  }
+  return { codeDebt, testSkips, debt: codeDebt + testSkips };
+}
+
+function normalizeCacheEntry(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const goSec = typeof entry.goSec === "number" && entry.goSec > 0 ? entry.goSec : null;
+  const webSec = typeof entry.webSec === "number" && entry.webSec > 0 ? entry.webSec : null;
+  const totalSec = goSec !== null && webSec !== null ? goSec + webSec : null;
+  return { ...entry, goSec, webSec, totalSec };
 }
 
 async function fetchGithubJSON(urlPath) {
@@ -347,6 +391,9 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
   );
   if (!runsData || !Array.isArray(runsData.workflow_runs)) {
     console.error("[health] GitHub Actions API unavailable; using cached CI durations only.");
+    for (const sha of Object.keys(cache)) {
+      cache[sha] = normalizeCacheEntry(cache[sha]);
+    }
     return cache;
   }
 
@@ -355,7 +402,10 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
   for (const r of runs) {
     if (r.conclusion !== "success") continue;
     const sha = r.head_sha;
-    if (!sha || cache[sha]) continue;
+    if (!sha) continue;
+    const existing = cache[sha];
+    // Refresh legacy entries that recorded fake zero for webSec due to renamed CI step.
+    if (existing && existing.webSec !== 0) continue;
     const jobsData = await fetchGithubJSON(`repos/${repoSlug}/actions/runs/${r.id}/jobs`);
     if (!jobsData || !Array.isArray(jobsData.jobs)) continue;
     let goSec = null;
@@ -368,7 +418,7 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
         }
       }
       if (j.name === "web-test" && Array.isArray(j.steps)) {
-        const st = j.steps.find((s) => /unit test web/i.test(s.name || ""));
+        const st = j.steps.find((s) => /unit test web|Lint,\s*typecheck,\s*test|test-web|bundle budget/i.test(s.name || ""));
         if (st?.started_at && st?.completed_at) {
           webSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
         }
@@ -377,13 +427,17 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
     if (goSec !== null || webSec !== null) {
       cache[sha] = {
         runId: r.id,
-        goSec: goSec ?? 0,
-        webSec: webSec ?? 0,
-        totalSec: (goSec ?? 0) + (webSec ?? 0),
+        goSec,
+        webSec,
+        totalSec: goSec !== null && webSec !== null ? goSec + webSec : null,
         at: r.updated_at || r.created_at,
       };
       fetched++;
     }
+  }
+
+  for (const sha of Object.keys(cache)) {
+    cache[sha] = normalizeCacheEntry(cache[sha]);
   }
 
   if (fetched > 0) {
@@ -500,6 +554,8 @@ async function main() {
   let curGoTests = 0;
   let curWebTests = 0;
   let curDebt = 0;
+  let curCodeDebt = 0;
+  let curTestSkips = 0;
 
   const n = commitsRaw.length;
   const sampleIndices = new Set();
@@ -508,8 +564,12 @@ async function main() {
   sampleIndices.add(n - 1);
 
   const fixWindow = [];
+  const reworkWindow = [];
+  const recentBizFilesWindow = [];
   const wsBytesWindow = [];
   const records = [];
+  const churnByFile = new Map(); // path -> { fixCount, totalCount }
+  const last100Start = Math.max(0, n - 100);
 
   for (let idx = 0; idx < n; idx++) {
     const c = commitsRaw[idx];
@@ -520,6 +580,7 @@ async function main() {
     let touchedGoMod = false;
     let touchedPkg = false;
     let touchedStore = false;
+    const touchedBizFiles = new Set();
 
     for (const [a, d, oldP, newP] of c.files) {
       let nextVal;
@@ -563,11 +624,14 @@ async function main() {
         }
       }
 
-      const { isCode } = classifyFile(newP);
+      const { cat, isCode } = classifyFile(newP);
       if (isCode) {
         addedCode += a;
         deletedCode += d;
         modules.add(topModule(newP));
+      }
+      if (cat === "go_biz" || cat === "web_biz") {
+        touchedBizFiles.add(newP);
       }
       if (newP === "go.mod") touchedGoMod = true;
       if (newP === "web/package.json") touchedPkg = true;
@@ -580,10 +644,13 @@ async function main() {
     if (idx === 0 || touchedPkg) curWebDeps = countWebDeps(c.hash);
     if (idx === 0 || touchedStore) curTables = countSqliteTables(c.hash);
     if (sampleIndices.has(idx)) {
-      const snap = countTestsAndDebt(c.hash);
+      const snap = countTests(c.hash);
+      const debtSnap = countSnapshotDebtViaAnalyzer(c.hash, fileAnalysis);
       curGoTests = snap.goTests;
       curWebTests = snap.webTests;
-      curDebt = snap.debt;
+      curCodeDebt = debtSnap.codeDebt;
+      curTestSkips = debtSnap.testSkips;
+      curDebt = debtSnap.debt;
     }
 
     // Aggregate file line metrics + weighted file LOC
@@ -665,9 +732,36 @@ async function main() {
     const subj = c.subject || "";
     const isFix = /^(fix|hotfix|bugfix)(\(|:|\s)/i.test(subj) || subj.includes("修复");
     const isRefactor = /^(refactor|chore|cleanup|simplify)(\(|:|\s)/i.test(subj) || (addedCode - deletedCode < -80);
+    let isRework = false;
+    if (isFix && touchedBizFiles.size > 0) {
+      outer: for (const f of touchedBizFiles) {
+        for (const prevSet of recentBizFilesWindow) {
+          if (prevSet.has(f)) {
+            isRework = true;
+            break outer;
+          }
+        }
+      }
+    }
+    recentBizFilesWindow.push(touchedBizFiles);
+    if (recentBizFilesWindow.length > 20) recentBizFilesWindow.shift();
+    if (idx >= last100Start) {
+      for (const f of touchedBizFiles) {
+        let entry = churnByFile.get(f);
+        if (!entry) {
+          entry = { fixCount: 0, totalCount: 0 };
+          churnByFile.set(f, entry);
+        }
+        entry.totalCount++;
+        if (isFix) entry.fixCount++;
+      }
+    }
     fixWindow.push(isFix ? 1 : 0);
     if (fixWindow.length > 20) fixWindow.shift();
+    reworkWindow.push(isRework ? 1 : 0);
+    if (reworkWindow.length > 20) reworkWindow.shift();
     const fixRate = Number(((fixWindow.reduce((s, v) => s + v, 0) / fixWindow.length) * 100).toFixed(1));
+    const reworkRate = Number(((reworkWindow.reduce((s, v) => s + v, 0) / reworkWindow.length) * 100).toFixed(1));
 
     const aid = normAuthor(c.authorRaw, c.emailRaw);
     if (!authors[aid]) {
@@ -711,8 +805,12 @@ async function main() {
       goTests: curGoTests,
       webTests: curWebTests,
       debt: curDebt,
+      codeDebt: curCodeDebt,
+      testSkips: curTestSkips,
       fixRate,
+      reworkRate,
       isFix,
+      isRework,
       isRefactor,
       // System complexity & cognitive load fields
       complexity,
@@ -802,8 +900,28 @@ async function main() {
 
   const topDuplicates = dupTracker.getTopPairs({ top: 15 });
 
-  const ciMeasuredCount = records.filter((r) => r.testSec !== null).length;
+  const fixHotspots = [...churnByFile.entries()]
+    .filter(([, v]) => v.fixCount > 0)
+    .map(([p, v]) => ({
+      path: p,
+      fixCount: v.fixCount,
+      totalCount: v.totalCount,
+      loc: fileLines.get(p) || 0,
+    }))
+    .sort((a, b) => b.fixCount - a.fixCount || b.totalCount - a.totalCount || a.path.localeCompare(b.path))
+    .slice(0, 8);
+
   const benchHistory = loadNormalizedBenchHistory(args.benchHistory);
+  const rsi = buildRsiSummary({
+    repoRoot: REPO_ROOT,
+    fileLines,
+    topBigFiles,
+    topDuplicates,
+    fixHotspots,
+    benchHistory,
+  });
+
+  const ciMeasuredCount = records.filter((r) => r.testSec !== null || r.goTestSec !== null || r.webTestSec !== null).length;
   const payload = {
     repo: args.repoSlug,
     branch: "main",
@@ -816,6 +934,7 @@ async function main() {
     topBigFiles: topBigFiles.slice(0, 15),
     complexityHotspots,
     topDuplicates,
+    rsi,
     commits: records,
   };
 
@@ -824,19 +943,210 @@ async function main() {
   const metricsPath = path.join(args.outDir, "metrics.json");
   fs.writeFileSync(metricsPath, JSON.stringify(payload), "utf8");
 
+  const cssPath = path.join(__dirname, "health.css");
+  const jsPath = path.join(__dirname, "health.js");
   const tplPath = path.join(__dirname, "template.html");
+  const css = fs.readFileSync(cssPath, "utf8");
+  const js = fs.readFileSync(jsPath, "utf8");
   const tpl = fs.readFileSync(tplPath, "utf8");
-  const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
-  const rendered = tpl.replace("__INLINE_METRICS__", () => safeJson);
+
+  fs.writeFileSync(path.join(args.outDir, "health.css"), css, "utf8");
+  fs.writeFileSync(path.join(args.outDir, "health.js"), js, "utf8");
+
+  let rendered;
+  if (args.inline) {
+    const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
+    rendered = tpl
+      .replace("<!--__HEALTH_STYLE__-->", () => `<style>\n${css}\n</style>`)
+      .replace(
+        "<!--__HEALTH_SCRIPT__-->",
+        () => `<script>\nconst INLINE_DATA = ${safeJson};\n${js}\n</script>`
+      );
+  } else {
+    rendered = tpl
+      .replace("<!--__HEALTH_STYLE__-->", () => `<link rel="stylesheet" href="./health.css" />`)
+      .replace(
+        "<!--__HEALTH_SCRIPT__-->",
+        () => `<script>const INLINE_DATA = null;</script>\n<script src="./health.js" defer></script>`
+      );
+  }
   fs.writeFileSync(path.join(args.outDir, "index.html"), rendered, "utf8");
 
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
   const last = records[records.length - 1];
   console.log(
-    `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings) in ${elapsed}s -> ${args.outDir}\n` +
+    `[health] Built ${records.length} commits (${ciMeasuredCount} CI timings, ${args.inline ? "inline" : "split"}) in ${elapsed}s -> ${args.outDir}\n` +
     `         LOC=${last.total} | Complexity=${last.complexity}x (wFile=${last.wFileLoc}, funcs=${last.longFuncs}[Go ${last.goLongFuncs}+Web ${last.webLongFuncs}], netEdges=${last.coupling}[Go ${last.goCoupling}/${last.totalCoupling ?? last.goCoupling}·d${last.maxChainDepth ?? 0} + Web ${last.webCoupling}/${last.webTotalCoupling ?? last.webCoupling}·c${last.webCycleNodes ?? 0}], boot=${last.bootKB}KB, dup=${last.dupRate}%, cog~${last.cogTokK}k tok)\n` +
-    `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | FixRate20=${last.fixRate}%`
+    `         Tests=${last.tests} | BigFiles=${last.bigFiles} | Tables=${last.tables} | Rework20=${last.reworkRate}% | FixRate20=${last.fixRate}% | Debt=${last.codeDebt ?? 0}+${last.testSkips ?? 0}skips`
   );
+}
+
+function readRatchetFile(repoRoot) {
+  const p = path.join(repoRoot, "scripts/health/ratchet.json");
+  if (!fs.existsSync(p)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function countGuardRules(repoRoot) {
+  let count = 0;
+  const checkPath = path.join(repoRoot, "scripts/health/check.mjs");
+  if (fs.existsSync(checkPath)) {
+    const txt = fs.readFileSync(checkPath, "utf8");
+    const rules = new Set();
+    for (const m of txt.matchAll(/rule:\s*["'`]([a-z0-9:_-]+)["'`]/gi)) {
+      rules.add(m[1]);
+    }
+    count += rules.size;
+  }
+  const webTestsDir = path.join(repoRoot, "web/tests");
+  if (fs.existsSync(webTestsDir)) {
+    for (const f of fs.readdirSync(webTestsDir)) {
+      if (/guard/i.test(f) && /\.(ts|tsx|js|mjs|test\.ts)$/.test(f)) count++;
+    }
+  }
+  return count;
+}
+
+function countPostmortems(repoRoot) {
+  const dir = path.join(repoRoot, "docs/postmortem");
+  if (!fs.existsSync(dir)) return 0;
+  return fs.readdirSync(dir).filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md").length;
+}
+
+function computeRatchetHistoryStats(repoRoot, currentRatchet) {
+  const currentFiles = new Set(Object.keys(currentRatchet?.files || {}));
+  const logOut = tryExecText("git", ["log", "-n", "100", "--format=%H", "--", "scripts/health/ratchet.json"], repoRoot);
+  const shas = logOut.split("\n").map((s) => s.trim()).filter(Boolean);
+  const seenFiles = new Set(currentFiles);
+  for (const sha of shas) {
+    const raw = tryExecText("git", ["show", `${sha}:scripts/health/ratchet.json`], repoRoot);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      for (const k of Object.keys(parsed?.files || {})) seenFiles.add(k);
+    } catch {
+      // ignore unparseable historical snapshot
+    }
+  }
+  const graduated = [...seenFiles].filter((k) => !currentFiles.has(k)).length;
+  return { tightenCount100: shas.length, graduated };
+}
+
+function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixHotspots, benchHistory }) {
+  const ratchet = readRatchetFile(repoRoot);
+  const lim = ratchet?.limits || {};
+  const fileBuffer = typeof lim.fileBuffer === "number" ? lim.fileBuffer : 50;
+  const rFiles = ratchet?.files || {};
+  const files = Object.entries(rFiles)
+    .map(([p, base]) => {
+      const loc = fileLines.get(p) || 0;
+      const limit = base + fileBuffer;
+      const headroom = limit - loc;
+      return { path: p, loc, base, limit, headroom };
+    })
+    .sort((a, b) => a.headroom - b.headroom || b.loc - a.loc);
+
+  const headroomZero = files.filter((f) => f.headroom <= 5).length;
+  const { tightenCount100, graduated } = computeRatchetHistoryStats(repoRoot, ratchet);
+
+  const webBenchCount = benchHistory.filter(
+    (r) => r?.web && (r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0)
+  ).length;
+  const benchTotal = benchHistory.length;
+  const webBenchCoverage = benchTotal > 0 ? Number(((webBenchCount / benchTotal) * 100).toFixed(1)) : 0;
+
+  const fixCountMap = new Map(fixHotspots.map((h) => [h.path, h.fixCount]));
+  const targets = [];
+  const usedPaths = new Set();
+
+  // 1. Tightest monolith exemptions
+  for (const f of files.slice(0, 2)) {
+    if (targets.length >= 5) break;
+    usedPaths.add(f.path);
+    targets.push({
+      rank: targets.length + 1,
+      kind: "monolith",
+      path: f.path,
+      line: 1,
+      metric: `${f.loc.toLocaleString("zh-CN")} / ${f.limit.toLocaleString("zh-CN")} 行`,
+      fixCount100: fixCountMap.get(f.path) || 0,
+      reason: f.headroom <= 0 ? "已触及豁免上限" : `豁免余量仅剩 ${f.headroom} 行`,
+    });
+  }
+
+  // 2. Highest fix-churn hotspots (non-test)
+  for (const h of fixHotspots) {
+    if (targets.length >= 4) break;
+    if (usedPaths.has(h.path)) continue;
+    usedPaths.add(h.path);
+    targets.push({
+      rank: targets.length + 1,
+      kind: "rework_hotspot",
+      path: h.path,
+      line: 1,
+      metric: `近 100 提交修复 ${h.fixCount} 次 · 共改 ${h.totalCount} 次`,
+      fixCount100: h.fixCount,
+      reason: "高频修复聚集非测试文件，建议排查重复根因",
+    });
+  }
+
+  // 3. Top cross-file duplicate pair
+  if (targets.length < 5 && topDuplicates.length > 0) {
+    const dup = topDuplicates[0];
+    targets.push({
+      rank: targets.length + 1,
+      kind: "duplicate",
+      path: dup.fileA,
+      line: dup.sampleLineA || 1,
+      metric: `${dup.dupLines} 行重复 · ${dup.similarity}% 相似`,
+      fixCount100: fixCountMap.get(dup.fileA) || 0,
+      reason: `与 ${dup.fileB.split("/").pop()} 存在跨文件相似块`,
+    });
+  }
+
+  // Fill remaining slots from top monoliths/hotspots if needed
+  for (const h of fixHotspots) {
+    if (targets.length >= 5) break;
+    if (usedPaths.has(h.path)) continue;
+    usedPaths.add(h.path);
+    targets.push({
+      rank: targets.length + 1,
+      kind: "rework_hotspot",
+      path: h.path,
+      line: 1,
+      metric: `近 100 提交修复 ${h.fixCount} 次 · 共改 ${h.totalCount} 次`,
+      fixCount100: h.fixCount,
+      reason: "高频修复聚集非测试文件",
+    });
+  }
+
+  return {
+    ratchet: {
+      graduated,
+      exemptFiles: files.length,
+      monoliths: topBigFiles.length,
+      headroomZero,
+      tightenCount100,
+      files: files.slice(0, 8),
+      fileBuffer,
+      maxDebtMarkers: typeof lim.maxDebtMarkers === "number" ? lim.maxDebtMarkers : null,
+      maxCodeDebtMarkers: typeof lim.maxCodeDebtMarkers === "number" ? lim.maxCodeDebtMarkers : null,
+      maxDupLines: typeof lim.maxDupLines === "number" ? lim.maxDupLines : null,
+    },
+    targets,
+    fixHotspots,
+    meta: {
+      guardRules: countGuardRules(repoRoot),
+      postmortems: countPostmortems(repoRoot),
+      webBenchCount,
+      benchTotal,
+      webBenchCoverage,
+    },
+  };
 }
 
 main().catch((err) => {

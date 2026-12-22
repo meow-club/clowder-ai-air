@@ -8,6 +8,9 @@ import {
   DUP_MAX_IDIOM_FILES,
   DuplicationTracker,
   analyzeCouplingGraph,
+  countCodeDebtMarkers,
+  countDebtMarkers,
+  countTestSkips,
   extractDupShingles,
   analyzeGoSources,
 } from "./analyzer.mjs";
@@ -89,7 +92,7 @@ test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "scan.go"]) {
+  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
   execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
@@ -101,10 +104,22 @@ test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
   const data = JSON.parse(metrics);
   assert.deepEqual(data.commits.map(c => [c.maxFile, c.webBiz]), [[src, 801], [dst, 801]]);
   const html = read("index.html");
-  assert.deepEqual(JSON.parse(html.match(/const INLINE_DATA = (.*);/)[1]), data);
+  assert.ok(Buffer.byteLength(html) < 50 * 1024, "default split index.html must stay < 50KB");
+  assert.ok(html.includes("const INLINE_DATA = null;"), "default split index.html must not inline metrics.json");
+  assert.ok(html.includes('href="./health.css"') && html.includes('src="./health.js"'));
+  assert.ok(html.includes('id="evoCabin"'), "index.html must include light 3-cabin evoCabin");
+  assert.ok(read("health.css").length > 0 && read("health.js").length > 0);
   assert.ok(html.includes('href="./favicon.svg"'), "index.html should reference generated favicon.svg");
   assert.ok(!html.includes("var(--border)"), "index.html must not reference undefined var(--border)");
   assert.ok(read("favicon.svg").includes("<svg"), "collect.mjs should emit favicon.svg asset");
+
+  // --inline emits self-contained single-file HTML for local offline double-click
+  execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci", "--inline"], {
+    cwd: repo.dir, stdio: "pipe",
+  });
+  const inlineHtml = read("index.html");
+  const inlineMetrics = JSON.parse(read("metrics.json"));
+  assert.deepEqual(JSON.parse(inlineHtml.match(/const INLINE_DATA = (.*);/)[1]), inlineMetrics);
 });
 
 test("Go counts physical function spans and raw imports, excluding following declarations", (t) => {
@@ -288,14 +303,14 @@ test("buildHotspotReport filters accurately by directory and returns line ranges
 });
 
 function loadAuthorRunPinHelpers() {
-  const tplPath = new URL("./template.html", import.meta.url);
-  const html = fs.readFileSync(tplPath, "utf8");
+  const jsPath = new URL("./health.js", import.meta.url);
+  const js = fs.readFileSync(jsPath, "utf8");
   const startMarker = "// --- author-run-pins:start ---";
   const endMarker = "// --- author-run-pins:end ---";
-  const s = html.indexOf(startMarker);
-  const e = html.indexOf(endMarker);
-  assert.ok(s >= 0 && e > s, "template.html must contain author-run-pins marker block");
-  const code = html.slice(s, e) + "\nreturn { buildAuthorRunPins, pinLabelForRun, layoutAvatarPins };";
+  const s = js.indexOf(startMarker);
+  const e = js.indexOf(endMarker);
+  assert.ok(s >= 0 && e > s, "health.js must contain author-run-pins marker block");
+  const code = js.slice(s, e) + "\nreturn { buildAuthorRunPins, pinLabelForRun, layoutAvatarPins };";
   return new Function(code)();
 }
 
@@ -1051,7 +1066,7 @@ test("collect.mjs normalizes bench-history geometric-mean indices and handles mi
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "scan.go"]) {
+  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
 
@@ -1277,4 +1292,73 @@ test("scanStoreTableColumns tracks effective columns across CREATE/ALTER/DROP an
   const noStoreRepo = makeTempRepo({ "internal/a/a.go": "package a\nfunc OK() {}\n" });
   t.after(noStoreRepo.cleanup);
   assert.deepEqual(scanStoreTableColumns(noStoreRepo.dir, noStoreRepo.files), []);
+});
+
+test("debt split ignores SkippedCount, isolates t.Skip to test files, and blocks codeDebtMarkers", () => {
+  const bizSample = "package storage\nfunc Scan() int { w := 0; w += e.SkippedCount; return w }\n";
+  assert.equal(countCodeDebtMarkers(bizSample), 0);
+  assert.equal(countTestSkips(bizSample), 0);
+  assert.equal(countDebtMarkers(bizSample, "internal/storage/scanner.go"), 0);
+
+  const testSample = 'package storage\nimport "testing"\nfunc TestFoo(t *testing.T) { t.Skipf("os"); t.Skip("env") }\n';
+  assert.equal(countCodeDebtMarkers(testSample), 0);
+  assert.equal(countTestSkips(testSample), 2);
+  assert.equal(countDebtMarkers(testSample, "internal/storage/scanner_test.go"), 2);
+
+  const oxlintSample = "/* oxlint-disable no-explicit-any */\nexport const x = 1;\n";
+  assert.equal(countCodeDebtMarkers(oxlintSample), 1);
+  assert.equal(countDebtMarkers(oxlintSample, "web/src/a.ts"), 1);
+
+  const fakeCleanScan = {
+    summary: {
+      debtMarkers: 2,
+      codeDebtMarkers: 0,
+      testSkips: 2,
+      bigFiles: 0,
+      couplingEdges: 0,
+      maxChainDepth: 0,
+      webCouplingEdges: 0,
+      webCycleNodes: 0,
+      webFoundationViolations: 0,
+      dupLines: 0,
+      goLoopStringConcat: 0,
+      agentsKB: 1,
+      bootKB: 1,
+    },
+    bizFiles: new Map(),
+    goFuncs: new Map(),
+    webFuncs: new Map(),
+    webComponents: new Map(),
+    goPerfIssues: [],
+    docLinkIssues: [],
+    storeTables: [],
+    webFoundationViolations: [],
+    webCycles: [],
+  };
+  const ratchet = buildInitialRatchet(fakeCleanScan, DEFAULT_LIMITS);
+  assert.equal(ratchet.limits.maxCodeDebtMarkers, 0);
+  assert.equal(ratchet.limits.maxDebtMarkers, 2);
+  assert.equal(evaluateRatchet(fakeCleanScan, ratchet).passed, true);
+
+  const dirtyScan = {
+    ...fakeCleanScan,
+    summary: { ...fakeCleanScan.summary, codeDebtMarkers: 1, debtMarkers: 3 },
+  };
+  const res = evaluateRatchet(dirtyScan, ratchet);
+  assert.equal(res.passed, false);
+  assert.ok(res.violations.some((v) => v.rule === "code-debt-markers"));
+  assert.ok(res.violations.some((v) => v.rule === "debt-markers"));
+});
+
+test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no keyframes/setInterval, has 3-cabin evoCabin", () => {
+  const dir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  const tpl = fs.readFileSync(path.join(dir, "template.html"), "utf8");
+  const css = fs.readFileSync(path.join(dir, "health.css"), "utf8");
+  const js = fs.readFileSync(path.join(dir, "health.js"), "utf8");
+  assert.ok(tpl.includes('data-cabin="evo"') && tpl.includes('id="evoCabin"'));
+  assert.ok(!js.includes("?? 60"), "must not fall back to fake 60 fps");
+  assert.ok(!js.includes("streamTbtMs ?? 0"), "must not fall back to fake 0 TBT");
+  assert.ok(!css.includes("@keyframes"), "must not add bare infinite @keyframes");
+  assert.ok(!js.includes("setInterval("), "must not add setInterval timers");
+  assert.ok(js.includes("requestAnimationFrame"), "resize handler should coalesce via single rAF");
 });

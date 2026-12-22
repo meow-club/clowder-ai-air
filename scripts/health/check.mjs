@@ -25,10 +25,13 @@ import {
   buildWebModuleEdgeSet,
   classifyFile,
   computeComplexityIndex,
+  countCodeDebtMarkers,
   countDebtMarkers,
+  countTestSkips,
   findWebFoundationViolations,
   isBizNonCss,
   isDebtTracked,
+  isTestFile,
 } from "./analyzer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -423,6 +426,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   let bootBytes = 0;
   let agentsBytes = 0;
   let debtMarkers = 0;
+  let codeDebtMarkers = 0;
+  let testSkips = 0;
   const debtByFile = new Map();
 
   const sources = new Map();
@@ -449,8 +454,13 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
 
     const buf = fs.readFileSync(abs);
     if (debtTracked && !biz) {
-      const dm = countDebtMarkers(buf.toString("utf8"));
+      const txt = buf.toString("utf8");
+      const cd = countCodeDebtMarkers(txt);
+      const ts = isTestFile(rel) ? countTestSkips(txt) : 0;
+      const dm = cd + ts;
       if (dm > 0) {
+        codeDebtMarkers += cd;
+        testSkips += ts;
         debtMarkers += dm;
         debtByFile.set(rel, dm);
       }
@@ -465,6 +475,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     const info = analyzeSourceBuffer(rel, buf, go.get(rel));
     if (!info) continue;
     if (info.debtCount > 0) {
+      codeDebtMarkers += info.codeDebtCount || 0;
+      testSkips += info.testSkipCount || 0;
       debtMarkers += info.debtCount;
       debtByFile.set(rel, info.debtCount);
     }
@@ -593,6 +605,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       bootKB,
       agentsKB,
       debtMarkers,
+      codeDebtMarkers,
+      testSkips,
       goHardPerfIssues: goHardPerfIssues.length,
       goLoopStringConcat,
       docLinkIssues: docLinkIssues.length,
@@ -660,6 +674,7 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
       maxWebCycleNodes: 0,
       maxDupLines: scan.summary.dupLines ?? 0,
       maxDebtMarkers: scan.summary.debtMarkers,
+      maxCodeDebtMarkers: scan.summary.codeDebtMarkers ?? 0,
       maxGoLoopStringConcat: scan.summary.goLoopStringConcat ?? 0,
     },
     files,
@@ -920,6 +935,18 @@ export function evaluateRatchet(scan, ratchet) {
     });
   }
 
+  if (typeof lim.maxCodeDebtMarkers === "number" && (scan.summary.codeDebtMarkers ?? 0) > lim.maxCodeDebtMarkers) {
+    violations.push({
+      rule: "code-debt-markers",
+      target: "internal/, cmd/, web/src/",
+      actual: scan.summary.codeDebtMarkers ?? 0,
+      limit: lim.maxCodeDebtMarkers,
+      message: `业务债务标记（TODO/FIXME/HACK/@ts-ignore/@ts-expect-error/eslint-disable/oxlint-disable）增至 ${scan.summary.codeDebtMarkers ?? 0} 处（水位上限 ${lim.maxCodeDebtMarkers} 处）`,
+    });
+  } else if (typeof lim.maxCodeDebtMarkers === "number" && (scan.summary.codeDebtMarkers ?? 0) < lim.maxCodeDebtMarkers) {
+    improvements.push(`业务债务标记减少 ${lim.maxCodeDebtMarkers} -> ${scan.summary.codeDebtMarkers ?? 0}`);
+  }
+
   if (typeof lim.maxDebtMarkers === "number" && scan.summary.debtMarkers > lim.maxDebtMarkers) {
     violations.push({
       rule: "debt-markers",
@@ -1024,6 +1051,10 @@ export function computeRatcheted(scan, ratchet) {
         typeof lim.maxDebtMarkers === "number"
           ? Math.min(lim.maxDebtMarkers, scan.summary.debtMarkers)
           : scan.summary.debtMarkers,
+      maxCodeDebtMarkers:
+        typeof lim.maxCodeDebtMarkers === "number"
+          ? Math.min(lim.maxCodeDebtMarkers, scan.summary.codeDebtMarkers ?? 0)
+          : (scan.summary.codeDebtMarkers ?? 0),
       maxGoLoopStringConcat:
         typeof lim.maxGoLoopStringConcat === "number"
           ? Math.min(lim.maxGoLoopStringConcat, scan.summary.goLoopStringConcat ?? 0)
@@ -1044,6 +1075,7 @@ export function computeRatcheted(scan, ratchet) {
   if (typeof lim.maxWebCycleNodes === "number" && next.limits.maxWebCycleNodes < lim.maxWebCycleNodes) tightened++;
   if (typeof lim.maxDupLines === "number" && next.limits.maxDupLines < lim.maxDupLines) tightened++;
   if (next.limits.maxDebtMarkers < lim.maxDebtMarkers) tightened++;
+  if (typeof lim.maxCodeDebtMarkers === "number" && next.limits.maxCodeDebtMarkers < lim.maxCodeDebtMarkers) tightened++;
   if (typeof lim.maxGoLoopStringConcat === "number" && next.limits.maxGoLoopStringConcat < lim.maxGoLoopStringConcat) tightened++;
 
   for (const [p, base] of Object.entries(ratchet.files || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
