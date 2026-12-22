@@ -24,8 +24,9 @@ const maxPiInlineImageBytes = 4 * 1024 * 1024
 // PiRunner invokes `pi --mode rpc` directly using Pi's native JSONL RPC protocol,
 // supporting session persistence, live model/thinking probing, inline images, and mid-turn Steer().
 type PiRunner struct {
-	Binary     string // defaults to "pi"
-	SessionDir string // optional override for --session-dir
+	Binary     string   // defaults to "pi"
+	SessionDir string   // optional override for --session-dir
+	Args       []string // optional override for tests
 }
 
 type piRPCResponse struct {
@@ -39,7 +40,7 @@ type piRunHandle struct {
 
 	writeMu sync.Mutex
 	stdin   io.WriteCloser
-	closed  bool
+	closed  atomic.Bool
 
 	pendingMu     sync.Mutex
 	pending       map[string]chan piRPCResponse
@@ -74,7 +75,7 @@ func (h *piRunHandle) writeJSON(v any) error {
 
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
-	if h.closed || h.stdin == nil {
+	if h.closed.Load() || h.stdin == nil {
 		return ErrSteerClosed
 	}
 	_, err = h.stdin.Write(b)
@@ -82,14 +83,10 @@ func (h *piRunHandle) writeJSON(v any) error {
 }
 
 func (h *piRunHandle) closeStdin() {
-	h.writeMu.Lock()
-	if !h.closed {
-		h.closed = true
-		if h.stdin != nil {
-			_ = h.stdin.Close()
-		}
+	// Do not wait on writeMu: a Steer/abort write may be stuck on a full pipe.
+	if h.closed.CompareAndSwap(false, true) && h.stdin != nil {
+		_ = h.stdin.Close()
 	}
-	h.writeMu.Unlock()
 
 	h.pendingMu.Lock()
 	h.pendingClosed = true
@@ -249,6 +246,9 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	}
 
 	args := buildPiArgs(req, sessionDir, tmpPath)
+	if len(r.Args) > 0 {
+		args = r.Args
+	}
 	env := sanitizeEnvForRequest(req)
 	procCtx, procCancel := context.WithCancel(context.Background())
 	proc, err := startManagedProcess(procCtx, bin, args, req.Cwd, env, func() {
@@ -488,12 +488,20 @@ func (s *piRunSession) watchCancel() {
 	select {
 	case <-s.ctx.Done():
 		s.proc.snapshotTree()
-		abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		_, _ = s.handle.request(abortCtx, "abort", nil)
-		cancel()
-		s.handle.closeStdin()
-		s.procCancel()
+		go func() {
+			abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			_, _ = s.handle.request(abortCtx, "abort", nil)
+			cancel()
+		}()
+		grace := time.NewTimer(600 * time.Millisecond)
+		select {
+		case <-s.settledCh:
+			grace.Stop()
+		case <-grace.C:
+		}
 		s.proc.killNow()
+		s.procCancel()
+		s.handle.closeStdin()
 		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-s.readerDone:

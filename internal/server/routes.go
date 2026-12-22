@@ -194,6 +194,7 @@ func (s *Server) registerTopicInteractionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/queue/{entryId}/dispatch", s.handleDispatchTopicQueueEntry)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/retry", s.handleRetryAgent)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/extend-wait", s.handleExtendWait)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/fs-watch", s.handleSetTopicFSWatch)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/fs/create", s.handleCreateTopicFS)

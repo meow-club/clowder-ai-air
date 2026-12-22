@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
@@ -54,7 +56,8 @@ func bindClaudeRateLimit(ctx context.Context) func(ClaudeRateLimitInfo) {
 // ClaudeRunner invokes `claude -p --input-format stream-json --output-format stream-json`
 // with a bidirectional stdin pipe so mid-turn Steer() messages are injected live.
 type ClaudeRunner struct {
-	Binary string // defaults to "claude"
+	Binary string   // defaults to "claude"
+	Args   []string // optional override for tests
 }
 
 type claudeRunHandle struct {
@@ -62,7 +65,7 @@ type claudeRunHandle struct {
 
 	mu     sync.Mutex
 	stdin  io.WriteCloser
-	closed bool
+	closed atomic.Bool
 }
 
 func (h *claudeRunHandle) Events() <-chan Event {
@@ -79,7 +82,7 @@ func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ..
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.stdin == nil {
+	if h.closed.Load() || h.stdin == nil {
 		return ErrSteerClosed
 	}
 	if _, err := h.stdin.Write(frame); err != nil {
@@ -89,14 +92,10 @@ func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ..
 }
 
 func (h *claudeRunHandle) closeStdin() {
-	h.mu.Lock()
-	if !h.closed {
-		h.closed = true
-		if h.stdin != nil {
-			_ = h.stdin.Close()
-		}
+	// Do not wait on h.mu: Steer() may be blocked on a full stdin pipe.
+	if h.closed.CompareAndSwap(false, true) && h.stdin != nil {
+		_ = h.stdin.Close()
 	}
-	h.mu.Unlock()
 }
 
 func isSupportedInlineImageMIME(mimeType string) bool {
@@ -213,23 +212,30 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		return nil, err
 	}
 	args := buildClaudeArgs(req, tmpPath)
+	if len(r.Args) > 0 {
+		args = r.Args
+	}
 
 	env := sanitizeEnvForRequest(req, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
 	parser := newClaudeStreamParser()
 	if strings.TrimSpace(req.Env["CLAUDE_CONFIG_DIR"]) == "" && strings.TrimSpace(req.Env["CLAUDE_CODE_OAUTH_TOKEN"]) == "" {
 		parser.onRateLimit = bindClaudeRateLimit(ctx)
 	}
-	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
+	procCtx, procCancel := context.WithCancel(context.Background())
+	proc, err := startManagedProcess(procCtx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = procutil.Remove(tmpPath)
 		}
 	})
 	if err != nil {
+		procCancel()
 		return nil, err
 	}
 
 	initialFrame, err := marshalClaudeUserFrame(req.Prompt, req.Attachments)
 	if err != nil {
+		proc.killNow()
+		procCancel()
 		_ = proc.stdin.Close()
 		_ = proc.waitAndFinish()
 		return nil, err
@@ -244,17 +250,40 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	// Send initial prompt frame while keeping stdin open for mid-turn Steer().
 	if _, err := proc.stdin.Write(initialFrame); err != nil {
 		handle.closeStdin()
+		proc.killNow()
+		procCancel()
 		_ = proc.waitAndFinish()
 		return nil, fmt.Errorf("write claude initial prompt: %w", err)
 	}
 
-	go streamClaudeOutput(ctx, proc, handle, parser, ch)
+	go streamClaudeOutput(ctx, proc, procCancel, handle, parser, ch)
 	return handle, nil
 }
 
-func streamClaudeOutput(ctx context.Context, proc *managedProcess, handle *claudeRunHandle, parser *claudeStreamParser, ch chan Event) {
+func streamClaudeOutput(ctx context.Context, proc *managedProcess, procCancel context.CancelFunc, handle *claudeRunHandle, parser *claudeStreamParser, ch chan Event) {
 	defer close(ch)
 	defer handle.closeStdin()
+	defer procCancel()
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			// Polite cancel: close stdin so the CLI can exit cleanly; force-kill the
+			// full process tree (bypassing handle.mu) if it has not exited in time.
+			handle.closeStdin()
+			timer := time.NewTimer(600 * time.Millisecond)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+				proc.snapshotTree()
+				proc.killNow()
+			}
+		case <-done:
+		}
+	}()
 
 	emit := func(ev Event) {
 		emitEventUnlessCanceled(ctx, ch, ev)

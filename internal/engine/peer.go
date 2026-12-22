@@ -26,14 +26,15 @@ const (
 
 // ActiveAgentSnapshot captures what an active agent in a topic is doing right now.
 type ActiveAgentSnapshot struct {
-	AgentID     string               `json:"agentId"`
-	DisplayName string               `json:"displayName"`
-	Channel     store.MessageChannel `json:"channel"`
-	Activity    string               `json:"activity,omitempty"`
-	RecentTools []string             `json:"recentTools,omitempty"`
-	LiveTail    string               `json:"liveTail,omitempty"`
-	StartedAt   time.Time            `json:"startedAt,omitempty"`
-	LastEventAt *time.Time           `json:"lastEventAt,omitempty"`
+	AgentID        string               `json:"agentId"`
+	DisplayName    string               `json:"displayName"`
+	Channel        store.MessageChannel `json:"channel"`
+	Activity       string               `json:"activity,omitempty"`
+	RecentTools    []string             `json:"recentTools,omitempty"`
+	LiveTail       string               `json:"liveTail,omitempty"`
+	StartedAt      time.Time            `json:"startedAt,omitempty"`
+	LastEventAt    *time.Time           `json:"lastEventAt,omitempty"`
+	LastProgressAt *time.Time           `json:"lastProgressAt,omitempty"`
 }
 
 // PeerMessageSummary is a compact message view returned by peer list / peek.
@@ -98,13 +99,14 @@ type ConcurrentPeerHint struct {
 }
 
 type slotActivitySnapshot struct {
-	agentID     string
-	channel     store.MessageChannel
-	activity    string
-	recentTools []string
-	liveTail    string
-	startedAt   time.Time
-	lastEventAt time.Time
+	agentID        string
+	channel        store.MessageChannel
+	activity       string
+	recentTools    []string
+	liveTail       string
+	startedAt      time.Time
+	lastEventAt    time.Time
+	lastProgressAt time.Time
 }
 
 // FormatSilentDuration returns an objective silence label (e.g. "已 5m 无新输出")
@@ -154,13 +156,14 @@ func (e *Engine) snapshotActiveByTopic() map[string][]slotActivitySnapshot {
 			ch = store.ChannelPublic
 		}
 		byTopic[k.topicID] = append(byTopic[k.topicID], slotActivitySnapshot{
-			agentID:     k.agentID,
-			channel:     ch,
-			activity:    s.lastActivity,
-			recentTools: toolsCopy,
-			liveTail:    s.liveTail,
-			startedAt:   s.startedAt,
-			lastEventAt: s.lastEventAt,
+			agentID:        k.agentID,
+			channel:        ch,
+			activity:       s.lastActivity,
+			recentTools:    toolsCopy,
+			liveTail:       s.liveTail,
+			startedAt:      s.startedAt,
+			lastEventAt:    s.lastEventAt,
+			lastProgressAt: s.lastProgressTime(),
 		})
 	}
 	for tid := range byTopic {
@@ -191,6 +194,10 @@ func (e *Engine) materializeActiveAgents(snaps []slotActivitySnapshot, agentName
 		if !s.lastEventAt.IsZero() {
 			ts := s.lastEventAt
 			item.LastEventAt = &ts
+		}
+		if !s.lastProgressAt.IsZero() {
+			ts := s.lastProgressAt
+			item.LastProgressAt = &ts
 		}
 		if includeDetail {
 			item.RecentTools = s.recentTools

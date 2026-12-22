@@ -39,7 +39,7 @@ type jsonrpcConn struct {
 
 	writeMu sync.Mutex
 	stdin   io.WriteCloser
-	closed  bool
+	closed  atomic.Bool
 
 	pendingMu     sync.Mutex
 	pending       map[int64]pendingRPC
@@ -167,7 +167,7 @@ func (c *jsonrpcConn) writeJSON(v any) error {
 
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.closed || c.stdin == nil {
+	if c.closed.Load() || c.stdin == nil {
 		return ErrSteerClosed
 	}
 	_, err = c.stdin.Write(b)
@@ -175,14 +175,11 @@ func (c *jsonrpcConn) writeJSON(v any) error {
 }
 
 func (c *jsonrpcConn) Close() {
-	c.writeMu.Lock()
-	if !c.closed {
-		c.closed = true
-		if c.stdin != nil {
-			_ = c.stdin.Close()
-		}
+	// Never wait on writeMu here: a writer may be blocked on a full stdin pipe
+	// and is only released after Kill() tears down the process tree/pipe.
+	if c.closed.CompareAndSwap(false, true) && c.stdin != nil {
+		_ = c.stdin.Close()
 	}
-	c.writeMu.Unlock()
 
 	c.pendingMu.Lock()
 	c.pendingClosed = true

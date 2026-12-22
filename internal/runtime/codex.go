@@ -16,7 +16,8 @@ import (
 // CodexRunner invokes `codex app-server --stdio` (JSON-RPC 2.0) so active turns
 // natively support mid-turn `turn/steer` injection without interrupting execution.
 type CodexRunner struct {
-	Binary string // defaults to "codex"
+	Binary string   // defaults to "codex"
+	Args   []string // optional override for tests; defaults to app-server --stdio
 }
 
 type codexAppServerHandle struct {
@@ -116,9 +117,10 @@ func (s *codexRunSession) closeEventsOnce() {
 }
 
 func (s *codexRunSession) abortConn(conn *jsonrpcConn) {
-	conn.Close()
-	s.procCancel()
+	conn.SnapshotTree()
 	conn.Kill()
+	s.procCancel()
+	conn.Close()
 	conn.WaitReaderTimeout(2 * time.Second)
 }
 
@@ -217,7 +219,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		turnDoneCh: make(chan struct{}),
 	}
 
-	conn, err := startJSONRPCConn(procCtx, bin, []string{"app-server", "--stdio"}, req.Cwd, sanitizeEnvForRequest(req), nil, sess.jsonrpcHandlers())
+	args := r.Args
+	if len(args) == 0 {
+		args = []string{"app-server", "--stdio"}
+	}
+	conn, err := startJSONRPCConn(procCtx, bin, args, req.Cwd, sanitizeEnvForRequest(req), nil, sess.jsonrpcHandlers())
 	if err != nil {
 		procCancel()
 		return nil, err
@@ -428,16 +434,26 @@ func (s *codexRunSession) watchLifecycle(conn *jsonrpcConn) {
 		turnID := s.handle.activeTurnID
 		s.handle.stateMu.Unlock()
 		if tid != "" && turnID != "" {
-			intCtx, intCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			_, _ = conn.Call(intCtx, "turn/interrupt", map[string]any{
-				"threadId": tid,
-				"turnId":   turnID,
-			})
-			intCancel()
+			// Bounded polite interrupt runs independently so a blocked stdin write
+			// can never delay process-tree teardown.
+			go func() {
+				intCtx, intCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				_, _ = conn.Call(intCtx, "turn/interrupt", map[string]any{
+					"threadId": tid,
+					"turnId":   turnID,
+				})
+				intCancel()
+			}()
 		}
-		conn.Close()
-		s.procCancel()
+		grace := time.NewTimer(600 * time.Millisecond)
+		select {
+		case <-s.turnDoneCh:
+			grace.Stop()
+		case <-grace.C:
+		}
 		conn.Kill()
+		s.procCancel()
+		conn.Close()
 		if !conn.WaitReaderTimeout(2 * time.Second) {
 			s.emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 			s.emitFinal(Event{Kind: EventDone})
@@ -445,9 +461,10 @@ func (s *codexRunSession) watchLifecycle(conn *jsonrpcConn) {
 		}
 	case <-s.turnDoneCh:
 		if !conn.WaitReaderTimeout(500 * time.Millisecond) {
-			conn.Close()
-			s.procCancel()
+			conn.SnapshotTree()
 			conn.Kill()
+			s.procCancel()
+			conn.Close()
 			conn.WaitReaderTimeout(2 * time.Second)
 		}
 	}

@@ -97,6 +97,7 @@ type turnRunner struct {
 	errText              string
 	errPhase             string
 	finalCls             ClassifiedError
+	turnSeq              uint64
 }
 
 func (tr *turnRunner) addCleanup(fn func()) {
@@ -155,6 +156,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		task:     task,
 		errPhase: "执行出错",
 	}
+	e.mu.Lock()
+	tr.turnSeq = slot.turnSeq
+	e.mu.Unlock()
 	defer tr.runCleanups()
 
 	if !tr.prepare() {
@@ -385,7 +389,7 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 		SenderName:       tr.agent.DisplayName,
 		AgentID:          tr.agent.ID,
 		RecipientAgentID: task.replyToAgentID,
-		RoutingNote:      task.routingNote,
+		RoutingNote:      inheritStallRecoveryMarker(task.routingNote, task.trigger.RoutingNote),
 		Status:           store.StatusStreaming,
 		TriggerMessageID: task.trigger.ID,
 		HopDepth:         task.hopDepth,
@@ -401,12 +405,8 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 	}
 
 	e.mu.Lock()
-	initStartedAt := tr.slot.startedAt
+	workingData := e.agentStatusPayloadLocked(task.topicID, tr.agent.ID, "working", msg.ID, nil)
 	e.mu.Unlock()
-	workingData := map[string]any{"agentId": tr.agent.ID, "status": "working", "messageId": msg.ID}
-	if !initStartedAt.IsZero() {
-		workingData["startedAt"] = initStartedAt.Format(time.RFC3339Nano)
-	}
 	e.broker.Publish(task.topicID, SSEEvent{
 		Type: "agent_status",
 		Data: workingData,
@@ -501,9 +501,10 @@ func (tr *turnRunner) startStreaming(msg store.Message) {
 
 	tr.stopFlush = make(chan struct{})
 	tr.flushDone = make(chan struct{})
+	tickInterval := e.stallTickInterval()
 	go func() {
 		defer close(tr.flushDone)
-		ticker := time.NewTicker(streamPersistInterval)
+		ticker := time.NewTicker(tickInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -511,6 +512,7 @@ func (tr *turnRunner) startStreaming(msg store.Message) {
 				return
 			case <-ticker.C:
 				tr.seg.flush()
+				tr.checkStall()
 			case <-tr.seg.flushSignal():
 				tr.seg.flush()
 			}
@@ -621,6 +623,7 @@ func (tr *turnRunner) runAttempts() {
 func (tr *turnRunner) bindActiveHandle(handle runtime.RunHandle) {
 	tr.e.mu.Lock()
 	tr.slot.handle = handle
+	tr.slot.handleSeq++
 	if tr.slot.handleReady != nil {
 		select {
 		case <-tr.slot.handleReady:

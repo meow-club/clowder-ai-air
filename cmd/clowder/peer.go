@@ -164,7 +164,11 @@ func writePeerTopicList(topics []engine.PeerTopicSummary, asJSON bool, out io.Wr
 				if a.Activity != "" {
 					label += ": " + a.Activity
 				}
-				if silent := engine.FormatSilentDuration(now, a.StartedAt, a.LastEventAt, engine.AgentSilentThreshold); silent != "" {
+				ref := a.LastEventAt
+				if a.LastProgressAt != nil {
+					ref = a.LastProgressAt
+				}
+				if silent := engine.FormatSilentDuration(now, a.StartedAt, ref, engine.AgentSilentThreshold); silent != "" {
 					label += " · " + silent
 				}
 				parts = append(parts, label)
@@ -261,7 +265,11 @@ func writePeerTopicPeek(peek engine.TopicPeek, asJSON bool, out io.Writer) error
 			if a.Activity != "" {
 				fmt.Fprintf(out, "：%s", a.Activity)
 			}
-			if silent := engine.FormatSilentDuration(now, a.StartedAt, a.LastEventAt, engine.AgentSilentThreshold); silent != "" {
+			ref := a.LastEventAt
+			if a.LastProgressAt != nil {
+				ref = a.LastProgressAt
+			}
+			if silent := engine.FormatSilentDuration(now, a.StartedAt, ref, engine.AgentSilentThreshold); silent != "" {
 				fmt.Fprintf(out, " · %s", silent)
 			}
 			fmt.Fprintln(out)

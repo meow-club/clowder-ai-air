@@ -61,6 +61,7 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 
 	tr.persistSessionBinding(msg, initialSeq, didSplit, allSegMsgIDs)
 	tr.publishMessageDoneAndIdle(msg)
+	tr.handleStallAfterFinalize(msg)
 
 	if tr.handleNonCompleteFinalStatus(msg, sig.cancelTopicNote, totalRetries) {
 		return status, suppressReturn

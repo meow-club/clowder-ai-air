@@ -51,7 +51,7 @@ func newRunSegment(eng *Engine, slot *agentSlot, task queuedTask, msg store.Mess
 		replyToAgentID:    task.replyToAgentID,
 		replyToTopicID:    task.replyToTopicID,
 		replyToTopicTitle: task.replyToTopicTitle,
-		routingNote:       task.routingNote,
+		routingNote:       inheritStallRecoveryMarker(task.routingNote, task.trigger.RoutingNote),
 		msg:               msg,
 		initialSeq:        msg.Seq,
 		sb:                sb,
@@ -128,24 +128,19 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	seg.allMsgIDs = append(seg.allMsgIDs, newMsg.ID)
 	seg.toolUseIDs = map[string]bool{}
 
-	var startedAt, lastEventAt time.Time
+	var statusData map[string]any
 	if seg.slot != nil {
 		seg.eng.mu.Lock()
 		seg.slot.activeMsgID = newMsg.ID
 		seg.slot.liveTail = ""
-		startedAt = seg.slot.startedAt
-		lastEventAt = seg.slot.lastEventAt
+		statusData = seg.eng.agentStatusPayloadLocked(seg.topicID, seg.agentID, "working", newMsg.ID, nil)
 		seg.eng.mu.Unlock()
 	}
 
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_done", Data: sealed})
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_created", Data: newMsg})
-	statusData := map[string]any{"agentId": seg.agentID, "status": "working", "messageId": newMsg.ID}
-	if !startedAt.IsZero() {
-		statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
-	}
-	if !lastEventAt.IsZero() {
-		statusData["lastEventAt"] = lastEventAt.Format(time.RFC3339Nano)
+	if statusData == nil {
+		statusData = map[string]any{"agentId": seg.agentID, "status": "working", "messageId": newMsg.ID}
 	}
 	seg.eng.broker.Publish(seg.topicID, SSEEvent{
 		Type: "agent_status",

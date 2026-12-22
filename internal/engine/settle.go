@@ -54,9 +54,14 @@ func (e *Engine) maybeReturnSingleHandoff(topicID string, speaker store.Agent, r
 }
 
 func (e *Engine) dispatchHandoffReturn(topicID, returnTo, senderName, returnGoal string, reply store.Message, hop int) {
+	_ = e.dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal, reply, hop, "")
+}
+
+func (e *Engine) dispatchHandoffReturnWithNote(topicID, returnTo, senderName, returnGoal string, reply store.Message, hop int, routingNote string) error {
+	routingNote = inheritStallRecoveryMarker(routingNote, reply.RoutingNote)
 	qs, qErr := e.store.GetTopicQueueState(context.Background(), topicID)
 	if e.isAgentActive(topicID, returnTo) || (qErr == nil && qs.Paused) {
-		_, _ = e.enqueuePersistentEntry(context.Background(), store.QueueEntry{
+		_, err := e.enqueuePersistentEntry(context.Background(), store.QueueEntry{
 			TopicID:         topicID,
 			SourceType:      store.QueueSourceHandoff,
 			SourceMessageID: reply.ID,
@@ -65,11 +70,12 @@ func (e *Engine) dispatchHandoffReturn(topicID, returnTo, senderName, returnGoal
 			PendingTargets:  []string{returnTo},
 			Mode:            string(ModeExecute),
 			HandoffGoal:     returnGoal,
+			RoutingNote:     routingNote,
 			HopDepth:        hop,
 		})
-		return
+		return err
 	}
-	_ = e.dispatchTargets(topicID, []string{returnTo}, ModeExecute, reply, false, returnGoal, "", hop, "")
+	return e.dispatchTargets(topicID, []string{returnTo}, ModeExecute, reply, false, returnGoal, routingNote, hop, "")
 }
 
 func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent, returnToAgentID string, suppressReturn bool) {
@@ -113,6 +119,7 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 					PendingTargets:  []string{handoffTarget},
 					Mode:            string(ModeExecute),
 					HandoffGoal:     reply.Action.Goal,
+					RoutingNote:     inheritStallRecoveryMarker("", reply.RoutingNote),
 					HopDepth:        reply.HopDepth + 1,
 				})
 				return

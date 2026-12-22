@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -47,6 +48,7 @@ type parallelGroup struct {
 	outcomes                          map[string]store.MessageStatus
 	stopEpoch                         uint64
 	suppressReturn, voided, finalized bool
+	stallInfos                        []stallRecoveryInfo
 }
 
 func (e *Engine) finishLocked(t queuedTask, status store.MessageStatus, suppress bool) {
@@ -105,6 +107,25 @@ type agentSlot struct {
 	liveTail         string
 	hopDepth         int
 	busy             bool
+
+	// Pure in-memory stall watchdog state (0 new tables/columns).
+	lastProgressAt      atomic.Int64
+	stallPhase          string
+	stallDeadlineAt     time.Time
+	stallNote           string
+	stallProbeSent      bool
+	stallProbeGen       uint64
+	stallProbeResult    string
+	stallProbeNote      string
+	stallWarned         bool
+	stallStopRequested  bool
+	stallStopAt         time.Time
+	stallStopFailed     bool
+	stallAutoStopped    bool
+	stallManualCanceled bool
+	stallStopEpoch      uint64
+	turnSeq             uint64
+	handleSeq           uint64
 }
 
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
@@ -346,6 +367,23 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	if err != nil || tp.Archived {
 		return
 	}
+	e.mu.Lock()
+	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != g.stopEpoch
+	stalls := append([]stallRecoveryInfo(nil), g.stallInfos...)
+	e.mu.Unlock()
+	if stopped {
+		return
+	}
+	if len(stalls) > 0 {
+		statuses := make([]store.MessageStatus, len(g.targets))
+		for i, id := range g.targets {
+			statuses[i] = g.outcomes[id]
+		}
+		if errMsg := e.finishParallelGroupWithStall(ctx, g, tp, stalls, statuses); errMsg != nil {
+			parallelErrMsg = errMsg
+		}
+		return
+	}
 	target := g.thenNotify
 	if target == "human" || g.suppressReturn {
 		target = ""
@@ -360,12 +398,6 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	if target != "" {
 		content = fmt.Sprintf("%s。交由 @%s 汇总收口。", content, target)
 		hop++
-	}
-	e.mu.Lock()
-	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != g.stopEpoch
-	e.mu.Unlock()
-	if stopped {
-		return
 	}
 	msg, err := e.store.CreateMessage(ctx, store.Message{TopicID: topicID, SenderType: store.SenderSystem, Content: content, Status: store.StatusComplete, HopDepth: hop})
 	if err != nil || msg.ID == "" {
@@ -525,6 +557,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = task.hopDepth
+	s.resetStallLocked(e.stallNowLocked(e.stallConfigLocked()), e.stallConfigLocked(), e.topicStopEpoch[task.topicID])
 	e.mu.Unlock()
 	return task, runCtx, cancel, true
 }
@@ -569,4 +602,5 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = 0
+	s.clearStallLocked()
 }

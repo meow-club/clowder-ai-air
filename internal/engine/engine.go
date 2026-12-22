@@ -130,6 +130,7 @@ type Engine struct {
 	endlessTimerSeq       uint64
 	pendingParallelFinals map[string]int
 	topicStopEpoch        map[string]uint64
+	stall                 stallConfig
 	prompts               promptHooks
 	turns                 turnHooks
 	wg                    sync.WaitGroup
@@ -265,6 +266,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		endlessCancelEpoch:    map[string]uint64{},
 		pendingParallelFinals: map[string]int{},
 		topicStopEpoch:        map[string]uint64{},
+		stall:                 defaultStallConfig(),
 		streams:               map[string]*streamBuffer{},
 		topicDrainLocks:       map[string]*sync.Mutex{},
 	}
@@ -450,11 +452,15 @@ func (e *Engine) ActiveAgentsByTopic() map[string][]string {
 // ActiveAgentState exposes pure in-memory runtime telemetry for one active agent slot.
 // Reading this snapshot never mutates LastEventAt.
 type ActiveAgentState struct {
-	AgentID     string     `json:"agentId"`
-	MessageID   string     `json:"messageId,omitempty"`
-	Activity    string     `json:"activity,omitempty"`
-	StartedAt   time.Time  `json:"startedAt"`
-	LastEventAt *time.Time `json:"lastEventAt,omitempty"`
+	AgentID         string     `json:"agentId"`
+	MessageID       string     `json:"messageId,omitempty"`
+	Activity        string     `json:"activity,omitempty"`
+	StartedAt       time.Time  `json:"startedAt"`
+	LastEventAt     *time.Time `json:"lastEventAt,omitempty"`
+	LastProgressAt  *time.Time `json:"lastProgressAt,omitempty"`
+	StallPhase      string     `json:"stallPhase,omitempty"`
+	StallDeadlineAt *time.Time `json:"stallDeadlineAt,omitempty"`
+	StallNote       string     `json:"stallNote,omitempty"`
 }
 
 // ActiveAgentStates returns a read-only snapshot of active in-memory agent slots for topicID.
@@ -475,6 +481,16 @@ func (e *Engine) ActiveAgentStates(topicID string) map[string]ActiveAgentState {
 		if !s.lastEventAt.IsZero() {
 			ts := s.lastEventAt
 			st.LastEventAt = &ts
+		}
+		if lp := s.lastProgressTime(); !lp.IsZero() {
+			ts := lp
+			st.LastProgressAt = &ts
+		}
+		st.StallPhase = s.stallPhase
+		st.StallNote = s.stallNote
+		if !s.stallDeadlineAt.IsZero() {
+			ts := s.stallDeadlineAt
+			st.StallDeadlineAt = &ts
 		}
 		out[k.agentID] = st
 	}

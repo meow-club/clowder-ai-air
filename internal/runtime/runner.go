@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 var (
@@ -222,7 +224,9 @@ func sanitizeEnvForRequest(req RunRequest, defaultStrip ...string) []string {
 // sanitizeEnv copies os.Environ, strips unwanted vars, syncs PWD/INIT_CWD when cwd is set,
 // and ensures the directory containing CLOWDER_BIN is on PATH so agents can run `clowder` directly.
 func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []string {
-	return sanitizeEnvForOS(os.Environ(), cwd, stripKeys, extra, goruntime.GOOS)
+	// Background agent turns must never block on interactive Git prompts/GCM dialogs.
+	// This only touches agent run environments, not interactive login flows.
+	return procutil.WithNonInteractiveGitEnv(sanitizeEnvForOS(os.Environ(), cwd, stripKeys, extra, goruntime.GOOS))
 }
 
 func sanitizeEnvForOS(baseEnv []string, cwd string, stripKeys []string, extra map[string]string, goos string) []string {

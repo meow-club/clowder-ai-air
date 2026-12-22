@@ -690,3 +690,38 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
 	writeJSON(w, http.StatusOK, map[string]any{"canceled": true, "queue": queueSnap})
 }
+
+func (s *Server) handleExtendWait(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		AgentID   string `json:"agentId"`
+		MessageID string `json:"messageId"`
+		Minutes   *int   `json:"minutes"`
+	}
+	if err := decodeStrictJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	minutes := 30
+	if body.Minutes != nil {
+		minutes = *body.Minutes
+	}
+	res, err := s.engine.ExtendAgentWait(r.Context(), engine.ExtendWaitInput{
+		TopicID:   topicID,
+		AgentID:   body.AgentID,
+		MessageID: body.MessageID,
+		Minutes:   minutes,
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, err)
+	case errors.Is(err, engine.ErrStallInvalidArgs), errors.Is(err, engine.ErrStallInvalidMinutes):
+		writeErr(w, http.StatusBadRequest, err)
+	case errors.Is(err, engine.ErrStallTargetMismatch):
+		writeErr(w, http.StatusConflict, err)
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, err)
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
+}

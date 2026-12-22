@@ -25,6 +25,7 @@ type attemptStreamState struct {
 	activeCLIRetryID      string
 	activeCLIRetryStart   time.Time
 	cliRetrySeq           int
+	lastRetrySig          string
 }
 
 func (st *attemptStreamState) markOpenToolsModelMoved() {
@@ -149,17 +150,8 @@ func (tr *turnRunner) handleSessionInit(st *attemptStreamState, ev runtime.Event
 	tr.publishLiveUsage(st.attemptUsage)
 	tr.e.mu.Lock()
 	tr.slot.lastEventAt = now
-	startedAt := tr.slot.startedAt
+	statusData := tr.e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", tr.seg.currentMsgID(), nil)
 	tr.e.mu.Unlock()
-	statusData := map[string]any{
-		"agentId":     tr.agent.ID,
-		"status":      "working",
-		"messageId":   tr.seg.currentMsgID(),
-		"lastEventAt": now.Format(time.RFC3339Nano),
-	}
-	if !startedAt.IsZero() {
-		statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
-	}
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "agent_status",
 		Data: statusData,
@@ -209,7 +201,12 @@ func (tr *turnRunner) handleTextDelta(st *attemptStreamState, ev runtime.Event) 
 	tr.slot.lastEventAt = nowUTC
 	tr.slot.lastActivity = "正在输出回复"
 	tr.slot.liveTail = tail
+	var stallPayload map[string]any
+	if ev.Text != "" {
+		stallPayload = tr.noteStallProgressLocked(tr.slot)
+	}
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "delta",
 		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "kind": "text", "text": ev.Text, "rev": rev, "timestamp": nowUTC.Format(time.RFC3339Nano)},
@@ -236,7 +233,12 @@ func (tr *turnRunner) handleThinkingDelta(st *attemptStreamState, ev runtime.Eve
 	if tr.slot.lastActivity == "" || tr.slot.lastActivity == "启动中" {
 		tr.slot.lastActivity = "正在思考"
 	}
+	var stallPayload map[string]any
+	if ev.Text != "" {
+		stallPayload = tr.noteStallProgressLocked(tr.slot)
+	}
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	deltaData := map[string]any{
 		"messageId": evMsgID,
 		"agentId":   tr.agent.ID,
@@ -294,7 +296,9 @@ func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
 	if len(toolPaths) > 0 {
 		tr.slot.recentPaths = appendRecentPaths(tr.slot.recentPaths, toolPaths, maxRecentPathsPerSlot)
 	}
+	stallPayload := tr.noteStallProgressLocked(tr.slot)
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "tool_event",
 		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "event": stampedTE, "rev": rev},
@@ -307,16 +311,20 @@ func (tr *turnRunner) handleToolProgress(st *attemptStreamState, ev runtime.Even
 	if st.attempt > 0 && toolID != "" {
 		toolID = fmt.Sprintf("r%d-%s", st.attempt, toolID)
 	}
-	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
-	if isSubagentToolName(ev.ToolName) {
-		if lastLine := lastNonEmptyLine(ev.ToolOutput); lastLine != "" {
-			tr.slot.lastActivity = "子代理 · " + truncateRunes(lastLine, 56)
-		}
-	}
-	startedAt := tr.slot.startedAt
-	tr.e.mu.Unlock()
 	evMsgID, rev, preview, updated := tr.seg.updateToolProgress(toolID, ev.ToolOutput, ev.ToolOutputReplace)
+	curMsgID := tr.seg.currentMsgID()
+	var stallPayload map[string]any
+	if updated {
+		tr.e.mu.Lock()
+		tr.slot.lastEventAt = now
+		if isSubagentToolName(ev.ToolName) {
+			if lastLine := lastNonEmptyLine(ev.ToolOutput); lastLine != "" {
+				tr.slot.lastActivity = "子代理 · " + truncateRunes(lastLine, 56)
+			}
+		}
+		stallPayload = tr.noteStallProgressLocked(tr.slot)
+		tr.e.mu.Unlock()
+	}
 	if updated {
 		st.progressEmitter.Emit(toolID, map[string]any{
 			"messageId": evMsgID,
@@ -326,17 +334,14 @@ func (tr *turnRunner) handleToolProgress(st *attemptStreamState, ev runtime.Even
 			"rev":       rev,
 			"timestamp": now.Format(time.RFC3339Nano),
 		}, now)
+		tr.publishStallStatus(stallPayload)
 	} else if last, ok := st.lastEmptyProgressEmit[toolID]; !ok || now.Sub(last) >= toolProgressEmptySSEThrottle {
 		st.lastEmptyProgressEmit[toolID] = now
-		statusData := map[string]any{
-			"agentId":     tr.agent.ID,
-			"status":      "working",
-			"messageId":   tr.seg.currentMsgID(),
-			"lastEventAt": now.Format(time.RFC3339Nano),
-		}
-		if !startedAt.IsZero() {
-			statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
-		}
+		// Empty/unmodified progress must not advance lastEventAt/lastProgressAt;
+		// broadcast the existing real timestamps so the UI is not falsely refreshed.
+		tr.e.mu.Lock()
+		statusData := tr.e.agentStatusPayloadLocked(tr.task.topicID, tr.agent.ID, "working", curMsgID, nil)
+		tr.e.mu.Unlock()
 		tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 			Type: "agent_status",
 			Data: statusData,
@@ -394,7 +399,9 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 	evMsgID, rev, stampedTE := tr.seg.appendToolResult(te)
 	tr.e.mu.Lock()
 	tr.slot.lastEventAt = nowUTC
+	stallPayload := tr.noteStallProgressLocked(tr.slot)
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "tool_event",
 		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "event": stampedTE, "rev": rev},
@@ -404,6 +411,11 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event) {
 	now := time.Now()
 	nowUTC := now.UTC()
+	sig := retryEventSignature(ev)
+	if sig == st.lastRetrySig {
+		return
+	}
+	st.lastRetrySig = sig
 	phase := strings.ToLower(strings.TrimSpace(ev.RetryPhase))
 	if phase == "end" {
 		detail := strings.TrimSpace(ev.Err)
@@ -422,7 +434,9 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 		} else {
 			tr.slot.lastActivity = "重试失败"
 		}
+		stallPayload := tr.noteStallProgressLocked(tr.slot)
 		tr.e.mu.Unlock()
+		tr.publishStallStatus(stallPayload)
 		return
 	}
 
@@ -436,7 +450,9 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 		tr.e.mu.Lock()
 		tr.slot.lastEventAt = nowUTC
 		tr.slot.lastActivity = retryLabel
+		stallPayload := tr.noteStallProgressLocked(tr.slot)
 		tr.e.mu.Unlock()
+		tr.publishStallStatus(stallPayload)
 		if evMsgID, rev, preview, updated := tr.seg.updateToolProgress(st.activeCLIRetryID, detail, true); updated {
 			tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 				Type: "tool_progress",
@@ -472,7 +488,9 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 	tr.e.mu.Lock()
 	tr.slot.lastEventAt = nowUTC
 	tr.slot.lastActivity = retryLabel
+	stallPayload := tr.noteStallProgressLocked(tr.slot)
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "tool_event",
 		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "event": stampedTE, "rev": rev},
@@ -488,7 +506,8 @@ func usageAdvanced(prev *store.Usage, ev runtime.Event) bool {
 
 func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event) {
 	nowUTC := time.Now().UTC()
-	if usageAdvanced(st.attemptUsage, ev) {
+	advanced := usageAdvanced(st.attemptUsage, ev)
+	if advanced {
 		st.markOpenToolsModelMoved()
 	}
 	usageModel := strings.TrimSpace(ev.Model)
@@ -510,9 +529,19 @@ func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event)
 		APIDurationMS:    ev.APIDurationMS,
 	}
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = nowUTC
+	var stallPayload map[string]any
+	if advanced {
+		tr.slot.lastEventAt = nowUTC
+		stallPayload = tr.noteStallProgressLocked(tr.slot)
+	}
 	tr.e.mu.Unlock()
+	tr.publishStallStatus(stallPayload)
 	tr.publishLiveUsage(st.attemptUsage)
+}
+
+func retryEventSignature(ev runtime.Event) string {
+	return fmt.Sprintf("%s|%d|%d|%d|%t|%s|%s",
+		ev.RetryPhase, ev.RetryAttempt, ev.RetryMaxAttempts, ev.RetryDelayMS, ev.RetrySuccess, ev.Text, ev.Err)
 }
 
 func usageHasActivity(u *store.Usage) bool {

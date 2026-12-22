@@ -144,6 +144,7 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 	interrupted := false
 	e.mu.Lock()
 	if s := e.slots[slotKey{topicID: topicID, agentID: agentID}]; s != nil && s.busy && s.active != nil {
+		s.stallManualCanceled = true
 		s.active()
 		interrupted = true
 	}
@@ -178,6 +179,9 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 		}
 		if s.busy || len(s.queue) > 0 || s.active != nil {
 			matched = true
+		}
+		if s.busy || s.active != nil {
+			s.stallManualCanceled = true
 		}
 		for _, pending := range s.queue {
 			e.finishLocked(pending, store.StatusInterrupted, false)
@@ -314,6 +318,7 @@ func (e *Engine) CancelForDrainTimeout(topicID, agentID string, timeout time.Dur
 		s.queue = nil
 		s.cancelReason = msgReason
 		s.cancelTopicNote = topicNote
+		s.stallManualCanceled = true
 		if s.active != nil {
 			cancels = append(cancels, s.active)
 		}
