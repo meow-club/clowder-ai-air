@@ -5,9 +5,10 @@ import test from "node:test";
 import {
   canTakeoverSkillVariant,
   collectFailedSkillAgents,
-  collectUnmanagedSkillAgents,
   filterDiscoveredSkillGroups,
   formatSkillSize,
+  pruneAuthorizedTakeoverRetries,
+  resolveAuthorizedTakeoverRetryAgents,
   safeSkillVariantAgents,
 } from "../src/components/library/skillsDedupHelpers.ts";
 
@@ -73,20 +74,57 @@ test("DiscoveredSkillsSection uses preview.hasSkillMd matching API contract", ()
   assert.equal(src.includes("preview.hasSkillMd"), true);
 });
 
-test("collectUnmanagedSkillAgents isolates skill_unmanaged problems for takeover retry", () => {
+test("resolveAuthorizedTakeoverRetryAgents only returns explicitly authorized failed agents", () => {
+  const targets = [
+    { id: "claude", name: "Claude Code", installed: true, canInstructions: true, canMcp: true, canSkills: true },
+    { id: "codex", name: "Codex", installed: true, canInstructions: true, canMcp: true, canSkills: true },
+    { id: "gemini", name: "Gemini", installed: true, canInstructions: true, canMcp: true, canSkills: true },
+  ];
+  const problems = [
+    { scope: "codex", kind: "skill", code: "skill_unmanaged", item: "demo-skill", error: "locked" },
+    { scope: "gemini", kind: "skill", code: "skill_unmanaged", item: "demo-skill", error: "plain conflict" },
+  ];
+  // ① 无授权记录的普通 skill_unmanaged 冲突返回空列表，不得触发接管
+  assert.deepEqual(resolveAuthorizedTakeoverRetryAgents({}, problems, targets, "demo-skill"), []);
+  // ② 有本次授权记录的失败端返回精准目标
+  assert.deepEqual(
+    resolveAuthorizedTakeoverRetryAgents({ "demo-skill": ["codex"] }, problems, targets, "demo-skill"),
+    ["codex"],
+  );
+  // ③ 混合「已授权失败端 + 未授权普通冲突端」只返回已授权端
+  assert.deepEqual(
+    resolveAuthorizedTakeoverRetryAgents({ "demo-skill": ["codex", "claude"] }, problems, targets, "demo-skill"),
+    ["codex"],
+  );
+});
+
+test("pruneAuthorizedTakeoverRetries narrows and revokes stale authorizations", () => {
   const targets = [
     { id: "claude", name: "Claude Code", installed: true, canInstructions: true, canMcp: true, canSkills: true },
     { id: "codex", name: "Codex", installed: true, canInstructions: true, canMcp: true, canSkills: true },
   ];
+  const skills = [
+    { name: "demo-skill", agents: ["codex"], allAgents: false },
+  ];
+  const initial = { "demo-skill": ["codex", "claude"], "removed-skill": ["codex"] };
   const problems = [
     { scope: "codex", kind: "skill", code: "skill_unmanaged", item: "demo-skill", error: "locked" },
-    { scope: "claude", kind: "skill", code: "sync_io", item: "demo-skill", error: "temp io" },
+    { scope: "claude", kind: "skill", code: "skill_unmanaged", item: "demo-skill", error: "unassigned" },
   ];
-  assert.deepEqual([...collectUnmanagedSkillAgents(problems, targets, "demo-skill")], ["codex"]);
-  assert.deepEqual([...collectUnmanagedSkillAgents(problems, targets, "other-skill")], []);
+  const narrowed = pruneAuthorizedTakeoverRetries(initial, skills, problems, targets);
+  assert.deepEqual(narrowed, { "demo-skill": ["codex"] });
+  // 无变更时保持原引用
+  assert.equal(pruneAuthorizedTakeoverRetries(narrowed, skills, problems, targets), narrowed);
+  // 冲突清零后自动撤销
+  assert.deepEqual(pruneAuthorizedTakeoverRetries(narrowed, skills, [], targets), {});
+  // 取消分发端后自动撤销
+  assert.deepEqual(
+    pruneAuthorizedTakeoverRetries(narrowed, [{ name: "demo-skill", agents: [], allAgents: false }], problems, targets),
+    {},
+  );
 });
 
-test("SkillsTab destructures onRetrySync and routes unmanaged retry to takeoverLibrarySkill", () => {
+test("SkillsTab destructures onRetrySync and gates takeover retry with session authorization", () => {
   const src = fs.readFileSync(
     path.join(import.meta.dirname, "../src/components/library/SkillsTab.tsx"),
     "utf8",
@@ -94,8 +132,17 @@ test("SkillsTab destructures onRetrySync and routes unmanaged retry to takeoverL
   const fnMatch = src.match(/function SkillRow\(\{([\s\S]*?)\}: \{/);
   assert.ok(fnMatch, "SkillRow function header should exist");
   assert.equal(/\bonRetrySync\b/.test(fnMatch[1]), true, "SkillRow must destructure onRetrySync");
-  assert.equal(src.includes("api.takeoverLibrarySkill(name, unmanaged)"), true);
+  assert.equal(src.includes("resolveAuthorizedTakeoverRetryAgents("), true);
+  assert.equal(src.includes("pruneAuthorizedTakeoverRetries("), true);
+  assert.equal(src.includes("api.takeoverLibrarySkill(name, retryAgents)"), true);
+  assert.equal(src.includes("onTakeoverPartialFailure="), true);
   assert.equal(src.includes("api.syncLibrary()"), true);
+
+  const discSrc = fs.readFileSync(
+    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
+    "utf8",
+  );
+  assert.equal(discSrc.includes("onTakeoverPartialFailure?.("), true);
 });
 
 test("DiscoveredSkillsSection keeps banner retry synced with latest selection and cleans up on unmount", () => {

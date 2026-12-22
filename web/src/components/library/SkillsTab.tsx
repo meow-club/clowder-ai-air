@@ -7,7 +7,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ApiError,
   api,
@@ -24,8 +24,9 @@ import { SkillImportPanel } from "./SkillImportPanel";
 import { DiscoveredSkillsSection, SkillVariantDiffPanel } from "./DiscoveredSkillsSection";
 import {
   collectFailedSkillAgents,
-  collectUnmanagedSkillAgents,
   filterDiscoveredSkillGroups,
+  pruneAuthorizedTakeoverRetries,
+  resolveAuthorizedTakeoverRetryAgents,
 } from "./skillsDedupHelpers";
 import {
   ERR_CODE_SKILL_EXISTS,
@@ -446,6 +447,13 @@ export function SkillsTab({
   const [skillSource, setSkillSource] = useState("");
   const [pendingReplace, setPendingReplace] = useState<{ source: string; existing: string[] } | null>(null);
   const [skillPreview, setSkillPreview] = useState<{ name: string; content: string } | null>(null);
+  const [authorizedRetries, setAuthorizedRetries] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    setAuthorizedRetries((prev) =>
+      pruneAuthorizedTakeoverRetries(prev, data.skills, data.problems, data.targets),
+    );
+  }, [data.skills, data.problems, data.targets]);
 
   const skillTargets = useMemo(() => data.targets.filter((t) => t.canSkills), [data]);
   const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
@@ -550,13 +558,18 @@ export function SkillsTab({
         applyView={applyView}
         onPreview={(name) => void handlePreviewSkill(name)}
         onRetrySync={(name) => {
-          const unmanaged = [...collectUnmanagedSkillAgents(data.problems, data.targets, name)];
-          if (unmanaged.length > 0) {
+          const retryAgents = resolveAuthorizedTakeoverRetryAgents(
+            authorizedRetries,
+            data.problems,
+            data.targets,
+            name,
+          );
+          if (retryAgents.length > 0) {
             void runMutation(
-              () => api.takeoverLibrarySkill(name, unmanaged),
+              () => api.takeoverLibrarySkill(name, retryAgents),
               L(
-                `已重试接管「${name}」（${unmanaged.length} 端）`,
-                `Retried takeover for "${name}" (${unmanaged.length})`,
+                `已重试接管「${name}」（${retryAgents.length} 端）`,
+                `Retried takeover for "${name}" (${retryAgents.length})`,
               ),
             );
             return;
@@ -582,6 +595,10 @@ export function SkillsTab({
         setBusy={setBusy}
         setNotice={setNotice}
         applyView={(v) => applyView(v)}
+        onTakeoverPartialFailure={(name, failedAgents) => {
+          if (failedAgents.length === 0) return;
+          setAuthorizedRetries((prev) => ({ ...prev, [name]: [...new Set(failedAgents)] }));
+        }}
       />
 
       <SkillPreviewModal skillPreview={skillPreview} onClose={() => setSkillPreview(null)} />

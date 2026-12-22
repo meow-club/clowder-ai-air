@@ -66,6 +66,7 @@ interface SkillVariantDiffPanelProps {
   setBusy: (b: boolean) => void;
   setNotice: (n: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData) => void;
+  onTakeoverPartialFailure?: (name: string, failedAgents: string[]) => void;
   onDone?: () => void;
 }
 
@@ -77,6 +78,7 @@ export function SkillVariantDiffPanel({
   setBusy,
   setNotice,
   applyView,
+  onTakeoverPartialFailure,
   onDone,
 }: SkillVariantDiffPanelProps) {
   const { L } = useI18n();
@@ -155,10 +157,13 @@ export function SkillVariantDiffPanel({
     try {
       const res = await api.takeoverDiscoveredSkill(group.name, sourceAgent, activeVariant.id, validTargets);
       applyView({ ...res.view, problems: res.sync.problems });
-      const failedCount = Object.keys(res.result.failed ?? {}).length;
+      const failedAgents = Object.keys(res.result.failed ?? {});
+      if (failedAgents.length > 0) {
+        onTakeoverPartialFailure?.(group.name, failedAgents);
+      }
       setTakeoverNotice({
         name: group.name,
-        failedCount,
+        failedCount: failedAgents.length,
         adoptedCount: (res.result.agents ?? validTargets).length,
         backupPath: res.result.backupDir,
         setNotice,
@@ -248,6 +253,7 @@ interface DiscoveredSkillsSectionProps {
   setBusy: (b: boolean) => void;
   setNotice: (n: LibraryNotice | null) => void;
   applyView: (v: LibraryViewData) => void;
+  onTakeoverPartialFailure?: (name: string, failedAgents: string[]) => void;
 }
 
 export function DiscoveredSkillsSection({
@@ -258,6 +264,7 @@ export function DiscoveredSkillsSection({
   setBusy,
   setNotice,
   applyView,
+  onTakeoverPartialFailure,
 }: DiscoveredSkillsSectionProps) {
   const { L } = useI18n();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -282,9 +289,13 @@ export function DiscoveredSkillsSection({
     try {
       const res = await api.takeoverDiscoveredSkill(g.name, srcAgent, v.id, g.agents);
       applyView({ ...res.view, problems: res.sync.problems });
+      const failedAgents = Object.keys(res.result.failed ?? {});
+      if (failedAgents.length > 0) {
+        onTakeoverPartialFailure?.(g.name, failedAgents);
+      }
       setTakeoverNotice({
         name: g.name,
-        failedCount: Object.keys(res.result.failed ?? {}).length,
+        failedCount: failedAgents.length,
         adoptedCount: (res.result.agents ?? g.agents).length,
         backupPath: res.result.backupDir,
         setNotice,
@@ -380,6 +391,7 @@ export function DiscoveredSkillsSection({
                   setBusy={setBusy}
                   setNotice={setNotice}
                   applyView={applyView}
+                  onTakeoverPartialFailure={onTakeoverPartialFailure}
                   onDone={() => toggleOpen(g.name)}
                 />
               )}
