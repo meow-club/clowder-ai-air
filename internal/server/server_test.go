@@ -707,19 +707,8 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	t.Setenv("DSH_HOME", dshDir)
 	t.Setenv("GROK_HOME", filepath.Join(homeDir, ".grok"))
-	t.Setenv("CODEX_HOME", filepath.Join(homeDir, ".codex"))
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(homeDir, ".claude"))
-	t.Setenv("GEMINI_CLI_HOME", filepath.Join(homeDir, ".gemini"))
-	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(homeDir, ".pi", "agent"))
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("XAI_API_KEY", "")
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("GOOGLE_API_KEY", "")
-	t.Setenv("KIMI_API_KEY", "")
-	t.Setenv("MOONSHOT_API_KEY", "")
 	t.Setenv("npm_config_cache", "")
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "sync.db"))
@@ -759,16 +748,19 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		return out
 	}
 
-	// 1. Auto-sync uses the full Stage 1 + Stage 2 harness probe gate: stub binaries fail Stage 2
-	// (compatStatus=unknown) so auto-sync creates 0 agents rather than bypassing compatibility checks.
+	// 1. Auto-sync only provisions ready CLIs (skips unauthenticated grok).
 	r1 := postSync(`{}`)
-	if len(r1.Created) != 0 || len(r1.Agents) != 0 || len(r1.InstalledAdapters) != 4 || len(r1.ReadyAdapters) != 0 || len(r1.SkippedUnauthenticated) != 2 || r1.SkippedUnauthenticated[0] != "codex" || r1.SkippedUnauthenticated[1] != "grok" {
-		t.Fatalf("expected 0 auto-synced agents for unverified stub CLIs and 2 skipped (codex, grok), got %+v", r1)
+	if len(r1.Created) != 3 || len(r1.Agents) != 3 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 1 || r1.SkippedUnauthenticated[0] != "grok" {
+		t.Fatalf("expected 3 ready synced agents and 1 skipped (grok), got %+v", r1)
+	}
+	// dsh has DEEPSEEK_API_KEY (logged_in), so it precedes unknown claude/codex.
+	if r1.Created[0].Adapter != "deepseek" || r1.Created[1].Adapter != "claude" || r1.Created[2].Adapter != "codex" {
+		t.Fatalf("unexpected adapter order: %+v", r1.Created)
 	}
 
 	// 2. Second sync is idempotent.
 	r2 := postSync(`{}`)
-	if len(r2.Created) != 0 || len(r2.Agents) != 0 {
+	if len(r2.Created) != 0 || len(r2.Agents) != 3 {
 		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(r2.Created), len(r2.Agents))
 	}
 
@@ -777,7 +769,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	r3 := postSync(`{"adapters":["kimi"]}`)
-	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 1 || len(r3.InstalledAdapters) != 5 {
+	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 4 || len(r3.InstalledAdapters) != 5 {
 		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", r3.Created, len(r3.Agents), r3.InstalledAdapters)
 	}
 }

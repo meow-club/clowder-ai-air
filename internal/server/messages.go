@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -328,7 +329,12 @@ func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var res engine.PostResult
 	fail := func(status int, err error) {
-		body := map[string]any{"error": err.Error(), "messageSaved": res.Message.ID != ""}
+		msg := err.Error()
+		if maxErr, ok := isRequestBodyTooLarge(err); ok {
+			status = http.StatusRequestEntityTooLarge
+			msg = fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit)
+		}
+		body := map[string]any{"error": msg, "messageSaved": res.Message.ID != ""}
 		if res.Message.ID != "" {
 			body["messageId"] = res.Message.ID
 		}
@@ -341,7 +347,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		AttachmentIDs []string            `json:"attachmentIds"`
 		Delivery      engine.DeliveryMode `json:"delivery"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
 		fail(http.StatusBadRequest, err)
 		return
 	}
@@ -392,7 +398,7 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 		ToAgentID   string `json:"toAgentId"`
 		Content     string `json:"content"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

@@ -169,3 +169,20 @@ func printSkillResolveOutput(
 	}
 	return nil
 }
+
+func libraryHelpRequested(sub string, rest []string, out io.Writer, handParsed ...string) bool {
+	if isHelpFlag(sub) || sub == "help" {
+		printLibraryHelp(out)
+		return true
+	}
+	if !hasHelpFlag(rest) {
+		return false
+	}
+	for _, name := range handParsed {
+		if sub == name {
+			printLibraryHelp(out)
+			return true
+		}
+	}
+	return false
+}

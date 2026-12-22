@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -14,19 +16,54 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/migration"
 )
 
+func isHelpFlag(arg string) bool {
+	return arg == "-h" || arg == "--help" || arg == "-help"
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
 func runMigrateCLI(args []string, db string, out io.Writer) error {
 	const usage = "clowder migrate detect [dir] [--include-profiles] | start [dir] | import-providers <dir> | import-avatar <dir> <catId> <agentId>"
-	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 || isHelpFlag(args[0]) || args[0] == "help" {
 		fmt.Fprintln(out, usage)
 		return nil
 	}
 	if args[0] == "import-avatar" {
 		return runImportAvatarCLI(args[1:], db, out, usage)
 	}
+	switch args[0] {
+	case "detect", "start", "import-providers":
+	default:
+		return fmt.Errorf("usage: %s", usage)
+	}
 	dir := ""
 	includeProfiles := false
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
+		if rest[i] == "--" {
+			after := rest[i+1:]
+			if len(after) > 1 || (len(after) == 1 && dir != "") {
+				return fmt.Errorf("usage: %s", usage)
+			}
+			if len(after) == 1 {
+				dir = after[0]
+			}
+			break
+		}
+		if isHelpFlag(rest[i]) {
+			fmt.Fprintln(out, usage)
+			return nil
+		}
 		switch rest[i] {
 		case "--json":
 			continue
@@ -72,6 +109,14 @@ func runImportAvatarCLI(args []string, db string, out io.Writer, usage string) e
 	var pos []string
 	var apiFlag string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if isHelpFlag(args[i]) {
+			fmt.Fprintln(out, usage)
+			return nil
+		}
 		switch args[i] {
 		case "--json":
 			continue
@@ -178,6 +223,9 @@ func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, erro
 		if tok == "--" {
 			pos = append(pos, rest[i+1:]...)
 			break
+		}
+		if isHelpFlag(tok) {
+			return nil, nil, "", flag.ErrHelp
 		}
 		if tok == "--json" {
 			continue
@@ -290,6 +338,10 @@ func decodeAgentWriteJSON(jsonArg string, in io.Reader) (map[string]any, error) 
 func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error {
 	id, patch, apiFlag, err := parseAgentWriteArgs(args, in)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printAgentWriteUsage(out, args[0])
+			return nil
+		}
 		return err
 	}
 	if args[0] == "create" {

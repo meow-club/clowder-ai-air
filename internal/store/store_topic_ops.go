@@ -121,7 +121,7 @@ func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, 
 
 // ListActiveEndlessTopics returns all non-archived topics with endless_mode enabled and a coordinator assigned.
 func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`, TopicListOptions{})
 }
 
 // TouchTopicActivity bumps a topic's last_activity_at (and updated_at) on real human/public

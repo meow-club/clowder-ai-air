@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -107,7 +106,7 @@ func (s *Server) handleImportMagpieLibrary(w http.ResponseWriter, r *http.Reques
 		Takeover  bool   `json:"takeover"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeLibError(w, http.StatusBadRequest, err.Error())
+		writeDecodeErr(w, err, "")
 		return
 	}
 	res, err := s.libMgr().ImportFromMagpie(body.SourceDir, body.DryRun, body.Takeover)
@@ -135,8 +134,8 @@ func (s *Server) handleSetLibraryInstrAgents(w http.ResponseWriter, r *http.Requ
 	var body struct {
 		Agents []string `json:"agents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetInstructionAgents(body.Agents)
@@ -154,8 +153,8 @@ func (s *Server) handleCreateLibraryInstrSet(w http.ResponseWriter, r *http.Requ
 		Agents []string `json:"agents"`
 		On     *bool    `json:"on"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	on := true
@@ -189,8 +188,8 @@ func (s *Server) handleUpdateLibraryInstrSet(w http.ResponseWriter, r *http.Requ
 		Agents *[]string `json:"agents"`
 		Picked *bool     `json:"picked"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().UpdateInstructionSet(id, library.UpdateInstrSetInput{
@@ -243,8 +242,8 @@ func (s *Server) handleRestoreLibraryBuiltinInstrSet(w http.ResponseWriter, r *h
 
 func (s *Server) handleUpsertLibraryMCP(w http.ResponseWriter, r *http.Request) {
 	var srv library.MCPServer
-	if err := json.NewDecoder(r.Body).Decode(&srv); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &srv); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	if pathName := r.PathValue("name"); pathName != "" && srv.Name == "" {
@@ -264,8 +263,8 @@ func (s *Server) handleSetLibraryMCPAgents(w http.ResponseWriter, r *http.Reques
 		Agents    []string `json:"agents"`
 		AllAgents bool     `json:"allAgents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetMCPAgents(name, body.Agents, body.AllAgents)
@@ -281,8 +280,8 @@ func (s *Server) handleToggleLibraryMCP(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().ToggleMCP(name, body.Enabled)
@@ -307,8 +306,8 @@ func (s *Server) handleSetLibraryMCPRouter(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	_ = s.routerSvc()
@@ -325,8 +324,8 @@ func (s *Server) handleSetLibraryMCPRouteMode(w http.ResponseWriter, r *http.Req
 	var body struct {
 		RouteMode string `json:"routeMode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	_ = s.routerSvc()
@@ -343,8 +342,8 @@ func (s *Server) handleSetLibraryMCPRouterAgent(w http.ResponseWriter, r *http.R
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	_ = s.routerSvc()
@@ -394,8 +393,8 @@ func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Reques
 		AllAgents    bool     `json:"allAgents"`
 		ReplaceNames []string `json:"replaceNames"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	imported, res, err := s.libMgr().ImportSkillsWithReplace(r.Context(), body.Source, body.Agents, body.AllAgents, body.ReplaceNames)
@@ -430,8 +429,8 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 		Action string                      `json:"action"`
 		Items  []library.SkillConflictItem `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	backups, results, res, err := s.libMgr().ResolveSkillConflicts(body.Action, body.Items)
@@ -473,8 +472,8 @@ func (s *Server) handleTakeoverLibrarySkill(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Agents []string `json:"agents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	backups, res, err := s.libMgr().TakeoverSkill(name, body.Agents)
@@ -501,8 +500,8 @@ func (s *Server) handleSetLibrarySkillAgents(w http.ResponseWriter, r *http.Requ
 		Agents    []string `json:"agents"`
 		AllAgents bool     `json:"allAgents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetSkillAgents(name, body.Agents, body.AllAgents)
@@ -517,8 +516,8 @@ func (s *Server) handleSetLibrarySkillMode(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetSkillMode(body.Mode)
@@ -561,8 +560,8 @@ func (s *Server) handleAddLibraryProject(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Dir string `json:"dir"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	_, res, err := s.libMgr().AddProject(body.Dir)
@@ -580,7 +579,7 @@ func (s *Server) handleDeleteLibraryProject(w http.ResponseWriter, r *http.Reque
 			Dir string `json:"dir"`
 		}
 		if err := decodeOptionalJSON(r, &body); err != nil {
-			writeLibError(w, http.StatusBadRequest, err.Error())
+			writeDecodeErr(w, err, "")
 			return
 		}
 		dir = strings.TrimSpace(body.Dir)
@@ -603,8 +602,8 @@ func (s *Server) handleSetLibraryProjectInstr(w http.ResponseWriter, r *http.Req
 		Instr  string   `json:"instr"`
 		Agents []string `json:"agents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetProjectInstructions(body.Dir, body.Instr, body.Agents)
@@ -621,8 +620,8 @@ func (s *Server) handleSetLibraryProjectSkill(w http.ResponseWriter, r *http.Req
 		Skill  string   `json:"skill"`
 		Agents []string `json:"agents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetProjectSkill(body.Dir, body.Skill, body.Agents)
@@ -639,8 +638,8 @@ func (s *Server) handleSetLibraryProjectMCP(w http.ResponseWriter, r *http.Reque
 		Server string   `json:"server"`
 		Agents []string `json:"agents"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeLibError(w, http.StatusBadRequest, "invalid json")
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json")
 		return
 	}
 	res, err := s.libMgr().SetProjectMCP(body.Dir, body.Server, body.Agents)

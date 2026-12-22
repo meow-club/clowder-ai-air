@@ -48,6 +48,7 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	if paseo == nil {
 		paseo = []scheduler.PaseoSchedulePreview{}
 	}
+	clipSchedulesForRead(list)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"schedules":      list,
 		"paseoAvailable": paseo,
@@ -102,6 +103,10 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("任务名称不能为空"))
 		return
 	}
+	if err := store.CheckMaxRunes("name", name, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	cronExpr := ""
 	if in.CronExpr != nil {
 		cronExpr = strings.TrimSpace(*in.CronExpr)
@@ -121,6 +126,10 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	if prompt == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("执行指令不能为空"))
+		return
+	}
+	if err := store.CheckMaxBytes("prompt", prompt, store.MaxSchedulePromptBytes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -166,6 +175,10 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if in.CheckCmd != nil {
 		checkCmd = strings.TrimSpace(*in.CheckCmd)
 	}
+	if err := store.CheckMaxBytes("checkCmd", checkCmd, store.MaxCheckCmdBytes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	checkTimeoutSec := scheduler.DefaultCheckTimeoutSec
 	if in.CheckTimeoutSec != nil {
 		checkTimeoutSec = scheduler.NormalizeCheckTimeout(*in.CheckTimeoutSec)
@@ -187,7 +200,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		NextRunAt:       nextPtr,
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.publishSchedulesChanged()
@@ -229,7 +242,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateSchedule(r.Context(), cur)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.publishSchedulesChanged()
@@ -242,6 +255,9 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 		cur.Name = strings.TrimSpace(*in.Name)
 		if cur.Name == "" {
 			return false, errors.New("任务名称不能为空")
+		}
+		if err := store.CheckMaxRunes("name", cur.Name, store.MaxTitleRunes); err != nil {
+			return false, err
 		}
 	}
 	if in.CronExpr != nil {
@@ -266,9 +282,15 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 		if cur.Prompt == "" {
 			return false, errors.New("执行指令不能为空")
 		}
+		if err := store.CheckMaxBytes("prompt", cur.Prompt, store.MaxSchedulePromptBytes); err != nil {
+			return false, err
+		}
 	}
 	if in.CheckCmd != nil {
 		nextCheck := strings.TrimSpace(*in.CheckCmd)
+		if err := store.CheckMaxBytes("checkCmd", nextCheck, store.MaxCheckCmdBytes); err != nil {
+			return false, err
+		}
 		if nextCheck != cur.CheckCmd {
 			cur.CheckCmd = nextCheck
 			if nextCheck == "" {

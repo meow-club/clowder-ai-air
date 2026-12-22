@@ -30,6 +30,7 @@ import {
   writeNewTopicButtonPosition,
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
+import { setCached, VIEW_CACHE_KEYS, type HostRelayPolicyCache } from "../lib/viewCache";
 import {
   NOTIFICATION_PREFS_KEY,
   installAudioUnlocker,
@@ -147,6 +148,10 @@ function useAppPreferenceEffects(params: {
       .getHealth()
       .then((h) => {
         if (h.os) setHostOS(h.os);
+        setCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, {
+          remoteDevicesDisabled: Boolean(h.remoteDevicesDisabled),
+          publicRelayDisabled: Boolean(h.publicRelayDisabled),
+        });
       })
       .catch(() => {
         // fallback to client navigator platform

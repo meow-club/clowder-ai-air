@@ -153,6 +153,12 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 	}
 
 	rawTitle := strings.TrimSpace(req.Title)
+	if err := store.CheckMaxRunes("title", rawTitle, store.MaxTitleRunes); err != nil {
+		return SpawnSubtopicResult{}, err
+	}
+	if err := store.CheckMaxBytes("prompt", req.Prompt, store.MaxContentBytes); err != nil {
+		return SpawnSubtopicResult{}, err
+	}
 	isAutoTitle := req.AutoTitle || rawTitle == ""
 	title := rawTitle
 	if title == "" {

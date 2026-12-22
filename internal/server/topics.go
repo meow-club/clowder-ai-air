@@ -2,14 +2,13 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -21,6 +20,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipProjectsForRead(projects)
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
@@ -42,15 +42,67 @@ func (s *Server) publishProjectsChanged(ctx context.Context, deletedProjectID st
 	})
 }
 
+var (
+	errRemoteProjectPathForbidden = errors.New("registering project paths is not allowed over remote tunnel")
+	errRemoteProjectNotFound      = errors.New("project not found")
+)
+
+func writePermissionDenied(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error": msg,
+		"code":  "permission_denied",
+	})
+}
+
 func writeEnsureProjectErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrInvalidProjectPath) {
+	if errors.Is(err, errRemoteProjectPathForbidden) {
+		writePermissionDenied(w, err.Error())
+		return
+	}
+	if errors.Is(err, errRemoteProjectNotFound) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if errors.Is(err, store.ErrInvalidProjectPath) || errors.Is(err, store.ErrFieldTooLong) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeErr(w, http.StatusInternalServerError, errors.New("failed to register project"))
 }
 
+func (s *Server) validateRemoteProjectIDs(ctx context.Context, projectIDs []string) ([]string, error) {
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]struct{}, len(projects))
+	for _, p := range projects {
+		known[p.ID] = struct{}{}
+	}
+	validated := make([]string, 0, len(projectIDs))
+	for _, rawID := range projectIDs {
+		pid := strings.TrimSpace(rawID)
+		if pid == "" {
+			return nil, errRemoteProjectNotFound
+		}
+		if _, ok := known[pid]; !ok {
+			return nil, errRemoteProjectNotFound
+		}
+		validated = append(validated, pid)
+	}
+	return validated, nil
+}
+
 func (s *Server) resolveTopicProjectIDs(ctx context.Context, projectIDs, projectPaths []string) ([]string, error) {
+	if relay.IsRemoteTunnel(ctx) {
+		if len(projectPaths) > 0 {
+			return nil, errRemoteProjectPathForbidden
+		}
+		return s.validateRemoteProjectIDs(ctx, projectIDs)
+	}
 	pids := append([]string{}, projectIDs...)
 	for _, rawPath := range projectPaths {
 		if strings.TrimSpace(rawPath) == "" {
@@ -66,6 +118,10 @@ func (s *Server) resolveTopicProjectIDs(ctx context.Context, projectIDs, project
 }
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	if relay.IsRemoteTunnel(r.Context()) {
+		writePermissionDenied(w, errRemoteProjectPathForbidden.Error())
+		return
+	}
 	var body struct {
 		Name string `json:"name"`
 		Path string `json:"path"`
@@ -102,22 +158,49 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 
 // --- Topics ---
 
-func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
-	var (
-		topics []store.Topic
-		err    error
-	)
-	switch strings.TrimSpace(r.URL.Query().Get("archived")) {
-	case "only":
-		topics, err = s.store.ListArchivedTopics(r.Context())
-	case "all":
-		topics, err = s.store.ListAllTopics(r.Context())
-	default:
-		topics, err = s.store.ListTopics(r.Context())
+const maxListTopicsLimit = 1000
+
+func parseTopicListPagination(r *http.Request) (store.TopicListOptions, error) {
+	q := r.URL.Query()
+	var opts store.TopicListOptions
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 || n > maxListTopicsLimit {
+			return store.TopicListOptions{}, errors.New("limit must be an integer between 1 and 1000")
+		}
+		opts.Limit = n
 	}
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		n, err := strconv.Atoi(rawOffset)
+		if err != nil || n < 0 {
+			return store.TopicListOptions{}, errors.New("offset must be a non-negative integer")
+		}
+		opts.Offset = n
+	}
+	return opts, nil
+}
+
+func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
+	opts, err := parseTopicListPagination(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	archivedMode := strings.TrimSpace(r.URL.Query().Get("archived"))
+	topics, err := s.store.ListTopicsPage(r.Context(), archivedMode, opts)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	var archivedCount int
+	if archivedMode == "only" && opts.Limit == 0 && opts.Offset == 0 {
+		archivedCount = len(topics)
+	} else {
+		archivedCount, err = s.store.CountArchivedTopics(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	if activeByTopic := s.engine.ActiveAgentsByTopic(); len(activeByTopic) > 0 {
 		for i := range topics {
@@ -126,7 +209,11 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+	clipTopicsForRead(topics)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topics":        topics,
+		"archivedCount": archivedCount,
+	})
 }
 
 const settingTopicAutoPin = "topic_auto_pin_new"
@@ -135,13 +222,11 @@ func (s *Server) handleTopicAutoPin(w http.ResponseWriter, r *http.Request) {
 	var value string
 	var err error
 	if r.Method == http.MethodPut {
-		defer r.Body.Close()
 		var body struct {
 			Enabled *bool `json:"enabled"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-		if dec.Decode(&body) != nil || body.Enabled == nil || dec.Decode(new(any)) != io.EOF {
-			writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
+			writeDecodeErr(w, err, "enabled must be a boolean")
 			return
 		}
 		value = strconv.FormatBool(*body.Enabled)
@@ -171,6 +256,14 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		AgentEfforts      map[string]string `json:"agentEfforts"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("title", body.Title, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("endlessGoal", body.EndlessGoal, store.MaxSummaryRunes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -226,7 +319,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.registerAuto(r.Context(), created)
@@ -245,6 +338,7 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	activeAgents := s.engine.ActiveAgents(tp.ID)
 	tp.ActiveAgentIDs = activeAgents
+	clipTopicForRead(&tp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"topic":             tp,
 		"activeAgents":      activeAgents,
@@ -311,7 +405,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateTopic(r.Context(), existing)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
@@ -328,6 +422,9 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		if nextTitle == "" {
 			return errors.New("标题不能为空")
 		}
+		if err := store.CheckMaxRunes("title", nextTitle, store.MaxTitleRunes); err != nil {
+			return err
+		}
 		existing.Title = nextTitle
 		existing.TitleSource = store.TitleSourceManual
 	}
@@ -335,7 +432,11 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		existing.Status = *body.Status
 	}
 	if body.StatusNote != nil {
-		existing.StatusNote = strings.TrimSpace(*body.StatusNote)
+		nextNote := strings.TrimSpace(*body.StatusNote)
+		if err := store.CheckMaxRunes("statusNote", nextNote, store.MaxSummaryRunes); err != nil {
+			return err
+		}
+		existing.StatusNote = nextNote
 	}
 	if body.LeadAgentID != nil {
 		existing.LeadAgentID = strings.TrimSpace(*body.LeadAgentID)
@@ -357,6 +458,9 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 	}
 	if body.EndlessGoal != nil {
 		nextGoal := strings.TrimSpace(strings.ReplaceAll(*body.EndlessGoal, "\r\n", "\n"))
+		if err := store.CheckMaxRunes("endlessGoal", nextGoal, store.MaxSummaryRunes); err != nil {
+			return err
+		}
 		existing.EndlessGoal = nextGoal
 		if nextGoal != "" {
 			existing.EndlessGoalSource = store.EndlessGoalSourceManual

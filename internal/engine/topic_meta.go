@@ -21,6 +21,9 @@ func (e *Engine) SetTopicTitle(ctx context.Context, topicID, fromAgentID, rawTit
 	if tp.Archived {
 		return store.Topic{}, false, errors.New("话题已归档，无法修改标题")
 	}
+	if err := store.CheckMaxRunes("title", rawTitle, store.MaxTitleRunes); err != nil {
+		return store.Topic{}, false, err
+	}
 	nextTitle := sanitizeTopicTitle(rawTitle)
 	if nextTitle == "" {
 		return store.Topic{}, false, errors.New("标题不能为空或占位文本")
@@ -62,6 +65,9 @@ func (e *Engine) SetTopicEndlessGoal(ctx context.Context, topicID, fromAgentID, 
 	}
 	if !tp.EndlessMode {
 		return store.Topic{}, false, errors.New("当前话题未开启无穷模式")
+	}
+	if err := store.CheckMaxRunes("goal", rawGoal, store.MaxSummaryRunes); err != nil {
+		return store.Topic{}, false, err
 	}
 	nextGoal := sanitizeEndlessGoal(rawGoal)
 	if nextGoal == "" {

@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -219,6 +220,9 @@ type Service struct {
 
 	// allowPrivateFetch is only set in unit tests targeting httptest servers on loopback.
 	allowPrivateFetch bool
+	// fetchLookupIPAddr and fetchDialContext are optional test hooks for offline SSRF tests.
+	fetchLookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error)
+	fetchDialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // NewService constructs a Service with default keyless search backends enabled.

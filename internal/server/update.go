@@ -173,7 +173,7 @@ func (s *Server) handleSetAutoCheck(w http.ResponseWriter, r *http.Request) {
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		writeDecodeErr(w, err, "enabled must be a boolean")
 		return
 	}
 	if err := s.store.SetSetting(r.Context(), autoCheckKey, strconv.FormatBool(*body.Enabled)); err != nil {
@@ -199,7 +199,7 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 		Channel *string `json:"channel"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Channel == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("channel must be \"stable\" or \"beta\""))
+		writeDecodeErr(w, err, "channel must be \"stable\" or \"beta\"")
 		return
 	}
 	raw := strings.TrimSpace(*body.Channel)
@@ -364,33 +364,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if prov, ok := s.activeAppUpdateProvider(); ok {
-		res, err := prov.Check(r.Context(), plugins.AppUpdateCheckRequest{
-			CurrentVersion: curVer,
-			Channel:        string(channel),
-			RuntimeKind:    "server",
-			GOOS:           goruntime.GOOS,
-			GOARCH:         goruntime.GOARCH,
-		})
-		nowStr := time.Now().UTC().Format(time.RFC3339)
-		var authErr *plugins.ErrAppUpdateAuthRequired
-		if errors.As(err, &authErr) {
-			snap = s.recordUpdateCheckAuthRequired(mgr, prov, channel, nowStr, authErr.Error())
-			writeJSON(w, http.StatusOK, snap)
-			return
-		}
-		if err != nil {
-			snap = s.recordUpdateCheckError(mgr, nowStr, err)
-			writeJSON(w, http.StatusOK, snap)
-			return
-		}
-		rel := ConvertPluginRelease(res.Release)
-		if rel == nil || rel.TagName == "" {
-			snap = s.recordUpdateCheckError(mgr, nowStr, fmt.Errorf("更新源 %s 未返回有效版本信息", prov.EffectiveSourceName()))
-			writeJSON(w, http.StatusOK, snap)
-			return
-		}
-		loc := s.store.GetResolvedLocale(r.Context())
-		snap = s.recordPluginUpdateCheckSuccess(mgr, prov, loc, curVer, channel, nowStr, rel, res.Releases)
+		snap = s.checkWithPluginProvider(r.Context(), mgr, prov, curVer, channel)
 		writeJSON(w, http.StatusOK, snap)
 		return
 	}
@@ -577,6 +551,8 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	targetTag := mgr.status.LatestVersion
 	mgr.busy = true
 	mgr.status.State = updater.UpdateStateDownloading
+	mgr.status.AuthRequired = false
+	mgr.status.AuthHint = ""
 	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
@@ -654,7 +630,12 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		StartedAt:      startedAt,
 		OnProgress:     onProgress,
 	}
-	if prov, ok := s.activeAppUpdateProvider(); ok {
+	var (
+		prov    plugins.ActiveAppUpdateProvider
+		hasProv bool
+	)
+	if p, ok := s.activeAppUpdateProvider(); ok {
+		prov, hasProv = p, true
 		mgr.mu.Lock()
 		cliOpts.Release = mgr.pendingRelease
 		mgr.mu.Unlock()
@@ -662,6 +643,11 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	}
 	tag, desktopUpdated, err := mgr.applyCLIFn(cliOpts)
 	if err != nil {
+		var authErr *plugins.ErrAppUpdateAuthRequired
+		if hasProv && errors.As(err, &authErr) {
+			s.recordUpdateDownloadAuthRequired(mgr, prov, authErr.Error())
+			return
+		}
 		loc := s.store.GetResolvedLocale(context.Background())
 		mgr.mu.Lock()
 		var failedPhase updater.UpdateProgressPhase

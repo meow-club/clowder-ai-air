@@ -136,14 +136,19 @@ export function UpdateStatusBanners({
         </div>
       )}
       {status.state === "auth_required" && !checking && !isBusy && (
-        <div className="update-banner is-muted" role="status">
-          <Info size={15} />
+        <div className={`update-banner ${status.available ? "is-warn" : "is-muted"}`} role="status">
+          {status.available ? <AlertCircle size={15} /> : <Info size={15} />}
           <span>
             {status.authHint ||
-              L(
-                "当前更新源需要登录后访问，点击下方按钮在内置浏览器完成登录。",
-                "Sign in is required to access this update source. Click below to sign in.",
-              )}
+              (status.available
+                ? L(
+                    "当前更新源登录态已过期，点击下方「重新登录并更新」在内置浏览器完成登录后继续下载。",
+                    "Your update source session has expired. Click Sign in & update below to sign in and resume downloading.",
+                  )
+                : L(
+                    "当前更新源需要登录后访问，点击下方按钮在内置浏览器完成登录。",
+                    "Sign in is required to access this update source. Click below to sign in.",
+                  ))}
           </span>
         </div>
       )}

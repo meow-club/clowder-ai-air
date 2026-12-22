@@ -59,6 +59,98 @@ func printAgentUsage(w io.Writer) {
 `))
 }
 
+func printAgentWriteUsage(w io.Writer, sub string) {
+	if sub == "update" {
+		fmt.Fprint(w, cliT(`用法:
+  clowder agent update <id> [flags] [<json>|-]
+
+参数:
+  --name <name>                 成员名称
+  --display-name <text>         成员展示名称
+  --adapter <id>                CLI 适配器 ID（如 claude / codex / antigravity）
+  --model <model>               模型 ID
+  --effort <level>              思考强度（如 low / medium / high）
+  --codex-service-tier <tier>   Codex 服务档位（inherit | default | priority）
+  --color <hex>                 头像底色（十六进制）
+  --avatar <value>              头像（URL / Data URL / 标识）
+  --account <id>                绑定账号 ID
+  --available[=<bool>]          是否可用
+  --custom-name[=<bool>]        是否锁定自定义名称
+  --api <url>                   猫咖服务 API 地址
+  --json                        输出 JSON（默认已输出 JSON）
+
+说明:
+  也可通过位置参数传入 JSON 字符串，或传 "-" 从 stdin 读取；flags 会覆盖 JSON 中的同名字段。
+  使用 "--" 终止参数解析。
+`, `Usage:
+  clowder agent update <id> [flags] [<json>|-]
+
+Flags:
+  --name <name>                 Agent name
+  --display-name <text>         Agent display name
+  --adapter <id>                CLI adapter ID (e.g. claude / codex / antigravity)
+  --model <model>               Model ID
+  --effort <level>              Reasoning effort (e.g. low / medium / high)
+  --codex-service-tier <tier>   Codex service tier (inherit | default | priority)
+  --color <hex>                 Avatar color (hex)
+  --avatar <value>              Avatar (URL / data URL / identifier)
+  --account <id>                Bound account ID
+  --available[=<bool>]          Whether the agent is available
+  --custom-name[=<bool>]        Whether custom name is pinned
+  --api <url>                   Clowder API base URL
+  --json                        Output JSON (default)
+
+Notes:
+  You can also pass a JSON payload as a positional argument or "-" to read from stdin; flags override JSON fields.
+  Use "--" to end flag parsing.
+`))
+		return
+	}
+	fmt.Fprint(w, cliT(`用法:
+  clowder agent create [flags] [<json>|-]
+
+参数:
+  --name <name>                 成员名称
+  --display-name <text>         成员展示名称
+  --adapter <id>                CLI 适配器 ID（如 claude / codex / antigravity）
+  --model <model>               模型 ID
+  --effort <level>              思考强度（如 low / medium / high）
+  --codex-service-tier <tier>   Codex 服务档位（inherit | default | priority）
+  --color <hex>                 头像底色（十六进制）
+  --avatar <value>              头像（URL / Data URL / 标识）
+  --account <id>                绑定账号 ID
+  --available[=<bool>]          是否可用（默认 true）
+  --custom-name[=<bool>]        是否锁定自定义名称（默认 true）
+  --api <url>                   猫咖服务 API 地址
+  --json                        输出 JSON（默认已输出 JSON）
+
+说明:
+  也可通过位置参数传入 JSON 字符串，或传 "-" 从 stdin 读取；flags 会覆盖 JSON 中的同名字段。
+  使用 "--" 终止参数解析。
+`, `Usage:
+  clowder agent create [flags] [<json>|-]
+
+Flags:
+  --name <name>                 Agent name
+  --display-name <text>         Agent display name
+  --adapter <id>                CLI adapter ID (e.g. claude / codex / antigravity)
+  --model <model>               Model ID
+  --effort <level>              Reasoning effort (e.g. low / medium / high)
+  --codex-service-tier <tier>   Codex service tier (inherit | default | priority)
+  --color <hex>                 Avatar color (hex)
+  --avatar <value>              Avatar (URL / data URL / identifier)
+  --account <id>                Bound account ID
+  --available[=<bool>]          Whether the agent is available (default true)
+  --custom-name[=<bool>]        Whether custom name is pinned (default true)
+  --api <url>                   Clowder API base URL
+  --json                        Output JSON (default)
+
+Notes:
+  You can also pass a JSON payload as a positional argument or "-" to read from stdin; flags override JSON fields.
+  Use "--" to end flag parsing.
+`))
+}
+
 func runAgentProfileCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printAgentUsage(out)

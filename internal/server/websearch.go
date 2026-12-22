@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -50,7 +49,7 @@ func (s *Server) webSearchStatusPayload() map[string]any {
 
 func (s *Server) handleWebSearchConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg websearch.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decodeJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -167,8 +166,8 @@ func (s *Server) handleWebSearchUninstall(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleWebSearchDirect(w http.ResponseWriter, r *http.Request) {
 	var req websearch.SearchRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid search request"))
+	if err := decodeJSON(r, &req); err != nil {
+		writeDecodeErr(w, err, "invalid search request")
 		return
 	}
 	res, err := s.webSearch.Search(r.Context(), req)

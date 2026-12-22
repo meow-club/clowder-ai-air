@@ -14,7 +14,7 @@ import {
 } from "../lib/notifications";
 import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
 import { upsertActiveTopic } from "../lib/topicFilter";
-import { VIEW_CACHE_KEYS, deleteCachedByPrefix } from "../lib/viewCache";
+import { VIEW_CACHE_KEYS, deleteCachedByPrefix, setCached, type HostRelayPolicyCache } from "../lib/viewCache";
 
 export interface UseGlobalEventStreamOptions {
   activeTopicId: string | null;
@@ -100,8 +100,8 @@ function handleTopicUpdatedEvent(
   },
 ) {
   const { workspace, prefs, worktrees, dispatcherRef, getCurrentFocusContext } = ctx;
+  const prev = workspace.knownTopicsRef.current.get(updated.id);
   if (workspace.initialTopicsSeededRef.current) {
-    const prev = workspace.knownTopicsRef.current.get(updated.id);
     const stopUntil = workspace.suppressedStopUntilRef.current.get(updated.id) ?? 0;
     const suppressedStop = stopUntil > Date.now();
     if (!suppressedStop && stopUntil > 0) workspace.suppressedStopUntilRef.current.delete(updated.id);
@@ -117,18 +117,14 @@ function handleTopicUpdatedEvent(
     }
   }
   workspace.knownTopicsRef.current.set(updated.id, updated);
+  workspace.syncArchivedTopicUpdated(prev, updated);
 
   if (updated.archived) {
-    workspace.setTopics((prev) => prev.filter((t) => t.id !== updated.id));
-    workspace.setArchivedTopics((prev) => {
-      const exists = prev.some((t) => t.id === updated.id);
-      return exists ? prev.map((t) => (t.id === updated.id ? updated : t)) : [updated, ...prev];
-    });
-    workspace.setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+    workspace.setTopics((prevTopics) => prevTopics.filter((t) => t.id !== updated.id));
+    workspace.setExternalTopic((prevExt) => (prevExt?.id === updated.id ? updated : prevExt));
   } else {
-    workspace.setArchivedTopics((prev) => prev.filter((t) => t.id !== updated.id));
-    workspace.setTopics((prev) => upsertActiveTopic(prev, updated));
-    workspace.setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
+    workspace.setTopics((prevTopics) => upsertActiveTopic(prevTopics, updated));
+    workspace.setExternalTopic((prevExt) => (prevExt?.id === updated.id ? null : prevExt));
   }
   if (worktrees.worktreeTopicRef.current) {
     worktrees.scheduleWorktreeRefresh(worktrees.worktreeTopicRef.current);
@@ -180,6 +176,12 @@ function buildGlobalEventHandlers(params: {
     },
     onCompanionUpdated: extras.setCompanion,
     onFriendsUpdated: extras.setFriendsSnapshot,
+    onRelayStatusUpdated: (st: { remoteDisabled?: boolean; publicRelayDisabled?: boolean }) => {
+      setCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, {
+        remoteDevicesDisabled: Boolean(st.remoteDisabled),
+        publicRelayDisabled: Boolean(st.publicRelayDisabled),
+      });
+    },
     onGroupsChanged: workspace.applyGroups,
     onProjectsChanged: ({ projects: nextProjects, deletedProjectId }: { projects?: Parameters<typeof workspace.setProjects>[0]; deletedProjectId?: string }) => {
       if (Array.isArray(nextProjects)) workspace.setProjects(nextProjects);
@@ -204,6 +206,7 @@ function buildGlobalEventHandlers(params: {
       workspace.setTopics(reordered);
     },
     onTopicDeleted: ({ topicId }: { topicId: string }) => {
+      const prevTopic = workspace.knownTopicsRef.current.get(topicId);
       workspace.knownTopicsRef.current.delete(topicId);
       workspace.lastPingNoteByTopicRef.current.delete(topicId);
       workspace.suppressedStopUntilRef.current.delete(topicId);
@@ -214,7 +217,7 @@ function buildGlobalEventHandlers(params: {
         setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
         return next;
       });
-      workspace.setArchivedTopics((prev) => prev.filter((t) => t.id !== topicId));
+      workspace.syncArchivedTopicDeleted(prevTopic, topicId);
       workspace.setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
     },
     onWorkPublished: (work: Parameters<typeof workspace.upsertWork>[0]) => {

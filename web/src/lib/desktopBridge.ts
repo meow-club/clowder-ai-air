@@ -267,26 +267,34 @@ export interface DesktopPluginAuthResult {
   capturedAt?: string;
 }
 
-export async function captureDesktopPluginSourceAuth(
-  pluginId: string,
-  sourceId: string,
-): Promise<DesktopPluginAuthResult> {
+async function captureDesktopPluginAuthRequest(body: Record<string, unknown>): Promise<DesktopPluginAuthResult> {
   const res = await bridgeFetch("/plugin-auth/capture", {
     method: "POST",
-    body: { pluginId, sourceId },
+    body,
   });
   if (!res) {
     throw new Error(tr("当前环境不支持内置浏览器登录", "Built-in browser sign-in is unavailable here"));
   }
   const data = (await res.json().catch(() => ({}))) as Partial<DesktopPluginAuthResult> & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || tr("内网登录失败", "Sign-in failed"));
+    throw new Error(data.error || tr("登录失败", "Sign-in failed"));
   }
   return {
     ok: Boolean(data.ok),
     cancelled: Boolean(data.cancelled),
     capturedAt: typeof data.capturedAt === "string" ? data.capturedAt : undefined,
   };
+}
+
+export function captureDesktopPluginSourceAuth(
+  pluginId: string,
+  sourceId: string,
+): Promise<DesktopPluginAuthResult> {
+  return captureDesktopPluginAuthRequest({ kind: "plugin_source", pluginId, sourceId });
+}
+
+export function captureDesktopFeedbackAuth(pluginId: string): Promise<DesktopPluginAuthResult> {
+  return captureDesktopPluginAuthRequest({ kind: "feedback", pluginId });
 }
 
 export function getDesktopPlatform(): string {

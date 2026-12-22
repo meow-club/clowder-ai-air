@@ -1,6 +1,6 @@
 import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, type Agent, type CLIUpdateStatus, type CLIWorkingTopicRef, type DetectedHarness } from "../lib/api";
+import type { Agent, CLIUpdateStatus, CLIWorkingTopicRef } from "../lib/api";
 import {
   cancelOneCLI,
   checkCLIUpdatesNow,
@@ -13,7 +13,6 @@ import {
   upgradeOneCLI,
 } from "../lib/cliUpdate";
 import { useI18n } from "../lib/i18n";
-import { isHarnessReadyForAutoAdd } from "../lib/onboardingState";
 import {
   CLIBatchSummaryBanners,
   CLIInstalledRow,
@@ -26,10 +25,8 @@ import "./CLIToolsSettingsTab.css";
 interface CLIToolsSettingsTabProps {
   focusAdapter?: string;
   agents: Agent[];
-  harnesses?: DetectedHarness[];
   onClose: () => void;
   onUpgraded?: () => void;
-  onAgentsChanged?: () => void;
 }
 
 function useCLIToolsActions(autoCheck: boolean, setShowMissing: (v: boolean) => void) {
@@ -171,7 +168,7 @@ function useCLIToolsViewModel(
 }
 
 function CLIToolsListSections({
-  vm, act, focusAdapter, expandedId, setExpandedId, setShowMissing, focusRow, readyHarnessIds, onAddMember,
+  vm, act, focusAdapter, expandedId, setExpandedId, setShowMissing, focusRow,
 }: {
   vm: ReturnType<typeof useCLIToolsViewModel>;
   act: ReturnType<typeof useCLIToolsActions>;
@@ -180,8 +177,6 @@ function CLIToolsListSections({
   setExpandedId: (id: string | null) => void;
   setShowMissing: React.Dispatch<React.SetStateAction<boolean>>;
   focusRow: (row: HTMLDivElement | null) => void;
-  readyHarnessIds: Set<string>;
-  onAddMember?: (adapter: string) => void;
 }) {
   const { L } = useI18n();
   return (
@@ -204,7 +199,6 @@ function CLIToolsListSections({
               onCancel={() => void act.handleCancelOne(c.id)}
               onUpgrade={(force) => void act.handleUpgradeOne(c, force)}
               onDismissWarn={() => act.setWarnConfirm(null)} onCopy={act.handleCopy}
-              onAddMember={onAddMember && readyHarnessIds.has(c.id) ? () => onAddMember(c.id) : undefined}
             />
           ))}
         </div>
@@ -245,7 +239,7 @@ function CLIToolsListSections({
 }
 
 export function CLIToolsSettingsTab({
-  focusAdapter, agents, harnesses = [], onClose, onUpgraded, onAgentsChanged,
+  focusAdapter, agents, onClose, onUpgraded,
 }: CLIToolsSettingsTabProps) {
   const { L } = useI18n();
   const view = useSyncExternalStore(subscribeCLIUpdateState, getCLIUpdateState, getCLIUpdateState);
@@ -254,7 +248,6 @@ export function CLIToolsSettingsTab({
 
   const [expandedId, setExpandedId] = useState<string | null>(focusAdapter ?? null);
   const [showMissing, setShowMissing] = useState(Boolean(focusAdapter));
-  const [addMemberErr, setAddMemberErr] = useState("");
   const focusRow = useCallback((row: HTMLDivElement | null) => {
     if (!row) return;
     row.focus({ preventScroll: true });
@@ -264,21 +257,7 @@ export function CLIToolsSettingsTab({
 
   useEffect(() => { void fetchCLIUpdatesOnce(); }, []);
 
-  const readyHarnessIds = useMemo(
-    () => new Set(harnesses.filter((h) => isHarnessReadyForAutoAdd(h)).map((h) => h.id)),
-    [harnesses],
-  );
   const vm = useCLIToolsViewModel(clis, snapshot.batch, agents, showMissing, onUpgraded);
-  const handleAddMember = useCallback(async (adapter: string) => {
-    setAddMemberErr("");
-    try {
-      await api.syncDetectedAgents([adapter]);
-      onAgentsChanged?.();
-      onUpgraded?.();
-    } catch (e) {
-      setAddMemberErr(e instanceof Error ? e.message : String(e));
-    }
-  }, [onAgentsChanged, onUpgraded]);
 
   return (
     <div className="cli-tab-wrap">
@@ -296,7 +275,7 @@ export function CLIToolsSettingsTab({
 
       <div className="cli-body">
         <CLIBatchSummaryBanners
-          actionError={addMemberErr || actionError} batch={snapshot.batch} busyCLIs={vm.busyCLIs} updatable={vm.updatable}
+          actionError={actionError} batch={snapshot.batch} busyCLIs={vm.busyCLIs} updatable={vm.updatable}
           anyBusy={vm.anyBusy} showBatchRunning={vm.showBatchRunning} showBatchResult={vm.showBatchResult}
           showBatchPrompt={vm.showBatchPrompt} onUpgradeAll={() => void upgradeAllCLIsNow(false)}
         />
@@ -308,8 +287,6 @@ export function CLIToolsSettingsTab({
             vm={vm} act={act} focusAdapter={focusAdapter}
             expandedId={expandedId} setExpandedId={setExpandedId}
             setShowMissing={setShowMissing} focusRow={focusRow}
-            readyHarnessIds={readyHarnessIds}
-            onAddMember={(id) => void handleAddMember(id)}
           />
         )}
       </div>

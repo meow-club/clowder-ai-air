@@ -409,9 +409,9 @@ func (m *Manager) DeleteBlindInvite(ctx context.Context, id, deleteToken string)
 
 func (m *Manager) effectiveRelayHTTPAuth() (string, string) {
 	cfg, _ := m.store.snapshot()
-	base := EffectiveRelayURL(cfg.RelayURL)
+	base := effectiveRelayURLWithPolicy(cfg.RelayURL, m.Policy())
 	tok := ""
-	if IsCustomRelayURL(cfg.RelayURL) {
+	if base != "" && IsCustomRelayURL(cfg.RelayURL) {
 		tok = strings.TrimSpace(cfg.Token)
 	}
 	return base, tok

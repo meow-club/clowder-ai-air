@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -21,7 +22,13 @@ func openDefaultBrowser(rawURL string) error {
 }
 
 func isWebViewInitError(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "webview")
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "webview") ||
+		strings.Contains(lower, "creating controller") ||
+		strings.Contains(lower, "composition controller")
 }
 
 func isLoopbackHTTPURL(raw string) bool {
@@ -46,6 +53,7 @@ func runDesktopFallback(cause error, rawURL string, cleanup func()) {
 		log.Printf("desktop: refusing to open non-loopback URL %q", rawURL)
 		return
 	}
+	applog.Warn("desktop", "webview.fallback", "cause", cause, "url", rawURL)
 	log.Printf("desktop: WebView2 unavailable (%v); opening default browser at %s and keeping backend alive until exit signal", cause, rawURL)
 	if err := openDesktopBrowser(rawURL); err != nil {
 		log.Printf("desktop: open default browser at %s failed: %v", rawURL, err)
@@ -57,14 +65,15 @@ func runDesktopFallback(cause error, rawURL string, cleanup func()) {
 func handleDesktopError(err error, fromRun, quitting, uiReady bool, backendURL func() string, cleanup func()) bool {
 	var fatal *application.FatalError
 	cause := err
-	if errors.As(err, &fatal) {
+	isFatal := errors.As(err, &fatal)
+	if isFatal {
 		cause = fatal.Unwrap()
-	} else if !fromRun || !isWebViewInitError(err) {
-		log.Printf("desktop: wails error: %v", err)
+	} else if !isWebViewInitError(err) {
+		applog.Warn("desktop", "wails.error", "fromRun", fromRun, "err", err)
 		return false
 	}
 	if quitting || uiReady || (cause != nil && !isWebViewInitError(cause)) {
-		log.Printf("desktop: ignored wails error: %v", cause)
+		applog.Warn("desktop", "wails.error.ignored", "fromRun", fromRun, "quitting", quitting, "uiReady", uiReady, "err", cause)
 		return false
 	}
 	runDesktopFallback(cause, backendURL(), cleanup)

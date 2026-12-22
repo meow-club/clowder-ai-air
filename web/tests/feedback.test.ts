@@ -436,3 +436,43 @@ test("resolveFeedbackChannel and helpers adapt to custom non-GitHub feedback pro
   assert.ok(prompt.includes("forge-cli"));
   assert.equal(prompt.includes("GitHub Issue"), false);
 });
+
+test("resolveFeedbackChannel preserves browser-auth and directReady flags independently of CLI state", () => {
+  const readyViaBrowser = resolveFeedbackChannel({
+    pluginId: "corp-ext",
+    provider: "GitForge",
+    repo: "org/app",
+    cliName: "forge-cli",
+    cliInstalled: false,
+    cliLoggedIn: false,
+    ghInstalled: false,
+    ghLoggedIn: false,
+    canBrowserAuth: true,
+    authLabel: "登录 GitForge",
+    authMethod: "browser",
+    directReady: true,
+  });
+  assert.equal(readyViaBrowser.pluginId, "corp-ext");
+  assert.equal(readyViaBrowser.canBrowserAuth, true);
+  assert.equal(readyViaBrowser.authLabel, "登录 GitForge");
+  assert.equal(readyViaBrowser.authMethod, "browser");
+  assert.equal(readyViaBrowser.directReady, true);
+  assert.equal(readyViaBrowser.cliInstalled, false);
+
+  const expired = resolveFeedbackChannel({
+    pluginId: "corp-ext",
+    provider: "GitForge",
+    cliInstalled: false,
+    cliLoggedIn: false,
+    ghInstalled: false,
+    ghLoggedIn: false,
+    canBrowserAuth: true,
+    authExpired: true,
+    authMessage: "登录已过期，请重新登录",
+    directReady: false,
+  });
+  assert.equal(expired.directReady, false);
+  assert.equal(expired.authExpired, true);
+  assert.equal(expired.authMessage, "登录已过期，请重新登录");
+  assert.equal(expired.authLabel, "登录 GitForge");
+});

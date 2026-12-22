@@ -45,6 +45,12 @@ func (m *Manager) PostProactiveMessage(ctx context.Context, content, cue string)
 	if content == "" {
 		return SayResult{}, errors.New("主动消息内容不能为空")
 	}
+	if err := store.CheckMaxBytes("content", content, store.MaxSchedulePromptBytes); err != nil {
+		return SayResult{}, err
+	}
+	if err := store.CheckMaxRunes("cue", cue, store.MaxTitleRunes); err != nil {
+		return SayResult{}, err
+	}
 	if _, err := m.EnsureReady(ctx); err != nil {
 		return SayResult{}, err
 	}

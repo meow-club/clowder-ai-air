@@ -124,9 +124,9 @@ func (m *Manager) resolvedClowderBin() string {
 }
 
 func (m *Manager) notifyRouterChanged() {
-	m.mu.Lock()
+	m.mu.RLock()
 	cb := m.onRouterChange
-	m.mu.Unlock()
+	m.mu.RUnlock()
 	if cb != nil {
 		cb()
 	}
@@ -232,9 +232,10 @@ type RouterSnapshot struct {
 
 // RouterSnapshot returns a consistent snapshot of MCP Router state for the runtime handler.
 func (m *Manager) RouterSnapshot() (RouterSnapshot, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	lib, _, err := m.loadLocked()
+	loc := m.resolvedLocale()
+	m.mu.RLock()
+	lib, _, err := m.loadReadOnlyLocked(loc)
+	m.mu.RUnlock()
 	if err != nil {
 		return RouterSnapshot{}, err
 	}
@@ -253,12 +254,8 @@ func (m *Manager) RouterSnapshot() (RouterSnapshot, error) {
 		}
 	}
 	srvs := make([]MCPServer, len(lib.MCP))
-	copy(srvs, lib.MCP)
-	for i := range srvs {
-		srvs[i].Agents = slices.Clone(srvs[i].Agents)
-		srvs[i].Args = slices.Clone(srvs[i].Args)
-		srvs[i].Env = cloneStringMap(srvs[i].Env)
-		srvs[i].Headers = cloneStringMap(srvs[i].Headers)
+	for i, srv := range lib.MCP {
+		srvs[i] = cloneMCPServer(srv)
 	}
 	return RouterSnapshot{
 		Enabled:    lib.MCPRouter,
@@ -321,7 +318,7 @@ func (s RouterSnapshot) ModeForAgent(agentID string) string {
 	return DefaultAgentRouterMode(agentID)
 }
 
-func (m *Manager) buildRouterViewLocked(lib *Library, allTargets []*Target) MCPRouterView {
+func buildRouterView(lib *Library, allTargets []*Target, statsFn func() map[string]MCPRouterServerInfo) MCPRouterView {
 	agents := make(map[string]string, len(allTargets))
 	nativeLazy := make(map[string]bool, len(allTargets))
 	for _, t := range allTargets {
@@ -334,8 +331,8 @@ func (m *Manager) buildRouterViewLocked(lib *Library, allTargets []*Target) MCPR
 		}
 	}
 	var stats map[string]MCPRouterServerInfo
-	if m.routerStatsFn != nil {
-		stats = m.routerStatsFn()
+	if statsFn != nil {
+		stats = statsFn()
 	}
 	return MCPRouterView{
 		Enabled:     lib.MCPRouter,

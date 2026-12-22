@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
@@ -396,5 +398,69 @@ func TestUpdateChangelogEndpoint(t *testing.T) {
 	}
 	if rangeRes.DisplayedReleases != 2 || rangeRes.RangeEnd != "2.0.26" || rangeRes.RangeStart != "2.0.25" {
 		t.Fatalf("expected [2.0.26, 2.0.25], got %+v", rangeRes)
+	}
+}
+
+func TestServerSelfUpdateDownloadAuthRequiredTransitionsToAuthState(t *testing.T) {
+	s := newUpdateTestServer(t)
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+	pluginDir := filepath.Join(pluginsDir, "custom-upd")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "schemaVersion": 2,
+  "id": "custom-upd",
+  "version": "1.0.0",
+  "name": "Custom Updater",
+  "kind": "extension",
+  "host": {
+    "appUpdate": {
+      "provider": "CustomForge",
+      "sourceName": "自定义源",
+      "releaseUrl": "https://forge.example.com/download",
+      "auth": {
+        "loginUrl": "https://forge.example.com/login",
+        "label": "登录自定义源"
+      }
+    }
+  },
+  "hook": {
+    "command": ["node", "hook.js"],
+    "actions": ["app_update_check", "app_update_download"]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "clowder-plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pm := plugins.NewManager(pluginsDir, nil)
+	pm.Reload()
+	s.SetPluginsManager(pm)
+
+	mgr := s.ensureUpdateMgr()
+	mgr.mu.Lock()
+	mgr.busy = true
+	mgr.status.Available = true
+	mgr.status.LatestVersion = "v2.5.0"
+	mgr.status.CanSelfUpdate = true
+	mgr.status.State = updater.UpdateStateDownloading
+	mgr.applyCLIFn = func(_ updater.CLIReleaseOptions) (string, bool, error) {
+		return "", false, fmt.Errorf("download archive: %w", &plugins.ErrAppUpdateAuthRequired{
+			Message: "登录状态已过期，请重新登录后继续更新",
+		})
+	}
+	mgr.mu.Unlock()
+
+	s.runServerSelfUpdate(mgr, filepath.Join(t.TempDir(), "clowder"), "v2.4.0", "v2.5.0")
+
+	snap := mgr.snapshot()
+	if snap.State != updater.UpdateStateAuthRequired || !snap.AuthRequired || !snap.Available {
+		t.Fatalf("expected auth_required preserving available=true, got %+v", snap)
+	}
+	if snap.Error != "" || snap.AuthHint != "登录状态已过期，请重新登录后继续更新" {
+		t.Fatalf("unexpected error/hint: err=%q hint=%q", snap.Error, snap.AuthHint)
+	}
+	if snap.AuthLabel != "登录自定义源" {
+		t.Fatalf("unexpected authLabel: %q", snap.AuthLabel)
 	}
 }

@@ -53,6 +53,7 @@ type Manager struct {
 	version      string
 
 	mu              sync.RWMutex
+	policy          Policy
 	running         bool
 	connected       bool
 	lastError       string
@@ -126,10 +127,51 @@ func (m *Manager) Identity() *IdentityKey {
 	return id
 }
 
-// EffectiveRelayURL returns the active relay base URL (custom or built-in official relay).
+// Policy returns the active host-enforced relay policy.
+func (m *Manager) Policy() Policy {
+	m.mu.RLock()
+	p := m.policy
+	m.mu.RUnlock()
+	return p
+}
+
+// SetPolicy applies host-enforced restrictions on remote device access and built-in public relay usage.
+// It immediately stops or reconciles any active outbound tunnel when the effective target changes.
+func (m *Manager) SetPolicy(p Policy) {
+	m.mu.Lock()
+	prev := m.policy
+	m.policy = p
+	demand := m.demandPeerRelay
+	wasRunning := m.running
+	m.mu.Unlock()
+
+	if prev == p {
+		return
+	}
+
+	cfg, _ := m.store.snapshot()
+	prevURL := effectiveRelayURLWithPolicy(cfg.RelayURL, prev)
+	nextURL := effectiveRelayURLWithPolicy(cfg.RelayURL, p)
+	shouldRun := ((!p.DisableRemoteDevices && cfg.Enabled) || demand) && nextURL != ""
+
+	if !shouldRun || prevURL != nextURL || p.DisableRemoteDevices {
+		m.stopLoop()
+	}
+	if shouldRun {
+		m.ensureLoopRunning()
+	} else if wasRunning || prev != p {
+		m.mu.Lock()
+		m.lastError = ""
+		m.connected = false
+		m.mu.Unlock()
+	}
+	m.notifyStatus()
+}
+
+// EffectiveRelayURL returns the active relay base URL respecting the current host policy.
 func (m *Manager) EffectiveRelayURL() string {
 	cfg, _ := m.store.snapshot()
-	return EffectiveRelayURL(cfg.RelayURL)
+	return effectiveRelayURLWithPolicy(cfg.RelayURL, m.Policy())
 }
 
 // SetPeerHandlers registers callbacks for daemon-to-daemon E2EE peer messages and online status updates.
@@ -152,7 +194,8 @@ func (m *Manager) SetDemandPeerRelay(active bool) {
 		return
 	}
 	cfg, _ := m.store.snapshot()
-	shouldRun := (cfg.Enabled || active) && EffectiveRelayURL(cfg.RelayURL) != ""
+	p := m.Policy()
+	shouldRun := ((!p.DisableRemoteDevices && cfg.Enabled) || active) && effectiveRelayURLWithPolicy(cfg.RelayURL, p) != ""
 	if shouldRun {
 		m.ensureLoopRunning()
 	} else {
@@ -247,8 +290,9 @@ func (m *Manager) Start() {
 	cfg, _ := m.store.snapshot()
 	m.mu.RLock()
 	demand := m.demandPeerRelay
+	p := m.policy
 	m.mu.RUnlock()
-	if (cfg.Enabled || demand) && EffectiveRelayURL(cfg.RelayURL) != "" {
+	if ((!p.DisableRemoteDevices && cfg.Enabled) || demand) && effectiveRelayURLWithPolicy(cfg.RelayURL, p) != "" {
 		m.ensureLoopRunning()
 	}
 }
@@ -262,6 +306,7 @@ func (m *Manager) Close() {
 func (m *Manager) Status() StatusView {
 	cfg, id := m.store.snapshot()
 	m.mu.RLock()
+	p := m.policy
 	connected := m.connected
 	lastErr := m.lastError
 	activeSess := len(m.sessions)
@@ -279,25 +324,58 @@ func (m *Manager) Status() StatusView {
 		customURL = NormalizeRelayHTTPBase(cfg.RelayURL)
 		hasToken = cfg.Token != ""
 	}
+	defaultURL := DefaultRelayHTTPBase()
+	if p.DisablePublicRelay {
+		defaultURL = ""
+	}
 	return StatusView{
-		Enabled:         cfg.Enabled,
-		Connected:       connected,
-		LastError:       lastErr,
-		RelayURL:        EffectiveRelayURL(cfg.RelayURL),
-		DefaultRelayURL: DefaultRelayHTTPBase(),
-		CustomRelayURL:  customURL,
-		UsingCustom:     usingCustom,
-		HasToken:        hasToken,
-		DeviceID:        devID,
-		Fingerprint:     FormatFingerprint(devID),
-		DeviceName:      cfg.DeviceName,
-		ActiveSessions:  activeSess,
-		Clients:         clients,
+		Enabled:             !p.DisableRemoteDevices && cfg.Enabled,
+		RemoteDisabled:      p.DisableRemoteDevices,
+		PublicRelayDisabled: p.DisablePublicRelay,
+		Connected:           connected,
+		LastError:           lastErr,
+		RelayURL:            effectiveRelayURLWithPolicy(cfg.RelayURL, p),
+		DefaultRelayURL:     defaultURL,
+		CustomRelayURL:      customURL,
+		UsingCustom:         usingCustom,
+		HasToken:            hasToken,
+		DeviceID:            devID,
+		Fingerprint:         FormatFingerprint(devID),
+		DeviceName:          cfg.DeviceName,
+		ActiveSessions:      activeSess,
+		Clients:             clients,
 	}
 }
 
 // UpdateConfig persists relay settings and reconciles the outbound connection immediately.
 func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, deviceName *string) (StatusView, error) {
+	p := m.Policy()
+	if p.DisableRemoteDevices {
+		return StatusView{}, ErrRemoteDevicesDisabled
+	}
+	if p.DisablePublicRelay {
+		if relayURL != nil {
+			trimmed := strings.TrimSpace(*relayURL)
+			if trimmed != "" {
+				norm := NormalizeRelayHTTPBase(trimmed)
+				if norm != "" && DefaultRelayHTTPBase() != "" && norm == DefaultRelayHTTPBase() {
+					return StatusView{}, ErrPublicRelayDisabled
+				}
+			}
+		}
+		curCfg, _ := m.store.snapshot()
+		candidateURL := curCfg.RelayURL
+		if relayURL != nil {
+			candidateURL = *relayURL
+		}
+		willEnable := curCfg.Enabled
+		if enabled != nil {
+			willEnable = *enabled
+		}
+		if willEnable && effectiveRelayURLWithPolicy(candidateURL, p) == "" {
+			return StatusView{}, ErrPublicRelayDisabled
+		}
+	}
 	cfg, err := m.store.UpdateConfig(enabled, relayURL, token, deviceName)
 	if err != nil {
 		return StatusView{}, err
@@ -305,8 +383,9 @@ func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, d
 	m.stopLoop()
 	m.mu.RLock()
 	demand := m.demandPeerRelay
+	p = m.policy
 	m.mu.RUnlock()
-	if (cfg.Enabled || demand) && EffectiveRelayURL(cfg.RelayURL) != "" {
+	if ((!p.DisableRemoteDevices && cfg.Enabled) || demand) && effectiveRelayURLWithPolicy(cfg.RelayURL, p) != "" {
 		m.ensureLoopRunning()
 	} else {
 		m.mu.Lock()
@@ -320,11 +399,14 @@ func (m *Manager) UpdateConfig(enabled *bool, relayURL *string, token *string, d
 
 // CreatePairing generates a 5-minute single-use QR pairing code.
 func (m *Manager) CreatePairing() (ActivePairing, error) {
-	return m.store.CreatePairing()
+	return m.store.CreatePairingWithPolicy(m.Policy())
 }
 
 // RevokeClient revokes a paired phone and immediately drops any live E2EE sessions from it.
 func (m *Manager) RevokeClient(clientID string) error {
+	if m.Policy().DisableRemoteDevices {
+		return ErrRemoteDevicesDisabled
+	}
 	if err := m.store.RevokeClient(clientID); err != nil {
 		return err
 	}
@@ -355,6 +437,9 @@ func (m *Manager) RevokeClient(clientID string) error {
 
 // RenameClient renames a paired phone.
 func (m *Manager) RenameClient(clientID, name string) error {
+	if m.Policy().DisableRemoteDevices {
+		return ErrRemoteDevicesDisabled
+	}
 	if err := m.store.RenameClient(clientID, name); err != nil {
 		return err
 	}
@@ -430,11 +515,12 @@ func (m *Manager) connectLoop(ctx context.Context) {
 			return
 		}
 		cfg, id := m.store.snapshot()
-		effURL := EffectiveRelayURL(cfg.RelayURL)
 		m.mu.RLock()
 		demand := m.demandPeerRelay
+		p := m.policy
 		m.mu.RUnlock()
-		if (!cfg.Enabled && !demand) || effURL == "" {
+		effURL := effectiveRelayURLWithPolicy(cfg.RelayURL, p)
+		if ((p.DisableRemoteDevices || !cfg.Enabled) && !demand) || effURL == "" {
 			return
 		}
 		wasConnected, err := m.runSingleConn(ctx, cfg, effURL, id)

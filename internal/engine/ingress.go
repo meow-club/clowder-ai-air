@@ -200,6 +200,18 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	if sourceName == "" {
 		sourceName = sourceID
 	}
+	if err := store.CheckMaxRunes("sourceName", sourceName, store.MaxTitleRunes); err != nil {
+		return EventResult{}, err
+	}
+	if err := store.CheckMaxRunes("title", in.Title, store.MaxTitleRunes); err != nil {
+		return EventResult{}, err
+	}
+	if err := store.CheckMaxRunes("eventType", in.EventType, store.MaxTitleRunes); err != nil {
+		return EventResult{}, err
+	}
+	if err := store.CheckMaxRunes("topicKey", in.TopicKey, store.MaxTitleRunes); err != nil {
+		return EventResult{}, err
+	}
 	mode, err := store.NormalizeEventMode(in.Mode)
 	if err != nil {
 		return EventResult{}, err

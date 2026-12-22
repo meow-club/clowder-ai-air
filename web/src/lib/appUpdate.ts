@@ -118,10 +118,16 @@ function applyIncomingStatus(next: UpdateStatus): void {
   const latest = (next.latestVersion || "").trim();
   const dismissedVer = loadDismissedVersion();
   const isNewError = next.state === "error" && (prevState !== "error" || next.error !== state.status.error);
-  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || isNewError;
-  const keepErrorDismissed = next.state === "error" && !isNewError && state.dismissed;
+  const isNewAuthRequired =
+    next.state === "auth_required" &&
+    next.available &&
+    (prevState !== "auth_required" || next.authHint !== state.status.authHint);
+  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || isNewError || isNewAuthRequired;
+  const keepDismissed =
+    (next.state === "error" && !isNewError && state.dismissed) ||
+    (next.state === "auth_required" && !isNewAuthRequired && state.dismissed);
   const dismissed = Boolean(
-    keepErrorDismissed ||
+    keepDismissed ||
       (!forceVisible && next.available && latest && dismissedVer && dismissedVer === latest),
   );
 
@@ -516,7 +522,8 @@ export async function refreshAppUpdateIfStale(
     state.reloadNeeded ||
     isBusyState(state.status.state) ||
     state.status.state === "waiting_idle" ||
-    state.status.state === "error"
+    state.status.state === "error" ||
+    state.status.state === "auth_required"
   ) {
     return null;
   }

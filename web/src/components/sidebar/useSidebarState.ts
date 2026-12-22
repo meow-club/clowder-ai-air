@@ -313,12 +313,13 @@ function useSidebarFilter() {
 function useSidebarLookupMeta(
   topics: Topic[],
   archivedTopics: Topic[],
+  archivedTopicsCount: number | undefined,
   agents: Agent[],
   pool: Topic[],
 ) {
   const statusCounts = useMemo(
-    () => computeTopicStatusCounts(topics, archivedTopics),
-    [topics, archivedTopics],
+    () => computeTopicStatusCounts(topics, archivedTopics, archivedTopicsCount),
+    [topics, archivedTopics, archivedTopicsCount],
   );
   const { projects: filterProjects, unassignedCount } = useMemo(
     () => collectFilterProjects(pool),
@@ -472,6 +473,7 @@ export function useSidebarState({
   projects,
   topics,
   archivedTopics,
+  archivedTopicsCount,
   agents,
   activeTopicId,
   isTopicSelectionAllowed = true,
@@ -481,6 +483,7 @@ export function useSidebarState({
   projects: Project[];
   topics: Topic[];
   archivedTopics: Topic[];
+  archivedTopicsCount?: number;
   agents: Agent[];
   activeTopicId: string | null;
   isTopicSelectionAllowed?: boolean;
@@ -523,7 +526,7 @@ export function useSidebarState({
     setFolderDisplayLimits: prefs.setFolderDisplayLimits,
   });
 
-  const lookup = useSidebarLookupMeta(topics, archivedTopics, agents, derived.pool);
+  const lookup = useSidebarLookupMeta(topics, archivedTopics, archivedTopicsCount, agents, derived.pool);
 
   return {
     query: filterState.query,

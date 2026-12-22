@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -174,5 +176,50 @@ func TestHandoffCLIEffortAndSingleReturn(t *testing.T) {
 	}
 	if !strings.Contains(cliOut.String(), "[档位: low]") || !strings.Contains(cliOut.String(), "[完成后交回 @claude]") {
 		t.Fatalf("unexpected CLI output: %q", cliOut.String())
+	}
+}
+
+func TestHandoffCLIDoubleDashPreservesDashGoal(t *testing.T) {
+	var gotGoals []string
+	var gotTargets [][]string
+	var gotEfforts []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Targets []string `json:"targets"`
+			Goal    string   `json:"goal"`
+			Effort  string   `json:"effort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode handoff body: %v", err)
+		}
+		gotTargets = append(gotTargets, body.Targets)
+		gotGoals = append(gotGoals, body.Goal)
+		gotEfforts = append(gotEfforts, body.Effort)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"action":{"action":"handoff","targets":["codex"],"goal":"ok"}}`))
+	}))
+	defer ts.Close()
+
+	var out bytes.Buffer
+	if err := runHandoffCLI(
+		[]string{"codex", "--effort", "low", "--api", ts.URL, "--topic", "t1", "--from", "claude", "--", "- 检查项 A"},
+		"", nil, &out,
+	); err != nil {
+		t.Fatalf("handoff with -- failed: %v", err)
+	}
+	if err := runHandoffCLI(
+		[]string{"--api", ts.URL, "--topic", "t1", "--from", "claude", "--", "codex", "--help"},
+		"", nil, &out,
+	); err != nil {
+		t.Fatalf("handoff with -- --help failed: %v", err)
+	}
+	if err := runHandoffCLI(
+		[]string{"--api", ts.URL, "--topic", "t1", "--from", "claude", "--", "- handoff bullet"},
+		"", nil, &out,
+	); err != nil {
+		t.Fatalf("handoff with -- - handoff bullet failed: %v", err)
+	}
+	if len(gotGoals) != 3 || gotGoals[0] != "- 检查项 A" || gotEfforts[0] != "low" || gotGoals[1] != "--help" || len(gotTargets[2]) != 1 || gotTargets[2][0] != "- handoff bullet" {
+		t.Fatalf("unexpected handoff payloads: targets=%v goals=%v efforts=%v", gotTargets, gotGoals, gotEfforts)
 	}
 }

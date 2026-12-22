@@ -244,6 +244,10 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	adp := strings.ToLower(strings.TrimSpace(body.Adapter))
 	alias := strings.TrimSpace(body.Alias)
+	if err := store.CheckMaxRunes("alias", alias, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	var dir string
 	snap, err := s.loginMgr.StartWithOptions(adp, body.Method, runtime.LoginStartOptions{
 		Prepare: func() (map[string]string, []string, error) {

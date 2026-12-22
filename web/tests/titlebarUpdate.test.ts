@@ -161,3 +161,24 @@ test("beta builds past 14-day shelf-life emit a soft warning without blocking st
   const withAvail = projectTitlebarUpdate(state({ ...expiredStatus, ...AVAILABLE }), now);
   assert.equal(withAvail?.tone, "update");
 });
+
+test("download-phase auth_required surfaces warn pill and login hint while check-phase stays quiet", () => {
+  // Check-phase auth_required (available=false) stays quiet in titlebar & corner pill.
+  assert.equal(view({ state: "auth_required", available: false, authRequired: true, authHint: "请先登录" }), null);
+  assert.equal(
+    shouldShowAppCornerPill(state({ state: "auth_required", available: false, authRequired: true }), false),
+    false,
+  );
+
+  // Download-phase auth_required (available=true) surfaces a warn pill that opens modal to re-login.
+  const authStatus: Partial<UpdateStatus> = {
+    ...AVAILABLE,
+    state: "auth_required",
+    authRequired: true,
+    authHint: "登录状态已过期，请重新登录后继续更新",
+  };
+  expectTone(authStatus, { autoCheck: false }, "warn", false, ["登录状态已过期"]);
+  assert.equal(shouldShowAppCornerPill(state(authStatus, { autoCheck: false }), false), true);
+  assert.equal(shouldShowAppCornerPill(state(authStatus, { autoCheck: false, dismissed: true }), false), false);
+  assert.equal(shouldShowAppCornerPill(state(authStatus, { autoCheck: false }), true), false);
+});

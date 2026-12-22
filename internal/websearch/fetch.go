@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -17,43 +18,209 @@ import (
 	"golang.org/x/net/html"
 )
 
-func isPrivateIP(ip net.IP) bool {
-	if ip == nil {
+// nonPublicIPPrefixes lists IANA special-purpose and non-publicly-routable IPv4/IPv6 ranges
+// that web_fetch must never connect to (including CGNAT 100.64.0.0/10 / Alibaba Cloud metadata
+// 100.100.100.200, benchmarking, documentation, NAT64, 6to4, Teredo, and reserved blocks).
+var nonPublicIPPrefixes = []netip.Prefix{
+	// IPv4 non-public / reserved ranges
+	netip.MustParsePrefix("0.0.0.0/8"),       // "This network" (RFC 1122 / RFC 6890)
+	netip.MustParsePrefix("10.0.0.0/8"),      // Private-Use (RFC 1918)
+	netip.MustParsePrefix("100.64.0.0/10"),   // Shared Address Space / CGNAT (RFC 6598, Alibaba metadata 100.100.100.200)
+	netip.MustParsePrefix("127.0.0.0/8"),     // Loopback (RFC 1122)
+	netip.MustParsePrefix("169.254.0.0/16"),  // Link-Local (RFC 3927, AWS/GCP/Azure/Tencent metadata)
+	netip.MustParsePrefix("172.16.0.0/12"),   // Private-Use (RFC 1918)
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF Protocol Assignments (RFC 6890)
+	netip.MustParsePrefix("192.0.2.0/24"),    // Documentation TEST-NET-1 (RFC 5737)
+	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 Relay Anycast (deprecated, RFC 7526)
+	netip.MustParsePrefix("192.168.0.0/16"),  // Private-Use (RFC 1918)
+	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking (RFC 2544)
+	netip.MustParsePrefix("198.51.100.0/24"), // Documentation TEST-NET-2 (RFC 5737)
+	netip.MustParsePrefix("203.0.113.0/24"),  // Documentation TEST-NET-3 (RFC 5737)
+	netip.MustParsePrefix("224.0.0.0/4"),     // Multicast (RFC 5771)
+	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved for Future Use & Broadcast 255.255.255.255 (RFC 1112)
+
+	// IPv6 non-public / reserved ranges
+	netip.MustParsePrefix("::/96"),           // Unspecified (::/128), Loopback (::1/128), deprecated IPv4-compatible
+	netip.MustParsePrefix("::ffff:0:0/96"),   // IPv4-mapped (also unmapped via Addr.Unmap)
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated (RFC 2765)
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 Well-Known Prefix (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 Local-Use Prefix (RFC 8215)
+	netip.MustParsePrefix("100::/64"),        // Discard-Only (RFC 6666)
+	netip.MustParsePrefix("2001::/32"),       // Teredo (RFC 4380)
+	netip.MustParsePrefix("2001:2::/48"),     // Benchmarking (RFC 5180)
+	netip.MustParsePrefix("2001:10::/28"),    // Deprecated ORCHID (RFC 4843)
+	netip.MustParsePrefix("2001:20::/28"),    // ORCHIDv2 (RFC 7343)
+	netip.MustParsePrefix("2001:db8::/32"),   // Documentation (RFC 3849)
+	netip.MustParsePrefix("2002::/16"),       // 6to4 (RFC 3056, embeds IPv4)
+	netip.MustParsePrefix("fc00::/7"),        // Unique-Local (RFC 4193)
+	netip.MustParsePrefix("fe80::/10"),       // Link-Local Unicast (RFC 4291)
+	netip.MustParsePrefix("fec0::/10"),       // Deprecated Site-Local (RFC 3879)
+	netip.MustParsePrefix("ff00::/8"),        // Multicast (RFC 4291)
+}
+
+var blockedFetchHosts = map[string]struct{}{
+	"localhost":                  {},
+	"localhost.localdomain":      {},
+	"local":                      {},
+	"internal":                   {},
+	"metadata":                   {},
+	"metadata.google.internal":   {},
+	"metadata.goog":              {},
+	"metadata.tencentyun.com":    {},
+	"instance-data":              {},
+	"instance-data.ec2.internal": {},
+}
+
+var blockedFetchHostSuffixes = []string{
+	".localhost",
+	".local",
+	".localdomain",
+	".internal",
+	".home.arpa",
+	".metadata.goog",
+}
+
+func isNonPublicAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return true
 	}
-	return ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsUnspecified()
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
+	}
+	for _, prefix := range nonPublicIPPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateIP(ip net.IP) bool {
+	if len(ip) == 0 {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	return isNonPublicAddr(addr)
+}
+
+func validateFetchHost(rawHost string) (string, error) {
+	trimmed := strings.TrimSpace(rawHost)
+	if trimmed == "" {
+		return "", errors.New("blocked empty host")
+	}
+	if strings.Contains(trimmed, "%") {
+		return "", fmt.Errorf("blocked private/local IP %q", rawHost)
+	}
+	norm := strings.TrimRight(strings.ToLower(trimmed), ".")
+	if norm == "" {
+		return "", fmt.Errorf("blocked local host %q", rawHost)
+	}
+	if _, blocked := blockedFetchHosts[norm]; blocked {
+		return "", fmt.Errorf("blocked local/metadata host %q", rawHost)
+	}
+	for _, suffix := range blockedFetchHostSuffixes {
+		if strings.HasSuffix(norm, suffix) {
+			return "", fmt.Errorf("blocked local/metadata host %q", rawHost)
+		}
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		if isNonPublicAddr(addr) {
+			return "", fmt.Errorf("blocked private/local IP %q", rawHost)
+		}
+		return addr.Unmap().String(), nil
+	}
+	if norm != trimmed {
+		if addr, err := netip.ParseAddr(norm); err == nil {
+			if isNonPublicAddr(addr) {
+				return "", fmt.Errorf("blocked private/local IP %q", rawHost)
+			}
+			return addr.Unmap().String(), nil
+		}
+	}
+	return norm, nil
+}
+
+func (s *Service) lookupFetchIPAddrs(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if s.fetchLookupIPAddr != nil {
+		return s.fetchLookupIPAddr(ctx, host)
+	}
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+func (s *Service) dialFetchContext(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+	if s.fetchDialContext != nil {
+		return s.fetchDialContext(ctx, network, addr)
+	}
+	return dialer.DialContext(ctx, network, addr)
+}
+
+func (s *Service) resolvePublicAddrs(ctx context.Context, rawHost string) ([]netip.Addr, error) {
+	norm, err := validateFetchHost(rawHost)
+	if err != nil {
+		return nil, err
+	}
+	if addr, err := netip.ParseAddr(norm); err == nil {
+		if isNonPublicAddr(addr) {
+			return nil, fmt.Errorf("blocked private/local IP %q", rawHost)
+		}
+		return []netip.Addr{addr.Unmap()}, nil
+	}
+	ips, err := s.lookupFetchIPAddrs(ctx, norm)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("could not resolve host %s", norm)
+	}
+	addrs := make([]netip.Addr, 0, len(ips))
+	for _, ipAddr := range ips {
+		if ipAddr.Zone != "" {
+			return nil, fmt.Errorf("blocked private/local address %s", ipAddr.String())
+		}
+		addr, ok := netip.AddrFromSlice(ipAddr.IP)
+		if !ok || isNonPublicAddr(addr) {
+			return nil, fmt.Errorf("blocked private/local address %s", ipAddr.IP.String())
+		}
+		addrs = append(addrs, addr.Unmap())
+	}
+	return addrs, nil
 }
 
 func (s *Service) newFetchClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Explicitly disable HTTP(S)_PROXY / system proxy for web_fetch (ADR 012):
+		// routing through a proxy makes DialContext see the proxy address instead of
+		// the target host and lets the proxy perform unvalidated DNS/private-network access.
+		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if s.allowPrivateFetch {
-				return dialer.DialContext(ctx, network, addr)
+				return s.dialFetchContext(ctx, dialer, network, addr)
 			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			addrs, err := s.resolvePublicAddrs(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			for _, ipAddr := range ips {
-				if isPrivateIP(ipAddr.IP) {
-					return nil, fmt.Errorf("blocked private/local address %s", ipAddr.IP.String())
+			var lastErr error
+			for _, ip := range addrs {
+				conn, dialErr := s.dialFetchContext(ctx, dialer, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+				if ctx.Err() != nil {
+					break
 				}
 			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("could not resolve host %s", host)
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
@@ -63,8 +230,20 @@ func (s *Service) newFetchClient() *http.Client {
 			if len(via) >= 8 {
 				return errors.New("too many redirects")
 			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-				return fmt.Errorf("blocked redirect scheme %q", req.URL.Scheme)
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+				scheme := ""
+				if req.URL != nil {
+					scheme = req.URL.Scheme
+				}
+				return fmt.Errorf("blocked redirect scheme %q", scheme)
+			}
+			if req.URL.Host == "" {
+				return errors.New("blocked redirect with empty host")
+			}
+			if !s.allowPrivateFetch {
+				if _, err := s.resolvePublicAddrs(req.Context(), req.URL.Hostname()); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
@@ -83,12 +262,8 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) (FetchResponse, e
 		return FetchResponse{}, fmt.Errorf("invalid http(s) url %q", rawURL)
 	}
 	if !s.allowPrivateFetch {
-		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
-			return FetchResponse{}, fmt.Errorf("blocked local host %q", host)
-		}
-		if ip := net.ParseIP(host); ip != nil && isPrivateIP(ip) {
-			return FetchResponse{}, fmt.Errorf("blocked private/local IP %q", host)
+		if _, err := validateFetchHost(u.Hostname()); err != nil {
+			return FetchResponse{}, err
 		}
 	}
 
@@ -112,6 +287,7 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) (FetchResponse, e
 	httpReq.Header.Set("Accept", "text/html,application/xhtml+xml,text/markdown,text/plain;q=0.9,*/*;q=0.5")
 
 	client := s.newFetchClient()
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return FetchResponse{}, err

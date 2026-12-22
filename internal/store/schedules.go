@@ -180,7 +180,23 @@ func normalizeScheduleDefaults(s *Schedule) {
 	}
 }
 
+func validateScheduleFields(sched Schedule) error {
+	if err := CheckMaxRunes("name", sched.Name, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxBytes("prompt", sched.Prompt, MaxSchedulePromptBytes); err != nil {
+		return err
+	}
+	if err := CheckMaxBytes("checkCmd", sched.CheckCmd, MaxCheckCmdBytes); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateSchedule(ctx context.Context, sched Schedule) (Schedule, error) {
+	if err := validateScheduleFields(sched); err != nil {
+		return Schedule{}, err
+	}
 	now := time.Now().UTC()
 	if strings.TrimSpace(sched.ID) == "" {
 		sched.ID = uuid.NewString()
@@ -239,6 +255,9 @@ func (s *Store) ListSchedules(ctx context.Context) ([]Schedule, error) {
 }
 
 func (s *Store) UpdateSchedule(ctx context.Context, sched Schedule) (Schedule, error) {
+	if err := validateScheduleFields(sched); err != nil {
+		return Schedule{}, err
+	}
 	existing, err := s.GetSchedule(ctx, sched.ID)
 	if err != nil {
 		return Schedule{}, err

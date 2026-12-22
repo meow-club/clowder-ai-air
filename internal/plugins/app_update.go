@@ -125,6 +125,9 @@ func unmarshalFlexiblePluginJSONID(raw json.RawMessage) (string, error) {
 	return "", fmt.Errorf("unsupported JSON id value: %s", trimmed)
 }
 
+// ErrAppUpdateAuthCancelled signals that the user cancelled an interactive auth flow.
+var ErrAppUpdateAuthCancelled = errors.New("已取消登录")
+
 // ErrAppUpdateAuthRequired signals that the plugin update source requires user authentication.
 type ErrAppUpdateAuthRequired struct {
 	Message string

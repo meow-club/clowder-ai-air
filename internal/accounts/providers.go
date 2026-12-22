@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 type providerTargetSyncer struct {
@@ -293,7 +295,11 @@ func validateSingleLineText(raw, fieldLabel string) (string, error) {
 	if hasControlOrLineBreak(raw) {
 		return "", fmt.Errorf("%s不能包含换行或控制字符", fieldLabel)
 	}
-	return strings.TrimSpace(raw), nil
+	trimmed := strings.TrimSpace(raw)
+	if err := store.CheckMaxRunes(fieldLabel, trimmed, store.MaxTitleRunes); err != nil {
+		return "", err
+	}
+	return trimmed, nil
 }
 
 func validateProviderBaseURL(raw string) (string, error) {

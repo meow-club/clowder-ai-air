@@ -175,3 +175,37 @@ func TestPeerPeekOutputsSilentDurationHintOnlyWhenPastThreshold(t *testing.T) {
 		t.Fatalf("expected lastEventAt in peek json, got %+v", parsed.ActiveAgents)
 	}
 }
+
+func TestPeerSendCLIDoubleDashPreservesDashMessage(t *testing.T) {
+	var gotContents []string
+	var gotTo []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ToAgentID string `json:"toAgentId"`
+			Content   string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode dm body: %v", err)
+		}
+		gotTo = append(gotTo, body.ToAgentID)
+		gotContents = append(gotContents, body.Content)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"delivery":"queued"}`))
+	}))
+	defer ts.Close()
+
+	t.Setenv("CLOWDER_API_URL", ts.URL)
+	t.Setenv("CLOWDER_TOPIC_ID", "topic-1")
+	t.Setenv("CLOWDER_AGENT_ID", "claude")
+
+	var out bytes.Buffer
+	if err := runPeerCLI([]string{"send", "codex", "--", "- 进展 1"}, "", nil, &out); err != nil {
+		t.Fatalf("peer send -- - 进展 1 failed: %v", err)
+	}
+	if err := runPeerCLI([]string{"send", "--topic", "topic-2", "--", "codex", "--help"}, "", nil, &out); err != nil {
+		t.Fatalf("peer send -- codex --help failed: %v", err)
+	}
+	if len(gotContents) != 2 || gotTo[0] != "codex" || gotContents[0] != "- 进展 1" || gotTo[1] != "codex" || gotContents[1] != "--help" {
+		t.Fatalf("unexpected peer send payloads: to=%v contents=%v", gotTo, gotContents)
+	}
+}

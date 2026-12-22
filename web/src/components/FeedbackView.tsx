@@ -1,14 +1,7 @@
-import { WorkingIndicator, RefreshSpinner } from "../ui/WorkingIndicator";
-import {
-  Bug,
-  ExternalLink,
-  Github,
-  Lightbulb,
-  Send,
-  Sparkles,
-} from "lucide-react";
+import { Bug, Lightbulb, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, isAgentReady, type Agent } from "../lib/api";
+import { api, ApiError, isAgentReady, type Agent } from "../lib/api";
+import { captureDesktopFeedbackAuth, supportsDesktopPluginAuth } from "../lib/desktopBridge";
 import { useI18n } from "../lib/i18n";
 import { openExternalLink } from "../lib/openRouter";
 import { useUIStyle } from "../lib/uiStyle";
@@ -38,6 +31,11 @@ import {
   FeedbackResultBanners,
   type FallbackResult,
 } from "./FeedbackSections";
+import {
+  FeedbackSubmitControls,
+  resolveFeedbackStatusMeta,
+  type FeedbackBusy,
+} from "./FeedbackSubmitSection";
 import "./FeedbackView.css";
 
 interface FeedbackViewProps {
@@ -205,68 +203,148 @@ interface UseFeedbackSubmitArgs {
   draft: FeedbackDraft;
   setDraft: React.Dispatch<React.SetStateAction<FeedbackDraft>>;
   feedbackInput: Parameters<typeof buildFeedbackIssue>[0];
+  channel: ResolvedFeedbackChannel;
+  canDesktopBrowserAuth: boolean;
   busyRef: React.MutableRefObject<boolean>;
-  setBusy: (b: "" | "submit" | "fallback" | "analysis" | "adopt") => void;
+  setBusy: (b: FeedbackBusy) => void;
   setError: (e: string) => void;
+  setNotice: (e: string) => void;
   setSubmitFailed: (v: boolean) => void;
   setSubmitSuccess: (v: { record: FeedbackRecord; historySaved: boolean } | null) => void;
   setFallbackResult: React.Dispatch<React.SetStateAction<FallbackResult | null>>;
   setRecords: React.Dispatch<React.SetStateAction<FeedbackRecord[]>>;
+  refreshStatus: () => Promise<void>;
   ensureDraftValid: () => boolean;
+}
+
+function isFeedbackAuthRequiredError(
+  err: unknown,
+): err is ApiError & { data: { authRequired: true; pluginId?: string; canBrowserAuth?: boolean } } {
+  return err instanceof ApiError && err.data?.authRequired === true;
 }
 
 function useFeedbackSubmitActions({
   draft,
   setDraft,
   feedbackInput,
+  channel,
+  canDesktopBrowserAuth,
   busyRef,
   setBusy,
   setError,
+  setNotice,
   setSubmitFailed,
   setSubmitSuccess,
   setFallbackResult,
   setRecords,
+  refreshStatus,
   ensureDraftValid,
 }: UseFeedbackSubmitArgs) {
   const { L } = useI18n();
+
+  const sendDirectRequest = useCallback(async () => {
+    const res = await api.submitFeedback({
+      type: draft.type,
+      title: draft.title,
+      description: draft.description,
+      includeVersion: draft.includeVersion,
+      includeOS: draft.includeOS,
+      analysisTopicId: draft.analysisTopicId || undefined,
+      analysisTopicTitle: draft.analysisTopicTitle || undefined,
+    });
+    if (res.historySaved) setRecords((prev) => [res.record, ...prev].slice(0, 50));
+    setSubmitSuccess({ record: res.record, historySaved: res.historySaved });
+    const nextDraft: FeedbackDraft = {
+      ...draft,
+      title: "",
+      description: "",
+      analysisTopicId: "",
+      analysisTopicTitle: "",
+      adoptedMessageId: "",
+    };
+    setDraft(nextDraft);
+    saveFeedbackDraft(nextDraft);
+  }, [draft, setDraft, setRecords, setSubmitSuccess]);
 
   const submitDirect = useCallback(async () => {
     if (busyRef.current || !ensureDraftValid()) return;
     busyRef.current = true;
     setBusy("submit");
     setError("");
+    setNotice("");
     setSubmitFailed(false);
     setSubmitSuccess(null);
     try {
-      const res = await api.submitFeedback({
-        type: draft.type,
-        title: draft.title,
-        description: draft.description,
-        includeVersion: draft.includeVersion,
-        includeOS: draft.includeOS,
-        analysisTopicId: draft.analysisTopicId || undefined,
-        analysisTopicTitle: draft.analysisTopicTitle || undefined,
-      });
-      if (res.historySaved) setRecords((prev) => [res.record, ...prev].slice(0, 50));
-      setSubmitSuccess({ record: res.record, historySaved: res.historySaved });
-      const nextDraft: FeedbackDraft = {
-        ...draft,
-        title: "",
-        description: "",
-        analysisTopicId: "",
-        analysisTopicTitle: "",
-        adoptedMessageId: "",
-      };
-      setDraft(nextDraft);
-      saveFeedbackDraft(nextDraft);
+      await sendDirectRequest();
     } catch (e) {
+      if (isFeedbackAuthRequiredError(e) && (e.data.canBrowserAuth || canDesktopBrowserAuth) && supportsDesktopPluginAuth()) {
+        setBusy("auth");
+        try {
+          const authRes = await captureDesktopFeedbackAuth(e.data.pluginId || channel.pluginId);
+          if (authRes.ok) {
+            setBusy("submit");
+            await sendDirectRequest();
+            void refreshStatus();
+            return;
+          }
+          if (authRes.cancelled) {
+            void refreshStatus();
+            setNotice(L("已取消登录，草稿已保留。", "Sign-in cancelled. Your draft is preserved."));
+            return;
+          }
+        } catch (authErr) {
+          setError(errText(authErr, L("登录失败，请重试", "Sign-in failed. Please try again.")));
+          setSubmitFailed(true);
+          return;
+        }
+      }
+      if (isFeedbackAuthRequiredError(e)) void refreshStatus();
       setError(errText(e, L("提交失败，请重试", "Submission failed. Please try again.")));
       setSubmitFailed(true);
     } finally {
       busyRef.current = false;
       setBusy("");
     }
-  }, [L, busyRef, draft, ensureDraftValid, setBusy, setDraft, setError, setRecords, setSubmitFailed, setSubmitSuccess]);
+  }, [L, busyRef, canDesktopBrowserAuth, channel.pluginId, ensureDraftValid, refreshStatus, sendDirectRequest, setBusy, setError, setNotice, setSubmitFailed, setSubmitSuccess]);
+
+  const signInBrowserAuth = useCallback(
+    async (submitAfter: boolean) => {
+      if (busyRef.current || !canDesktopBrowserAuth) return;
+      if (submitAfter && !ensureDraftValid()) return;
+      busyRef.current = true;
+      setBusy("auth");
+      setError("");
+      setNotice("");
+      setSubmitFailed(false);
+      setSubmitSuccess(null);
+      try {
+        const res = await captureDesktopFeedbackAuth(channel.pluginId);
+        if (res.cancelled) {
+          setNotice(L("已取消登录。", "Sign-in cancelled."));
+          return;
+        }
+        if (!res.ok) {
+          setError(L("未完成登录，请重试。", "Sign-in did not complete. Please try again."));
+          return;
+        }
+        if (submitAfter) {
+          setBusy("submit");
+          await sendDirectRequest();
+          void refreshStatus();
+          return;
+        }
+        await refreshStatus();
+        setNotice(L(`已登录 ${channel.provider}，现在可以直接提交反馈。`, `Signed in to ${channel.provider}. Ready to submit directly.`));
+      } catch (e) {
+        setError(errText(e, L("登录失败，请重试", "Sign-in failed. Please try again.")));
+        setSubmitFailed(submitAfter);
+      } finally {
+        busyRef.current = false;
+        setBusy("");
+      }
+    },
+    [L, busyRef, canDesktopBrowserAuth, channel.pluginId, channel.provider, ensureDraftValid, refreshStatus, sendDirectRequest, setBusy, setError, setNotice, setSubmitFailed, setSubmitSuccess],
+  );
 
   const submitBrowser = useCallback(async () => {
     if (busyRef.current || !ensureDraftValid()) return;
@@ -288,7 +366,7 @@ function useFeedbackSubmitActions({
     }
   }, [L, busyRef, ensureDraftValid, feedbackInput, setBusy, setError, setFallbackResult, setSubmitFailed]);
 
-  return { submitDirect, submitBrowser };
+  return { submitDirect, signInBrowserAuth, submitBrowser };
 }
 
 interface UseFeedbackAnalysisArgs {
@@ -299,7 +377,7 @@ interface UseFeedbackAnalysisArgs {
   feedbackInput: Parameters<typeof buildFeedbackIssue>[0];
   channel: ResolvedFeedbackChannel;
   busyRef: React.MutableRefObject<boolean>;
-  setBusy: (b: "" | "submit" | "fallback" | "analysis" | "adopt") => void;
+  setBusy: (b: FeedbackBusy) => void;
   setError: (e: string) => void;
   setAnalysisError: (e: string) => void;
   setNotice: (e: string) => void;
@@ -396,152 +474,6 @@ function useFeedbackAnalysisActions(args: UseFeedbackAnalysisArgs) {
   return { startAnalysis, adoptAnalysis };
 }
 
-interface FeedbackSubmitControlsProps {
-  busy: string;
-  statusLoading: boolean;
-  cliReady: boolean;
-  channel: ResolvedFeedbackChannel;
-  statusHint: string;
-  statusAction: { label: string; run: () => void } | null;
-  onSubmit: () => void;
-  onRefresh: () => void;
-}
-
-function FeedbackSubmitControls({
-  busy,
-  statusLoading,
-  cliReady,
-  channel,
-  statusHint,
-  statusAction,
-  onSubmit,
-  onRefresh,
-}: FeedbackSubmitControlsProps) {
-  const { L } = useI18n();
-  return (
-    <>
-      <div className="feedback-submit-row">
-        <button
-          type="button"
-          className="btn primary feedback-primary-btn"
-          disabled={Boolean(busy) || statusLoading}
-          aria-busy={busy === "submit" || busy === "fallback" || statusLoading}
-          onClick={onSubmit}
-        >
-          {busy === "submit" || busy === "fallback" || statusLoading ? (
-            <WorkingIndicator tone="inherit" size={14} />
-          ) : cliReady ? (
-            channel.isGitHub ? (
-              <Github size={14} aria-hidden="true" />
-            ) : (
-              <Send size={14} aria-hidden="true" />
-            )
-          ) : (
-            <ExternalLink size={14} aria-hidden="true" />
-          )}
-          <span>
-            {busy === "submit"
-              ? L(`正在提交到 ${channel.provider}…`, `Submitting to ${channel.provider}…`)
-              : busy === "fallback"
-                ? L("正在打开并复制…", "Opening and copying…")
-                : statusLoading
-                  ? L("检测中…", "Checking…")
-                  : cliReady
-                    ? L(`一键提交到 ${channel.provider}`, `Submit to ${channel.provider}`)
-                    : L("打开浏览器并复制正文", "Open in browser & copy body")}
-          </span>
-        </button>
-        <button
-          type="button"
-          className="feedback-link-btn feedback-refresh-btn"
-          disabled={statusLoading || Boolean(busy)}
-          onClick={onRefresh}
-        >
-          <RefreshSpinner active={statusLoading} size={11} />
-          <span>{L("重新检测", "Re-check")}</span>
-        </button>
-      </div>
-
-      {(statusHint || statusAction) && (
-        <div className="feedback-hint">
-          {statusHint && <span>{statusHint}</span>}
-          {statusAction && (
-            <div className="feedback-hint-actions">
-              <button type="button" className="feedback-link-btn" onClick={statusAction.run}>
-                {statusAction.label}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-
-function resolveFeedbackStatusMeta(
-  channel: ResolvedFeedbackChannel,
-  statusLoading: boolean,
-  statusError: string,
-  cliReady: boolean,
-  copiedCmd: string,
-  copyCommand: (cmd: string) => Promise<void>,
-  L: ReturnType<typeof useI18n>["L"],
-) {
-  const cliLabel = channel.cliName || `${channel.provider} CLI`;
-  const statusHint = statusLoading
-    ? ""
-    : statusError
-      ? L(
-          `${cliLabel} 状态检测失败，将在浏览器中预填 ${channel.provider} Issue`,
-          `Could not check ${cliLabel} — will open a prefilled ${channel.provider} issue in your browser`,
-        )
-      : cliReady
-        ? channel.repo
-          ? L(`目标仓库：${channel.provider} · ${channel.repo}`, `Target repo: ${channel.provider} · ${channel.repo}`)
-          : ""
-        : !channel.cliInstalled
-          ? L(
-              `未安装 ${cliLabel}，将在浏览器中预填 ${channel.provider} Issue`,
-              `${cliLabel} not installed — will open a prefilled ${channel.provider} issue in your browser`,
-            )
-          : L(
-              `${cliLabel} 未登录，将在浏览器中预填 ${channel.provider} Issue`,
-              `${cliLabel} not signed in — will open a prefilled ${channel.provider} issue in your browser`,
-            );
-
-  let statusAction: { label: string; run: () => void } | null = null;
-  if (!statusLoading && !statusError) {
-    if (!channel.cliInstalled) {
-      if (channel.cliInstallUrl) {
-        statusAction = {
-          label: L(`安装 ${cliLabel}`, `Install ${cliLabel}`),
-          run: () => void openExternalLink(channel.cliInstallUrl).catch(() => false),
-        };
-      } else if (channel.cliInstallHint) {
-        const hintCmd = channel.cliInstallHint;
-        statusAction = {
-          label:
-            copiedCmd === hintCmd
-              ? L("已复制安装命令", "Copied install command")
-              : L(`复制安装命令`, `Copy install command`),
-          run: () => void copyCommand(hintCmd),
-        };
-      }
-    } else if (!channel.cliLoggedIn && channel.cliLoginCmd) {
-      const loginCmd = channel.cliLoginCmd;
-      statusAction = {
-        label:
-          copiedCmd === loginCmd
-            ? L(`已复制 ${loginCmd}`, `Copied \`${loginCmd}\``)
-            : L(`复制 ${loginCmd}`, `Copy \`${loginCmd}\``),
-        run: () => void copyCommand(loginCmd),
-      };
-    }
-  }
-
-  return { statusHint, statusAction };
-}
-
 function useFeedbackController({
   agents, onOpenTopic, onCreateAnalysisTopic,
 }: Pick<FeedbackViewProps, "agents" | "onOpenTopic" | "onCreateAnalysisTopic">) {
@@ -549,7 +481,7 @@ function useFeedbackController({
   const [draft, setDraft] = useState<FeedbackDraft>(() => loadFeedbackDraft());
   const { status, statusLoading, statusError, records, setRecords, refreshStatus } = useFeedbackStatus();
   const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [busy, setBusy] = useState<"" | "submit" | "fallback" | "analysis" | "adopt">("");
+  const [busy, setBusy] = useState<FeedbackBusy>("");
   const [error, setError] = useState("");
   const [analysisError, setAnalysisError] = useState("");
   const [notice, setNotice] = useState("");
@@ -562,7 +494,9 @@ function useFeedbackController({
   useEffect(() => { saveFeedbackDraft(draft); }, [draft]);
 
   const channel = useMemo(() => resolveFeedbackChannel(status), [status]);
-  const cliReady = Boolean(channel.cliInstalled && channel.cliLoggedIn && !statusError);
+  const directReady = Boolean(channel.directReady && !statusError);
+  const canDesktopBrowserAuth = Boolean(channel.canBrowserAuth && !statusError && supportsDesktopPluginAuth());
+  const draftComplete = Boolean(draft.title.trim() && draft.description.trim());
   const version = status?.version?.trim() || "";
   const osName = status?.os?.trim() || "";
   const feedbackInput = useMemo(
@@ -593,9 +527,9 @@ function useFeedbackController({
     return false;
   }, [draft]);
 
-  const { submitDirect, submitBrowser } = useFeedbackSubmitActions({
-    draft, setDraft, feedbackInput, busyRef, setBusy, setError,
-    setSubmitFailed, setSubmitSuccess, setFallbackResult, setRecords, ensureDraftValid,
+  const { submitDirect, signInBrowserAuth, submitBrowser } = useFeedbackSubmitActions({
+    draft, setDraft, feedbackInput, channel, canDesktopBrowserAuth, busyRef, setBusy, setError,
+    setNotice, setSubmitFailed, setSubmitSuccess, setFallbackResult, setRecords, refreshStatus, ensureDraftValid,
   });
   const { startAnalysis, adoptAnalysis } = useFeedbackAnalysisActions({
     agents, selectedAgent, draft, setDraft, feedbackInput, channel, busyRef, setBusy,
@@ -615,14 +549,27 @@ function useFeedbackController({
   }, [L]);
 
   const { statusHint, statusAction } = resolveFeedbackStatusMeta(
-    channel, statusLoading, statusError, cliReady, copiedCmd, copyCommand, L,
+    channel, statusLoading, statusError, directReady, canDesktopBrowserAuth, copiedCmd, copyCommand, L,
   );
+
+  const handlePrimaryAction = useCallback(() => {
+    if (directReady) {
+      void submitDirect();
+      return;
+    }
+    if (canDesktopBrowserAuth) {
+      void signInBrowserAuth(draftComplete);
+      return;
+    }
+    void submitBrowser();
+  }, [canDesktopBrowserAuth, directReady, draftComplete, signInBrowserAuth, submitBrowser, submitDirect]);
 
   return {
     draft, statusLoading, records, refreshStatus, setSelectedAgentId, busy, error,
     analysisError, notice, submitSuccess, fallbackResult, setFallbackResult, submitFailed,
-    channel, cliReady, version, osName, readyAgents, selectedAgent, patchDraft,
-    submitDirect, submitBrowser, startAnalysis, adoptAnalysis, statusHint, statusAction,
+    channel, directReady, canDesktopBrowserAuth, draftComplete, version, osName, readyAgents,
+    selectedAgent, patchDraft, handlePrimaryAction, submitBrowser, startAnalysis, adoptAnalysis,
+    statusHint, statusAction,
   };
 }
 
@@ -647,12 +594,17 @@ export function FeedbackView({
           onUnlink={() => c.patchDraft({ analysisTopicId: "", analysisTopicTitle: "", adoptedMessageId: "" })}
         />
         <FeedbackSubmitControls
-          busy={c.busy} statusLoading={c.statusLoading} cliReady={c.cliReady} channel={c.channel} statusHint={c.statusHint}
-          statusAction={c.statusAction} onSubmit={() => void (c.cliReady ? c.submitDirect() : c.submitBrowser())}
+          busy={c.busy} statusLoading={c.statusLoading} directReady={c.directReady}
+          canDesktopBrowserAuth={c.canDesktopBrowserAuth} draftComplete={c.draftComplete}
+          channel={c.channel} statusHint={c.statusHint} statusAction={c.statusAction}
+          notice={c.notice} hasLinkedTopic={Boolean(c.draft.analysisTopicId)}
+          onPrimaryAction={c.handlePrimaryAction}
+          onSubmitBrowser={() => void c.submitBrowser()}
           onRefresh={() => void c.refreshStatus()}
         />
         <FeedbackResultBanners
-          error={c.error} submitFailed={c.submitFailed} ghReady={c.cliReady} provider={c.channel.provider}
+          error={c.error} submitFailed={c.submitFailed} ghReady={c.directReady || c.canDesktopBrowserAuth}
+          provider={c.channel.provider} isGitHub={c.channel.isGitHub}
           submitSuccess={c.submitSuccess} fallbackResult={c.fallbackResult}
           onSubmitBrowser={() => void c.submitBrowser()}
           onRetryFallbackOpen={async () => {

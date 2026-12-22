@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -310,6 +309,10 @@ func (s *Server) registerMemoryRoutes() {
 	})
 }
 func writeMemoryError(w http.ResponseWriter, err error) {
+	if _, ok := isRequestBodyTooLarge(err); ok {
+		writeErr(w, http.StatusRequestEntityTooLarge, err)
+		return
+	}
 	status, msg := http.StatusInternalServerError, "internal error"
 	switch {
 	case errors.Is(err, memory.ErrInvalid):
@@ -330,9 +333,10 @@ func (s *Server) memStatus(r *http.Request, svc *memory.Service) (any, error) {
 }
 func (s *Server) memConfig(r *http.Request, svc *memory.Service) (any, error) {
 	var cfg memory.Config
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
+	if err := decodeStrictJSON(r, &cfg); err != nil {
+		if _, ok := isRequestBodyTooLarge(err); ok {
+			return nil, err
+		}
 		return nil, memory.ErrInvalid
 	}
 	saved, err := svc.SetConfig(r.Context(), cfg)
@@ -358,7 +362,10 @@ func (s *Server) memCreate(r *http.Request, svc *memory.Service) (any, error) {
 		ProjectID string `json:"projectId"`
 		AgentID   string `json:"agentId"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	if err := decodeJSON(r, &in); err != nil {
+		if _, ok := isRequestBodyTooLarge(err); ok {
+			return nil, err
+		}
 		return nil, memory.ErrInvalid
 	}
 	actor := memory.Actor{}
@@ -386,7 +393,10 @@ func (s *Server) memUpdate(r *http.Request, svc *memory.Service) (any, error) {
 		return nil, memory.ErrInvalid
 	}
 	var body memory.Input
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
+		if _, ok := isRequestBodyTooLarge(err); ok {
+			return nil, err
+		}
 		return nil, memory.ErrInvalid
 	}
 	return nil, svc.UpdateItem(r.Context(), id, body.Text, body.Kind)
@@ -424,9 +434,13 @@ func (s *Server) memSetMCP(r *http.Request, svc *memory.Service) (any, error) {
 	var in struct {
 		Enabled *bool `json:"enabled"`
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || in.Enabled == nil {
+	if err := decodeStrictJSON(r, &in); err != nil {
+		if _, ok := isRequestBodyTooLarge(err); ok {
+			return nil, err
+		}
+		return nil, memory.ErrInvalid
+	}
+	if in.Enabled == nil {
 		return nil, memory.ErrInvalid
 	}
 	return s.toggleContextMCP("memory", *in.Enabled)

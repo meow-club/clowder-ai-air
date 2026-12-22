@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -25,16 +26,59 @@ func (m *Manager) readSetText(id string) string {
 }
 
 func (m *Manager) readSetTextForState(id string, allowBuiltinFallback bool) string {
-	b, err := os.ReadFile(m.setFilePath(id))
+	return m.readSetTextCachedForState(id, allowBuiltinFallback, m.resolvedLocale())
+}
+
+func (m *Manager) readSetTextCachedForState(id string, allowBuiltinFallback bool, loc i18n.Locale) string {
+	path := m.setFilePath(id)
+	if m.instrFileCache != nil {
+		key := "set\x00" + filepath.Clean(path)
+		if text, ok := m.instrFileCache.getOrLoad(key, path, func() (string, bool) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return "", false
+			}
+			return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n")), true
+		}); ok {
+			return text
+		}
+		if allowBuiltinFallback {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				if tpl, ok := LookupBuiltinInstructionTemplate(id); ok {
+					return strings.TrimSpace(strings.ReplaceAll(tpl.ForLocale(loc).DefaultText, "\r\n", "\n"))
+				}
+			}
+		}
+		return ""
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		if allowBuiltinFallback && os.IsNotExist(err) {
 			if tpl, ok := LookupBuiltinInstructionTemplate(id); ok {
-				return strings.TrimSpace(strings.ReplaceAll(tpl.ForLocale(m.resolvedLocale()).DefaultText, "\r\n", "\n"))
+				return strings.TrimSpace(strings.ReplaceAll(tpl.ForLocale(loc).DefaultText, "\r\n", "\n"))
 			}
 		}
 		return ""
 	}
 	return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
+}
+
+func (m *Manager) readTargetInstrTextCached(t *Target) (string, error) {
+	if m.instrFileCache == nil || t.InstructionsPath == "" {
+		return readTargetInstrText(t)
+	}
+	key := "target\x00" + filepath.Clean(t.InstructionsPath) + "\x00" + t.InstructionsJSON
+	text, ok := m.instrFileCache.getOrLoad(key, t.InstructionsPath, func() (string, bool) {
+		raw, err := readTargetInstrText(t)
+		if err != nil {
+			return "", false
+		}
+		return raw, true
+	})
+	if !ok {
+		return "", os.ErrNotExist
+	}
+	return text, nil
 }
 
 func (m *Manager) writeSetText(id, text string) error {
@@ -46,7 +90,13 @@ func (m *Manager) writeSetText(id, text string) error {
 	if normalized != "" && !strings.HasSuffix(normalized, "\n") {
 		normalized += "\n"
 	}
-	return atomicWriteFile(p, []byte(normalized), 0o644)
+	if err := atomicWriteFile(p, []byte(normalized), 0o644); err != nil {
+		return err
+	}
+	if m.instrFileCache != nil {
+		m.instrFileCache.delete("set\x00" + filepath.Clean(p))
+	}
+	return nil
 }
 
 func ensureDefaultSet(lib *Library) {
@@ -95,10 +145,10 @@ func (m *Manager) FallbackInstructionsForRuntime(adapterID string) string {
 	if targetID == "" {
 		return ""
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	lib, isFresh, err := m.loadLocked()
+	loc := m.resolvedLocale()
+	m.mu.RLock()
+	lib, isFresh, err := m.loadReadOnlyLocked(loc)
+	m.mu.RUnlock()
 	if err != nil {
 		return ""
 	}
@@ -115,7 +165,7 @@ func (m *Manager) FallbackInstructionsForRuntime(adapterID string) string {
 		if !instrSetAppliesToAny(s, candidates) {
 			continue
 		}
-		if text := m.readSetTextForState(s.ID, isFresh); text != "" {
+		if text := m.readSetTextCachedForState(s.ID, isFresh, loc); text != "" {
 			parts = append(parts, text)
 		}
 	}

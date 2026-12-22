@@ -68,6 +68,12 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if content == "" && len(in.Attachments) == 0 {
 		return PostResult{}, errors.New("message content cannot be empty")
 	}
+	if err := store.CheckMaxRunes("senderName", in.SenderName, store.MaxTitleRunes); err != nil {
+		return PostResult{}, err
+	}
+	if err := store.CheckMaxBytes("content", content, store.MaxContentBytes); err != nil {
+		return PostResult{}, err
+	}
 
 	tp, err := e.store.GetTopic(ctx, in.TopicID)
 	if err != nil {
@@ -412,6 +418,9 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 		return PingHumanResult{}, errors.New("当前话题处于无穷模式，禁止请求人类介入或暂停，请自行判断决策并继续推进")
 	}
 	reason := strings.TrimSpace(in.Reason)
+	if err := store.CheckMaxRunes("reason", reason, store.MaxSummaryRunes); err != nil {
+		return PingHumanResult{}, err
+	}
 	if reason == "" {
 		reason = "需要你回复"
 	}
@@ -482,6 +491,12 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	}
 	if tp.Archived {
 		return QueueHandoffResult{}, errors.New("话题已归档，无法交接")
+	}
+	if err := store.CheckMaxRunes("title", in.Title, store.MaxTitleRunes); err != nil {
+		return QueueHandoffResult{}, err
+	}
+	if err := store.CheckMaxRunes("goal", in.Goal, store.MaxPromptRunes); err != nil {
+		return QueueHandoffResult{}, err
 	}
 
 	agents, err := e.listResolvedAgents(ctx)

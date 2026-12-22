@@ -430,7 +430,7 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 	m.mu.RUnlock()
 
 	var devID, fp, relayURL, relayErr string
-	var relayConnected bool
+	var relayConnected, publicRelayDisabled bool
 	if m.relayMgr != nil {
 		rv := m.relayMgr.Status()
 		devID = rv.DeviceID
@@ -438,6 +438,7 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 		relayURL = rv.RelayURL
 		relayConnected = rv.Connected
 		relayErr = rv.LastError
+		publicRelayDisabled = rv.PublicRelayDisabled
 	}
 
 	friendsView := buildFriendViews(st.Friends, liveCopy)
@@ -447,18 +448,19 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 	}
 
 	return SnapshotView{
-		DeviceID:       devID,
-		Fingerprint:    fp,
-		Profile:        profile,
-		ExposedCats:    exposed,
-		EffectivePort:  lanPort,
-		DetectedLAN:    detected,
-		LANListening:   lanListening,
-		LANError:       lanErr,
-		RelayURL:       relayURL,
-		RelayConnected: relayConnected,
-		RelayError:     relayErr,
-		Friends:        friendsView,
+		DeviceID:            devID,
+		Fingerprint:         fp,
+		Profile:             profile,
+		ExposedCats:         exposed,
+		EffectivePort:       lanPort,
+		DetectedLAN:         detected,
+		LANListening:        lanListening,
+		LANError:            lanErr,
+		RelayURL:            relayURL,
+		RelayConnected:      relayConnected,
+		RelayError:          relayErr,
+		PublicRelayDisabled: publicRelayDisabled,
+		Friends:             friendsView,
 	}
 }
 

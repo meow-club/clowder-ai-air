@@ -85,6 +85,18 @@ export function projectTitlebarUpdate(update: AppUpdateViewState, nowMs = Date.n
       ),
     };
   }
+  if (status.available && status.state === "auth_required") {
+    const reason = flat(status.authHint);
+    return {
+      tone: "warn",
+      label: tr("登录以更新", "Sign in to update"),
+      short: tr("登录", "Sign in"),
+      apply: false,
+      hint: reason
+        ? tr(`${reason}，点击重新登录并继续更新`, `${reason}. Click to sign in and continue updating`)
+        : tr("需要登录后继续更新，点击重新登录", "Sign in required to continue updating. Click to sign in"),
+    };
+  }
   const actionError = flat(update.actionError);
   if (status.available && (status.state === "error" || actionError)) {
     const reason = actionError || flat(status.error);
@@ -153,6 +165,7 @@ export function shouldShowAppCornerPill(
     reloadNeeded ||
     busy ||
     status.state === "waiting_idle" ||
+    (status.state === "auth_required" && status.available && !dismissed) ||
     (status.state === "error" && !dismissed) ||
     Boolean(autoCheck && status.available && !dismissed) ||
     (betaExpired && !dismissed)

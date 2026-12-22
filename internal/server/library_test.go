@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -503,5 +504,64 @@ func TestLibrarySkillImportInvalidNameHTTP(t *testing.T) {
 	code, errMsg = postImport(chineseSrc)
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201 for valid ASCII name, got %d (%q)", code, errMsg)
+	}
+}
+
+func TestGetLibraryConcurrentHTTP(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"ext-demo":{"command":"demo"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	handler := srv.Handler()
+	const workers = 16
+	const rounds = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < rounds; j++ {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/library", nil)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					errCh <- http.ErrHandlerTimeout
+					return
+				}
+				var view library.View
+				if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+					errCh <- err
+					return
+				}
+				if len(view.Targets) == 0 || len(view.DiscoveredMCP) == 0 {
+					errCh <- os.ErrNotExist
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent GET /api/v1/library failed: %v", err)
 	}
 }

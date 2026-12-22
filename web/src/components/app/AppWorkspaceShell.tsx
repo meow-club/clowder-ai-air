@@ -159,6 +159,9 @@ function AppSidebarSlot({
         width={prefs.effectiveSidebarWidth}
         topics={workspace.topics}
         archivedTopics={workspace.archivedTopics}
+        archivedTopicsCount={workspace.archivedTopicsCount}
+        archivedTopicsLoading={workspace.archivedTopicsLoading}
+        onEnsureArchivedTopics={workspace.ensureArchivedTopicsLoaded}
         agents={workspace.agents}
         activeTopicId={nav.activeTopicId}
         chatViewActive={nav.chatViewActive}
@@ -419,7 +422,6 @@ function AppNewTopicDraftSlot({
       projects={workspace.projects}
       agents={workspace.agents}
       harnesses={extras.harnesses}
-      harnessesLoading={extras.harnessesLoading}
       harnessesError={extras.harnessesError}
       onRefreshHarnesses={extras.refreshHarnesses}
       topics={workspace.topics}

@@ -46,11 +46,12 @@ type backendTarget struct {
 }
 
 type desktopShell struct {
-	quitting    atomic.Bool
-	handedOver  atomic.Bool
-	uiReady     atomic.Bool
-	dataPath    string
-	startHidden bool
+	quitting     atomic.Bool
+	handedOver   atomic.Bool
+	uiReady      atomic.Bool
+	navCompleted atomic.Bool
+	dataPath     string
+	startHidden  bool
 
 	uiMu         sync.Mutex
 	app          *application.App

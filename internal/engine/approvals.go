@@ -104,6 +104,35 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (st
 		return store.Approval{}, errors.New("当前话题处于无穷模式，禁止请求人类审批或拍板，请自行决策继续推进")
 	}
 
+	if err := store.CheckMaxRunes("title", in.Title, store.MaxTitleRunes); err != nil {
+		return store.Approval{}, err
+	}
+	if err := store.CheckMaxRunes("actionType", in.ActionType, store.MaxTitleRunes); err != nil {
+		return store.Approval{}, err
+	}
+	if err := store.CheckMaxRunes("actionLabel", in.ActionLabel, store.MaxTitleRunes); err != nil {
+		return store.Approval{}, err
+	}
+	if err := store.CheckMaxRunes("summary", in.Summary, store.MaxPromptRunes); err != nil {
+		return store.Approval{}, err
+	}
+	for _, opt := range in.Options {
+		if err := store.CheckMaxRunes("options.label", opt.Label, store.MaxTitleRunes); err != nil {
+			return store.Approval{}, err
+		}
+		if err := store.CheckMaxRunes("options.description", opt.Description, store.MaxSummaryRunes); err != nil {
+			return store.Approval{}, err
+		}
+	}
+	for _, row := range in.Preview {
+		if err := store.CheckMaxRunes("preview.label", row.Label, store.MaxTitleRunes); err != nil {
+			return store.Approval{}, err
+		}
+		if err := store.CheckMaxRunes("preview.value", row.Value, store.MaxSummaryRunes); err != nil {
+			return store.Approval{}, err
+		}
+	}
+
 	fromID, fromName, sourceMsgID, err := e.resolveApprovalSender(ctx, topicID, in.FromAgentID, in.SourceMessageID)
 	if err != nil {
 		return store.Approval{}, err

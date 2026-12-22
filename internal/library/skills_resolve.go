@@ -18,13 +18,13 @@ type resolvedConflictTask struct {
 	agents []string // effective IDs including SameAs twins
 }
 
-// ListUnmanagedSkillConflicts enumerates current unmanaged skill conflicts under m.mu
-// without running a full Sync(). Used by CLI --all resolution.
+// ListUnmanagedSkillConflicts enumerates current unmanaged skill conflicts without
+// running a full Sync(). Used by CLI --all resolution.
 func (m *Manager) ListUnmanagedSkillConflicts() ([]SkillConflictItem, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	lib, _, err := m.loadLocked()
+	loc := m.resolvedLocale()
+	m.mu.RLock()
+	lib, _, err := m.loadReadOnlyLocked(loc)
+	m.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}

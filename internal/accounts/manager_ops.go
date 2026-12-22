@@ -16,6 +16,7 @@ import (
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 type magpieSavedLogin struct {
@@ -132,6 +133,11 @@ func (m *Manager) SwitchByAdapter(ctx context.Context, adapter, query string) (A
 
 // Update edits an account's custom alias and/or inPool status.
 func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (AccountView, error) {
+	if patch.Alias != nil {
+		if err := store.CheckMaxRunes("alias", *patch.Alias, store.MaxTitleRunes); err != nil {
+			return AccountView{}, err
+		}
+	}
 	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
@@ -332,6 +338,9 @@ func (m *Manager) ImportFromIsolatedDir(ctx context.Context, adapter, dir, alias
 
 // AddTokenAccount validates and stores a pasted token / API key / profile JSON for any supporting adapter.
 func (m *Manager) AddTokenAccount(ctx context.Context, adapter, token, alias string) (AccountView, error) {
+	if err := store.CheckMaxRunes("alias", alias, store.MaxTitleRunes); err != nil {
+		return AccountView{}, err
+	}
 	drv, ok := m.Driver(adapter)
 	if !ok {
 		return AccountView{}, fmt.Errorf("不支持的适配器 %q", adapter)

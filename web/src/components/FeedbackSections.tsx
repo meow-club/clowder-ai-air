@@ -184,6 +184,7 @@ interface FeedbackResultBannersProps {
   submitFailed: boolean;
   ghReady: boolean;
   provider?: string;
+  isGitHub?: boolean;
   submitSuccess: { record: FeedbackRecord; historySaved: boolean } | null;
   fallbackResult: FallbackResult | null;
   onSubmitBrowser: () => void;
@@ -194,11 +195,13 @@ interface FeedbackResultBannersProps {
 function FeedbackFallbackBanner({
   fallbackResult,
   provider = "GitHub",
+  isGitHub = true,
   onRetryFallbackOpen,
   onRetryFallbackCopy,
 }: {
   fallbackResult: FallbackResult;
   provider?: string;
+  isGitHub?: boolean;
   onRetryFallbackOpen: () => void;
   onRetryFallbackCopy: () => void;
 }) {
@@ -209,7 +212,12 @@ function FeedbackFallbackBanner({
         ok={fallbackResult.openOk}
         text={
           fallbackResult.openOk
-            ? L(`已在系统默认浏览器打开预填的 ${provider} Issue 页面`, `Opened prefilled ${provider} issue page in your browser`)
+            ? isGitHub
+              ? L(`已在系统默认浏览器打开预填的 ${provider} Issue 页面`, `Opened prefilled ${provider} issue page in your browser`)
+              : L(
+                  `已在系统默认浏览器打开 ${provider} 新建 Issue 页面（如尚未登录请先登录，再粘贴下方正文）`,
+                  `Opened ${provider} new issue page in your browser (sign in if prompted, then paste the copied body)`,
+                )
             : L("未能打开系统默认浏览器", "Could not open default browser")
         }
       >
@@ -266,6 +274,7 @@ export function FeedbackResultBanners({
   submitFailed,
   ghReady,
   provider = "GitHub",
+  isGitHub = true,
   submitSuccess,
   fallbackResult,
   onSubmitBrowser,
@@ -320,6 +329,7 @@ export function FeedbackResultBanners({
         <FeedbackFallbackBanner
           fallbackResult={fallbackResult}
           provider={provider}
+          isGitHub={isGitHub}
           onRetryFallbackOpen={onRetryFallbackOpen}
           onRetryFallbackCopy={onRetryFallbackCopy}
         />

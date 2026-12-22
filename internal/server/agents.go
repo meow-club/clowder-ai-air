@@ -2,13 +2,10 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -32,6 +29,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipAgentsForRead(agents)
 	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
@@ -63,9 +61,28 @@ func (s *Server) validateAgentNameUnique(ctx context.Context, candidate store.Ag
 	return existing, nil
 }
 
+func validateAgentTextFields(a store.Agent) error {
+	if err := store.CheckMaxRunes("name", a.Name, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("displayName", a.DisplayName, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("avatar", a.Avatar, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("color", a.Color, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("model", a.Model, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	return store.CheckMaxRuneList("aliases", a.Aliases, store.MaxTitleRunes)
+}
+
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	var in store.Agent
-	if err := decodeJSON(r, &in); err != nil {
+	if err := decodeJSONWithLimit(r, &in, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -77,6 +94,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.DisplayName == "" {
 		in.DisplayName = in.Name
+	}
+	if err := validateAgentTextFields(in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	if _, err := s.runners.Get(in.Adapter); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -125,7 +146,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.store.CreateAgent(r.Context(), in)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.publishAgentsChanged(r.Context(), nil)
@@ -136,8 +157,9 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Adapters []string `json:"adapters"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
+	if err := decodeOptionalJSONWithLimit(r, &body, 64<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 
 	runtime.HydrateProcessPATH(true)
@@ -167,27 +189,8 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		// Automatic scan: reuse the full Stage 1 + Stage 2 harness probe pipeline without
-		// premature auto-provisioning so SyncInstalledAgents owns creation and reports `created`.
-		detected, err := s.getHarnessesWithOptions(r.Context(), true, false)
-		if err != nil {
-			writeErr(w, http.StatusRequestTimeout, err)
-			return
-		}
-		installed = make([]string, 0, len(detected))
-		unauth = make([]string, 0, len(detected))
-		for _, h := range detected {
-			if !h.Installed {
-				continue
-			}
-			installed = append(installed, h.ID)
-			if h.CompatStatus != runtime.CompatStatusOutdated &&
-				h.CompatStatus != runtime.CompatStatusIncompatible &&
-				h.AuthStatus == runtime.AuthStateLoggedOut {
-				unauth = append(unauth, h.ID)
-			}
-		}
-		ready = readyAdaptersFromHarnesses(detected)
+		// Automatic scan: only provision adapters that are installed AND not explicitly logged out / missing API key.
+		ready, installed, unauth = runtime.DetectReadyAdapters(r.Context())
 		target = ready
 	}
 
@@ -205,10 +208,10 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Refresh cached harness metadata asynchronously only when selective add didn't just refresh it.
-	if len(body.Adapters) > 0 {
-		s.triggerAsyncHarnessRefresh(true, 15*time.Second)
-	}
+	// Refresh cached harness metadata asynchronously so version/models/auth reflect latest state.
+	go func() {
+		_, _ = s.getHarnesses(context.Background(), true)
+	}()
 
 	if len(created) > 0 {
 		s.publishAgentsChanged(r.Context(), agents)
@@ -294,7 +297,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req agentUpdatePayload
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeJSONWithLimit(r, &req, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -340,7 +343,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
@@ -409,6 +412,9 @@ func (s *Server) prepareAgentPatch(
 		patch.AccountID = ""
 	}
 	if err := s.validateAgentAccountBinding(ctx, patch.Adapter, patch.AccountID); err != nil {
+		return store.Agent{}, err
+	}
+	if err := validateAgentTextFields(patch); err != nil {
 		return store.Agent{}, err
 	}
 	return patch, nil

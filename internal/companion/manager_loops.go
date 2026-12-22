@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 var reRelativeDueOffset = regexp.MustCompile(`^\+?(\d+)([mhdw])$`)
@@ -20,6 +22,18 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return OpenLoop{}, errors.New("挂念标题不能为空")
+	}
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return OpenLoop{}, err
+	}
+	if err := store.CheckMaxRunes("desc", in.Desc, store.MaxSummaryRunes); err != nil {
+		return OpenLoop{}, err
+	}
+	if err := store.CheckMaxRunes("whenLabel", in.WhenLabel, store.MaxTitleRunes); err != nil {
+		return OpenLoop{}, err
+	}
+	if err := store.CheckMaxRunes("sourceTopicTitle", in.SourceTopicTitle, store.MaxTitleRunes); err != nil {
+		return OpenLoop{}, err
 	}
 	now := m.nowFn()
 	whenLabel := strings.TrimSpace(in.WhenLabel)
@@ -72,8 +86,35 @@ func (m *Manager) CreateLoop(ctx context.Context, in CreateLoopInput) (OpenLoop,
 	return lp, nil
 }
 
+func validateUpdateLoopInput(in UpdateLoopInput) error {
+	if in.Title != nil {
+		if err := store.CheckMaxRunes("title", *in.Title, store.MaxTitleRunes); err != nil {
+			return err
+		}
+	}
+	if in.Desc != nil {
+		if err := store.CheckMaxRunes("desc", *in.Desc, store.MaxSummaryRunes); err != nil {
+			return err
+		}
+	}
+	if in.WhenLabel != nil {
+		if err := store.CheckMaxRunes("whenLabel", *in.WhenLabel, store.MaxTitleRunes); err != nil {
+			return err
+		}
+	}
+	if in.SourceTopicTitle != nil {
+		if err := store.CheckMaxRunes("sourceTopicTitle", *in.SourceTopicTitle, store.MaxTitleRunes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // UpdateLoop modifies an open loop (mark done/pending, snooze, edit).
 func (m *Manager) UpdateLoop(ctx context.Context, id string, in UpdateLoopInput) (OpenLoop, error) {
+	if err := validateUpdateLoopInput(in); err != nil {
+		return OpenLoop{}, err
+	}
 	id = strings.TrimSpace(id)
 	resolvedTopicTitle, hasResolvedTopicTitle := m.resolveLoopSourceTopicTitle(ctx, in)
 

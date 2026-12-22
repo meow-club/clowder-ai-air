@@ -11,12 +11,21 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 var (
-	ErrInvalidRelayURL = errors.New("invalid relayUrl: must be a valid http(s):// or ws(s):// URL")
-	ErrClientNotFound  = errors.New("paired client not found")
+	ErrInvalidRelayURL       = errors.New("invalid relayUrl: must be a valid http(s):// or ws(s):// URL")
+	ErrClientNotFound        = errors.New("paired client not found")
+	ErrRemoteDevicesDisabled = errors.New("远程设备功能已被当前宿主插件策略禁用")
+	ErrPublicRelayDisabled   = errors.New("公网中继已被当前宿主插件策略禁用")
 )
+
+// Policy enforces host-level restrictions on remote device access and built-in public relay usage.
+type Policy struct {
+	DisableRemoteDevices bool `json:"disableRemoteDevices"`
+	DisablePublicRelay   bool `json:"disablePublicRelay"`
+}
 
 // DefaultOfficialRelayURL is the built-in official Clowder E2EE blind relay.
 // Users connect here with zero configuration unless they specify a custom relayUrl.
@@ -36,10 +45,22 @@ func DefaultRelayHTTPBase() string {
 // EffectiveRelayURL resolves the active relay HTTP base URL: customURL when set,
 // otherwise the built-in official relay URL.
 func EffectiveRelayURL(customURL string) string {
-	if norm := NormalizeRelayHTTPBase(customURL); norm != "" {
+	return effectiveRelayURLWithPolicy(customURL, Policy{})
+}
+
+func effectiveRelayURLWithPolicy(customURL string, p Policy) string {
+	norm := NormalizeRelayHTTPBase(customURL)
+	def := DefaultRelayHTTPBase()
+	if p.DisablePublicRelay {
+		if norm == "" || (def != "" && norm == def) {
+			return ""
+		}
 		return norm
 	}
-	return DefaultRelayHTTPBase()
+	if norm != "" {
+		return norm
+	}
+	return def
 }
 
 // IsCustomRelayURL reports whether customURL points to a non-default user-configured relay.
@@ -83,19 +104,21 @@ type ActivePairing struct {
 
 // StatusView is the safe public snapshot returned to the UI and CLI (never leaks private scalar or raw token).
 type StatusView struct {
-	Enabled         bool           `json:"enabled"`
-	Connected       bool           `json:"connected"`
-	LastError       string         `json:"lastError,omitempty"`
-	RelayURL        string         `json:"relayUrl"`
-	DefaultRelayURL string         `json:"defaultRelayUrl"`
-	CustomRelayURL  string         `json:"customRelayUrl"`
-	UsingCustom     bool           `json:"usingCustom"`
-	HasToken        bool           `json:"hasToken"`
-	DeviceID        string         `json:"deviceId"`
-	Fingerprint     string         `json:"fingerprint"`
-	DeviceName      string         `json:"deviceName"`
-	ActiveSessions  int            `json:"activeSessions"`
-	Clients         []PairedClient `json:"clients"`
+	Enabled             bool           `json:"enabled"`
+	RemoteDisabled      bool           `json:"remoteDisabled,omitempty"`
+	PublicRelayDisabled bool           `json:"publicRelayDisabled,omitempty"`
+	Connected           bool           `json:"connected"`
+	LastError           string         `json:"lastError,omitempty"`
+	RelayURL            string         `json:"relayUrl"`
+	DefaultRelayURL     string         `json:"defaultRelayUrl"`
+	CustomRelayURL      string         `json:"customRelayUrl"`
+	UsingCustom         bool           `json:"usingCustom"`
+	HasToken            bool           `json:"hasToken"`
+	DeviceID            string         `json:"deviceId"`
+	Fingerprint         string         `json:"fingerprint"`
+	DeviceName          string         `json:"deviceName"`
+	ActiveSessions      int            `json:"activeSessions"`
+	Clients             []PairedClient `json:"clients"`
 }
 
 // DefaultConfigPathForDB returns <dbDir>/relay.json alongside clowder.db.
@@ -226,6 +249,9 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 	}
 	if deviceName != nil {
 		name := strings.TrimSpace(*deviceName)
+		if err := store.CheckMaxRunes("deviceName", name, store.MaxTitleRunes); err != nil {
+			return Config{}, err
+		}
 		if name == "" {
 			name = defaultDeviceName()
 		}
@@ -247,11 +273,22 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 
 // CreatePairing generates a single-use 5-minute pairing ticket + QR SVG.
 func (cs *configStore) CreatePairing() (ActivePairing, error) {
+	return cs.CreatePairingWithPolicy(Policy{})
+}
+
+// CreatePairingWithPolicy generates a pairing ticket respecting host-enforced relay policy.
+func (cs *configStore) CreatePairingWithPolicy(p Policy) (ActivePairing, error) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
-	effURL := EffectiveRelayURL(cs.cfg.RelayURL)
+	if p.DisableRemoteDevices {
+		return ActivePairing{}, ErrRemoteDevicesDisabled
+	}
+	effURL := effectiveRelayURLWithPolicy(cs.cfg.RelayURL, p)
 	if effURL == "" {
+		if p.DisablePublicRelay {
+			return ActivePairing{}, ErrPublicRelayDisabled
+		}
 		return ActivePairing{}, fmt.Errorf("请先配置中继服务器地址")
 	}
 	secret, err := RandomBytes(32)
@@ -374,6 +411,9 @@ func (cs *configStore) RenameClient(clientID, name string) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return errors.New("设备名称不能为空")
+	}
+	if err := store.CheckMaxRunes("name", trimmed, store.MaxTitleRunes); err != nil {
+		return err
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()

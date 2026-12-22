@@ -395,6 +395,130 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 	}
 }
 
+func TestListTopicsPageSQLPushdownAndCountArchivedIndexPlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "topics-page.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	proj, err := st.EnsureProject(ctx, "proj-a", filepath.Join(t.TempDir(), "pa"))
+	if err != nil {
+		t.Fatalf("ensure project: %v", err)
+	}
+	for i := 0; i < 25; i++ {
+		tp, err := st.CreateTopic(ctx, Topic{
+			Title:       fmt.Sprintf("Active %02d", i),
+			LeadAgentID: "codex",
+		}, []string{proj.ID})
+		if err != nil {
+			t.Fatalf("create active %d: %v", i, err)
+		}
+		if _, err := st.CreateMessage(ctx, Message{
+			TopicID:    tp.ID,
+			Channel:    ChannelPublic,
+			SenderType: SenderAgent,
+			AgentID:    "antigravity",
+			Content:    "hi",
+			Status:     StatusComplete,
+		}); err != nil {
+			t.Fatalf("create msg %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := st.CreateTopic(ctx, Topic{
+			Title:    fmt.Sprintf("Archived %02d", i),
+			Archived: true,
+		}, []string{proj.ID}); err != nil {
+			t.Fatalf("create archived %d: %v", i, err)
+		}
+	}
+
+	// CountArchivedTopics must use the covering idx_topics_archived_status index without table scan.
+	countPlan := explainQueryPlan(t, st, `SELECT COUNT(*) FROM topics WHERE archived_at > ''`)
+	if !strings.Contains(countPlan, "idx_topics_archived_status") {
+		t.Fatalf("expected CountArchivedTopics to use idx_topics_archived_status, got:\n%s", countPlan)
+	}
+	if !strings.Contains(strings.ToUpper(countPlan), "COVERING INDEX") {
+		t.Fatalf("expected CountArchivedTopics to use covering index, got:\n%s", countPlan)
+	}
+	archivedCount, err := st.CountArchivedTopics(ctx)
+	if err != nil || archivedCount != 6 {
+		t.Fatalf("CountArchivedTopics() = (%d, %v), want (6, nil)", archivedCount, err)
+	}
+
+	allActive, err := st.ListTopics(ctx)
+	if err != nil || len(allActive) != 25 {
+		t.Fatalf("ListTopics() len=%d err=%v", len(allActive), err)
+	}
+	allArchived, err := st.ListArchivedTopics(ctx)
+	if err != nil || len(allArchived) != 6 {
+		t.Fatalf("ListArchivedTopics() len=%d err=%v", len(allArchived), err)
+	}
+
+	qlog := wrapStoreWithQueryCounter(t, st)
+	page, err := st.ListTopicsPage(ctx, "", TopicListOptions{Limit: 5, Offset: 3})
+	if err != nil {
+		t.Fatalf("ListTopicsPage active: %v", err)
+	}
+	queries := qlog.snapshot()
+	if len(page) != 5 {
+		t.Fatalf("expected 5 topics, got %d", len(page))
+	}
+	if !reflect.DeepEqual(page, allActive[3:8]) {
+		t.Fatalf("paged active topics mismatch:\ngot=%+v\nwant=%+v", page, allActive[3:8])
+	}
+	if len(queries) > 4 {
+		t.Fatalf("expected <= 4 queries for paged topics, got %d:\n%v", len(queries), queries)
+	}
+	if !strings.Contains(queries[0], "LIMIT ? OFFSET ?") {
+		t.Fatalf("expected SQL LIMIT/OFFSET pushdown in primary query, got:\n%s", queries[0])
+	}
+	// Hydration IN-clauses must only touch the 5 paged topic IDs, never all 25.
+	for _, q := range queries[1:] {
+		if gotPlaceholders := strings.Count(q, "?"); gotPlaceholders != 5 {
+			t.Fatalf("expected hydration query to bind only 5 page IDs, got %d placeholders:\n%s", gotPlaceholders, q)
+		}
+	}
+
+	// Offset-only query uses LIMIT -1 OFFSET ? in SQL.
+	qlog.reset()
+	tail, err := st.ListTopicsPage(ctx, "", TopicListOptions{Offset: 22})
+	if err != nil {
+		t.Fatalf("ListTopicsPage offset-only: %v", err)
+	}
+	if !reflect.DeepEqual(tail, allActive[22:]) {
+		t.Fatalf("offset-only slice mismatch: got %d want %d", len(tail), len(allActive[22:]))
+	}
+	if qs := qlog.snapshot(); len(qs) == 0 || !strings.Contains(qs[0], "LIMIT -1 OFFSET ?") {
+		t.Fatalf("expected LIMIT -1 OFFSET ? for offset-only query, got:\n%v", qs)
+	}
+
+	// Out-of-range offset executes only 1 query and skips hydration.
+	qlog.reset()
+	emptyPage, err := st.ListTopicsPage(ctx, "", TopicListOptions{Limit: 10, Offset: 100})
+	if err != nil {
+		t.Fatalf("ListTopicsPage out-of-range: %v", err)
+	}
+	if emptyPage == nil || len(emptyPage) != 0 {
+		t.Fatalf("expected empty non-nil slice, got %#v", emptyPage)
+	}
+	if qs := qlog.snapshot(); len(qs) != 1 {
+		t.Fatalf("expected 1 SQL query for empty page, got %d:\n%v", len(qs), qs)
+	}
+
+	// Archived pagination matches ListArchivedTopics slice.
+	archPage, err := st.ListTopicsPage(ctx, "only", TopicListOptions{Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("ListTopicsPage archived: %v", err)
+	}
+	if !reflect.DeepEqual(archPage, allArchived[2:4]) {
+		t.Fatalf("archived page mismatch:\ngot=%+v\nwant=%+v", archPage, allArchived[2:4])
+	}
+}
+
 func TestListMessagesPageContract(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

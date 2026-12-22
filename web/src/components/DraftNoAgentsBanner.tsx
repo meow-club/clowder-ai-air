@@ -1,4 +1,4 @@
-import { ArrowUpCircle, KeyRound, Plus, Settings, Terminal } from "lucide-react";
+import { KeyRound, Plus, Settings, Terminal } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   api,
@@ -10,8 +10,6 @@ import { useI18n } from "../lib/i18n";
 import {
   canLaunchHarnessLogin,
   classifyOnboardingState,
-  formatMinVersionTag,
-  isHarnessOutdated,
   type OnboardingSnapshot,
 } from "../lib/onboardingState";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph, getHarnessInfo } from "../ui/AgentAvatar";
@@ -58,28 +56,6 @@ function getOnboardingBannerCopy(
           "Click to add them to your team. Models and defaults follow each CLI's own settings.",
         ),
       };
-    case "installed_outdated":
-      return {
-        title: L(
-          `已检测到 ${onboarding.outdatedInstalledHarnesses.length} 个 CLI 版本过旧或不兼容`,
-          `Found ${onboarding.outdatedInstalledHarnesses.length} outdated or incompatible CLI(s)`,
-        ),
-        defaultSub: L(
-          "升级到支持所需协议的版本后即可自动创建可用成员，当前草稿会保留",
-          "Upgrade to a compatible version to create working members automatically. Your draft is preserved.",
-        ),
-      };
-    case "detect_unknown":
-      return {
-        title: L(
-          `已检测到 ${onboarding.unknownInstalledHarnesses.length} 个 CLI，尚未确认就绪状态`,
-          `Found ${onboarding.unknownInstalledHarnesses.length} CLI(s), readiness not yet confirmed`,
-        ),
-        defaultSub: L(
-          "当前可能是离线、探测超时或未完成鉴权检测；不会误判为过旧，可重新检测或手动添加",
-          "This may be offline, timed out, or unverified. It is not marked outdated—retry detection or add manually.",
-        ),
-      };
     case "installed_unauth":
       return {
         title: L(
@@ -113,31 +89,6 @@ function DraftOnboardingChips({
   openTab: (tab: SettingsTab, focusAdapter?: string) => void;
   L: TranslateFn;
 }) {
-  if (onboarding.state === "installed_outdated") {
-    return (
-      <div className="draft-no-agents-chips">
-        {onboarding.outdatedInstalledHarnesses.map((h) => {
-          const minTag = formatMinVersionTag(h.minVersion);
-          const meta =
-            h.version && minTag
-              ? `${h.version} · ${L("需 ≥ ", "≥ ")}${minTag}`
-              : h.compatReason || L("版本过旧或不兼容", "Outdated or incompatible");
-          return (
-            <button
-              key={h.id}
-              type="button"
-              className="draft-onboarding-chip"
-              onClick={() => openTab("cli", h.id)}
-            >
-              <HarnessGlyph adapter={h.id} size={13} />
-              <span>{h.label}</span>
-              <span className="draft-onboarding-chip-meta">{meta}</span>
-            </button>
-          );
-        })}
-      </div>
-    );
-  }
   if (onboarding.state === "installed_unauth") {
     return (
       <div className="draft-no-agents-chips">
@@ -160,21 +111,18 @@ function DraftOnboardingChips({
       <div className="draft-no-agents-chips">
         {onboarding.unavailableAgents.map((a) => {
           const h = harnessById.get(a.adapter);
-          const isOutdated = a.runtimeUnavailableKind === "outdated_cli" || isHarnessOutdated(h);
-          const missingCLI = !isOutdated && (a.runtimeUnavailableKind === "missing_cli" || h?.installed === false);
+          const missingCLI = h?.installed === false;
           const reason =
             a.runtimeUnavailableReason ||
-            (isOutdated
-              ? L("CLI 版本过旧或不兼容", "CLI outdated or incompatible")
-              : missingCLI
-                ? L("CLI 未安装", "CLI not installed")
-                : L("未登录或缺少凭证", "Not signed in or missing credentials"));
+            (missingCLI
+              ? L("CLI 未安装", "CLI not installed")
+              : L("未登录或缺少凭证", "Not signed in or missing credentials"));
           return (
             <button
               key={a.id}
               type="button"
               className="draft-onboarding-chip"
-              onClick={() => openTab(isOutdated || missingCLI ? "cli" : "accounts", a.adapter)}
+              onClick={() => openTab(missingCLI ? "cli" : "accounts", a.adapter)}
             >
               <AgentAvatar agent={a} size={AVATAR_SIZE.chip} />
               <span>{a.displayName}</span>
@@ -211,19 +159,10 @@ function DraftOnboardingActions({
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   L: TranslateFn;
 }) {
-  const firstOutdated = onboarding.outdatedInstalledHarnesses[0];
   const firstUnauth = onboarding.unauthInstalledHarnesses[0];
   const firstUnavailable = onboarding.unavailableAgents[0];
-  const firstUnavailableHarness = firstUnavailable ? harnessById.get(firstUnavailable.adapter) : undefined;
-  const firstUnavailableOutdated = Boolean(
-    firstUnavailable &&
-      (firstUnavailable.runtimeUnavailableKind === "outdated_cli" || isHarnessOutdated(firstUnavailableHarness)),
-  );
-  const firstUnavailableMissingCLI = Boolean(
-    firstUnavailable &&
-      !firstUnavailableOutdated &&
-      (firstUnavailable.runtimeUnavailableKind === "missing_cli" || firstUnavailableHarness?.installed === false),
-  );
+  const firstUnavailableMissingCLI =
+    firstUnavailable ? harnessById.get(firstUnavailable.adapter)?.installed === false : false;
 
   if (onboarding.state === "no_cli" && hasDetectError) {
     return (
@@ -251,38 +190,6 @@ function DraftOnboardingActions({
           <RefreshSpinner active={scanningCLIs} size={13} />
           <span>{scanningCLIs ? L("扫描中...", "Scanning…") : L("重新扫描", "Rescan")}</span>
         </button>
-      </>
-    );
-  }
-
-  if (onboarding.state === "installed_outdated" && firstOutdated) {
-    return (
-      <>
-        <button type="button" className="btn primary" onClick={() => openTab("cli", firstOutdated.id)}>
-          <ArrowUpCircle size={13} />
-          <span>{L("去升级", "Upgrade CLI")}</span>
-        </button>
-        <button type="button" className="btn" disabled={scanningCLIs} onClick={onRetryDetect}>
-          <RefreshSpinner active={scanningCLIs} size={13} />
-          <span>{scanningCLIs ? L("检测中...", "Checking…") : L("重新检测", "Retry detection")}</span>
-        </button>
-      </>
-    );
-  }
-
-  if (onboarding.state === "detect_unknown") {
-    return (
-      <>
-        <button type="button" className="btn primary" disabled={scanningCLIs} onClick={onRetryDetect}>
-          <RefreshSpinner active={scanningCLIs} size={13} />
-          <span>{scanningCLIs ? L("检测中...", "Checking…") : L("重新检测", "Retry detection")}</span>
-        </button>
-        {canOpenMembers && (
-          <button type="button" className="btn" onClick={() => openTab("members")}>
-            <Settings size={13} />
-            <span>{L("手动添加", "Add manually")}</span>
-          </button>
-        )}
       </>
     );
   }
@@ -346,29 +253,22 @@ function DraftOnboardingActions({
   }
 
   if (onboarding.state === "members_unavailable" && firstUnavailable) {
-    const goCLI = firstUnavailableOutdated || firstUnavailableMissingCLI;
     return (
       <>
         <button
           type="button"
           className="btn primary"
-          onClick={() => openTab(goCLI ? "cli" : "accounts", firstUnavailable.adapter)}
+          onClick={() =>
+            openTab(firstUnavailableMissingCLI ? "cli" : "accounts", firstUnavailable.adapter)
+          }
         >
-          {firstUnavailableOutdated ? (
-            <ArrowUpCircle size={13} />
-          ) : firstUnavailableMissingCLI ? (
-            <Terminal size={13} />
-          ) : (
-            <KeyRound size={13} />
-          )}
+          {firstUnavailableMissingCLI ? <Terminal size={13} /> : <KeyRound size={13} />}
           <span>
-            {firstUnavailableOutdated
-              ? L("去升级", "Upgrade CLI")
-              : firstUnavailableMissingCLI
-                ? L("去安装", "Install CLI")
-                : firstUnavailable.accountId
-                  ? L("修复绑定账号", "Fix account")
-                  : L("修复配置", "Fix config")}
+            {firstUnavailableMissingCLI
+              ? L("去安装", "Install CLI")
+              : firstUnavailable.accountId
+                ? L("修复绑定账号", "Fix account")
+                : L("修复配置", "Fix config")}
           </span>
         </button>
         {canOpenMembers && (
@@ -388,7 +288,6 @@ export function DraftNoAgentsBanner({
   agents,
   harnesses,
   harnessesError = "",
-  harnessesLoading = false,
   onRefreshHarnesses,
   onAgentsChanged,
   onOpenMemberSettings,
@@ -398,7 +297,6 @@ export function DraftNoAgentsBanner({
   agents: Agent[];
   harnesses: DetectedHarness[];
   harnessesError?: string;
-  harnessesLoading?: boolean;
   onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
@@ -448,8 +346,7 @@ export function DraftNoAgentsBanner({
     try {
       const res = await api.syncDetectedAgents();
       if (onAgentsChanged) await onAgentsChanged();
-      // Pull the freshly probed server cache without triggering a second ?refresh=1 full CLI probe.
-      if (onRefreshHarnesses) await onRefreshHarnesses(false);
+      if (onRefreshHarnesses) await onRefreshHarnesses(true);
       if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
         const skipped = res.skippedUnauthenticated ?? [];
         if (skipped.length > 0) {
@@ -477,22 +374,6 @@ export function DraftNoAgentsBanner({
   };
 
   if (onboarding.state === "ready") return null;
-
-  if (harnessesLoading && onboarding.state === "no_cli" && !hasDetectError) {
-    return (
-      <div className="draft-no-agents-bar" role="status">
-        <div className="draft-no-agents-copy">
-          <div className="draft-no-agents-title">{L("正在检测本机 CLI 环境…", "Checking local CLI environment…")}</div>
-          <div className="draft-no-agents-sub">
-            {L("静默核对版本与兼容性，不会自动弹出网页登录", "Quietly checking versions and compatibility without opening browser login.")}
-          </div>
-        </div>
-        <div className="draft-no-agents-actions">
-          <RefreshSpinner active size={14} />
-        </div>
-      </div>
-    );
-  }
 
   const { title, defaultSub } = getOnboardingBannerCopy(onboarding, hasDetectError, L);
   const canOpenMembers = Boolean(onOpenSettingsTab || onOpenMemberSettings);

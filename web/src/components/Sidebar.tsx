@@ -35,6 +35,9 @@ interface SidebarProps {
   projects?: Project[];
   topics: Topic[];
   archivedTopics?: Topic[];
+  archivedTopicsCount?: number;
+  archivedTopicsLoading?: boolean;
+  onEnsureArchivedTopics?: () => void;
   agents?: Agent[];
   activeTopicId: string | null;
   chatViewActive?: boolean;
@@ -438,12 +441,19 @@ function useSidebarController(props: SidebarProps) {
     projects,
     topics: props.topics,
     archivedTopics,
+    archivedTopicsCount: props.archivedTopicsCount,
     agents,
     activeTopicId: props.activeTopicId,
     isTopicSelectionAllowed,
     manuallyUnreadTopicId,
     companionTopicId,
   });
+  const onEnsureArchivedTopics = props.onEnsureArchivedTopics;
+  useEffect(() => {
+    if (state.archivedOnly) {
+      onEnsureArchivedTopics?.();
+    }
+  }, [state.archivedOnly, onEnsureArchivedTopics]);
   const drag = useSidebarDrag(listRef);
   const rename = useSidebarRename(props.onRenameTopic);
   const { filterOpen, setFilterOpen, popPos } = useSidebarViewMenu({
@@ -615,7 +625,8 @@ export function Sidebar(props: SidebarProps) {
       <SidebarTopicListArea
         state={ctrl.state}
         topicsCount={props.topics.length}
-        archivedTopicsCount={archivedTopics.length}
+        archivedTopicsCount={props.archivedTopicsCount ?? archivedTopics.length}
+        archivedTopicsLoading={Boolean(props.archivedTopicsLoading)}
         emptyTopicsLabel={styleCopy.emptyTopicsLabel}
         canReorderTopics={Boolean(props.onReorderTopics)}
         listRef={ctrl.listRef}

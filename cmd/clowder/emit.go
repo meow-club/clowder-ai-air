@@ -70,7 +70,13 @@ func parseEmitCLIArgs(args []string, defaultDB string, stdin io.Reader, out io.W
 		"-mode": true, "--mode": true, "-dedup": true, "--dedup": true,
 	}, map[string]bool{"-json": true, "--json": true, "-h": true, "--help": true})
 	if err := fs.Parse(reordered); err != nil {
-		return emitCLIArgs{}, err
+		if err == flag.ErrHelp {
+			return emitCLIArgs{}, err
+		}
+		return emitCLIArgs{}, fmt.Errorf("%w (%s)", err, cliT(
+			"若正文以 '-' 开头，请在正文前加 '--' 终止符，或用 '-' 从 stdin 读入",
+			"if the body starts with '-', pass '--' before it or use '-' to read from stdin",
+		))
 	}
 
 	body, err := readEmitBody(fs.Args(), stdin)
@@ -205,11 +211,15 @@ func printEmitUsage(w io.Writer) {
   clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]
                [--title <标题>] [--type <事件类型>] [--url <链接>]
                [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]
-               [--token <ingressToken>] [--api <url>] [--json] <正文 | ->
+               [--token <ingressToken>] [--api <url>] [--json] [--] <正文 | ->
+
+提示: 正文若以 '-' 开头（如 -x / --foo），可在正文前加 '--'，或使用 '-' 从 stdin 读入。
 `, `Usage:
   clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]
                [--title <title>] [--type <eventType>] [--url <url>]
                [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]
-               [--token <ingressToken>] [--api <url>] [--json] <body | ->
+               [--token <ingressToken>] [--api <url>] [--json] [--] <body | ->
+
+Tip: if the body starts with '-' (e.g. -x / --foo), place '--' before it or pass '-' to read from stdin.
 `))
 }

@@ -422,6 +422,19 @@ test("refreshAppUpdateIfStale skips error state so modal errors are never clobbe
     assert.equal(checkCalls, 0);
     assert.equal(getAppUpdateState().status.state, "error");
     assert.equal(getAppUpdateState().status.error, "下载中断");
+
+    // Download-phase auth_required must also stay intact and un-dismissed when modal opens.
+    es.emit("update_state", {
+      ...BASE_STATUS,
+      state: "auth_required",
+      authRequired: true,
+      authHint: "登录状态已过期，请重新登录后继续更新",
+    });
+    const resAuth = await refreshAppUpdateIfStale(0);
+    assert.equal(resAuth, null);
+    assert.equal(checkCalls, 0);
+    assert.equal(getAppUpdateState().status.state, "auth_required");
+    assert.equal(getAppUpdateState().dismissed, false);
     stop();
   } finally {
     resetGlobalEventsForTest();

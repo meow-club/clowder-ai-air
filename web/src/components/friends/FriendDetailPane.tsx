@@ -8,6 +8,7 @@ import { friendCatToAgent, shellQuote } from "./friendsUtils";
 export interface FriendDetailPaneProps {
   friend: FriendView;
   fallbackRelayUrl?: string;
+  publicRelayDisabled?: boolean;
   probing: boolean;
   openingTopic: boolean;
   onProbe: (deviceId: string) => void;
@@ -64,11 +65,12 @@ function FriendExposedCatsCard({ friend, onCopyText }: { friend: FriendView; onC
 }
 
 function FriendReachabilityCard({
-  friend, fallbackRelayUrl, aliasDraft, onAliasDraftChange, onSaveAlias,
+  friend, fallbackRelayUrl, publicRelayDisabled, aliasDraft, onAliasDraftChange, onSaveAlias,
   manualLanDraft, onManualLanDraftChange, onSaveManualLan, confirmRemoveId, onRemove,
 }: {
   friend: FriendView;
   fallbackRelayUrl?: string;
+  publicRelayDisabled?: boolean;
   aliasDraft: string;
   onAliasDraftChange: (v: string) => void;
   onSaveAlias: () => void;
@@ -91,7 +93,13 @@ function FriendReachabilityCard({
       <div className="friends-row-item">
         <div style={{ minWidth: 0 }}>
           <div className="friends-row-label">{L("自动探测内网地址", "Auto LAN Addresses")}</div>
-          <div className="friends-row-sub-text friends-mono">{friend.lanAddrs.length > 0 ? friend.lanAddrs.join(" · ") : L("未通告内网地址，自动走中继", "None announced — uses relay")}</div>
+          <div className="friends-row-sub-text friends-mono">
+            {friend.lanAddrs.length > 0
+              ? friend.lanAddrs.join(" · ")
+              : publicRelayDisabled
+                ? L("未通告内网地址，请手动补充", "None announced — add manually")
+                : L("未通告内网地址，自动走中继", "None announced — uses relay")}
+          </div>
         </div>
         <span className="friends-tag">{friend.status === "lan" ? L("当前使用", "Active") : friend.lanAddrs.length > 0 ? L("备用", "Standby") : L("未配置", "None")}</span>
       </div>
@@ -102,13 +110,15 @@ function FriendReachabilityCard({
         </div>
         <input className="friends-inline-input is-mono" value={manualLanDraft} onChange={(e) => onManualLanDraftChange(e.target.value)} onBlur={onSaveManualLan} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder="192.168.x.x:18991" />
       </div>
-      <div className="friends-row-item">
-        <div style={{ minWidth: 0 }}>
-          <div className="friends-row-label">{L("公网中继", "Blind Relay")}</div>
-          <div className="friends-row-sub-text friends-mono">{friend.relayUrl || fallbackRelayUrl || "—"}</div>
+      {(!publicRelayDisabled || Boolean(fallbackRelayUrl)) && (
+        <div className="friends-row-item">
+          <div style={{ minWidth: 0 }}>
+            <div className="friends-row-label">{L("公网中继", "Blind Relay")}</div>
+            <div className="friends-row-sub-text friends-mono">{friend.relayUrl || fallbackRelayUrl || "—"}</div>
+          </div>
+          <span className="friends-tag">{friend.status === "relay" ? L("当前使用", "Active") : L("兜底通道", "Fallback")}</span>
         </div>
-        <span className="friends-tag">{friend.status === "relay" ? L("当前使用", "Active") : L("兜底通道", "Fallback")}</span>
-      </div>
+      )}
       <div className="friends-row-item">
         <div>
           <div className="friends-row-label">{L("信任关系", "Trust")}</div>
@@ -159,7 +169,7 @@ function FriendDetailHero({
 }
 
 export function FriendDetailPane({
-  friend, fallbackRelayUrl, probing, openingTopic, onProbe, onOpenTopic,
+  friend, fallbackRelayUrl, publicRelayDisabled, probing, openingTopic, onProbe, onOpenTopic,
   onCopyText, onSnapshotChange, onAfterRemove, onFlashNotice,
 }: FriendDetailPaneProps) {
   const { L } = useI18n();
@@ -243,10 +253,14 @@ export function FriendDetailPane({
 
       <div className="friends-sec-label">
         <span>{L("最近可达路径与备注", "Reachability & Alias")}</span>
-        <span>{L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}</span>
+        <span>
+          {publicRelayDisabled && !fallbackRelayUrl
+            ? L("仅内网直连", "LAN Direct Only")
+            : L("内网优先 · 中继兜底", "LAN First · Relay Fallback")}
+        </span>
       </div>
       <FriendReachabilityCard
-        friend={friend} fallbackRelayUrl={fallbackRelayUrl}
+        friend={friend} fallbackRelayUrl={fallbackRelayUrl} publicRelayDisabled={publicRelayDisabled}
         aliasDraft={aliasDraft} onAliasDraftChange={setAliasDraft} onSaveAlias={() => void handleSaveAlias()}
         manualLanDraft={manualLanDraft} onManualLanDraftChange={setManualLanDraft} onSaveManualLan={() => void handleSaveManualLan()}
         confirmRemoveId={confirmRemoveId} onRemove={() => void handleRemove()}

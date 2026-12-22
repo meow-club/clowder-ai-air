@@ -59,15 +59,49 @@ func TestStaticUIHandlerServesAssetsAndSPAFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown SPA route falls back to index.html", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/topics/123", nil)
+	t.Run("root index.html disables caching", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "<div id='root'>") {
-			t.Fatalf("expected index.html fallback, got %q", rec.Body.String())
+		if got := rec.Header().Get("Cache-Control"); got != "no-cache, no-store, must-revalidate" {
+			t.Fatalf("Cache-Control = %q, want no-cache, no-store, must-revalidate", got)
+		}
+	})
+
+	t.Run("unknown SPA route falls back to index.html with no-store", func(t *testing.T) {
+		for _, target := range []string{"/topics/123", "/projects/my.repo"} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s status = %d, want 200", target, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "<div id='root'>") {
+				t.Fatalf("%s expected index.html fallback, got %q", target, rec.Body.String())
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-cache, no-store, must-revalidate" {
+				t.Fatalf("%s Cache-Control = %q, want no-cache, no-store, must-revalidate", target, got)
+			}
+		}
+	})
+
+	t.Run("missing hashed asset returns 404 instead of index.html", func(t *testing.T) {
+		for _, target := range []string{"/assets/index-oldhash.js", "/assets/style-oldhash.css", "/assets", "/missing.js"} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s status = %d, want 404 (body=%q)", target, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+				t.Fatalf("%s must not return text/html, got %q", target, rec.Header().Get("Content-Type"))
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("%s Cache-Control = %q, want no-store", target, got)
+			}
 		}
 	})
 

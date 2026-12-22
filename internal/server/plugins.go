@@ -25,8 +25,10 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 	AttachPluginRegistries(pm)
 	s.attachPluginLibrarySyncer()
 	syncHostFeedbackPrompt(pm)
+	s.syncHostRelayPolicy()
 	pm.OnReload(func() {
 		syncHostFeedbackPrompt(pm)
+		s.syncHostRelayPolicy()
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()

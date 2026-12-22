@@ -73,6 +73,7 @@ export function SidebarArchiveToast({
 
 function SidebarMainBody({
   state,
+  archivedTopicsLoading,
   pinnedSectionRef,
   onNewTopicWithProject,
   onJumpToPinned,
@@ -80,6 +81,7 @@ function SidebarMainBody({
   rowCtx,
 }: {
   state: SidebarStateResult;
+  archivedTopicsLoading?: boolean;
   pinnedSectionRef: RefObject<HTMLDivElement | null>;
   onNewTopicWithProject?: (projectId: string | null) => void;
   onJumpToPinned: (targetTopicId?: string) => void;
@@ -87,6 +89,14 @@ function SidebarMainBody({
   rowCtx: SidebarRowContext;
 }) {
   const { L } = useI18n();
+
+  if (state.archivedOnly && archivedTopicsLoading && state.regularItems.length === 0) {
+    return (
+      <div className="sb-empty">
+        <span>{L("正在加载已归档话题…", "Loading archived topics…")}</span>
+      </div>
+    );
+  }
 
   if (state.pinnedOnly) {
     return state.pinnedItems.length > 0 ? (
@@ -182,6 +192,7 @@ function SidebarMainBody({
 
 export function SidebarMainSection({
   state,
+  archivedTopicsLoading,
   showPinnedSection,
   filterOpen,
   setFilterOpen,
@@ -193,6 +204,7 @@ export function SidebarMainSection({
   rowCtx,
 }: {
   state: SidebarStateResult;
+  archivedTopicsLoading?: boolean;
   showPinnedSection: boolean;
   filterOpen: boolean;
   setFilterOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -212,9 +224,12 @@ export function SidebarMainSection({
       : state.useProjectGroups
         ? L("项目", "Projects")
         : L("全部话题", "All topics");
-  const mainSectionCount = state.filterActive
-    ? `${state.mainList.length}/${state.pool.length}`
-    : `${state.regularItems.length}`;
+  const mainSectionCount =
+    state.archivedOnly && archivedTopicsLoading && state.pool.length === 0
+      ? "…"
+      : state.filterActive
+        ? `${state.mainList.length}/${state.pool.length}`
+        : `${state.regularItems.length}`;
 
   return (
     <div className="sb-section">
@@ -273,6 +288,7 @@ export function SidebarMainSection({
 
       <SidebarMainBody
         state={state}
+        archivedTopicsLoading={archivedTopicsLoading}
         pinnedSectionRef={pinnedSectionRef}
         onNewTopicWithProject={onNewTopicWithProject}
         onJumpToPinned={onJumpToPinned}
@@ -287,6 +303,7 @@ export function SidebarTopicListArea({
   state,
   topicsCount,
   archivedTopicsCount,
+  archivedTopicsLoading,
   emptyTopicsLabel,
   canReorderTopics,
   listRef,
@@ -304,6 +321,7 @@ export function SidebarTopicListArea({
   state: SidebarStateResult;
   topicsCount: number;
   archivedTopicsCount: number;
+  archivedTopicsLoading?: boolean;
   emptyTopicsLabel: string;
   canReorderTopics: boolean;
   listRef: RefObject<HTMLDivElement | null>;
@@ -351,6 +369,7 @@ export function SidebarTopicListArea({
           {showMainSection && (
             <SidebarMainSection
               state={state}
+              archivedTopicsLoading={archivedTopicsLoading}
               showPinnedSection={showPinnedSection}
               filterOpen={filterOpen}
               setFilterOpen={setFilterOpen}

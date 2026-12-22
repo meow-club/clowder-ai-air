@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,11 +14,13 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
 type Manager struct {
-	mu             sync.Mutex
+	mu             sync.RWMutex
+	writeSeq       uint64
 	problems       []Problem
 	dir            string // e.g. ~/.clowder-l/library
 	homeDir        string // user home dir (overridable in tests)
@@ -30,12 +31,20 @@ type Manager struct {
 	routerStatsFn  func() map[string]MCPRouterServerInfo
 	localeMu       sync.RWMutex
 	localeFn       func() i18n.Locale
+
+	metaCache      *libraryMetaCache
+	targetCache    *targetDetectCache
+	mcpFileCache   *statCache[[]MCPServer]
+	skillMetaCache *statCache[skillMetaEntry]
+	instrFileCache *statCache[string]
+	viewFlight     viewFlightGroup
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
 func (m *Manager) SetClowderBin(bin string) {
 	m.mu.Lock()
 	m.clowderBin = strings.TrimSpace(bin)
+	m.writeSeq++
 	m.mu.Unlock()
 }
 
@@ -45,6 +54,7 @@ func (m *Manager) SetRouterHooks(onChange func(), statsFn func() map[string]MCPR
 	m.mu.Lock()
 	m.onRouterChange = onChange
 	m.routerStatsFn = statsFn
+	m.writeSeq++
 	m.mu.Unlock()
 }
 
@@ -68,11 +78,12 @@ func (m *Manager) resolvedLocale() i18n.Locale {
 	return i18n.LocaleZhCN
 }
 
-// Options customizes Manager paths (mostly for testing).
+// Options customizes Manager paths and cache behavior (mostly for testing).
 type Options struct {
-	HomeDir     string
-	MagpieDir   string
-	DisablePATH bool
+	HomeDir        string
+	MagpieDir      string
+	DisablePATH    bool
+	TargetCacheTTL time.Duration // 0 uses defaultTargetCacheTTL (30s); <0 disables target caching
 }
 
 // DefaultDirForDB returns the library directory sibling to the Clowder SQLite DB file.
@@ -98,10 +109,15 @@ func NewManager(dir string, opts ...Options) *Manager {
 		magpieDir = filepath.Join(home, ".config", "magpie")
 	}
 	return &Manager{
-		dir:       filepath.Clean(dir),
-		homeDir:   filepath.Clean(home),
-		magpieDir: filepath.Clean(magpieDir),
-		usePATH:   !opt.DisablePATH,
+		dir:            filepath.Clean(dir),
+		homeDir:        filepath.Clean(home),
+		magpieDir:      filepath.Clean(magpieDir),
+		usePATH:        !opt.DisablePATH,
+		metaCache:      newLibraryMetaCache(),
+		targetCache:    newTargetDetectCache(opt.TargetCacheTTL),
+		mcpFileCache:   newStatCache[[]MCPServer](),
+		skillMetaCache: newStatCache[skillMetaEntry](),
+		instrFileCache: newStatCache[string](),
 	}
 }
 
@@ -109,57 +125,44 @@ func (m *Manager) Dir() string { return m.dir }
 
 func (m *Manager) metaPath() string { return filepath.Join(m.dir, "library.json") }
 
-func (m *Manager) targets() []*Target {
-	return DetectTargets(m.homeDir, m.usePATH)
+// InvalidateTargetCache drops the cached DetectTargets result so the next read or sync
+// re-probes installed CLIs and desktop apps.
+func (m *Manager) InvalidateTargetCache() {
+	if m.targetCache != nil {
+		m.targetCache.invalidate()
+	}
 }
 
+func (m *Manager) targets() []*Target {
+	if m.targetCache == nil {
+		return DetectTargets(m.homeDir, m.usePATH)
+	}
+	return m.targetCache.get(m.homeDir, m.usePATH, false)
+}
+
+func (m *Manager) targetsFresh() []*Target {
+	if m.targetCache == nil {
+		return DetectTargets(m.homeDir, m.usePATH)
+	}
+	return m.targetCache.get(m.homeDir, m.usePATH, true)
+}
+
+// loadReadOnlyLocked returns a strictly immutable *Library snapshot validated against
+// library.json's file stat metadata. Callers MUST NOT mutate the returned *Library.
+func (m *Manager) loadReadOnlyLocked(loc i18n.Locale) (*Library, bool, error) {
+	if m.metaCache == nil {
+		return readLibraryFromDisk(m.metaPath(), loc)
+	}
+	return m.metaCache.loadReadOnly(m.metaPath(), loc)
+}
+
+// loadLocked returns a fresh mutable clone of the library metadata for write paths.
 func (m *Manager) loadLocked() (*Library, bool, error) {
-	lib := &Library{
-		Version:   1,
-		SkillMode: "link",
-		Instructions: Instructions{
-			Agents: []string{},
-		},
-		MCP:      []MCPServer{},
-		Skills:   []Skill{},
-		Projects: []*Project{},
-		Applied:  map[string]Applied{},
-	}
-	raw, err := os.ReadFile(m.metaPath())
+	lib, isFresh, err := m.loadReadOnlyLocked(m.resolvedLocale())
 	if err != nil {
-		if os.IsNotExist(err) {
-			lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
-			return lib, true, nil
-		}
-		return nil, false, fmt.Errorf("read library.json: %w", err)
+		return nil, false, err
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		lib.Instructions.Sets = defaultFreshInstructionSets(m.resolvedLocale())
-		return lib, true, nil
-	}
-	if err := json.Unmarshal(raw, lib); err != nil {
-		return nil, false, fmt.Errorf("parse library.json: %w", err)
-	}
-	if lib.SkillMode != "copy" {
-		lib.SkillMode = "link"
-	}
-	if lib.Instructions.Agents == nil {
-		lib.Instructions.Agents = []string{}
-	}
-	if lib.MCP == nil {
-		lib.MCP = []MCPServer{}
-	}
-	if lib.Skills == nil {
-		lib.Skills = []Skill{}
-	}
-	if lib.Projects == nil {
-		lib.Projects = []*Project{}
-	}
-	if lib.Applied == nil {
-		lib.Applied = map[string]Applied{}
-	}
-	ensureDefaultSet(lib)
-	return lib, false, nil
+	return cloneLibrary(lib), isFresh, nil
 }
 
 func (m *Manager) materializeFreshBuiltinsLocked(lib *Library, isFresh bool) error {
@@ -190,7 +193,14 @@ func (m *Manager) saveLocked(lib *Library) error {
 		return err
 	}
 	b = append(b, '\n')
-	return atomicWriteFile(m.metaPath(), b, 0o644)
+	if err := atomicWriteFile(m.metaPath(), b, 0o644); err != nil {
+		return err
+	}
+	if m.metaCache != nil {
+		m.metaCache.storeAfterSave(m.metaPath(), lib)
+	}
+	m.writeSeq++
+	return nil
 }
 
 func (m *Manager) syncLocked(lib *Library, targets []*Target) SyncResult {
@@ -200,10 +210,15 @@ func (m *Manager) syncLocked(lib *Library, targets []*Target) SyncResult {
 	m.syncSkills(lib, targets, &res)
 	m.syncProjects(lib, &res)
 	m.problems = res.Problems
+	m.writeSeq++
 	return res
 }
 
 func (m *Manager) mutateAndSync(fn func(lib *Library) error) (SyncResult, error) {
+	return m.mutateAndSyncWithRefresh(false, fn)
+}
+
+func (m *Manager) mutateAndSyncWithRefresh(refreshTargets bool, fn func(lib *Library) error) (SyncResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -220,7 +235,13 @@ func (m *Manager) mutateAndSync(fn func(lib *Library) error) (SyncResult, error)
 	if err := m.saveLocked(lib); err != nil {
 		return SyncResult{}, err
 	}
-	res := m.syncLocked(lib, m.targets())
+	var targets []*Target
+	if refreshTargets {
+		targets = m.targetsFresh()
+	} else {
+		targets = m.targets()
+	}
+	res := m.syncLocked(lib, targets)
 	if err := m.saveLocked(lib); err != nil {
 		return res, err
 	}
@@ -246,11 +267,13 @@ func problemEqual(a, b Problem) bool {
 
 // SyncIfMissingForAllAgents only reconciles new assignments after detection.
 func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err error) {
+	m.InvalidateTargetCache()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer func() {
 		if err != nil {
 			m.problems = append(res.Problems, Problem{Kind: "library", Error: err.Error()})
+			m.writeSeq++
 		}
 	}()
 	lib, _, err := m.loadLocked()
@@ -272,7 +295,7 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 	if len(servers)+len(skills) == 0 {
 		return nil, res, nil
 	}
-	targets := m.targets()
+	targets := m.targetsFresh()
 	for _, t := range targets {
 		if !t.Installed {
 			continue
@@ -303,33 +326,46 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 
 // Sync synchronizes the entire library to all installed agents and configured projects.
 func (m *Manager) Sync() (SyncResult, error) {
-	return m.mutateAndSync(func(_ *Library) error { return nil })
+	return m.mutateAndSyncWithRefresh(true, func(_ *Library) error { return nil })
 }
 
 // View returns the complete read-only snapshot for Web UI and CLI.
 func (m *Manager) View() (View, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	loc := m.resolvedLocale()
+	m.mu.RLock()
+	seq := m.writeSeq
+	m.mu.RUnlock()
 
-	lib, isFresh, err := m.loadLocked()
+	return m.viewFlight.do(viewFlightKey{writeSeq: seq, locale: loc}, func() (View, error) {
+		return m.buildView(loc)
+	})
+}
+
+func (m *Manager) buildView(loc i18n.Locale) (View, error) {
+	m.mu.RLock()
+	lib, isFresh, err := m.loadReadOnlyLocked(loc)
 	if err != nil {
+		m.mu.RUnlock()
 		return View{}, err
 	}
+	problems := slices.Clone(m.problems)
+	routerStatsFn := m.routerStatsFn
+	m.mu.RUnlock()
+
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
-	loc := m.resolvedLocale()
 
 	return View{
-		Problems:              slices.Clone(m.problems),
+		Problems:              problems,
 		Dir:                   m.dir,
 		SkillMode:             lib.SkillMode,
-		Targets:               buildTargetInfoViews(allTargets, lib),
+		Targets:               m.buildTargetInfoViews(allTargets, lib),
 		InstrAgents:           nonNilStrings(lib.Instructions.Agents),
 		InstrExtras:           cloneStringMap(lib.Instructions.Extras),
 		InstrSets:             m.buildInstrSetViews(lib, isFresh, loc),
 		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
 		MCP:                   buildMCPViews(lib),
-		MCPRouter:             m.buildRouterViewLocked(lib, allTargets),
+		MCPRouter:             buildRouterView(lib, allTargets, routerStatsFn),
 		DiscoveredMCP:         m.discoverUnmanagedMCP(lib, allTargets),
 		Skills:                m.buildSkillViews(lib),
 		Projects:              buildProjectViews(lib),
@@ -338,12 +374,12 @@ func (m *Manager) View() (View, error) {
 	}, nil
 }
 
-func buildTargetInfoViews(allTargets []*Target, lib *Library) []TargetInfo {
+func (m *Manager) buildTargetInfoViews(allTargets []*Target, lib *Library) []TargetInfo {
 	targetInfos := make([]TargetInfo, 0, len(allTargets))
 	for _, t := range allTargets {
 		if t.Installed {
-			info := t.ToInfo()
-			info.AppliedMCP = lib.Applied[t.ID].MCP
+			info := t.toInfo(m.readTargetInstrTextCached)
+			info.AppliedMCP = slices.Clone(lib.Applied[t.ID].MCP)
 			targetInfos = append(targetInfos, info)
 		}
 	}
@@ -353,7 +389,7 @@ func buildTargetInfoViews(allTargets []*Target, lib *Library) []TargetInfo {
 func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool, loc i18n.Locale) []InstrSetView {
 	sets := make([]InstrSetView, 0, len(lib.Instructions.Sets))
 	for _, s := range lib.Instructions.Sets {
-		text := m.readSetTextForState(s.ID, isFresh)
+		text := m.readSetTextCachedForState(s.ID, isFresh, loc)
 		name := s.Name
 		if s.ID == DefaultSetID && (strings.TrimSpace(name) == "" || name == "默认全局指令" || name == "Default Global Instructions") {
 			name = i18n.Pick(loc, "默认全局指令", "Default Global Instructions")
@@ -362,15 +398,25 @@ func (m *Manager) buildInstrSetViews(lib *Library, isFresh bool, loc i18n.Locale
 		if isBuiltin {
 			name = localizedBuiltinSetName(name, tpl, loc)
 		}
+		truncated := false
+		if v, ok := store.ClipRunes(name, store.MaxTitleRunes); ok {
+			name = v
+			truncated = true
+		}
+		if v, ok := store.ClipBytes(text, store.MaxContentBytes); ok {
+			text = v
+			truncated = true
+		}
 		sets = append(sets, InstrSetView{
-			ID:      s.ID,
-			Name:    name,
-			On:      s.On,
-			Agents:  nonNilStrings(s.Agents),
-			Picked:  s.Picked,
-			Text:    text,
-			Lines:   countNonEmptyLines(text),
-			Builtin: isBuiltin,
+			ID:        s.ID,
+			Name:      name,
+			On:        s.On,
+			Agents:    nonNilStrings(s.Agents),
+			Picked:    s.Picked,
+			Text:      text,
+			Lines:     countNonEmptyLines(text),
+			Builtin:   isBuiltin,
+			Truncated: truncated,
 		})
 	}
 	return sets
@@ -386,14 +432,37 @@ func localizedBuiltinSetName(stored string, tpl BuiltinInstrTemplate, loc i18n.L
 	return stored
 }
 
+func (m *Manager) readSkillMetaCached(skillDir string) (name, description string, hasSkillMD bool) {
+	if m.skillMetaCache == nil {
+		return readSkillMeta(skillDir)
+	}
+	mdPath := filepath.Join(skillDir, "SKILL.md")
+	ent, ok := m.skillMetaCache.getOrLoad(filepath.Clean(mdPath), mdPath, func() (skillMetaEntry, bool) {
+		n, d, has := readSkillMeta(skillDir)
+		if !has {
+			return skillMetaEntry{}, false
+		}
+		return skillMetaEntry{name: n, description: d, hasSkillMD: true}, true
+	})
+	if !ok {
+		return "", "", false
+	}
+	return ent.name, ent.description, ent.hasSkillMD
+}
+
 func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 	skills := make([]SkillView, 0, len(lib.Skills))
 	for _, sk := range lib.Skills {
 		p := m.skillPath(sk.Name)
-		_, liveDesc, hasMD := readSkillMeta(p)
+		_, liveDesc, hasMD := m.readSkillMetaCached(p)
 		desc := sk.Description
 		if liveDesc != "" {
 			desc = liveDesc
+		}
+		truncated := false
+		if v, ok := store.ClipRunes(desc, store.MaxSummaryRunes); ok {
+			desc = v
+			truncated = true
 		}
 		skills = append(skills, SkillView{
 			Name:        sk.Name,
@@ -405,6 +474,7 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 			Path:        p,
 			HasSkillMD:  hasMD,
 			UpdatedAt:   sk.UpdatedAt,
+			Truncated:   truncated,
 		})
 	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Name < skills[j].Name })
@@ -413,9 +483,11 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 
 func buildMCPViews(lib *Library) []MCPServer {
 	mcpList := make([]MCPServer, len(lib.MCP))
-	copy(mcpList, lib.MCP)
-	for i := range mcpList {
-		mcpList[i].Agents = nonNilStrings(mcpList[i].Agents)
+	for i, srv := range lib.MCP {
+		mcpList[i] = cloneMCPServer(srv)
+		if v, ok := store.ClipRunes(mcpList[i].Note, store.MaxSummaryRunes); ok {
+			mcpList[i].Note = v
+		}
 	}
 	sort.Slice(mcpList, func(i, j int) bool { return mcpList[i].Name < mcpList[j].Name })
 	return mcpList
@@ -427,17 +499,24 @@ func buildProjectViews(lib *Library) []ProjectView {
 		fi, serr := os.Stat(p.Dir)
 		exists := serr == nil && fi.IsDir()
 		_, inGit := gitOf(p.Dir)
+		instr := p.Instr
+		truncated := false
+		if v, ok := store.ClipBytes(instr, store.MaxContentBytes); ok {
+			instr = v
+			truncated = true
+		}
 		projects = append(projects, ProjectView{
 			Dir:         p.Dir,
 			Name:        filepath.Base(p.Dir),
 			Exists:      exists,
 			InGit:       inGit,
 			Copy:        p.Copy,
-			Instr:       p.Instr,
+			Instr:       instr,
 			InstrAgents: nonNilStrings(p.InstrAgents),
 			Skills:      cloneStringSliceMap(p.Skills),
 			Servers:     cloneStringSliceMap(p.Servers),
 			PlacedCount: len(p.Placed) + len(p.MadeFiles) + len(p.InstrFiles),
+			Truncated:   truncated,
 		})
 	}
 	return projects

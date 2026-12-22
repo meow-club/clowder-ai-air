@@ -413,3 +413,55 @@ func TestScheduleCheckCLIProposeTestAndRun(t *testing.T) {
 		t.Fatalf("expected checkCmd cleared after update approval, got %+v (err=%v)", updated, err)
 	}
 }
+
+func TestAskCLIDoubleDashPreservesDashTitle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "cli-ask-dd.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "mock-cli", Name: "mock-cli", DisplayName: "斑斑",
+		Adapter: "mock", Model: "mock-v1", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "CLI -- 拍板测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for _, want := range []string{"- 是否直接合入？", "--help"} {
+		var out bytes.Buffer
+		err := runAskCLI([]string{
+			"--api", ts.URL,
+			"--topic", tp.ID,
+			"--from", "mock-cli",
+			"--option", "是",
+			"--option", "否",
+			"--json",
+			"--",
+			want,
+		}, dbPath, &out)
+		if err != nil {
+			t.Fatalf("runAskCLI(-- %q) failed: %v", want, err)
+		}
+		var res store.Approval
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatalf("decode ask JSON: %v (%s)", err, out.String())
+		}
+		if res.Title != want {
+			t.Fatalf("ask title = %q, want %q", res.Title, want)
+		}
+	}
+}

@@ -142,7 +142,7 @@ func (s *Server) handleBrowserClean(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg browser.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decodeJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

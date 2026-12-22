@@ -148,9 +148,11 @@ function resolveUpdateModalCopy({
     ? L("刷新页面", "Reload page")
     : status.state === "waiting_idle"
       ? L("立即重启", "Restart now")
-      : effectiveErr && !update.checkError
-        ? L("重试更新", "Retry update")
-        : L("立即更新", "Update now");
+      : status.state === "auth_required"
+        ? L("重新登录并更新", "Sign in & update")
+        : effectiveErr && !update.checkError
+          ? L("重试更新", "Retry update")
+          : L("立即更新", "Update now");
 
   return { title, subtitle, busyLabel, busyBannerText, effectiveErr, confirmLabel };
 }

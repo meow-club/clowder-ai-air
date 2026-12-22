@@ -161,6 +161,12 @@ func normalizePublishWorkParams(p *PublishWorkParams) error {
 	if p.Title == "" {
 		p.Title = p.FileName
 	}
+	if err := CheckMaxRunes("title", p.Title, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("note", p.Note, MaxSummaryRunes); err != nil {
+		return err
+	}
 	if p.FileName == "" {
 		return errors.New("work fileName is required")
 	}
@@ -466,6 +472,9 @@ func (s *Store) UpdateWorkTitle(ctx context.Context, id, title string) (Work, er
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return Work{}, errors.New("title is required")
+	}
+	if err := CheckMaxRunes("title", title, MaxTitleRunes); err != nil {
+		return Work{}, err
 	}
 	now := formatSortableTimestamp(time.Now())
 	res, err := s.db.ExecContext(ctx, `UPDATE works SET title = ?, updated_at = ? WHERE id = ?`, title, now, id)

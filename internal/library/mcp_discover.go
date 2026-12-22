@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ func (m *Manager) discoverUnmanagedMCP(lib *Library, targets []*Target) []Discov
 		}
 		seen[cleanPath] = true
 
-		found := readAgentMCPServers(t.MCPPath, t.MCPFormat)
+		found := m.readAgentMCPServersCached(t.MCPPath, t.MCPFormat)
 		for _, srv := range found {
 			if known[srv.Name] || strings.EqualFold(srv.Name, RouterEntryName) {
 				continue
@@ -45,10 +46,10 @@ func (m *Manager) discoverUnmanagedMCP(lib *Library, targets []*Target) []Discov
 				AgentName: t.Name,
 				Transport: srv.Transport,
 				Command:   srv.Command,
-				Args:      srv.Args,
-				Env:       srv.Env,
+				Args:      slices.Clone(srv.Args),
+				Env:       cloneStringMap(srv.Env),
 				URL:       srv.URL,
-				Headers:   srv.Headers,
+				Headers:   cloneStringMap(srv.Headers),
 			})
 		}
 	}
@@ -59,6 +60,20 @@ func (m *Manager) discoverUnmanagedMCP(lib *Library, targets []*Target) []Discov
 		return out[i].AgentID < out[j].AgentID
 	})
 	return out
+}
+
+func (m *Manager) readAgentMCPServersCached(path string, format mcpFormat) []MCPServer {
+	if format == fmtDsh {
+		return nil
+	}
+	if m.mcpFileCache == nil {
+		return readAgentMCPServers(path, format)
+	}
+	key := string(format) + "\x00" + filepath.Clean(path)
+	srvs, _ := m.mcpFileCache.getOrLoad(key, path, func() ([]MCPServer, bool) {
+		return readAgentMCPServers(path, format), true
+	})
+	return srvs
 }
 
 func readAgentMCPServers(path string, format mcpFormat) []MCPServer {

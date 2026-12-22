@@ -124,3 +124,66 @@ func TestCompanionLoopCLIAddUpdateTopicAndList(t *testing.T) {
 		}
 	}
 }
+
+func TestCompanionSayCLIDoubleDashPreservesDashContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args func(apiURL string) []string
+		want string
+	}{
+		{"double dash bullet", func(u string) []string { return []string{"say", "--api", u, "--json", "--", "- say bullet"} }, "- say bullet"},
+		{"double dash short flag", func(u string) []string { return []string{"say", "--api", u, "--json", "--", "-x"} }, "-x"},
+		{"double dash help", func(u string) []string { return []string{"say", "--api", u, "--json", "--", "--help"} }, "--help"},
+		{"markdown bullet without double dash", func(u string) []string { return []string{"say", "--api", u, "--json", "- 直接说列表"} }, "- 直接说列表"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			defer st.Close()
+
+			ctx := context.Background()
+			if _, err := st.CreateAgent(ctx, store.Agent{
+				ID: "antigravity", Name: "banban", DisplayName: "斑斑", Adapter: "mock", Available: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			reg := runtime.NewDefaultRegistry()
+			eng := engine.New(st, reg)
+			srv := server.New(st, eng, reg)
+			defer srv.Close()
+			srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg))
+
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+
+			var out bytes.Buffer
+			if err := runCompanionCLI(tc.args(ts.URL), "", &out); err != nil {
+				t.Fatalf("runCompanionCLI failed: %v\nout=%s", err, out.String())
+			}
+			var res companion.SayResult
+			if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+				t.Fatalf("decode companion say json: %v (raw: %s)", err, out.String())
+			}
+			if res.Gated || res.TopicID == "" || res.MessageID == "" {
+				t.Fatalf("unexpected companion say result: %+v", res)
+			}
+			msgs, err := st.ListMessages(ctx, res.TopicID, 0)
+			if err != nil || len(msgs) == 0 {
+				t.Fatalf("list companion messages: %v (len=%d)", err, len(msgs))
+			}
+			last := msgs[len(msgs)-1]
+			if last.Content != tc.want {
+				t.Fatalf("companion say content = %q, want %q", last.Content, tc.want)
+			}
+		})
+	}
+
+	var badOut bytes.Buffer
+	if err := runCompanionCLI([]string{"say", "--api", "http://127.0.0.1:1", "--typo", "hi"}, "", &badOut); err == nil {
+		t.Fatalf("expected error for unknown flag --typo in companion say")
+	}
+}

@@ -48,6 +48,26 @@ export * from "./topicsTypes.ts";
 const suggestPath = (id: string) =>
   "/api/v1/projects/" + encodeURIComponent(id) + "/topic-groups/suggest/";
 
+export interface ListTopicsOptions {
+  archived?: "only" | "all";
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListTopicsResponse {
+  topics: Topic[];
+  archivedCount: number;
+}
+
+function buildListTopicsQuery(opts?: ListTopicsOptions): string {
+  const qs = new URLSearchParams();
+  if (opts?.archived) qs.set("archived", opts.archived);
+  if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
+  if (opts?.offset && opts.offset > 0) qs.set("offset", String(opts.offset));
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
 export const topicsApi = {
   // UI Style & Locale
   getUIStyle: (opts?: { timeoutMs?: number }) =>
@@ -130,10 +150,17 @@ export const topicsApi = {
     req<void>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Topics
-  listTopics: (opts?: { archived?: "only" | "all" }) => {
-    const qs = opts?.archived ? `?archived=${encodeURIComponent(opts.archived)}` : "";
-    return req<{ topics: Topic[] }>(`/api/v1/topics${qs}`).then((r) => r.topics);
-  },
+  listTopics: (opts?: ListTopicsOptions) =>
+    req<{ topics: Topic[]; archivedCount?: number }>(
+      `/api/v1/topics${buildListTopicsQuery(opts)}`,
+    ).then((r) => r.topics),
+  listTopicsWithMeta: (opts?: ListTopicsOptions): Promise<ListTopicsResponse> =>
+    req<{ topics: Topic[]; archivedCount?: number }>(
+      `/api/v1/topics${buildListTopicsQuery(opts)}`,
+    ).then((r) => ({
+      topics: r.topics,
+      archivedCount: typeof r.archivedCount === "number" ? r.archivedCount : 0,
+    })),
   getTopic: (id: string) =>
     req<{
       topic: Topic;

@@ -20,17 +20,13 @@ func TestReadyAdaptersFromHarnesses(t *testing.T) {
 	detected := []runtime.DetectedHarness{
 		{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 		{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
-		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn, CompatStatus: runtime.CompatStatusCompatible},
+		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		{ID: "grok", Installed: false, AuthStatus: runtime.AuthStateLoggedIn},
-		{ID: "gemini", Installed: true, AuthStatus: runtime.AuthStateLoggedIn, CompatStatus: runtime.CompatStatusOutdated},
-		{ID: "kimi", Installed: true, AuthStatus: runtime.AuthStateLoggedIn, CompatStatus: runtime.CompatStatusIncompatible},
-		{ID: "devin", Installed: true, AuthStatus: runtime.AuthStateLoggedIn, CompatStatus: runtime.CompatStatusUnknown},
+		{ID: "gemini", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		{ID: "pi", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 	}
 	got := readyAdaptersFromHarnesses(detected)
-	// Auto-provisioning only accepts explicitly confirmed compatible + logged_in adapters.
-	// Unknown compatibility, unknown auth, logged_out, outdated, and incompatible are excluded.
-	want := []string{"claude"}
+	want := []string{"claude", "gemini", "codex", "pi"}
 	if len(got) != len(want) {
 		t.Fatalf("expected %v, got %v", want, got)
 	}
@@ -38,123 +34,6 @@ func TestReadyAdaptersFromHarnesses(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("expected %v, got %v", want, got)
 		}
-	}
-}
-
-func TestPreserveCachedLiveModelsChecksPathVersionAndCompat(t *testing.T) {
-	t.Parallel()
-	cached := []runtime.DetectedHarness{
-		{ID: "claude", Installed: true, Path: "/bin/claude", Version: "v2.1.41", ModelsSource: "live", Models: []string{"m-old"}},
-		{ID: "codex", Installed: true, Path: "/bin/codex", Version: "v0.100.0", ModelsSource: "live", Models: []string{"gpt-old"}},
-		{ID: "gemini", Installed: true, Path: "/bin/gemini", Version: "v0.55.0", ModelsSource: "live", Models: []string{"gem-old"}},
-	}
-	detected := []runtime.DetectedHarness{
-		// Same path/version, compatible -> inherit.
-		{ID: "claude", Installed: true, Path: "/bin/claude", Version: "v2.1.41", ModelsSource: "fallback", CompatStatus: runtime.CompatStatusUnknown},
-		// Version changed -> do NOT inherit.
-		{ID: "codex", Installed: true, Path: "/bin/codex", Version: "v0.179.0", ModelsSource: "fallback", CompatStatus: runtime.CompatStatusUnknown},
-		// Marked outdated -> do NOT inherit.
-		{ID: "gemini", Installed: true, Path: "/bin/gemini", Version: "v0.55.0", ModelsSource: "fallback", CompatStatus: runtime.CompatStatusOutdated},
-	}
-	preserveCachedLiveModels(detected, cached)
-	if detected[0].ModelsSource != "live" || len(detected[0].Models) != 1 || detected[0].Models[0] != "m-old" {
-		t.Fatalf("expected claude to inherit live models when path/version match, got %+v", detected[0])
-	}
-	if detected[1].ModelsSource != "fallback" {
-		t.Fatalf("expected codex NOT to inherit live models after version change, got %+v", detected[1])
-	}
-	if detected[2].ModelsSource != "fallback" {
-		t.Fatalf("expected gemini NOT to inherit live models when outdated, got %+v", detected[2])
-	}
-}
-
-func TestEvaluateSingleAgentReadinessOutdatedBeforeAccountBinding(t *testing.T) {
-	t.Parallel()
-	srv := &Server{}
-	harnessMap := map[string]runtime.DetectedHarness{
-		"claude": {
-			ID:           "claude",
-			Installed:    true,
-			Version:      "v1.0.0",
-			MinVersion:   "2.1.41",
-			CompatStatus: runtime.CompatStatusOutdated,
-		},
-		"codex": {
-			ID:           "codex",
-			Installed:    true,
-			CompatStatus: runtime.CompatStatusUnknown,
-		},
-	}
-	outdatedAgent := srv.evaluateSingleAgentReadiness(
-		store.Agent{ID: "a1", Adapter: "claude", AccountID: "acct-explicit"},
-		"zh-CN",
-		harnessMap,
-		nil,
-	)
-	if !outdatedAgent.RuntimeUnavailable || outdatedAgent.RuntimeUnavailableKind != "outdated_cli" {
-		t.Fatalf("expected outdated_cli even with explicit AccountID, got %+v", outdatedAgent)
-	}
-	unknownAgent := srv.evaluateSingleAgentReadiness(
-		store.Agent{ID: "a2", Adapter: "codex"},
-		"zh-CN",
-		harnessMap,
-		nil,
-	)
-	if unknownAgent.RuntimeUnavailable {
-		t.Fatalf("expected unknown compatStatus to remain callable, got %+v", unknownAgent)
-	}
-}
-
-func TestSyncDetectedAgentsReturnsCreatedOnBlankInstall(t *testing.T) {
-	isolateAccountsTestEnv(t)
-	st, err := store.Open(filepath.Join(t.TempDir(), "sync-created.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg)
-	srv := New(st, eng, reg)
-	defer srv.Close()
-
-	srv.detectHarnessesFn = func(_ context.Context) []runtime.DetectedHarness {
-		return []runtime.DetectedHarness{
-			{
-				ID:           "claude",
-				Installed:    true,
-				Path:         "/usr/local/bin/claude",
-				Version:      "v2.1.353",
-				CompatStatus: runtime.CompatStatusCompatible,
-				AuthStatus:   runtime.AuthStateLoggedIn,
-			},
-		}
-	}
-
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	resp, err := http.Post(ts.URL+"/api/v1/agents/sync-detected", "application/json", bytes.NewReader([]byte(`{}`)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-	var out struct {
-		Created       []store.Agent `json:"created"`
-		Agents        []store.Agent `json:"agents"`
-		ReadyAdapters []string      `json:"readyAdapters"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Created) != 1 || out.Created[0].Adapter != "claude" {
-		t.Fatalf("expected 1 created claude agent on first blank-install rescan, got %+v", out)
-	}
-	if len(out.Agents) != 1 || len(out.ReadyAdapters) != 1 || out.ReadyAdapters[0] != "claude" {
-		t.Fatalf("unexpected agents/readyAdapters: %+v", out)
 	}
 }
 
@@ -178,7 +57,7 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv.SetAccountsManager(acctMgr)
 		srv.harnessesMu.Lock()
 		srv.harnessesCache = []runtime.DetectedHarness{
-			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, CompatStatus: runtime.CompatStatusCompatible},
+			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
 		}
 		srv.harnessesMu.Unlock()
 
@@ -322,7 +201,7 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv.SetAccountsManager(acctMgr)
 		srv.harnessesMu.Lock()
 		srv.harnessesCache = []runtime.DetectedHarness{
-			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, CompatStatus: runtime.CompatStatusCompatible},
+			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
 		}
 		srv.harnessesMu.Unlock()
 

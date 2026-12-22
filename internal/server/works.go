@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -178,6 +178,7 @@ func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		s.decorateWork(&list[i])
 	}
+	clipWorksForRead(list)
 	writeJSON(w, http.StatusOK, map[string]any{"works": list})
 }
 
@@ -193,6 +194,7 @@ func (s *Server) handleGetWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.decorateWork(&work)
+	clipWorkForRead(&work)
 	writeJSON(w, http.StatusOK, work)
 }
 
@@ -207,7 +209,7 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxWorkMediaBytes+512*1024)
+	r.Body = http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxWorkMediaBytes+512*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		if hasHostPathError(err) {
 			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))
@@ -229,9 +231,13 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 
 	silent := strings.TrimSpace(r.FormValue("silent"))
 	openInApp := strings.TrimSpace(r.FormValue("open"))
+	sourcePath := r.FormValue("sourcePath")
+	if relay.IsRemoteTunnel(r.Context()) {
+		sourcePath = ""
+	}
 	result, status, err := s.publishWork(r.Context(), workPublishInput{
 		Root: worksRoot, File: file, FileName: header.Filename, TopicID: r.FormValue("topicId"), AgentID: r.FormValue("agentId"),
-		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: r.FormValue("sourcePath"),
+		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: sourcePath,
 		Silent: silent == "1" || strings.EqualFold(silent, "true"),
 		Open:   openInApp == "1" || strings.EqualFold(openInApp, "true"),
 	})
@@ -270,6 +276,12 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 	}
 	agentID, agentName := s.resolveWorkAgentMeta(ctx, in.AgentID)
 	slug, title := buildWorkSlugAndTitle(in.Slug, in.Title, topicID, fileName)
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
+	if err := store.CheckMaxRunes("note", in.Note, store.MaxSummaryRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
 
 	tmpPath, totalSize, writtenTail, status, err := stageWorkUploadTemp(in.Root, head, in.File, maxBytes, kind)
 	if err != nil {
@@ -329,6 +341,9 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		}
 		if createdWorkDir != "" {
 			_ = procutil.Remove(createdWorkDir)
+		}
+		if errors.Is(err, store.ErrFieldTooLong) {
+			return workPublication{}, http.StatusBadRequest, err
 		}
 		if hasHostPathError(err) || strings.Contains(err.Error(), in.Root) {
 			status, safeErr := sanitizeStorageWriteError(err, "failed to save work snapshot")
@@ -522,7 +537,7 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

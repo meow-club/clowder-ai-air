@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -151,6 +153,133 @@ func TestLocalEventsLoopbackGuardAndZeroConfig(t *testing.T) {
 	h.ServeHTTP(recLocal, reqLocal)
 	if recLocal.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 for local event, got %d body=%s", recLocal.Code, recLocal.Body.String())
+	}
+	eng.Wait()
+}
+
+func TestIngressRateLimitAndLocalEndpointsUnthrottled(t *testing.T) {
+	t.Parallel()
+	srv, eng := setupIngressTestServer(t)
+
+	// Install deterministic clock and low limit (3 req / 60s) for fast, flake-free testing.
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	limiter := newIngestRateLimiter(3, time.Minute)
+	limiter.nowFn = func() time.Time { return now }
+	srv.ingestLimiter = limiter
+
+	h := srv.Handler()
+
+	createSource := func(id string) string {
+		t.Helper()
+		body := `{"id":"` + id + `","name":"` + id + `","defaultMode":"record"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingress/sources", bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create source %s: status=%d body=%s", id, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode source %s: %v", id, err)
+		}
+		return out.Token
+	}
+
+	tokenA := createSource("src-a")
+	tokenB := createSource("src-b")
+
+	postIngest := func(sourceID, token, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/"+sourceID, bytes.NewBufferString(payload))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Unauthenticated spam must return 401 and must NOT consume source A's quota.
+	for i := 0; i < 6; i++ {
+		rec := postIngest("src-a", "bad-token", `{"title":"spam","body":"unauthorized"}`)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth request #%d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+
+	// 2. First 3 authenticated requests for src-a succeed within limit.
+	for i := 0; i < 3; i++ {
+		rec := postIngest("src-a", tokenA, `{"title":"ok","body":"within quota"}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("src-a request #%d: expected 202, got %d body=%s", i+1, rec.Code, rec.Body.String())
+		}
+		now = now.Add(5 * time.Second)
+	}
+
+	// 3. 4th request inside the 60s window returns 429 with valid Retry-After header.
+	recLimited := postIngest("src-a", tokenA, `{"title":"over","body":"throttled"}`)
+	if recLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("src-a 4th request: expected 429, got %d body=%s", recLimited.Code, recLimited.Body.String())
+	}
+	retryAfterRaw := recLimited.Header().Get("Retry-After")
+	retrySecs, err := strconv.Atoi(retryAfterRaw)
+	if err != nil || retrySecs < 1 || retrySecs > 60 {
+		t.Fatalf("expected valid Retry-After seconds in [1,60], got %q", retryAfterRaw)
+	}
+
+	// 4. Independent source src-b is completely unaffected by src-a's 429.
+	recB := postIngest("src-b", tokenB, `{"title":"ok-b","body":"independent bucket"}`)
+	if recB.Code != http.StatusAccepted {
+		t.Fatalf("src-b request: expected 202, got %d body=%s", recB.Code, recB.Body.String())
+	}
+
+	// 5. Advancing past the window restores src-a quota and lazily sweeps expired idle buckets.
+	now = now.Add(65 * time.Second)
+	recRecovered := postIngest("src-a", tokenA, `{"title":"recovered","body":"window expired"}`)
+	if recRecovered.Code != http.StatusAccepted {
+		t.Fatalf("src-a after window: expected 202, got %d body=%s", recRecovered.Code, recRecovered.Body.String())
+	}
+	limiter.mu.RLock()
+	_, hasExpiredB := limiter.buckets["src-b"]
+	limiter.mu.RUnlock()
+	if hasExpiredB {
+		t.Fatalf("expected lazy sweep to evict expired idle bucket src-b")
+	}
+
+	// 6. Deleting an ingress source drops its bucket immediately.
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/ingress/sources/src-a", nil)
+	recDel := httptest.NewRecorder()
+	h.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("delete src-a: expected 200, got %d", recDel.Code)
+	}
+	limiter.mu.RLock()
+	_, hasDeletedA := limiter.buckets["src-a"]
+	limiter.mu.RUnlock()
+	if hasDeletedA {
+		t.Fatalf("expected deleted source bucket src-a to be evicted")
+	}
+
+	// 7. Loopback local endpoints (POST /api/v1/local/events & POST /api/v1/topics) are NEVER rate-limited.
+	for i := 0; i < 6; i++ {
+		reqLocal := httptest.NewRequest(http.MethodPost, "/api/v1/local/events", bytes.NewBufferString(`{"source":"local-ci","body":"burst ok","mode":"record"}`))
+		reqLocal.Host = "127.0.0.1:3030"
+		reqLocal.RemoteAddr = "127.0.0.1:44444"
+		recLocal := httptest.NewRecorder()
+		h.ServeHTTP(recLocal, reqLocal)
+		if recLocal.Code != http.StatusAccepted {
+			t.Fatalf("local/events #%d: expected 202 without rate limit, got %d body=%s", i+1, recLocal.Code, recLocal.Body.String())
+		}
+
+		reqTopic := httptest.NewRequest(http.MethodPost, "/api/v1/topics", bytes.NewBufferString(`{"title":"local burst topic"}`))
+		reqTopic.Host = "127.0.0.1:3030"
+		reqTopic.RemoteAddr = "127.0.0.1:44444"
+		recTopic := httptest.NewRecorder()
+		h.ServeHTTP(recTopic, reqTopic)
+		if recTopic.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/topics #%d: expected 201 without rate limit, got %d body=%s", i+1, recTopic.Code, recTopic.Body.String())
+		}
 	}
 	eng.Wait()
 }

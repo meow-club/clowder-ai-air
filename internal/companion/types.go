@@ -50,6 +50,7 @@ type Memory struct {
 	Sources       []string `json:"sources"`
 	UpdatedAt     string   `json:"updatedAt,omitempty"`
 	SortOrder     int      `json:"sortOrder"`
+	Truncated     bool     `json:"truncated,omitempty"`
 }
 
 // OpenLoop represents an unresolved personal follow-up ("挂念") tracked by the main cat.
@@ -65,6 +66,7 @@ type OpenLoop struct {
 	SourceTopicTitle string `json:"sourceTopicTitle,omitempty"`
 	CreatedAt        string `json:"createdAt"`
 	UpdatedAt        string `json:"updatedAt"`
+	Truncated        bool   `json:"truncated,omitempty"`
 }
 
 // Snapshot is the unified JSON view exposed by GET /api/v1/companion and SSE updates.

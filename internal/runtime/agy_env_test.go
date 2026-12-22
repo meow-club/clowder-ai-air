@@ -68,10 +68,7 @@ func TestAgyChildEnvironment(t *testing.T) {
 		}
 	}
 	checkAntigravityAuth(ctx, agy)
-	if _, err := os.Stat(file); err == nil {
-		raw, _ := os.ReadFile(file)
-		t.Fatalf("checkAntigravityAuth must not spawn agy login --status in background probes, got %q", raw)
-	}
+	check("true login --status")
 	probeBinaryVersion(ctx, agy)
 	check("true --version")
 	probeAntigravityModels(ctx, agy)
