@@ -335,9 +335,8 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 			}
 
 			// Verify memory amplification is bounded: client reader must never be drained to 32 MiB.
-			// Linux loopback socket buffers can absorb a few extra MiB while streaming chunked
-			// bodies before the 413 closes the connection; keep the margin far below 32 MiB.
-			maxExpectedRead := tc.limit + (8 << 20)
+			// Allow a small transport buffer margin above the route limit.
+			maxExpectedRead := tc.limit + (2 << 20)
 			if got := reader.bytesRead.Load(); got > maxExpectedRead {
 				t.Fatalf("expected bounded read <= %d bytes, but client read %d bytes out of %d", maxExpectedRead, got, oversizedBytes)
 			}
