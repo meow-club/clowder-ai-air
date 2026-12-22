@@ -9512,6 +9512,110 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "4a653e0d",
+      "fullHash": "4a653e0dec8ec8a7ee7a6313867ced99a5922b85",
+      "tag": "",
+      "ts": 1797963371,
+      "msg": "feat(web,desktop): 内置浏览器模式 A 协同操控 UX 与开箱绿灯注册 (3/4) (#264)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 15941634,
+          "bytes": 5165472,
+          "allocs": 5797,
+          "mbps": 175.13
+        },
+        "ClaudeParserLongReply": {
+          "ns": 8858500,
+          "bytes": 4327511,
+          "allocs": 5582,
+          "mbps": 289.74
+        },
+        "CodexParserLongReply": {
+          "ns": 13601781,
+          "bytes": 3359435,
+          "allocs": 4069,
+          "mbps": 188.13
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1506479,
+          "bytes": 2501575,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 973197,
+          "bytes": 368700,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 61310,
+          "bytes": 113953,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 175242,
+          "bytes": 282871,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 3808984,
+          "bytes": 1087236,
+          "allocs": 13653
+        },
+        "ListAttentionTopics300": {
+          "ns": 202773,
+          "bytes": 27407,
+          "allocs": 354
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9126000,
+          "bytes": 11075942,
+          "allocs": 1765
+        },
+        "SearchFTS3000Messages": {
+          "ns": 3012644,
+          "bytes": 190754,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 52885,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 202919,
+          "bytes": 288447,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 22923682,
+          "bytes": 9172597,
+          "allocs": 73475
+        },
+        "HTTPListTopics300": {
+          "ns": 3905835,
+          "bytes": 1781807,
+          "allocs": 13722
+        },
+        "HTTPInbox300": {
+          "ns": 340150,
+          "bytes": 45001,
+          "allocs": 529
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 9267522,
+          "bytes": 12656247,
+          "allocs": 947
+        },
+        "SSEStream200Deltas": {
+          "ns": 506414,
+          "bytes": 269283,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
