@@ -59,7 +59,11 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 		"clientCapabilities": map[string]any{},
 		"clientInfo":         map[string]any{"name": "clowder-probe", "version": "2.0"},
 	}); err != nil {
-		recordProbeError(ctx, strings.TrimSpace("initialize: "+err.Error()+" "+conn.StderrTail()))
+		if IsCoreRPCMethodNotFound(err.Error()) {
+			recordProbeError(ctx, `unknown command "acp"`)
+		} else if tail := conn.StderrTail(); IsProtocolIncompatibleError(tail) {
+			recordProbeError(ctx, tail)
+		}
 		return probedModelsResult{}, false
 	}
 
@@ -68,7 +72,11 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 		"mcpServers": []any{},
 	})
 	if err != nil {
-		recordProbeError(ctx, strings.TrimSpace("session/new: "+err.Error()+" "+conn.StderrTail()))
+		if IsCoreRPCMethodNotFound(err.Error()) {
+			recordProbeError(ctx, `unknown command "acp"`)
+		} else if tail := conn.StderrTail(); IsProtocolIncompatibleError(tail) {
+			recordProbeError(ctx, tail)
+		}
 		return probedModelsResult{}, false
 	}
 

@@ -199,29 +199,23 @@ func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
 	return ready
 }
 
-func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
+func (s *Server) isAdapterCompatibleForProvision(ctx context.Context, adapter string) bool {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
 	if adp == "" {
 		return false
 	}
-	if hm := s.snapshotHarnessesMap(); hm != nil {
-		if h, ok := hm[adp]; ok {
-			if !h.Installed {
-				return false
-			}
-			if h.CompatStatus == runtime.CompatStatusOutdated || h.CompatStatus == runtime.CompatStatusIncompatible {
-				return false
-			}
-			return true
+	hm := s.snapshotHarnessesMap()
+	if hm == nil && ctx != nil {
+		if detected, err := s.getHarnesses(ctx, false); err == nil && len(detected) > 0 {
+			hm = s.snapshotHarnessesMap()
 		}
-		return false
 	}
-	sp, ok := runtime.FindSpec(adp)
-	if !ok {
-		return false
+	if hm != nil {
+		if h, ok := hm[adp]; ok {
+			return h.Installed && h.CompatStatus == runtime.CompatStatusCompatible
+		}
 	}
-	_, found := runtime.ResolveSpecBinary(sp)
-	return found
+	return false
 }
 
 // maybeAutoProvisionAgents idempotently seeds starter agents on a blank install
@@ -275,7 +269,7 @@ func (s *Server) maybeAutoProvisionForAdaptersWithAccounts(ctx context.Context, 
 			continue
 		}
 		seen[adp] = true
-		if s.isAdapterInstalledForProvision(adp) {
+		if s.isAdapterCompatibleForProvision(ctx, adp) {
 			installed = append(installed, adp)
 		}
 	}

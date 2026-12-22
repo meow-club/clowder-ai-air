@@ -167,8 +167,27 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		// Automatic scan: only provision adapters that are installed AND not explicitly logged out / missing API key.
-		ready, installed, unauth = runtime.DetectReadyAdapters(r.Context())
+		// Automatic scan: reuse the full Stage 1 + Stage 2 harness probe pipeline so
+		// auto-provisioning never bypasses compatibility checks or invokes unsupported auth subcommands.
+		detected, err := s.getHarnesses(r.Context(), true)
+		if err != nil {
+			writeErr(w, http.StatusRequestTimeout, err)
+			return
+		}
+		installed = make([]string, 0, len(detected))
+		unauth = make([]string, 0, len(detected))
+		for _, h := range detected {
+			if !h.Installed {
+				continue
+			}
+			installed = append(installed, h.ID)
+			if h.CompatStatus != runtime.CompatStatusOutdated &&
+				h.CompatStatus != runtime.CompatStatusIncompatible &&
+				h.AuthStatus == runtime.AuthStateLoggedOut {
+				unauth = append(unauth, h.ID)
+			}
+		}
+		ready = readyAdaptersFromHarnesses(detected)
 		target = ready
 	}
 
@@ -186,8 +205,10 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Refresh cached harness metadata asynchronously under server lifecycle tracking.
-	s.triggerAsyncHarnessRefresh(true, 15*time.Second)
+	// Refresh cached harness metadata asynchronously only when selective add didn't just refresh it.
+	if len(body.Adapters) > 0 {
+		s.triggerAsyncHarnessRefresh(true, 15*time.Second)
+	}
 
 	if len(created) > 0 {
 		s.publishAgentsChanged(r.Context(), agents)

@@ -758,18 +758,16 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		return out
 	}
 
-	// 1. Auto-sync only provisions explicitly logged_in & compatible CLIs (skips unknown claude and unauthenticated codex/grok).
+	// 1. Auto-sync uses the full Stage 1 + Stage 2 harness probe gate: stub binaries fail Stage 2
+	// (compatStatus=unknown) so auto-sync creates 0 agents rather than bypassing compatibility checks.
 	r1 := postSync(`{}`)
-	if len(r1.Created) != 1 || len(r1.Agents) != 1 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 2 || r1.SkippedUnauthenticated[0] != "codex" || r1.SkippedUnauthenticated[1] != "grok" {
-		t.Fatalf("expected 1 ready synced agent (deepseek) and 2 skipped (codex, grok), got %+v", r1)
-	}
-	if r1.Created[0].Adapter != "deepseek" {
-		t.Fatalf("unexpected adapter: %+v", r1.Created)
+	if len(r1.Created) != 0 || len(r1.Agents) != 0 || len(r1.InstalledAdapters) != 4 || len(r1.ReadyAdapters) != 0 || len(r1.SkippedUnauthenticated) != 2 || r1.SkippedUnauthenticated[0] != "codex" || r1.SkippedUnauthenticated[1] != "grok" {
+		t.Fatalf("expected 0 auto-synced agents for unverified stub CLIs and 2 skipped (codex, grok), got %+v", r1)
 	}
 
 	// 2. Second sync is idempotent.
 	r2 := postSync(`{}`)
-	if len(r2.Created) != 0 || len(r2.Agents) != 1 {
+	if len(r2.Created) != 0 || len(r2.Agents) != 0 {
 		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(r2.Created), len(r2.Agents))
 	}
 
@@ -778,7 +776,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	r3 := postSync(`{"adapters":["kimi"]}`)
-	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 2 || len(r3.InstalledAdapters) != 5 {
+	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 1 || len(r3.InstalledAdapters) != 5 {
 		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", r3.Created, len(r3.Agents), r3.InstalledAdapters)
 	}
 }

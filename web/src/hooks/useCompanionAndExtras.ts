@@ -20,6 +20,7 @@ export interface UseCompanionAndExtrasOptions {
 function useHarnessesAndCommons() {
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+  const [harnessesLoading, setHarnessesLoading] = useState(true);
   const [harnessesError, setHarnessesError] = useState("");
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
@@ -37,10 +38,12 @@ function useHarnessesAndCommons() {
       syncDetectedHarnesses(list);
       setHarnesses(list);
       setHarnessesError("");
+      setHarnessesLoading(false);
       return list;
     } catch (e) {
       if (seq === harnessesReqSeqRef.current) {
         setHarnessesError(e instanceof Error ? e.message : String(e));
+        setHarnessesLoading(false);
       }
       return null;
     }
@@ -89,6 +92,7 @@ function useHarnessesAndCommons() {
   return {
     harnesses,
     setHarnesses,
+    harnessesLoading,
     harnessesError,
     refreshHarnesses,
     harnessesRefreshTick,

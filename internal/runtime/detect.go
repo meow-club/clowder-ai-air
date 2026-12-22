@@ -280,7 +280,7 @@ func probeSingleLocalHarness(ctx context.Context, sp AdapterSpec, dst *DetectedH
 		dst.CompatStatus = CompatStatusCompatible
 	case errSink != nil && IsProtocolIncompatibleError(errSink.get()):
 		dst.CompatStatus = CompatStatusIncompatible
-		dst.CompatReason = errSink.get()
+		dst.CompatReason = "当前 CLI 缺少所需运行协议，请升级后重试"
 	case sp.MinVersion != "" && dst.Version != "" && !VersionBelow(dst.Version, sp.MinVersion):
 		dst.CompatStatus = CompatStatusCompatible
 	default:

@@ -38,6 +38,7 @@ interface NewTopicDraftProps {
   agents: Agent[];
   harnesses?: DetectedHarness[];
   harnessesError?: string;
+  harnessesLoading?: boolean;
   onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   topics?: Topic[];
   topicTitles?: ReadonlyMap<string, string>;
@@ -460,6 +461,7 @@ function DraftStageContent({
   agents,
   harnesses,
   harnessesError,
+  harnessesLoading,
   onRefreshHarnesses,
   readyAgentsCount,
   showStarterTemplates,
@@ -481,6 +483,7 @@ function DraftStageContent({
   agents: Agent[];
   harnesses: DetectedHarness[];
   harnessesError?: string;
+  harnessesLoading?: boolean;
   onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   readyAgentsCount: number;
   showStarterTemplates: boolean;
@@ -515,6 +518,7 @@ function DraftStageContent({
             agents={agents}
             harnesses={harnesses}
             harnessesError={harnessesError}
+            harnessesLoading={harnessesLoading}
             onRefreshHarnesses={onRefreshHarnesses}
             onAgentsChanged={onAgentsChanged}
             onOpenMemberSettings={onOpenMemberSettings}
@@ -633,6 +637,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         agents={agents}
         harnesses={harnesses}
         harnessesError={props.harnessesError}
+        harnessesLoading={props.harnessesLoading}
         onRefreshHarnesses={props.onRefreshHarnesses}
         readyAgentsCount={readyAgents.length}
         showStarterTemplates={showStarterTemplates}

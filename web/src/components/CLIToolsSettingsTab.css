@@ -402,8 +402,10 @@
 }
 
 .cli-detail-lbl {
-  width: 32px;
+  min-width: 32px;
+  width: auto;
   flex-shrink: 0;
+  white-space: nowrap;
   color: var(--ink-3);
 }
 

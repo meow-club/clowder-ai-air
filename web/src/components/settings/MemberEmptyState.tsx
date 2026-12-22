@@ -1,28 +1,32 @@
-import { KeyRound, Plus, Settings, Terminal } from "lucide-react";
+import { ArrowUpCircle, KeyRound, Plus, Settings, Terminal } from "lucide-react";
 import type { DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { canLaunchHarnessLogin } from "../../lib/onboardingState";
+import { canLaunchHarnessLogin, formatMinVersionTag } from "../../lib/onboardingState";
 import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import { RefreshSpinner } from "../../ui/WorkingIndicator";
 
 export interface MemberEmptyStateProps {
   unaddedInstalledHarnesses: DetectedHarness[];
+  outdatedInstalledHarnesses?: DetectedHarness[];
   unauthInstalledHarnesses?: DetectedHarness[];
+  unknownInstalledHarnesses?: DetectedHarness[];
   scanning: boolean;
   syncingDetected: boolean;
   scanFeedback: string;
   memberErr: string;
-  onSyncDetected: () => void;
+  onSyncDetected: (adapters?: string[]) => void;
   onRescanHarnesses: () => void;
-  onOpenCLITools?: () => void;
+  onOpenCLITools?: (focusAdapter?: string) => void;
   onOpenAccounts?: (adapter?: string) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
 }
 
 export function MemberEmptyState({
   unaddedInstalledHarnesses,
+  outdatedInstalledHarnesses = [],
   unauthInstalledHarnesses = [],
+  unknownInstalledHarnesses = [],
   scanning,
   syncingDetected,
   scanFeedback,
@@ -34,7 +38,9 @@ export function MemberEmptyState({
   onRequestHarnessLogin,
 }: MemberEmptyStateProps) {
   const { L } = useI18n();
+  const firstOutdated = outdatedInstalledHarnesses[0];
   const firstUnauth = unauthInstalledHarnesses[0];
+  const firstUnknown = unknownInstalledHarnesses[0];
 
   return (
     <div className="member-detail-empty">
@@ -65,13 +71,61 @@ export function MemberEmptyState({
                 type="button"
                 className="btn primary"
                 disabled={syncingDetected}
-                onClick={onSyncDetected}
+                onClick={() => onSyncDetected()}
               >
                 <Plus size={14} />
                 <span>
                   {syncingDetected ? L("预置中...", "Adding...") : L("一键预置全部成员", "Add all members")}
                 </span>
               </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={scanning || syncingDetected}
+                onClick={onRescanHarnesses}
+              >
+                <RefreshSpinner active={scanning} size={13} />
+                <span>{L("重新扫描", "Rescan")}</span>
+              </button>
+            </div>
+          </>
+        ) : firstOutdated ? (
+          <>
+            <div className="member-empty-glyphs">
+              {outdatedInstalledHarnesses.map((h) => (
+                <span key={h.id} className="member-empty-glyph-chip" title={h.label}>
+                  <HarnessGlyph adapter={h.id} size={22} />
+                </span>
+              ))}
+            </div>
+            <div className="member-empty-title">
+              {L(
+                `检测到 ${outdatedInstalledHarnesses.length} 个 CLI 版本过旧或不兼容`,
+                `Detected ${outdatedInstalledHarnesses.length} outdated or incompatible CLI(s)`,
+              )}
+            </div>
+            <div className="member-empty-desc">
+              {firstOutdated.version && firstOutdated.minVersion
+                ? L(
+                    `${firstOutdated.label} 当前 ${firstOutdated.version}，需 ≥ ${formatMinVersionTag(firstOutdated.minVersion)}。升级后即可添加可用成员。`,
+                    `${firstOutdated.label} is ${firstOutdated.version} (requires ≥ ${formatMinVersionTag(firstOutdated.minVersion)}). Upgrade to add working members.`,
+                  )
+                : L(
+                    "升级到兼容版本后即可添加可用成员。",
+                    "Upgrade to a compatible version to add working members.",
+                  )}
+            </div>
+            <div className="member-empty-actions">
+              {onOpenCLITools && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => onOpenCLITools(firstOutdated.id)}
+                >
+                  <ArrowUpCircle size={14} />
+                  <span>{L("去升级", "Upgrade CLI")}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn"
@@ -147,6 +201,48 @@ export function MemberEmptyState({
               </button>
             </div>
           </>
+        ) : firstUnknown ? (
+          <>
+            <div className="member-empty-glyphs">
+              {unknownInstalledHarnesses.map((h) => (
+                <span key={h.id} className="member-empty-glyph-chip" title={h.label}>
+                  <HarnessGlyph adapter={h.id} size={22} />
+                </span>
+              ))}
+            </div>
+            <div className="member-empty-title">
+              {L(
+                `检测到 ${unknownInstalledHarnesses.length} 个 CLI，尚未确认就绪状态`,
+                `Detected ${unknownInstalledHarnesses.length} CLI(s), readiness not confirmed`,
+              )}
+            </div>
+            <div className="member-empty-desc">
+              {L(
+                "当前可能是离线、探测超时或未完成鉴权检测；不会误判为过旧，可重新检测或手动添加。",
+                "This may be offline, timed out, or unverified. Retry detection or add manually.",
+              )}
+            </div>
+            <div className="member-empty-actions">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={scanning || syncingDetected}
+                onClick={onRescanHarnesses}
+              >
+                <RefreshSpinner active={scanning} size={13} />
+                <span>{L("重新检测", "Retry detection")}</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={syncingDetected}
+                onClick={() => onSyncDetected([firstUnknown.id])}
+              >
+                <Plus size={14} />
+                <span>{L(`手动添加 ${getHarnessInfo(firstUnknown.id).label}`, `Add ${getHarnessInfo(firstUnknown.id).label}`)}</span>
+              </button>
+            </div>
+          </>
         ) : (
           <>
             <div className="member-empty-title">
@@ -163,7 +259,7 @@ export function MemberEmptyState({
                 <button
                   type="button"
                   className="btn primary"
-                  onClick={onOpenCLITools}
+                  onClick={() => onOpenCLITools()}
                 >
                   <Terminal size={14} />
                   <span>{L("安装 CLI", "Install CLI")}</span>
@@ -173,7 +269,7 @@ export function MemberEmptyState({
                   type="button"
                   className="btn primary"
                   disabled={scanning || syncingDetected}
-                  onClick={onSyncDetected}
+                  onClick={() => onSyncDetected()}
                 >
                   <RefreshSpinner active={scanning || syncingDetected} size={13} />
                   <span>

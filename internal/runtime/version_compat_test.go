@@ -36,8 +36,6 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 		`unknown option '--input-format'`,
 		`error: unexpected argument '--stdio' found`,
 		`unknown command acp`,
-		`initialize: {"error":{"code":-32601,"message":"Method not found"}}`,
-		`model/list: rpc error -32601: method not found`,
 	}
 	for _, msg := range positives {
 		if !IsProtocolIncompatibleError(msg) {
@@ -50,6 +48,7 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 		"401 Unauthorized",
 		"invalid api key",
 		"network unreachable",
+		`initialize: {"error":{"code":-32601,"message":"Method not found"}}`,
 		`{"error":{"code":-32601,"message":"Method not found"}}`,
 		"rpc error -32601: unknown optional notification",
 		"",
@@ -58,6 +57,12 @@ func TestIsProtocolIncompatibleError(t *testing.T) {
 		if IsProtocolIncompatibleError(msg) {
 			t.Errorf("must NOT classify %q as protocol incompatible", msg)
 		}
+	}
+	if !IsCoreRPCMethodNotFound(`rpc error -32601: Method not found`) {
+		t.Fatal("expected IsCoreRPCMethodNotFound to match -32601")
+	}
+	if IsCoreRPCMethodNotFound("dial tcp: i/o timeout") {
+		t.Fatal("expected IsCoreRPCMethodNotFound to reject timeout error")
 	}
 }
 

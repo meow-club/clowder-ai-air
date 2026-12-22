@@ -249,12 +249,14 @@ export function MembersPane({
       ) : (
         <MemberEmptyState
           unaddedInstalledHarnesses={members.unaddedInstalledHarnesses}
+          outdatedInstalledHarnesses={members.outdatedInstalledHarnesses}
           unauthInstalledHarnesses={members.unauthInstalledHarnesses}
+          unknownInstalledHarnesses={members.unknownInstalledHarnesses}
           scanning={scanning} syncingDetected={members.syncingDetected}
           scanFeedback={members.scanFeedback} memberErr={members.memberErr}
-          onSyncDetected={() => void members.handleSyncDetected()}
+          onSyncDetected={(adapters) => void members.handleSyncDetected(adapters)}
           onRescanHarnesses={() => void loadHarnesses(true)}
-          onOpenCLITools={() => onSelectTab("cli")}
+          onOpenCLITools={(adapter) => onSelectTab("cli", adapter)}
           onOpenAccounts={(adapter) => onSelectTab("accounts", adapter)}
           onRequestHarnessLogin={onRequestHarnessLogin}
         />

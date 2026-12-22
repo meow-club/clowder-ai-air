@@ -125,7 +125,7 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv.SetAccountsManager(acctMgr)
 		srv.harnessesMu.Lock()
 		srv.harnessesCache = []runtime.DetectedHarness{
-			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
+			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, CompatStatus: runtime.CompatStatusCompatible},
 		}
 		srv.harnessesMu.Unlock()
 
@@ -269,7 +269,7 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv.SetAccountsManager(acctMgr)
 		srv.harnessesMu.Lock()
 		srv.harnessesCache = []runtime.DetectedHarness{
-			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
+			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, CompatStatus: runtime.CompatStatusCompatible},
 		}
 		srv.harnessesMu.Unlock()
 

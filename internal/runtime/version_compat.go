@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // Harness compatibility states exposed on DetectedHarness.CompatStatus.
@@ -162,6 +164,20 @@ func NPMPackageVersion(realPath string, pkgs []string) string {
 	return ""
 }
 
+// ShimNamesPackage reports whether a small wrapper script (<= 64 KiB) references
+// node_modules/<pkg>/. It stats first so large native binaries (e.g. 300-400 MB) are never read.
+func ShimNamesPackage(bin, pkg string) bool {
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() || st.Size() > 64<<10 {
+		return false
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(strings.ReplaceAll(string(b), `\`, "/")), strings.ToLower("node_modules/"+pkg+"/"))
+}
+
 func findNodeModulesForShim(realPath, pkg string) string {
 	// Resolve symlinks first so global shims pointing into node_modules match the direct check.
 	if resolved, err := filepath.EvalSymlinks(realPath); err == nil && resolved != "" {
@@ -171,10 +187,9 @@ func findNodeModulesForShim(realPath, pkg string) string {
 			return filepath.FromSlash(slash[:i] + "/node_modules")
 		}
 	}
-	// For wrapper shims (.cmd / shell scripts), require the shim itself to reference the package
-	// so custom binaries living in shared bin dirs never misread an unrelated neighbor package.
-	raw, err := os.ReadFile(realPath)
-	if err != nil || !strings.Contains(strings.ToLower(strings.ReplaceAll(string(raw), `\`, "/")), strings.ToLower("node_modules/"+pkg+"/")) {
+	// For wrapper shims (.cmd / shell scripts), check with a 64 KiB stat cap so custom binaries
+	// or huge native executables (codex.exe / claude.exe) are never read into memory.
+	if !ShimNamesPackage(realPath, pkg) {
 		return ""
 	}
 	dir := filepath.Dir(realPath)
@@ -191,8 +206,15 @@ func findNodeModulesForShim(realPath, pkg string) string {
 	return ""
 }
 
+// IsCoreRPCMethodNotFound reports whether a direct JSON-RPC error returned by a core
+// handshake/model-list method indicates -32601 / Method not found (never called on raw stderr).
+func IsCoreRPCMethodNotFound(errMsg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	return strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found")
+}
+
 // IsProtocolIncompatibleError reports whether raw stderr/RPC error text explicitly proves
-// that a CLI binary lacks a required subcommand, flag, or core handshake method.
+// that a CLI binary lacks a required subcommand or flag.
 // Network errors, timeouts, 401/auth failures, and generic unrelated method-not-found errors
 // MUST return false.
 func IsProtocolIncompatibleError(raw string) bool {
@@ -223,15 +245,6 @@ func IsProtocolIncompatibleError(raw string) bool {
 			return true
 		}
 	}
-	// Only treat JSON-RPC -32601 / method not found as CLI incompatibility when tied to
-	// a core runtime handshake or model-listing method (not generic unrelated RPC errors).
-	if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
-		for _, core := range []string{"initialize", "model/list", "session/new", "thread/start"} {
-			if strings.Contains(lower, core) {
-				return true
-			}
-		}
-	}
 	return false
 }
 
@@ -247,7 +260,7 @@ func ensureNoopBrowserShim() (string, string) {
 		if goruntime.GOOS == "windows" {
 			shim := filepath.Join(dir, "clowder-noop-browser.cmd")
 			if err := os.WriteFile(shim, []byte("@echo off\r\nexit /b 0\r\n"), 0o700); err != nil {
-				_ = os.RemoveAll(dir)
+				_ = procutil.RemoveAll(dir)
 				return
 			}
 			noopBrowserDir = dir
@@ -257,15 +270,15 @@ func ensureNoopBrowserShim() (string, string) {
 		script := []byte("#!/bin/sh\nexit 0\n")
 		shim := filepath.Join(dir, "clowder-noop-browser")
 		if err := os.WriteFile(shim, script, 0o700); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = procutil.RemoveAll(dir)
 			return
 		}
 		if err := os.WriteFile(filepath.Join(dir, "open"), script, 0o700); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = procutil.RemoveAll(dir)
 			return
 		}
 		if err := os.WriteFile(filepath.Join(dir, "xdg-open"), script, 0o700); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = procutil.RemoveAll(dir)
 			return
 		}
 		noopBrowserDir = dir

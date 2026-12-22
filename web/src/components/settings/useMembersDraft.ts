@@ -424,8 +424,16 @@ function useMemberHarnessBuckets(harnesses: DetectedHarness[], agents: Agent[]) 
     () => installedHarnesses.filter((h) => isHarnessReadyForAutoAdd(h)),
     [installedHarnesses],
   );
+  const outdatedInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => isHarnessOutdated(h)),
+    [installedHarnesses],
+  );
   const unauthInstalledHarnesses = useMemo(
     () => installedHarnesses.filter((h) => !isHarnessOutdated(h) && h.authStatus === "logged_out"),
+    [installedHarnesses],
+  );
+  const unknownInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => !isHarnessOutdated(h) && h.authStatus !== "logged_out" && !isHarnessReadyForAutoAdd(h)),
     [installedHarnesses],
   );
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
@@ -433,7 +441,15 @@ function useMemberHarnessBuckets(harnesses: DetectedHarness[], agents: Agent[]) 
     () => readyInstalledHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),
     [readyInstalledHarnesses, agents],
   );
-  return { installedHarnesses, readyInstalledHarnesses, unauthInstalledHarnesses, missingHarnesses, unaddedInstalledHarnesses };
+  return {
+    installedHarnesses,
+    readyInstalledHarnesses,
+    outdatedInstalledHarnesses,
+    unauthInstalledHarnesses,
+    unknownInstalledHarnesses,
+    missingHarnesses,
+    unaddedInstalledHarnesses,
+  };
 }
 
 export function useMembersDraft({

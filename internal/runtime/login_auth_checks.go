@@ -279,12 +279,18 @@ func checkAntigravityAuth(_ context.Context, _ string) AuthStatus {
 	if tokenPath == "" {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	raw, err := os.ReadFile(tokenPath)
-	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
+	// Check both unified and legacy plaintext token files using the real JSON payload parser.
+	// Do not blindly run `agy login --status` in background probes: old builds may trigger OS ShellExecuteW popups.
+	candidates := []string{filepath.Join(filepath.Dir(tokenPath), "antigravity-oauth-token-unified"), tokenPath}
+	for _, cand := range candidates {
+		raw, err := os.ReadFile(cand)
+		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		if ExtractAntigravityAccessToken(raw) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
+		}
 	}
-	// Do not blindly run `agy login --status` in background probes: old builds may
-	// treat `login` as an interactive OAuth flow and trigger OS ShellExecuteW popups.
 	return AuthStatus{State: AuthStateUnknown}
 }
 
