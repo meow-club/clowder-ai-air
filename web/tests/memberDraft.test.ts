@@ -10,7 +10,10 @@ import {
   parseMemberAliases,
   pickUniqueMemberName,
   reorderAgentIds,
+  resolveMemberDeleteError,
+  resolvePostDeleteSelectedId,
   supportsFast,
+  type MemberDeleteErrorState,
 } from "../src/lib/memberDraft.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -205,4 +208,16 @@ test("pickUniqueMemberName skips taken names and fills numbering gaps cleanly", 
     name: "斑斑-4",
     usedBase: false,
   });
+});
+
+test("member delete selection and error scoping ignore switched members", () => {
+  const remaining = [{ id: "b" }, { id: "c" }];
+  assert.equal(resolvePostDeleteSelectedId("a", "a", remaining), "b");
+  assert.equal(resolvePostDeleteSelectedId("a", "a", []), "");
+  assert.equal(resolvePostDeleteSelectedId("b", "a", remaining), null);
+
+  const err: MemberDeleteErrorState = { agentId: "a", message: "boom" };
+  assert.equal(resolveMemberDeleteError(err, "a"), "boom");
+  assert.equal(resolveMemberDeleteError(err, "b"), "");
+  assert.equal(resolveMemberDeleteError(null, "a"), "");
 });

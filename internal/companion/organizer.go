@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -104,6 +105,11 @@ func (m *Manager) tick(ctx context.Context) {
 	m.mu.Unlock()
 
 	if busy || !cfg.AutoOrganize {
+		return
+	}
+	// Skip background auto-organize quietly whenever the main cat is disabled or runtime-unavailable
+	// so we neither trigger doomed LLM turns nor spam warnings/retries until it becomes ready again.
+	if _, readyErr := m.CheckMainAgentReady(ctx); readyErr != nil {
 		return
 	}
 
@@ -231,6 +237,14 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		m.publishUpdated(context.Background())
 		return OrganizeResult{}, err
 	}
+	mainAgent, readyErr := m.CheckMainAgentReady(ctx)
+	if readyErr != nil {
+		if !manual {
+			return OrganizeResult{Skipped: true, SkipReason: readyErr.Error()}, nil
+		}
+		m.publishUpdated(context.Background())
+		return OrganizeResult{}, readyErr
+	}
 
 	st, skipRes, ok := m.beginOrganizeRun(manual)
 	if !ok {
@@ -250,7 +264,7 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 		return OrganizeResult{}, err
 	}
 	if len(deltaMsgs) == 0 && !hasDuePendingLoop(st.loops, m.nowFn()) {
-		res = OrganizeResult{Skipped: true, SkipReason: "暂无新对话或到期挂念"}
+		res = OrganizeResult{Skipped: true, SkipReason: i18n.Pick(loc, "暂无新对话或到期挂念", "No new conversations or due follow-ups")}
 		return res, nil
 	}
 
@@ -260,7 +274,7 @@ func (m *Manager) OrganizeNow(ctx context.Context, manual bool) (res OrganizeRes
 	res.ScannedTopics = scannedTopics
 	res.ScannedMsgs = len(deltaMsgs)
 
-	if err := m.runOrganizerTurn(ctx, loc, st, deltaMsgs, loopTopicMsgs); err != nil {
+	if err := m.runOrganizerTurn(ctx, loc, st, mainAgent, deltaMsgs, loopTopicMsgs); err != nil {
 		runErr = err
 		return OrganizeResult{}, err
 	}
@@ -323,14 +337,24 @@ func (m *Manager) finishOrganizeRun(ctx context.Context, manual bool, loc i18n.L
 	m.runLoopsClosed = nil
 	m.runSentSay = false
 	interrupted := ctx.Err()
+	var logDetail string
 	switch {
 	case interrupted != nil:
 		if *runErr == nil {
 			*runErr = interrupted
 		}
 	case *runErr != nil:
-		m.cfg.LastOrganizeError = (*runErr).Error()
+		friendlyMsg, detail := formatOrganizeFailure(loc, *runErr)
+		m.cfg.LastOrganizeError = friendlyMsg
+		m.cfg.LastOrganizeErrorDetail = detail
 		m.retryAfter = now.Add(earlyOrganizeCooldown)
+		logDetail = detail
+		if logDetail == "" {
+			logDetail = friendlyMsg
+		}
+		if manual {
+			*runErr = errors.New(friendlyMsg)
+		}
 	case !res.Skipped:
 		m.retryAfter = time.Time{}
 		m.hasPendingBacklog = res.HasMore
@@ -339,6 +363,7 @@ func (m *Manager) finishOrganizeRun(ctx context.Context, manual bool, loc i18n.L
 		}
 		m.cfg.LastOrganizedAt = now.UTC().Format(time.RFC3339)
 		m.cfg.LastOrganizeError = ""
+		m.cfg.LastOrganizeErrorDetail = ""
 		m.cfg.RecentlyUpdatedIDs = updated
 		res.UpdatedIDs = updated
 		res.UpdatedProfileIDs = updatedProfiles
@@ -357,7 +382,7 @@ func (m *Manager) finishOrganizeRun(ctx context.Context, manual bool, loc i18n.L
 	if interrupted != nil {
 		applog.Info("companion", "organize_interrupted", "elapsed", now.Sub(start), "err", interrupted)
 	} else if *runErr != nil && !manual {
-		applog.Warn("companion", "auto_organize_failed", "elapsed", now.Sub(start), "err", *runErr)
+		applog.Warn("companion", "auto_organize_failed", "elapsed", now.Sub(start), "err", logDetail)
 	}
 	m.publishUpdated(context.Background())
 }
@@ -433,10 +458,13 @@ func summarizeOrganizeInputs(deltaMsgs []store.RecentCrossTopicMessage, loopTopi
 	return len(topicSeen), latestEffective
 }
 
-func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st organizeRunState, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) error {
-	agent, err := m.store.GetAgent(ctx, st.cfg.MainAgentID)
-	if err != nil {
-		return fmt.Errorf("未找到主猫 %q: %w", st.cfg.MainAgentID, err)
+func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st organizeRunState, agent store.Agent, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) error {
+	if agent.ID == "" {
+		var err error
+		agent, err = m.store.GetAgent(ctx, st.cfg.MainAgentID)
+		if err != nil {
+			return fmt.Errorf("未找到主猫 %q: %w", st.cfg.MainAgentID, err)
+		}
 	}
 	runner, rErr := m.runners.Get(agent.Adapter)
 	if rErr != nil {
@@ -489,9 +517,27 @@ func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st orga
 		StripEnv:     stripEnv,
 	})
 	if err != nil {
+		m.reportOrganizerAuthFailure(agent, err)
 		return err
 	}
-	return organizerResult(runCtx, handle.Events())
+	if err := organizerResult(runCtx, handle.Events()); err != nil {
+		m.reportOrganizerAuthFailure(agent, err)
+		return err
+	}
+	if m.engine != nil {
+		m.engine.ReportTurnSuccess(agent)
+	}
+	return nil
+}
+
+func (m *Manager) reportOrganizerAuthFailure(agent store.Agent, err error) {
+	if m.engine == nil || err == nil {
+		return
+	}
+	cls := engine.ClassifyRuntimeError(err, "")
+	if cls.Kind == engine.ErrorKindAuth {
+		m.engine.ReportAuthFailure(agent, cls.Summary)
+	}
 }
 
 func effectiveMessageTime(dm store.RecentCrossTopicMessage) time.Time {

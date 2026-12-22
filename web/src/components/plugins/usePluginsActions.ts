@@ -12,6 +12,7 @@ import {
 } from "../../lib/api";
 import { captureDesktopPluginSourceAuth, supportsDesktopPluginAuth } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
+import { mergeDiscoverRefresh, readDiscoverCache, writeDiscoverCache } from "../../lib/pluginDiscoverCache";
 import {
   availablePluginIds,
   checkNotice,
@@ -150,9 +151,6 @@ function applyUpdateResults(
   return next;
 }
 
-// Keep last discovered catalog across modal reopenings so Discover opens instantaneously.
-let cachedDiscoverResponse: PluginDiscoverResponse | null = null;
-
 function usePluginCatalogLoaders(
   view: "installed" | "discover",
   applyPlugins: (list: PluginInfo[], revision?: number) => void,
@@ -161,8 +159,10 @@ function usePluginCatalogLoaders(
   const { L } = useI18n();
   const [pluginsDir, setPluginsDir] = useState("");
   const [loading, setLoading] = useState(true);
-  const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(() => cachedDiscoverResponse);
+  const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(() => readDiscoverCache());
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverRefreshing, setDiscoverRefreshing] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
   const listSeqRef = useRef(0);
   const discoverSeqRef = useRef(0);
   const prefetchedRef = useRef(false);
@@ -188,34 +188,51 @@ function usePluginCatalogLoaders(
     async (opts?: { refresh?: boolean; direct?: boolean; silent?: boolean }) => {
       const seq = ++discoverSeqRef.current;
       const silent = Boolean(opts?.silent);
+      setDiscoverRefreshing(true);
+      setDiscoverError(null);
       if (!silent) setDiscoverLoading(true);
+      let swrPending = false;
       try {
         const res = await api.discoverPlugins({ refresh: opts?.refresh, direct: opts?.direct });
         if (seq !== discoverSeqRef.current) return;
-        cachedDiscoverResponse = res;
-        setDiscoverData(res);
+        writeDiscoverCache(res);
+        setDiscoverData((prev) => mergeDiscoverRefresh(prev, res));
         // Stale-while-revalidate: server returned expired cache immediately while refreshing in background.
         if (res.stale && !res.error && !opts?.refresh && !opts?.direct) {
+          swrPending = true;
           void api
             .discoverPlugins({ refresh: true })
             .then((fresh) => {
               if (seq !== discoverSeqRef.current) return;
-              cachedDiscoverResponse = fresh;
-              setDiscoverData(fresh);
+              writeDiscoverCache(fresh);
+              setDiscoverData((prev) => mergeDiscoverRefresh(prev, fresh));
             })
-            .catch(() => {
-              // Keep displaying cached data quietly if background refresh fails.
+            .catch((err) => {
+              if (seq === discoverSeqRef.current) {
+                setDiscoverError(
+                  err instanceof Error ? err.message : L("后台刷新插件目录失败", "Background refresh failed"),
+                );
+              }
+            })
+            .finally(() => {
+              if (seq === discoverSeqRef.current) {
+                setDiscoverRefreshing(false);
+              }
             });
         }
       } catch (e) {
-        if (seq === discoverSeqRef.current && !silent) {
-          onNotice({ kind: "err", text: e instanceof Error ? e.message : L("扫描插件源失败", "Failed to scan plugin sources") });
+        if (seq === discoverSeqRef.current) {
+          const msg = e instanceof Error ? e.message : L("扫描插件源失败", "Failed to scan plugin sources");
+          setDiscoverError(msg);
         }
       } finally {
-        if (seq === discoverSeqRef.current && !silent) setDiscoverLoading(false);
+        if (seq === discoverSeqRef.current) {
+          if (!silent) setDiscoverLoading(false);
+          if (!swrPending) setDiscoverRefreshing(false);
+        }
       }
     },
-    [L, onNotice],
+    [L],
   );
 
   useEffect(() => {
@@ -226,14 +243,16 @@ function usePluginCatalogLoaders(
   useEffect(() => {
     if (prefetchedRef.current) return;
     prefetchedRef.current = true;
-    void loadDiscover({ silent: Boolean(cachedDiscoverResponse) });
+    void loadDiscover({ silent: Boolean(readDiscoverCache()) });
   }, [loadDiscover]);
 
   useEffect(() => {
-    if (view === "discover" && !discoverData && !discoverLoading) void loadDiscover();
-  }, [view, discoverData, discoverLoading, loadDiscover]);
+    if (view === "discover" && !discoverData && !discoverLoading && !discoverRefreshing && !discoverError) {
+      void loadDiscover();
+    }
+  }, [view, discoverData, discoverLoading, discoverRefreshing, discoverError, loadDiscover]);
 
-  return { pluginsDir, loading, discoverData, discoverLoading, loadDiscover };
+  return { pluginsDir, loading, discoverData, discoverLoading, discoverRefreshing, discoverError, loadDiscover };
 }
 
 interface UsePluginUpdateActionsArgs {
@@ -502,6 +521,8 @@ export function usePluginsActions({
     updateBusy: upd.updateBusy,
     discoverData: catalog.discoverData,
     discoverLoading: catalog.discoverLoading,
+    discoverRefreshing: catalog.discoverRefreshing,
+    discoverError: catalog.discoverError,
     installingDiscover,
     authenticatingSourceId,
     loadDiscover: catalog.loadDiscover,

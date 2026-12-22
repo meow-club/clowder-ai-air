@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -256,5 +258,205 @@ func TestScheduleCheckAPIAndTestEndpoint(t *testing.T) {
 	clearResp.Body.Close()
 	if cleared.CheckCmd != "" || cleared.LastCheckStatus != "" {
 		t.Fatalf("expected cleared checkCmd and status, got %+v", cleared)
+	}
+}
+
+func TestScheduleTimezoneAndReuseTopicValidation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "mock",
+		Name:        "mock",
+		DisplayName: "MockCat",
+		Adapter:     "mock",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. POST rejects invalid timezones (both enabled=true and enabled=false)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"Mars/Phobos", `{"name":"tz-bad","cronExpr":"0 3 * * *","timezone":"Mars/Phobos","prompt":"p","agentIds":["mock"]}`},
+		{"UTC+8", `{"name":"tz-offset","cronExpr":"0 3 * * *","timezone":"UTC+8","prompt":"p","agentIds":["mock"]}`},
+		{"Local", `{"name":"tz-local","cronExpr":"0 3 * * *","timezone":"Local","prompt":"p","agentIds":["mock"]}`},
+		{"disabled-invalid", `{"name":"tz-bad-off","cronExpr":"0 3 * * *","timezone":"Mars/Phobos","prompt":"p","enabled":false,"agentIds":["mock"]}`},
+	} {
+		resp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewBufferString(tc.body))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d body=%s", tc.name, resp.StatusCode, string(raw))
+		}
+		if !strings.Contains(string(raw), "时区") {
+			t.Fatalf("%s: expected timezone error message, got %s", tc.name, string(raw))
+		}
+	}
+
+	// 2. POST accepts valid IANA timezones (UTC, Asia/Shanghai, empty -> Asia/Shanghai)
+	createUTC, err := http.Post(ts.URL+"/api/v1/schedules", "application/json",
+		bytes.NewBufferString(`{"name":"tz-utc","cronExpr":"0 3 * * *","timezone":"UTC","prompt":"p","agentIds":["mock"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schedUTC store.Schedule
+	_ = json.NewDecoder(createUTC.Body).Decode(&schedUTC)
+	createUTC.Body.Close()
+	if createUTC.StatusCode != http.StatusCreated || schedUTC.Timezone != "UTC" || schedUTC.NextRunAt == nil || schedUTC.NextRunAt.UTC().Hour() != 3 {
+		t.Fatalf("unexpected UTC schedule: status=%d sched=%+v", createUTC.StatusCode, schedUTC)
+	}
+
+	createDefault, err := http.Post(ts.URL+"/api/v1/schedules", "application/json",
+		bytes.NewBufferString(`{"name":"tz-default","cronExpr":"0 3 * * *","timezone":"","prompt":"p","agentIds":["mock"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schedDefault store.Schedule
+	_ = json.NewDecoder(createDefault.Body).Decode(&schedDefault)
+	createDefault.Body.Close()
+	if createDefault.StatusCode != http.StatusCreated || schedDefault.Timezone != "Asia/Shanghai" || schedDefault.NextRunAt == nil || schedDefault.NextRunAt.UTC().Hour() != 19 {
+		t.Fatalf("unexpected default timezone schedule: status=%d sched=%+v", createDefault.StatusCode, schedDefault)
+	}
+
+	// 3. PATCH rejects invalid timezones (enabled=true and enabled=false)
+	for _, body := range []string{
+		`{"timezone":"Mars/Phobos"}`,
+		`{"timezone":"UTC+8","enabled":false}`,
+		`{"timezone":"Local","enabled":false}`,
+	} {
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+schedUTC.ID, bytes.NewBufferString(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PATCH %s: expected 400, got %d body=%s", body, resp.StatusCode, string(raw))
+		}
+	}
+	// Disable first, then PATCH invalid timezone while already disabled -> still 400
+	pauseReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+schedUTC.ID, bytes.NewBufferString(`{"enabled":false}`))
+	pauseResp, err := http.DefaultClient.Do(pauseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseResp.Body.Close()
+	if pauseResp.StatusCode != http.StatusOK {
+		t.Fatalf("pause expected 200, got %d", pauseResp.StatusCode)
+	}
+	badPausedReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+schedUTC.ID, bytes.NewBufferString(`{"timezone":"Mars/Phobos"}`))
+	badPausedResp, err := http.DefaultClient.Do(badPausedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPausedResp.Body.Close()
+	if badPausedResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH invalid tz on disabled schedule: expected 400, got %d", badPausedResp.StatusCode)
+	}
+
+	// 4. POST with topicMode=reuse and non-existent topicId -> 400
+	missingTopicResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json",
+		bytes.NewBufferString(`{"name":"reuse-missing","cronExpr":"0 3 * * *","prompt":"p","agentIds":["mock"],"topicMode":"reuse","topicId":"does-not-exist"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingRaw, _ := io.ReadAll(missingTopicResp.Body)
+	missingTopicResp.Body.Close()
+	if missingTopicResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(missingRaw), "does-not-exist") {
+		t.Fatalf("expected 400 citing missing topicId, got %d body=%s", missingTopicResp.StatusCode, string(missingRaw))
+	}
+
+	// 5. PATCH with topicMode=reuse and non-existent topicId -> 400
+	patchMissingReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+schedUTC.ID,
+		bytes.NewBufferString(`{"topicMode":"reuse","topicId":"does-not-exist"}`))
+	patchMissingResp, err := http.DefaultClient.Do(patchMissingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchMissingResp.Body.Close()
+	if patchMissingResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on PATCH missing reuse topicId, got %d", patchMissingResp.StatusCode)
+	}
+
+	// 6. POST with topicMode=reuse and empty topicId -> 201 and RunNow auto-creates & binds topic
+	autoResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json",
+		bytes.NewBufferString(`{"name":"reuse-auto","cronExpr":"0 3 * * *","prompt":"p","agentIds":["mock"],"topicMode":"reuse","topicId":""}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var autoSched store.Schedule
+	_ = json.NewDecoder(autoResp.Body).Decode(&autoSched)
+	autoResp.Body.Close()
+	if autoResp.StatusCode != http.StatusCreated || autoSched.TopicID != "" {
+		t.Fatalf("expected 201 with empty topicId, got %d %+v", autoResp.StatusCode, autoSched)
+	}
+	runAutoResp, err := http.Post(ts.URL+"/api/v1/schedules/"+autoSched.ID+"/run", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runAutoPayload struct {
+		TopicID string `json:"topicId"`
+	}
+	_ = json.NewDecoder(runAutoResp.Body).Decode(&runAutoPayload)
+	runAutoResp.Body.Close()
+	if runAutoResp.StatusCode != http.StatusOK || runAutoPayload.TopicID == "" {
+		t.Fatalf("expected auto-created topic on RunNow, got %d %+v", runAutoResp.StatusCode, runAutoPayload)
+	}
+	eng.Wait()
+
+	// 7. Deleting the bound topic makes subsequent RunNow fail with 400 and create no new topic
+	if err := st.DeleteTopic(ctx, runAutoPayload.TopicID); err != nil {
+		t.Fatal(err)
+	}
+	topicsBefore, _ := st.ListTopics(ctx)
+	runDeletedResp, err := http.Post(ts.URL+"/api/v1/schedules/"+autoSched.ID+"/run", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDeletedRaw, _ := io.ReadAll(runDeletedResp.Body)
+	runDeletedResp.Body.Close()
+	if runDeletedResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when bound reuse topic was deleted, got %d body=%s", runDeletedResp.StatusCode, string(runDeletedRaw))
+	}
+	topicsAfter, _ := st.ListTopics(ctx)
+	if len(topicsAfter) != len(topicsBefore) {
+		t.Fatalf("expected no new topic created after deleted reuse topic failure (before=%d after=%d)", len(topicsBefore), len(topicsAfter))
+	}
+	gotAuto, err := st.GetSchedule(ctx, autoSched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuto.LastStatus != "error" || !strings.Contains(gotAuto.LastError, "不存在") {
+		t.Fatalf("expected lastStatus=error with guidance, got %+v", gotAuto)
+	}
+
+	// Clearing topicId via PATCH is allowed and restores auto-creation
+	clearTopicReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+autoSched.ID, bytes.NewBufferString(`{"topicId":""}`))
+	clearTopicResp, err := http.DefaultClient.Do(clearTopicReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearTopicResp.Body.Close()
+	if clearTopicResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 clearing deleted topicId, got %d", clearTopicResp.StatusCode)
 	}
 }

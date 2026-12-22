@@ -220,7 +220,11 @@ function CompanionTopbarLeft({
                     <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                     <span className="comp-maincat-pop-name">{ag.displayName}</span>
                     <span className="comp-maincat-pop-role">
-                      {active ? L("当前主猫", "Active") : ag.adapter}
+                      {active
+                        ? L("当前主猫", "Active")
+                        : !isAgentReady(ag)
+                          ? L("未就绪", "Not ready")
+                          : ag.adapter}
                     </span>
                   </button>
                 );
@@ -248,6 +252,11 @@ function CompanionTopbarLeft({
           <>
             <span className="comp-topbar-dot is-muted" aria-hidden="true" />
             <span>{L("尚未配置成员", "No members yet")}</span>
+          </>
+        ) : !isAgentReady(companionMainAgent) ? (
+          <>
+            <span className="comp-topbar-dot is-warn" aria-hidden="true" />
+            <span>{L("主猫未就绪 · 自动整理已暂停", "Not ready · auto-organize paused")}</span>
           </>
         ) : companionSnapshot?.organizing ? (
           <>

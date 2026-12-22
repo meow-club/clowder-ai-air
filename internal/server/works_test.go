@@ -525,3 +525,91 @@ func TestWorksOpenEventAndPublishOpen(t *testing.T) {
 		t.Fatalf("expected 404 for missing work, got %d", notFoundResp.StatusCode)
 	}
 }
+
+func TestWorksRawSecurityHeadersForActiveDocuments(t *testing.T) {
+	t.Parallel()
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	topic, err := st.CreateTopic(context.Background(), store.Topic{Title: "work-xss"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	publish := func(slug, name string, data []byte) workPublication {
+		t.Helper()
+		resp := uploadMultipartWork(t, ts.URL, map[string]string{
+			"topicId": topic.ID,
+			"slug":    slug,
+			"silent":  "1",
+		}, name, data)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("publish %s status=%d body=%s", name, resp.StatusCode, string(b))
+		}
+		var pub workPublication
+		if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
+
+	// 1. Active XHTML document must never render inline without sandbox CSP.
+	xhtmlPub := publish("evil-xhtml", "evil.xhtml", []byte(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`))
+	if xhtmlPub.Work.Latest == nil || xhtmlPub.Work.Latest.RawURL == "" {
+		t.Fatalf("missing Latest.RawURL: %+v", xhtmlPub.Work)
+	}
+	xhtmlResp, err := http.Get(ts.URL + xhtmlPub.Work.Latest.RawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xhtmlResp.Body.Close()
+	if xhtmlResp.StatusCode != http.StatusOK {
+		t.Fatalf("xhtml raw status=%d", xhtmlResp.StatusCode)
+	}
+	if got := xhtmlResp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("xhtml nosniff=%q", got)
+	}
+	if got := xhtmlResp.Header.Get("Content-Security-Policy"); got != attachmentSandboxCSP {
+		t.Fatalf("xhtml CSP=%q want %q", got, attachmentSandboxCSP)
+	}
+	if got := xhtmlResp.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+		t.Fatalf("xhtml Content-Disposition=%q want attachment", got)
+	}
+
+	// 2. SVG work keeps strict sandbox CSP without allow-scripts or allow-same-origin.
+	svgPub := publish("evil-svg", "evil.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script></svg>`))
+	svgResp, err := http.Get(ts.URL + svgPub.Work.Latest.RawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svgResp.Body.Close()
+	svgCSP := svgResp.Header.Get("Content-Security-Policy")
+	if svgResp.StatusCode != http.StatusOK || !strings.Contains(svgCSP, "sandbox;") || !strings.Contains(svgCSP, "default-src 'none'") ||
+		strings.Contains(svgCSP, "allow-scripts") || strings.Contains(svgCSP, "allow-same-origin") {
+		t.Fatalf("unexpected svg response: status=%d csp=%q", svgResp.StatusCode, svgCSP)
+	}
+
+	// 3. HTML work keeps sandboxed visualHTMLCSP inline and strict sandbox CSP + attachment on ?download=1.
+	htmlPub := publish("proto-html", "proto.html", []byte(`<!doctype html><html><body><script>console.log(1)</script></body></html>`))
+	htmlResp, err := http.Get(ts.URL + htmlPub.Work.Latest.RawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlResp.Body.Close()
+	assertWorksHTMLCSP(t, htmlResp.Header.Get("Content-Security-Policy"))
+
+	htmlDL, err := http.Get(ts.URL + htmlPub.Work.Latest.RawURL + "?download=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlDL.Body.Close()
+	if got := htmlDL.Header.Get("Content-Security-Policy"); got != attachmentSandboxCSP {
+		t.Fatalf("html download CSP=%q want %q", got, attachmentSandboxCSP)
+	}
+	if got := htmlDL.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+		t.Fatalf("html download Content-Disposition=%q want attachment", got)
+	}
+}

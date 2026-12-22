@@ -208,9 +208,7 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ext == ".svg" {
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
-	}
+	w.Header().Set("Content-Security-Policy", attachmentImageSandboxCSP)
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 

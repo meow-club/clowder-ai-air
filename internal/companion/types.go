@@ -19,20 +19,21 @@ const (
 // Config persists the main-cat companion identity, organizer cadence, proactive gate state,
 // and incremental scan watermark under <dataDir>/companion/config.json.
 type Config struct {
-	MainAgentID            string   `json:"mainAgentId"`
-	TopicID                string   `json:"topicId"`
-	AutoOrganize           bool     `json:"autoOrganize"`
-	IntervalHours          int      `json:"intervalHours"`
-	MaxProactivePerDay     int      `json:"maxProactivePerDay"`
-	ProactiveCooldownHours int      `json:"proactiveCooldownHours"`
-	LastOrganizedAt        string   `json:"lastOrganizedAt,omitempty"`
-	LastScannedCreatedAt   string   `json:"lastScannedCreatedAt,omitempty"`
-	LastOrganizeSummary    string   `json:"lastOrganizeSummary,omitempty"`
-	LastOrganizeError      string   `json:"lastOrganizeError,omitempty"`
-	ProactiveDay           string   `json:"proactiveDay,omitempty"`
-	ProactiveSentToday     int      `json:"proactiveSentToday"`
-	LastProactiveAt        string   `json:"lastProactiveAt,omitempty"`
-	RecentlyUpdatedIDs     []string `json:"recentlyUpdatedIds"`
+	MainAgentID             string   `json:"mainAgentId"`
+	TopicID                 string   `json:"topicId"`
+	AutoOrganize            bool     `json:"autoOrganize"`
+	IntervalHours           int      `json:"intervalHours"`
+	MaxProactivePerDay      int      `json:"maxProactivePerDay"`
+	ProactiveCooldownHours  int      `json:"proactiveCooldownHours"`
+	LastOrganizedAt         string   `json:"lastOrganizedAt,omitempty"`
+	LastScannedCreatedAt    string   `json:"lastScannedCreatedAt,omitempty"`
+	LastOrganizeSummary     string   `json:"lastOrganizeSummary,omitempty"`
+	LastOrganizeError       string   `json:"lastOrganizeError,omitempty"`
+	LastOrganizeErrorDetail string   `json:"lastOrganizeErrorDetail,omitempty"`
+	ProactiveDay            string   `json:"proactiveDay,omitempty"`
+	ProactiveSentToday      int      `json:"proactiveSentToday"`
+	LastProactiveAt         string   `json:"lastProactiveAt,omitempty"`
+	RecentlyUpdatedIDs      []string `json:"recentlyUpdatedIds"`
 }
 
 // Memory represents one structured living memory item maintained by the main cat

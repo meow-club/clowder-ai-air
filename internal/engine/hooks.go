@@ -129,6 +129,37 @@ func (e *Engine) ResolveTurnAccountBinding(ctx context.Context, agent store.Agen
 	return &b, nil
 }
 
+// EvaluateAgentsReadiness annotates agents using the registered readiness resolver hook.
+func (e *Engine) EvaluateAgentsReadiness(ctx context.Context, agents []store.Agent) []store.Agent {
+	if e == nil || len(agents) == 0 {
+		return agents
+	}
+	e.mu.Lock()
+	fn := e.turns.agentReadiness
+	e.mu.Unlock()
+	if fn == nil {
+		return agents
+	}
+	return fn(ctx, agents)
+}
+
+// ReportAuthFailure notifies the registered auth-failure observer so background subsystems
+// (such as companion auto-organize) mark an agent unavailable immediately on confirmed auth errors.
+func (e *Engine) ReportAuthFailure(agent store.Agent, reason string) {
+	if e == nil {
+		return
+	}
+	e.notifyAuthFailure(agent, reason)
+}
+
+// ReportTurnSuccess notifies the registered turn-success observer to clear stale auth failure state.
+func (e *Engine) ReportTurnSuccess(agent store.Agent) {
+	if e == nil {
+		return
+	}
+	e.notifyTurnSuccess(agent)
+}
+
 func (e *Engine) notifyAuthFailure(agent store.Agent, reason string) {
 	e.mu.Lock()
 	fn := e.turns.onAuthFailure

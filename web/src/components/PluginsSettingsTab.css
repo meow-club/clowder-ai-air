@@ -850,6 +850,14 @@
   color: var(--ink-3);
 }
 
+.plg-refresh-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  color: var(--ink-2);
+}
+
 .plg-foot-note code,
 .plg-empty-sub code {
   font-family: var(--font-code);

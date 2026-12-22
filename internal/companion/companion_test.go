@@ -776,9 +776,10 @@ func TestOrganizerRetryAndInterruption(t *testing.T) {
 		}
 	}
 	m.tick(ctx)
-	if m.cfg.LastOrganizeError != r.failure {
-		t.Fatal("restart did not trigger low delta")
+	if m.cfg.LastOrganizeError == "" || m.cfg.LastOrganizeErrorDetail != r.failure {
+		t.Fatalf("restart did not trigger low delta: err=%q detail=%q", m.cfg.LastOrganizeError, m.cfg.LastOrganizeErrorDetail)
 	}
+	expectedErr := m.cfg.LastOrganizeError
 	m.hasPendingBacklog = true
 	if _, err = m.CreateLoop(ctx, CreateLoopInput{Title: "实测", DueAt: now.Add(-time.Hour).Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
@@ -795,7 +796,7 @@ func TestOrganizerRetryAndInterruption(t *testing.T) {
 	reloaded := NewManager(m.dir, st, m.engine, m.runners)
 	reloaded.SetLibrarySyncer(lib.syncer())
 	snap, err := reloaded.Snapshot(ctx)
-	if err != nil || snap.Config.LastOrganizeError != "runner failed" || snap.Config.LastOrganizedAt != before.LastOrganizedAt || snap.Config.LastScannedCreatedAt != before.LastScannedCreatedAt || !m.hasPendingBacklog || m.organizing {
+	if err != nil || snap.Config.LastOrganizeError != expectedErr || snap.Config.LastOrganizeErrorDetail != "runner failed" || snap.Config.LastOrganizedAt != before.LastOrganizedAt || snap.Config.LastScannedCreatedAt != before.LastScannedCreatedAt || !m.hasPendingBacklog || m.organizing {
 		t.Fatalf("interruption changed state: %+v %v", snap.Config, err)
 	}
 	r.fn = func(context.Context, runtime.RunRequest) { t.Fatal("cancel lost cooldown") }
@@ -1111,4 +1112,201 @@ func maxTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+func TestOrganizerSkipsWhenMainAgentUnavailableAndResumesWhenReady(t *testing.T) {
+	m, st, _, r, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := m.EnsureReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "日常工作", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tp.ID, SenderType: store.SenderUser, Content: "今天讨论了部署方案", Status: store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	unready := true
+	m.SetAgentReadinessResolver(func(_ context.Context, agents []store.Agent) []store.Agent {
+		out := make([]store.Agent, len(agents))
+		for i, a := range agents {
+			if unready {
+				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableReason = "未登录 DeepSeek 桌面版账号或配置 DEEPSEEK_API_KEY"
+			}
+			out[i] = a
+		}
+		return out
+	})
+
+	calls := 0
+	r.fn = func(context.Context, runtime.RunRequest) { calls++ }
+
+	// 1. Background tick must skip silently without calling runner or writing LastOrganizeError.
+	m.tick(ctx)
+	*now = now.Add(5 * time.Hour)
+	m.tick(ctx)
+	if calls != 0 {
+		t.Fatalf("expected 0 runner calls while main agent is runtimeUnavailable, got %d", calls)
+	}
+	snap, err := m.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Config.LastOrganizeError != "" {
+		t.Fatalf("background skip must not persist LastOrganizeError, got %q", snap.Config.LastOrganizeError)
+	}
+
+	// 2. Auto OrganizeNow skips cleanly with 0 runner calls.
+	autoRes, err := m.OrganizeNow(ctx, false)
+	if err != nil || !autoRes.Skipped || calls != 0 {
+		t.Fatalf("expected auto OrganizeNow to skip cleanly, res=%+v err=%v calls=%d", autoRes, err, calls)
+	}
+
+	// 3. Manual OrganizeNow fails fast with ErrMainAgentNotReady and sanitized friendly message.
+	_, manualErr := m.OrganizeNow(ctx, true)
+	if !errors.Is(manualErr, ErrMainAgentNotReady) {
+		t.Fatalf("expected ErrMainAgentNotReady on manual organize, got %v", manualErr)
+	}
+	if strings.Contains(manualErr.Error(), "DEEPSEEK_API_KEY") {
+		t.Fatalf("manual error must not expose env var names: %q", manualErr.Error())
+	}
+	if calls != 0 {
+		t.Fatalf("manual organize on unready agent must not invoke runner, calls=%d", calls)
+	}
+
+	// 4. Disabled agent (Available=false) also skips background tick and fails fast on manual organize.
+	unready = false
+	ag, err := st.GetAgent(ctx, snap.Config.MainAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag.Available = false
+	if _, err := st.UpdateAgent(ctx, ag); err != nil {
+		t.Fatal(err)
+	}
+	m.tick(ctx)
+	if calls != 0 {
+		t.Fatalf("expected 0 runner calls when main agent Available=false, got %d", calls)
+	}
+	if _, err := m.OrganizeNow(ctx, true); !errors.Is(err, ErrMainAgentNotReady) {
+		t.Fatalf("expected ErrMainAgentNotReady when Available=false, got %v", err)
+	}
+
+	// 5. Re-enabling main agent allows next background tick to resume automatically.
+	ag.Available = true
+	if _, err := st.UpdateAgent(ctx, ag); err != nil {
+		t.Fatal(err)
+	}
+	m.tick(ctx)
+	if calls != 1 {
+		t.Fatalf("expected tick to resume once main agent is ready, calls=%d", calls)
+	}
+}
+
+func TestOrganizerErrorSanitizationLegacyConfigAndAuthFeedback(t *testing.T) {
+	m, st, _, r, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := m.EnsureReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "技术方案", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tp.ID, SenderType: store.SenderUser, Content: "记录架构约束", Status: store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	authFailed := map[string]string{}
+	m.engine.SetAuthFailureObserver(func(agent store.Agent, reason string) {
+		authFailed[agent.ID] = reason
+	})
+	m.SetAgentReadinessResolver(func(_ context.Context, agents []store.Agent) []store.Agent {
+		out := make([]store.Agent, len(agents))
+		for i, a := range agents {
+			if reason, ok := authFailed[a.ID]; ok {
+				a.RuntimeUnavailable = true
+				a.RuntimeUnavailableReason = reason
+			}
+			out[i] = a
+		}
+		return out
+	})
+
+	calls := 0
+	r.failure = `Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment (token=sk-live1234567890abcd)`
+	r.fn = func(context.Context, runtime.RunRequest) { calls++ }
+
+	// First run hits missing-key auth failure -> friendly user message, redacted diagnostic detail, and auth observer notified.
+	m.tick(ctx)
+	if calls != 1 {
+		t.Fatalf("expected 1 initial call, got %d", calls)
+	}
+	snap, err := m.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Config.LastOrganizeError == "" {
+		t.Fatal("expected friendly LastOrganizeError")
+	}
+	for _, forbidden := range []string{"Internal error", "turn failed", "DEEPSEEK_API_KEY", "llm-deepseek", "sk-live1234567890abcd"} {
+		if strings.Contains(snap.Config.LastOrganizeError, forbidden) {
+			t.Fatalf("LastOrganizeError must not leak %q: %q", forbidden, snap.Config.LastOrganizeError)
+		}
+	}
+	if strings.Contains(snap.Config.LastOrganizeErrorDetail, "sk-live1234567890abcd") {
+		t.Fatalf("LastOrganizeErrorDetail must redact secret values: %q", snap.Config.LastOrganizeErrorDetail)
+	}
+	if !strings.Contains(snap.Config.LastOrganizeErrorDetail, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in diagnostic detail: %q", snap.Config.LastOrganizeErrorDetail)
+	}
+	if authFailed[snap.Config.MainAgentID] == "" {
+		t.Fatalf("expected auth failure observer to record main agent %q", snap.Config.MainAgentID)
+	}
+
+	// Subsequent ticks after cooldown must NOT retry because the main agent is now marked unavailable.
+	*now = now.Add(5 * time.Hour)
+	m.tick(ctx)
+	if calls != 1 {
+		t.Fatalf("expected no retries after auth failure marked agent unavailable, calls=%d", calls)
+	}
+
+	// Switching main cat clears stale organize errors.
+	newMain := "codex"
+	if snap.Config.MainAgentID == newMain {
+		newMain = "antigravity"
+	}
+	switched, err := m.UpdateConfig(ctx, UpdateConfigInput{MainAgentID: &newMain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if switched.Config.LastOrganizeError != "" || switched.Config.LastOrganizeErrorDetail != "" {
+		t.Fatalf("switching main cat should clear previous error, got err=%q detail=%q", switched.Config.LastOrganizeError, switched.Config.LastOrganizeErrorDetail)
+	}
+
+	// Legacy persisted config.json with raw Go/env error in LastOrganizeError (without Detail) is sanitized on Snapshot.
+	m.mu.Lock()
+	m.cfg.LastOrganizeError = `Internal error: turn failed: llm-deepseek: no API key; export DEEPSEEK_API_KEY`
+	m.cfg.LastOrganizeErrorDetail = ""
+	_ = m.saveConfigLocked()
+	m.mu.Unlock()
+
+	reloaded := NewManager(m.dir, st, m.engine, m.runners)
+	legacySnap, err := reloaded.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(legacySnap.Config.LastOrganizeError, "DEEPSEEK_API_KEY") || strings.Contains(legacySnap.Config.LastOrganizeError, "Internal error") {
+		t.Fatalf("legacy LastOrganizeError must be sanitized on Snapshot: %q", legacySnap.Config.LastOrganizeError)
+	}
+	if !strings.Contains(legacySnap.Config.LastOrganizeErrorDetail, "llm-deepseek") {
+		t.Fatalf("expected legacy raw error preserved in LastOrganizeErrorDetail, got %q", legacySnap.Config.LastOrganizeErrorDetail)
+	}
 }

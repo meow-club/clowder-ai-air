@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -261,5 +263,432 @@ func TestDiscoverStaleWhileRevalidateAndPreserveDiskCacheOnReload(t *testing.T) 
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected singleflight to coalesce refreshes to exactly 2 upstream hits total, got %d", got)
+	}
+}
+
+func TestDiscoverCatalogConcurrentRaceCancelsSlowMirror(t *testing.T) {
+	slowCancelled := make(chan struct{}, 1)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			select {
+			case slowCancelled <- struct{}{}:
+			default:
+			}
+		case <-time.After(5 * time.Second):
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+	}))
+	defer slowSrv.Close()
+
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer badSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(25 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins: []DiscoveredPlugin{{
+				ID:      "fast-mirror",
+				Name:    "Fast Mirror",
+				Version: "1.0.0",
+				Repo:    "alice/fast-mirror",
+			}},
+		})
+	}))
+	defer fastSrv.Close()
+
+	origURLs := discoverCatalogURLs
+	discoverCatalogURLs = []string{slowSrv.URL, badSrv.URL, fastSrv.URL}
+	t.Cleanup(func() { discoverCatalogURLs = origURLs })
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	start := time.Now()
+	resp := mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	elapsed := time.Since(start)
+	if resp.Error != "" || len(resp.Plugins) != 1 || resp.Plugins[0].ID != "fast-mirror" {
+		t.Fatalf("expected fast mirror to win race, got: %+v", resp)
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("expected concurrent catalog race to finish quickly without waiting for slow mirror, took %v", elapsed)
+	}
+	select {
+	case <-slowCancelled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected slow mirror request to be cancelled once fast mirror succeeded")
+	}
+}
+
+func TestDiscoverEmptyResultCachesWithoutPenetration(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins:   []DiscoveredPlugin{},
+		})
+	}))
+	defer srv.Close()
+
+	origURLs := discoverCatalogURLs
+	discoverCatalogURLs = []string{srv.URL}
+	t.Cleanup(func() { discoverCatalogURLs = origURLs })
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	r1 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if r1.Error != "" || len(r1.Plugins) != 0 {
+		t.Fatalf("unexpected first empty discover: %+v", r1)
+	}
+	r2 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if r2.Error != "" || len(r2.Plugins) != 0 {
+		t.Fatalf("unexpected second empty discover: %+v", r2)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected empty catalog result to be cached (1 upstream hit), got %d", got)
+	}
+}
+
+func TestDiscoverSingleflightCoalescesColdStartFailuresAndCallerCancel(t *testing.T) {
+	var hits atomic.Int32
+	var failMode atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		time.Sleep(120 * time.Millisecond)
+		if failMode.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins: []DiscoveredPlugin{{
+				ID:      "sf-demo",
+				Name:    "SF Demo",
+				Version: "1.0.0",
+				Repo:    "alice/sf-demo",
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	origURLs, origAPI := discoverCatalogURLs, discoverGitHubAPI
+	discoverCatalogURLs = []string{srv.URL}
+	discoverGitHubAPI = srv.URL
+	t.Cleanup(func() {
+		discoverCatalogURLs = origURLs
+		discoverGitHubAPI = origAPI
+	})
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	mgr := NewManager(t.TempDir(), nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	// 1. Concurrent cold-start callers share 1 upstream fetch; cancelling one caller does not cancel others.
+	var wg sync.WaitGroup
+	results := make([]DiscoverResponse, 5)
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	for i := 0; i < 5; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx := context.Background()
+			if idx == 0 {
+				ctx = cancelCtx
+			}
+			results[idx] = mgr.Discover(ctx, DiscoverOptions{})
+		}()
+	}
+	wg.Wait()
+
+	if results[0].Error == "" {
+		t.Fatalf("expected cancelled caller to return error, got %+v", results[0])
+	}
+	for i := 1; i < 5; i++ {
+		if results[i].Error != "" || len(results[i].Plugins) != 1 || results[i].Plugins[0].ID != "sf-demo" {
+			t.Fatalf("caller %d expected shared sf-demo result, got %+v", i, results[i])
+		}
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 upstream hit across 5 concurrent callers, got %d", got)
+	}
+
+	// 2. Concurrent failing refreshes also share 1 upstream attempt without waiters retrying on wake-up.
+	mgr.InvalidateDiscoverCache()
+	failMode.Store(true)
+	hits.Store(0)
+	var failWG sync.WaitGroup
+	failRes := make([]DiscoverResponse, 4)
+	for i := 0; i < 4; i++ {
+		idx := i
+		failWG.Add(1)
+		go func() {
+			defer failWG.Done()
+			failRes[idx] = mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+		}()
+	}
+	failWG.Wait()
+	for i, r := range failRes {
+		if r.Error == "" {
+			t.Fatalf("caller %d expected shared error response, got %+v", i, r)
+		}
+	}
+	// 1 catalog attempt + 1 GitHub API fallback attempt = 2 HTTP hits total for all 4 callers combined.
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected singleflight to coalesce failing refreshes (2 HTTP hits total), got %d", got)
+	}
+}
+
+func TestDiscoverAuthRequiredCachesAndReusesGitHubAfterSignIn(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatalf("node is required: %v", err)
+	}
+
+	var ghHits atomic.Int32
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ghHits.Add(1)
+		_ = json.NewEncoder(w).Encode(discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins: []DiscoveredPlugin{{
+				ID:      "gh-cached",
+				Name:    "GH Cached",
+				Version: "1.0.0",
+				Repo:    "alice/gh-cached",
+			}},
+		})
+	}))
+	defer ghSrv.Close()
+
+	origURLs := discoverCatalogURLs
+	discoverCatalogURLs = []string{ghSrv.URL}
+	t.Cleanup(func() { discoverCatalogURLs = origURLs })
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	pluginsDir := t.TempDir()
+	hookHitsFile := filepath.Join(pluginsDir, "hook-hits.txt")
+	extDir := filepath.Join(pluginsDir, "corp-auth-ext")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookCode := `
+const fs = require("node:fs");
+let raw = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => (raw += c));
+process.stdin.on("end", () => {
+  fs.appendFileSync(` + "`" + filepath.ToSlash(hookHitsFile) + "`" + `, "x");
+  const req = JSON.parse(raw || "{}");
+  const cookies = (req.payload && req.payload.credentials && req.payload.credentials.cookies) || [];
+  const authed = cookies.some((c) => c.name === "sid" && c.value === "valid");
+  if (!authed) {
+    process.stdout.write(JSON.stringify({ ok: true, result: { authRequired: true, authMessage: "请登录内网" } }));
+    return;
+  }
+  process.stdout.write(JSON.stringify({
+    ok: true,
+    result: {
+      plugins: [{
+        id: "corp-plugin",
+        name: "Corp Plugin",
+        version: "1.0.0",
+        kind: "extension",
+        repo: "org/corp-plugins",
+        repoUrl: "https://forge.example.com/org/corp-plugins",
+        source: "https://forge.example.com/org/corp-plugins.git"
+      }]
+    }
+  }));
+});
+`
+	if err := os.WriteFile(filepath.Join(extDir, "hook.js"), []byte(hookCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf := Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "corp-auth-ext",
+		Name:          "Corp Auth Ext",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Host: &HostSpec{
+			PluginSources: []HostPluginSourceSpec{{
+				ID:     "corp-src",
+				Name:   "内网源",
+				Repo:   "org/corp-plugins",
+				Source: "https://forge.example.com/org/corp-plugins.git",
+				Auth: &HostAppUpdateAuthSpec{
+					LoginURL:        "https://forge.example.com/login",
+					ReadyCookieName: "sid",
+				},
+			}},
+		},
+		Hook: &HookSpec{
+			Command:        []string{"node", "hook.js"},
+			TimeoutSeconds: 15,
+			Actions:        []string{"discover_plugins"},
+		},
+	}
+	rawMF, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(extDir, ManifestFileName), rawMF, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	countHookHits := func() int {
+		b, err := os.ReadFile(hookHitsFile)
+		if err != nil {
+			return 0
+		}
+		return len(b)
+	}
+
+	// 1. Initial unauthenticated Discover: hits GitHub once and custom hook once, and caches the result.
+	r1 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if len(r1.Plugins) != 1 || r1.Plugins[0].ID != "gh-cached" || !hasAuthRequiredSource(r1.Sources) {
+		t.Fatalf("unexpected initial auth-required discover: %+v", r1)
+	}
+	if ghHits.Load() != 1 || countHookHits() != 1 {
+		t.Fatalf("expected 1 gh hit & 1 hook hit, got gh=%d hook=%d", ghHits.Load(), countHookHits())
+	}
+
+	// 2. Reopening Discover while still unauthenticated must hit cache (0 extra GitHub or hook calls).
+	r2 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if len(r2.Plugins) != 1 || !hasAuthRequiredSource(r2.Sources) {
+		t.Fatalf("unexpected cached auth-required discover: %+v", r2)
+	}
+	if ghHits.Load() != 1 || countHookHits() != 1 {
+		t.Fatalf("expected cache hit with no extra calls, got gh=%d hook=%d", ghHits.Load(), countHookHits())
+	}
+
+	// 3. Signing in changes auth session file stat -> invalidates merged cache automatically without Refresh=true,
+	//    while reusing the fresh independent GitHub TTL cache!
+	src := mgr.ActivePluginSources()[0]
+	if err := src.SaveAuthSession(&AppUpdateAuthSession{
+		Cookies: []AppUpdateCookie{{Name: "sid", Value: "valid"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r3 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if hasAuthRequiredSource(r3.Sources) || len(r3.Plugins) != 2 {
+		t.Fatalf("expected signed-in discover to unlock corp-plugin immediately, got %+v", r3)
+	}
+	if ghHits.Load() != 1 {
+		t.Fatalf("expected independent GitHub TTL cache to prevent re-fetching GitHub, got ghHits=%d", ghHits.Load())
+	}
+	if countHookHits() != 2 {
+		t.Fatalf("expected custom source hook to re-run after sign-in (2 total), got %d", countHookHits())
+	}
+
+	// 4. Clearing auth session immediately invalidates merged cache again without re-fetching GitHub.
+	if err := src.ClearAuthSession(); err != nil {
+		t.Fatal(err)
+	}
+	r4 := mgr.Discover(context.Background(), DiscoverOptions{})
+	if !hasAuthRequiredSource(r4.Sources) || len(r4.Plugins) != 1 {
+		t.Fatalf("expected cleared session to reflect authRequired immediately, got %+v", r4)
+	}
+	if ghHits.Load() != 1 {
+		t.Fatalf("expected GitHub cache still reused after sign-out, got ghHits=%d", ghHits.Load())
+	}
+}
+
+func TestDiscoverCustomSourceTimeoutCapDoesNotBlockGitHub(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatalf("node is required: %v", err)
+	}
+
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins: []DiscoveredPlugin{{
+				ID:      "gh-fast",
+				Name:    "GH Fast",
+				Version: "1.0.0",
+				Repo:    "alice/gh-fast",
+			}},
+		})
+	}))
+	defer ghSrv.Close()
+
+	origURLs, origTimeout := discoverCatalogURLs, pluginSourceDiscoverTimeout
+	discoverCatalogURLs = []string{ghSrv.URL}
+	pluginSourceDiscoverTimeout = 200 * time.Millisecond
+	t.Cleanup(func() {
+		discoverCatalogURLs = origURLs
+		pluginSourceDiscoverTimeout = origTimeout
+	})
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	pluginsDir := t.TempDir()
+	extDir := filepath.Join(pluginsDir, "slow-ext")
+	if err := os.MkdirAll(extDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "hook.js"), []byte(`setTimeout(() => {}, 10000);`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf := Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "slow-ext",
+		Name:          "Slow Ext",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Host: &HostSpec{
+			PluginSources: []HostPluginSourceSpec{{
+				ID:     "slow-src",
+				Name:   "慢插件源",
+				Repo:   "org/slow",
+				Source: "https://forge.example.com/org/slow.git",
+			}},
+		},
+		Hook: &HookSpec{
+			Command:        []string{"node", "hook.js"},
+			TimeoutSeconds: 60,
+			Actions:        []string{"discover_plugins"},
+		},
+	}
+	rawMF, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(extDir, ManifestFileName), rawMF, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	start := time.Now()
+	resp := mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	elapsed := time.Since(start)
+	if len(resp.Plugins) != 1 || resp.Plugins[0].ID != "gh-fast" {
+		t.Fatalf("expected GitHub plugin returned despite slow custom source, got %+v", resp)
+	}
+	if resp.Error == "" {
+		t.Fatalf("expected partial error recorded for timed-out custom source, got empty error")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected slow custom source capped near 200ms, took %v", elapsed)
 	}
 }

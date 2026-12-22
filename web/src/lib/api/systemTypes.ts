@@ -116,6 +116,7 @@ export interface CompanionConfig {
   lastScannedCreatedAt?: string;
   lastOrganizeSummary?: string;
   lastOrganizeError?: string;
+  lastOrganizeErrorDetail?: string;
   proactiveDay?: string;
   proactiveSentToday: number;
   lastProactiveAt?: string;

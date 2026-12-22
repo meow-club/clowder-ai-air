@@ -689,22 +689,36 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	ext := strings.ToLower(filepath.Ext(ver.FileName))
+	contentType := strings.TrimSpace(ver.MimeType)
+	if contentType == "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			contentType = byExt
+		} else {
+			contentType = "application/octet-stream"
+		}
+	}
+	mediaType := parseBaseMediaType(contentType)
+
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	if ver.MimeType != "" {
-		w.Header().Set("Content-Type", ver.MimeType)
-	}
+	w.Header().Set("Content-Type", contentType)
 
-	download := r.URL.Query().Get("download") == "1"
+	download := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
 	if download {
+		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
-	} else {
-		ext := strings.ToLower(filepath.Ext(ver.FileName))
-		if work.Kind == store.WorkKindHTML || workMediaType(ver.MimeType) == "text/html" || ext == ".html" || ext == ".htm" {
-			w.Header().Set("Content-Security-Policy", visualHTMLCSP)
-		} else if ext == ".svg" || ver.MimeType == "image/svg+xml" {
-			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
-		}
+	} else if work.Kind == store.WorkKindHTML || mediaType == "text/html" || ext == ".html" || ext == ".htm" {
+		w.Header().Set("Content-Security-Policy", visualHTMLCSP)
+	} else if ext == ".svg" || mediaType == "image/svg+xml" {
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+	} else if isActiveDocumentType(ext, contentType) {
+		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
+	} else if work.Kind == store.WorkKindImage || strings.HasPrefix(mediaType, "image/") {
+		w.Header().Set("Content-Security-Policy", attachmentImageSandboxCSP)
+	} else if mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "video/") && !strings.HasPrefix(mediaType, "audio/") {
+		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 	}
 
 	http.ServeContent(w, r, ver.FileName, info.ModTime(), f)

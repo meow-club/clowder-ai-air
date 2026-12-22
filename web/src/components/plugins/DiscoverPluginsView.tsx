@@ -3,22 +3,28 @@ import { useMemo, useState } from "react";
 import type { DiscoveredPlugin, DiscoverSourceStatus, PluginDiscoverResponse, PluginInfo } from "../../lib/api";
 import { supportsDesktopPluginAuth } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
+import { isDiscoveredPluginInstalled, resolveDiscoverViewState } from "../../lib/pluginDiscoverCache";
 import { filterDiscoveredPlugins, formatPluginKindLabel } from "../../lib/pluginFilter";
 import { SearchField } from "../../ui/SearchField";
 import { SelectField, type SelectOption } from "../../ui/SelectField";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { PluginIcon } from "./PluginIcon";
 
 export interface DiscoverPluginsViewProps {
   discoverData: PluginDiscoverResponse | null;
   discoverLoading: boolean;
+  discoverRefreshing: boolean;
+  discoverError: string | null;
   discoverQuery: string;
   installedByID: Map<string, PluginInfo>;
   installedIDSet: Set<string>;
+  installedLoaded: boolean;
   installingDiscover: ReadonlyMap<string, string>;
   authenticatingSourceId: string | null;
   onQueryChange: (q: string) => void;
   onInstall: (item: DiscoveredPlugin) => void;
   onAuthenticateSource: (source: DiscoverSourceStatus) => void;
+  onRetry: () => void;
 }
 
 interface DiscoverControlsProps {
@@ -216,7 +222,13 @@ function DiscoverEmptyState({
   );
 }
 
-function DiscoverFootNote({ discoverData }: { discoverData: PluginDiscoverResponse | null }) {
+function DiscoverFootNote({
+  discoverData,
+  refreshing,
+}: {
+  discoverData: PluginDiscoverResponse | null;
+  refreshing: boolean;
+}) {
   const { L } = useI18n();
   const customSources = (discoverData?.sources ?? []).filter((s) => s.id !== "github");
   const sourceLabel =
@@ -246,7 +258,14 @@ function DiscoverFootNote({ discoverData }: { discoverData: PluginDiscoverRespon
           </>
         )}
       </span>
-      {discoverData && <span>{sourceLabel}</span>}
+      {refreshing ? (
+        <span className="plg-refresh-hint">
+          <RefreshSpinner active size={11} />
+          <span>{L("正在更新目录…", "Updating directory…")}</span>
+        </span>
+      ) : (
+        discoverData && <span>{sourceLabel}</span>
+      )}
     </div>
   );
 }
@@ -254,14 +273,18 @@ function DiscoverFootNote({ discoverData }: { discoverData: PluginDiscoverRespon
 export function DiscoverPluginsView({
   discoverData,
   discoverLoading,
+  discoverRefreshing,
+  discoverError,
   discoverQuery,
   installedByID,
   installedIDSet,
+  installedLoaded,
   installingDiscover,
   authenticatingSourceId,
   onQueryChange,
   onInstall,
   onAuthenticateSource,
+  onRetry,
 }: DiscoverPluginsViewProps) {
   const { L } = useI18n();
   const [discoverKind, setDiscoverKind] = useState("");
@@ -309,6 +332,14 @@ export function DiscoverPluginsView({
     onQueryChange("");
   };
 
+  const viewState = resolveDiscoverViewState({
+    data: discoverData,
+    loading: discoverLoading,
+    refreshing: discoverRefreshing,
+    error: discoverError,
+    filteredCount: discoveredFiltered.items.length,
+  });
+
   return (
     <>
       <DiscoverControls
@@ -324,10 +355,18 @@ export function DiscoverPluginsView({
         originOptions={discoverOriginOptions}
       />
 
-      {discoverData?.error && (
+      {viewState.bannerError && viewState.kind !== "error" && (
         <div className="plg-notice is-err" role="status">
           <AlertTriangle size={13} />
-          <span>{discoverData.error}</span>
+          <span>{viewState.bannerError}</span>
+          <button
+            type="button"
+            className="btn ghost btn-sm"
+            disabled={viewState.isRefreshing}
+            onClick={onRetry}
+          >
+            {L("重试", "Retry")}
+          </button>
         </div>
       )}
 
@@ -362,9 +401,29 @@ export function DiscoverPluginsView({
           );
         })}
 
-      {discoverLoading && !discoverData ? (
-        <div className="plg-empty">{L("正在扫描插件源…", "Scanning plugin sources…")}</div>
-      ) : discoveredFiltered.items.length === 0 ? (
+      {viewState.kind === "loading" ? (
+        <div className="plg-empty" role="status" aria-live="polite">
+          <RefreshSpinner active size={16} />
+          <div className="plg-empty-title">{L("正在拉取插件目录…", "Fetching plugin directory…")}</div>
+          <div className="plg-empty-sub">
+            {L("正在连接 GitHub 与已启用的插件源，请稍候…", "Connecting to GitHub and enabled plugin sources…")}
+          </div>
+        </div>
+      ) : viewState.kind === "error" ? (
+        <div className="plg-empty is-compact" role="status">
+          <AlertTriangle size={20} />
+          <div className="plg-empty-title">{L("拉取插件目录失败", "Failed to fetch plugin directory")}</div>
+          {viewState.bannerError && <div className="plg-empty-sub">{viewState.bannerError}</div>}
+          <button
+            type="button"
+            className="btn ghost btn-sm plg-empty-cta"
+            disabled={viewState.isRefreshing}
+            onClick={onRetry}
+          >
+            {L("重试", "Retry")}
+          </button>
+        </div>
+      ) : viewState.kind === "empty" ? (
         <DiscoverEmptyState hasActiveFilter={hasActiveDiscoverFilter} onReset={resetDiscoverFilters} />
       ) : (
         <>
@@ -375,14 +434,14 @@ export function DiscoverPluginsView({
                 <DiscoverPluginRow
                   key={key}
                   item={item}
-                  isInstalled={installedByID.has(item.id) || Boolean(item.installed)}
+                  isInstalled={isDiscoveredPluginInstalled(item, installedByID, installedLoaded)}
                   isInstalling={installingDiscover.has(key) || installingIDSet.has(item.id)}
                   onInstall={onInstall}
                 />
               );
             })}
           </div>
-          <DiscoverFootNote discoverData={discoverData} />
+          <DiscoverFootNote discoverData={discoverData} refreshing={viewState.isRefreshing} />
         </>
       )}
     </>

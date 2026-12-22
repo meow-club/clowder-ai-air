@@ -1,6 +1,6 @@
 import { Cat, Inbox, Plus } from "lucide-react";
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, CompanionSnapshot, GroupResult, Project, Topic } from "../lib/api";
+import { isAgentReady, type Agent, type CompanionSnapshot, type GroupResult, type Project, type Topic } from "../lib/api";
 import {
   buildCompanionSidebarStatus,
   buildCompanionSidebarTooltip,
@@ -120,10 +120,12 @@ function SidebarTopNav({
   );
   const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
   const companionWorking = companionTopic?.status === "working";
+  const companionMainUnavailable = Boolean(companionMainAgent && !isAgentReady(companionMainAgent));
   const companionStatusText = buildCompanionSidebarStatus({
     organizing: companion?.organizing,
     working: companionWorking,
     unread: companionUnread,
+    mainAgentUnavailable: companionMainUnavailable,
     lastOrganizeSummary: companion?.config.lastOrganizeSummary,
     isEn,
   });

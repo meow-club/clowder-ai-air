@@ -1,4 +1,4 @@
-import { AlertCircle, ChevronDown, Plus, SlidersHorizontal } from "lucide-react";
+import { Plus, SlidersHorizontal } from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -11,11 +11,13 @@ import {
 } from "react";
 import {
   api,
+  isAgentReady,
   type Agent,
   type CompanionMemory,
   type CompanionOpenLoop,
   type CompanionSnapshot,
 } from "../lib/api";
+import { formatCompanionOrganizeError } from "../lib/companionDisplay";
 import { useI18n } from "../lib/i18n";
 import { CompanionLoopsTab } from "./companion/CompanionLoopsTab";
 import { CompanionMemoriesList } from "./companion/CompanionMemoriesList";
@@ -25,6 +27,7 @@ import {
   CompanionRhythmPopover,
   CompanionVisibilityPopover,
 } from "./companion/CompanionPopovers";
+import { CompanionStatusStrip } from "./companion/CompanionStatusStrip";
 import { ALL_TOKEN, memoryVisibleTo, resolveVisibleIds } from "./companion/companionUtils";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
 import "./CompanionPanel.css";
@@ -259,6 +262,7 @@ function CompanionPanelHeader({
   memoriesCount,
   pendingLoopsCount,
   missingMembers,
+  mainAgentUnavailable,
   organizing,
   rhythmOpen,
   onSelectMemories,
@@ -271,6 +275,7 @@ function CompanionPanelHeader({
   memoriesCount: number;
   pendingLoopsCount: number;
   missingMembers: boolean;
+  mainAgentUnavailable: boolean;
   organizing: boolean;
   rhythmOpen: boolean;
   onSelectMemories: () => void;
@@ -280,6 +285,11 @@ function CompanionPanelHeader({
   onAddClick: () => void;
 }) {
   const { L } = useI18n();
+  const organizeTitle = mainAgentUnavailable
+    ? L("主猫当前未就绪，暂无法整理", "Main Cat isn't ready to organize")
+    : organizing
+      ? L("正在整理记忆…", "Organizing Living Memory…")
+      : L("立刻整理记忆", "Organize now");
   return (
     <div className="comp-head">
       <div className="scene-tabs" role="tablist">
@@ -309,9 +319,9 @@ function CompanionPanelHeader({
           <button
             type="button"
             className="icon-btn"
-            title={organizing ? L("正在整理记忆…", "Organizing Living Memory…") : L("立刻整理记忆", "Organize now")}
-            aria-label={L("立刻整理记忆", "Organize now")}
-            disabled={organizing}
+            title={organizeTitle}
+            aria-label={organizeTitle}
+            disabled={organizing || mainAgentUnavailable}
             onClick={onOrganizeNow}
           >
             <RefreshSpinner active={organizing} size={14} />
@@ -338,63 +348,6 @@ function CompanionPanelHeader({
       </div>
     </div>
   );
-}
-
-function CompanionReflectStrip({
-  missingMembers,
-  organizing,
-  organizeError,
-  showReason,
-  onToggleReason,
-  onOpenMemberSettings,
-  onRetryOrganize,
-}: {
-  missingMembers: boolean;
-  organizing: boolean;
-  organizeError?: string;
-  showReason: boolean;
-  onToggleReason: () => void;
-  onOpenMemberSettings: () => void;
-  onRetryOrganize: () => void;
-}) {
-  const { L } = useI18n();
-  if (missingMembers) {
-    return (
-      <div className="comp-reflect-strip" role="status">
-        <span>{L("还没有成员，暂无法整理", "Add a member to organize memory")}</span>
-        <button type="button" className="comp-tiny-btn is-accent" onClick={onOpenMemberSettings}>
-          {L("添加成员", "Add member")}
-        </button>
-      </div>
-    );
-  }
-  if (organizing) {
-    return (
-      <div className="comp-reflect-strip comp-busy" role="status">
-        <RefreshSpinner active size={13} />
-        {L("正在整理记忆…", "Organizing memory…")}
-      </div>
-    );
-  }
-  if (organizeError) {
-    return (
-      <div className="comp-reflect-strip comp-failure" role="status">
-        <span>
-          <AlertCircle size={13} />
-          {L("上次整理失败", "Organization failed")}
-        </span>
-        <button type="button" aria-expanded={showReason} onClick={onToggleReason}>
-          {showReason ? L("收起", "Hide") : L("原因", "Details")}
-          <ChevronDown size={12} />
-        </button>
-        <button type="button" onClick={onRetryOrganize}>
-          {L("重试", "Retry")}
-        </button>
-        {showReason && <div className="comp-error-detail">{organizeError}</div>}
-      </div>
-    );
-  }
-  return null;
 }
 
 function CompanionPanelOverlays({
@@ -452,13 +405,16 @@ interface CompanionPanelBodyProps {
   snapshot: CompanionSnapshot;
   agents: Agent[];
   mainAgent?: Agent;
+  readyAgents: Agent[];
   agentById: Map<string, Agent>;
   recentSet: Set<string>;
   filteredMemories: CompanionMemory[];
   pendingLoops: CompanionOpenLoop[];
   doneLoops: CompanionOpenLoop[];
   missingMembers: boolean;
-  organizeError?: string;
+  mainAgentUnavailable: boolean;
+  organizeError: string;
+  organizeErrorDetail: string;
   showReason: boolean;
   catFilter: string;
   rhythmOpen: boolean;
@@ -486,6 +442,7 @@ function CompanionPanelBody(p: CompanionPanelBodyProps) {
         memoriesCount={p.snapshot.memories.length}
         pendingLoopsCount={p.pendingLoops.length}
         missingMembers={p.missingMembers}
+        mainAgentUnavailable={p.mainAgentUnavailable}
         organizing={p.snapshot.organizing}
         rhythmOpen={p.rhythmOpen}
         onSelectMemories={() => p.onTabChange("memories")}
@@ -494,13 +451,18 @@ function CompanionPanelBody(p: CompanionPanelBodyProps) {
         onToggleRhythm={p.onToggleRhythm}
         onAddClick={() => (p.tab === "memories" ? p.onOpenNewMem() : p.onSetAddingLoop((v) => !v))}
       />
-      <CompanionReflectStrip
+      <CompanionStatusStrip
         missingMembers={p.missingMembers}
+        mainAgent={p.mainAgent}
+        mainAgentUnavailable={p.mainAgentUnavailable}
+        readyAgents={p.readyAgents}
         organizing={p.snapshot.organizing}
         organizeError={p.organizeError}
+        organizeErrorDetail={p.organizeErrorDetail}
         showReason={p.showReason}
         onToggleReason={p.onToggleReason}
         onOpenMemberSettings={p.onOpenMemberSettings}
+        onSwitchMainAgent={(agentId) => void p.mutations.handlePatchConfig({ mainAgentId: agentId })}
         onRetryOrganize={() => void p.mutations.handleOrganizeNow()}
       />
       {p.tab === "memories" ? (
@@ -511,6 +473,7 @@ function CompanionPanelBody(p: CompanionPanelBodyProps) {
           memories={p.filteredMemories}
           recentSet={p.recentSet}
           catFilter={p.catFilter}
+          mainAgentUnavailable={p.mainAgentUnavailable}
           onCatFilterChange={p.onCatFilterChange}
           onSelectMemory={p.onSelectMemory}
           onToggleVisPopover={p.onToggleVisPopover}
@@ -520,6 +483,7 @@ function CompanionPanelBody(p: CompanionPanelBodyProps) {
           snapshot={p.snapshot}
           mainAgent={p.mainAgent}
           missingMembers={p.missingMembers}
+          mainAgentUnavailable={p.mainAgentUnavailable}
           organizeError={p.organizeError}
           pendingLoops={p.pendingLoops}
           doneLoops={p.doneLoops}
@@ -539,6 +503,7 @@ function CompanionPanelBody(p: CompanionPanelBodyProps) {
 
 function useCompanionDerived(snapshot: CompanionSnapshot, agents: Agent[], catFilter: string, editingId: string | null, visPopMemId: string | null) {
   const mainAgent = useMemo(() => agents.find((a) => a.id === snapshot.config.mainAgentId) ?? agents[0], [agents, snapshot.config.mainAgentId]);
+  const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentSet = useMemo(() => new Set(snapshot.config.recentlyUpdatedIds ?? []), [snapshot.config.recentlyUpdatedIds]);
   const editingMem = useMemo(() => snapshot.memories.find((m) => m.id === editingId) ?? null, [snapshot.memories, editingId]);
@@ -549,10 +514,11 @@ function useCompanionDerived(snapshot: CompanionSnapshot, agents: Agent[], catFi
   const pendingLoops = useMemo(() => snapshot.loops.filter((l) => l.status !== "done"), [snapshot.loops]);
   const doneLoops = useMemo(() => snapshot.loops.filter((l) => l.status === "done"), [snapshot.loops]);
   const visPopMem = visPopMemId ? snapshot.memories.find((m) => m.id === visPopMemId) ?? null : null;
-  return { mainAgent, agentById, recentSet, editingMem, filteredMemories, pendingLoops, doneLoops, visPopMem };
+  return { mainAgent, readyAgents, agentById, recentSet, editingMem, filteredMemories, pendingLoops, doneLoops, visPopMem };
 }
 
 function useCompanionPanelState(props: CompanionPanelProps) {
+  const { isEn } = useI18n();
   const [tab, setTab] = useState<"memories" | "loops">("memories");
   const [showReason, setShowReason] = useState(false);
   const [catFilter, setCatFilter] = useState<string>("all");
@@ -564,11 +530,22 @@ function useCompanionPanelState(props: CompanionPanelProps) {
   const [highlightedLoopId, setHighlightedLoopId] = useState<string | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
 
-  const organizeError = props.snapshot.config.lastOrganizeError?.trim();
+  const formattedErr = useMemo(
+    () =>
+      formatCompanionOrganizeError(
+        props.snapshot.config.lastOrganizeError,
+        props.snapshot.config.lastOrganizeErrorDetail,
+        isEn,
+      ),
+    [props.snapshot.config.lastOrganizeError, props.snapshot.config.lastOrganizeErrorDetail, isEn],
+  );
+  const organizeError = formattedErr.message;
+  const organizeErrorDetail = formattedErr.diagnostic;
   const missingMembers = props.agents.length === 0;
   useEffect(() => setShowReason(false), [props.snapshot.organizing, organizeError]);
 
   const derived = useCompanionDerived(props.snapshot, props.agents, catFilter, editingId, visPopMemId);
+  const mainAgentUnavailable = Boolean(!missingMembers && derived.mainAgent && !isAgentReady(derived.mainAgent));
 
   useCompanionFocusEffects({
     panelRef,
@@ -601,7 +578,7 @@ function useCompanionPanelState(props: CompanionPanelProps) {
     tab, setTab, showReason, setShowReason, catFilter, setCatFilter,
     setEditingId, rhythmOpen, setRhythmOpen, setVisPopMemId,
     newMemOpen, setNewMemOpen, addingLoop, setAddingLoop, highlightedLoopId,
-    panelRef, organizeError, missingMembers, derived, mutations,
+    panelRef, organizeError, organizeErrorDetail, missingMembers, mainAgentUnavailable, derived, mutations,
   };
 }
 
@@ -635,13 +612,16 @@ export function CompanionPanel(props: CompanionPanelProps) {
           snapshot={snapshot}
           agents={agents}
           mainAgent={d.mainAgent}
+          readyAgents={d.readyAgents}
           agentById={d.agentById}
           recentSet={d.recentSet}
           filteredMemories={d.filteredMemories}
           pendingLoops={d.pendingLoops}
           doneLoops={d.doneLoops}
           missingMembers={st.missingMembers}
+          mainAgentUnavailable={st.mainAgentUnavailable}
           organizeError={st.organizeError}
+          organizeErrorDetail={st.organizeErrorDetail}
           showReason={st.showReason}
           catFilter={st.catFilter}
           rhythmOpen={st.rhythmOpen}

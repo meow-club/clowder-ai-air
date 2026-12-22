@@ -17,28 +17,72 @@ import (
 	"time"
 )
 
+var discoverCatalogTimeout = 8 * time.Second
+
 func fetchDiscoverCatalog(ctx context.Context, client *http.Client, now time.Time) ([]DiscoveredPlugin, string, error) {
-	urls := append([]string(nil), discoverCatalogURLs...)
+	rawURLs := append([]string(nil), discoverCatalogURLs...)
 	if envURL := strings.TrimSpace(os.Getenv("CLOWDER_PLUGIN_CATALOG")); envURL != "" && !strings.EqualFold(envURL, "off") {
-		urls = append([]string{envURL}, urls...)
+		rawURLs = append([]string{envURL}, rawURLs...)
 	}
-	var lastErr error
-	for _, u := range urls {
-		tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		body, err := httpGetJSONBytes(tctx, client, u, false)
-		cancel()
-		if err != nil {
-			lastErr = err
+	urls := make([]string, 0, len(rawURLs))
+	seen := map[string]bool{}
+	for _, raw := range rawURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || seen[u] {
 			continue
 		}
-		list, gen, err := parseDiscoverCatalog(body, now)
-		if err == nil {
-			return list, gen, nil
+		seen[u] = true
+		urls = append(urls, u)
+	}
+	if len(urls) == 0 {
+		return nil, "", errors.New("no catalog url configured")
+	}
+
+	timeout := discoverCatalogTimeout
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	raceCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	if len(urls) == 1 {
+		body, err := httpGetJSONBytes(raceCtx, client, urls[0], false)
+		if err != nil {
+			return nil, "", err
 		}
-		lastErr = err
+		return parseDiscoverCatalog(body, now)
+	}
+
+	type catalogRaceResult struct {
+		plugins   []DiscoveredPlugin
+		generated string
+		err       error
+	}
+	resCh := make(chan catalogRaceResult, len(urls))
+	for _, u := range urls {
+		target := u
+		go func() {
+			body, err := httpGetJSONBytes(raceCtx, client, target, false)
+			if err != nil {
+				resCh <- catalogRaceResult{err: err}
+				return
+			}
+			list, gen, err := parseDiscoverCatalog(body, now)
+			resCh <- catalogRaceResult{plugins: list, generated: gen, err: err}
+		}()
+	}
+
+	var lastErr error
+	for range urls {
+		res := <-resCh
+		if res.err == nil {
+			cancel()
+			return res.plugins, res.generated, nil
+		}
+		lastErr = res.err
 	}
 	if lastErr == nil {
-		lastErr = errors.New("no catalog url configured")
+		lastErr = errors.New("all catalog urls failed")
 	}
 	return nil, "", lastErr
 }

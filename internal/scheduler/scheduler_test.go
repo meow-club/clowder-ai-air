@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -405,6 +406,106 @@ func TestSchedulerReconcileRunningListIgnoresStaleUnboundSnapshot(t *testing.T) 
 	}
 	if got.LastStatus != "running" || got.LastTopicID != tp.ID {
 		t.Fatalf("expected schedule to remain running on %s, got status=%q lastTopic=%q", tp.ID, got.LastStatus, got.LastTopicID)
+	}
+}
+
+func TestSchedulerDeletedReuseTopicFailsWithoutCreatingTopic(t *testing.T) {
+	st, _, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "将被删除的复用话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	sched.setNowFn(func() time.Time { return now })
+	due := now.Add(-15 * time.Second)
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:         "复用已删话题",
+		CronExpr:     "0 10 * * *",
+		Timezone:     "UTC",
+		Prompt:       "巡检",
+		AgentIDs:     []string{"mock"},
+		TopicMode:    store.ScheduleTopicReuse,
+		TopicID:      tp.ID,
+		FreshSession: true,
+		Enabled:      true,
+		NextRunAt:    &due,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteTopic(ctx, tp.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manual RunNow must fail and MUST NOT silently create a new topic.
+	if _, _, runErr := sched.RunNow(ctx, sc.ID); runErr == nil {
+		t.Fatal("expected error when reusing deleted topic")
+	} else if !strings.Contains(runErr.Error(), "不存在") {
+		t.Fatalf("expected clear missing-topic error, got: %v", runErr)
+	}
+	topics, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(topics) != 0 {
+		t.Fatalf("expected 0 topics created on missing reuse topic, got %d: %+v", len(topics), topics)
+	}
+	got, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "error" || !strings.Contains(got.LastError, "不存在") || got.TopicID != tp.ID {
+		t.Fatalf("expected error status preserving bound topicId, got %+v", got)
+	}
+
+	// Background tick must also fail gracefully without creating a topic.
+	sched.tick(ctx)
+	sched.waitPendingFires()
+	topicsAfterTick, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(topicsAfterTick) != 0 {
+		t.Fatalf("expected 0 topics after background tick, got %d", len(topicsAfterTick))
+	}
+	gotAfterTick, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAfterTick.LastStatus != "error" || !strings.Contains(gotAfterTick.LastError, "不存在") {
+		t.Fatalf("expected error state after background tick, got %+v", gotAfterTick)
+	}
+}
+
+func TestSchedulerTickHandlesLegacyInvalidTimezoneGracefully(t *testing.T) {
+	st, _, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	sched.setNowFn(func() time.Time { return now })
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:      "历史脏时区任务",
+		CronExpr:  "0 3 * * *",
+		Timezone:  "Mars/Phobos",
+		Prompt:    "巡检",
+		AgentIDs:  []string{"mock"},
+		TopicMode: store.ScheduleTopicReuse,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Should not panic and should compute a fallback nextRunAt.
+	sched.tick(ctx)
+	got, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.NextRunAt == nil || got.NextRunAt.IsZero() {
+		t.Fatalf("expected legacy invalid timezone schedule to advance nextRunAt safely, got %+v", got)
 	}
 }
 

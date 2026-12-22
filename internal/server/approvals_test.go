@@ -684,3 +684,141 @@ func TestScheduleSideEffectGateApproveRejectAndCancel(t *testing.T) {
 		t.Fatalf("expected canceled status, got %+v", canceled)
 	}
 }
+
+func TestScheduleApprovalTimezoneAndReuseTopicValidation(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	// 1. schedule.create rejects invalid timezones
+	for _, tz := range []string{"Mars/Phobos", "UTC+8", "Local"} {
+		body, _ := json.Marshal(map[string]any{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "schedule.create",
+			"payload": map[string]any{
+				"name":     "非法时区提案",
+				"cronExpr": "0 3 * * *",
+				"timezone": tz,
+				"prompt":   "hello",
+			},
+		})
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("schedule.create tz=%q: expected 400, got %d body=%s", tz, resp.StatusCode, string(raw))
+		}
+	}
+
+	// 2. schedule.create rejects non-existent reuse topicId with 400 (not 404)
+	badTopicBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":      "不存在的复用话题",
+			"cronExpr":  "0 3 * * *",
+			"timezone":  "UTC",
+			"prompt":    "hello",
+			"topicMode": "reuse",
+			"topicId":   "does-not-exist",
+		},
+	})
+	badTopicResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(badTopicBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTopicRaw, _ := io.ReadAll(badTopicResp.Body)
+	badTopicResp.Body.Close()
+	if badTopicResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("schedule.create missing topicId: expected 400, got %d body=%s", badTopicResp.StatusCode, string(badTopicRaw))
+	}
+
+	// 3. schedule.create Execute re-checks topic existence if deleted between propose and approve
+	ephemeralTopic, err := st.CreateTopic(ctx, store.Topic{Title: "待删目标话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validPropBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":      "审批中话题被删",
+			"cronExpr":  "0 3 * * *",
+			"timezone":  "UTC",
+			"prompt":    "hello",
+			"topicMode": "reuse",
+			"topicId":   ephemeralTopic.ID,
+		},
+	})
+	validPropResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(validPropBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pendingProp store.Approval
+	_ = json.NewDecoder(validPropResp.Body).Decode(&pendingProp)
+	validPropResp.Body.Close()
+	if validPropResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid proposal, got %d", validPropResp.StatusCode)
+	}
+	if err := st.DeleteTopic(ctx, ephemeralTopic.ID); err != nil {
+		t.Fatal(err)
+	}
+	resolveResp, err := http.Post(ts.URL+"/api/v1/approvals/"+pendingProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failedApproval store.Approval
+	_ = json.NewDecoder(resolveResp.Body).Decode(&failedApproval)
+	resolveResp.Body.Close()
+	if failedApproval.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected execStatus=failed when target topic deleted before approve, got %+v", failedApproval)
+	}
+	if list, _ := st.ListSchedules(ctx); len(list) != 0 {
+		t.Fatalf("expected no schedule created when target topic disappeared, got %+v", list)
+	}
+
+	// 4. schedule.update rejects invalid timezone (even with enabled=false) and missing topicId
+	existing, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:      "基础任务",
+		CronExpr:  "0 3 * * *",
+		Timezone:  "Asia/Shanghai",
+		Prompt:    "hi",
+		TopicMode: store.ScheduleTopicReuse,
+		TopicID:   tp.ID,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []map[string]any{
+		{"scheduleId": existing.ID, "timezone": "Mars/Phobos"},
+		{"scheduleId": existing.ID, "timezone": "UTC+8", "enabled": false},
+		{"scheduleId": existing.ID, "topicMode": "reuse", "topicId": "does-not-exist"},
+	} {
+		updBody, _ := json.Marshal(map[string]any{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "action",
+			"actionType":  "schedule.update",
+			"payload":     payload,
+		})
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(updBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("schedule.update %v: expected 400, got %d body=%s", payload, resp.StatusCode, string(raw))
+		}
+	}
+}

@@ -5,7 +5,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 )
+
+// DefaultTimezone is the fallback IANA timezone when none is specified.
+const DefaultTimezone = "Asia/Shanghai"
 
 // CronExpr represents a parsed standard 5-field cron expression
 // (minute, hour, day-of-month, month, day-of-week).
@@ -231,19 +235,31 @@ func (c *CronExpr) Next(after time.Time, loc *time.Location) time.Time {
 	return time.Time{}
 }
 
-// LoadTimezone parses an IANA timezone name, defaulting to Asia/Shanghai or Local.
-func LoadTimezone(name string) *time.Location {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		name = "Asia/Shanghai"
+// ValidateTimezone validates an IANA timezone name (empty defaults to Asia/Shanghai)
+// and returns the normalized timezone name and loaded *time.Location.
+func ValidateTimezone(name string) (string, *time.Location, error) {
+	tz := strings.TrimSpace(name)
+	if tz == "" {
+		tz = DefaultTimezone
 	}
-	if loc, err := time.LoadLocation(name); err == nil {
+	if strings.EqualFold(tz, "local") || strings.Contains(tz, "..") || strings.HasPrefix(tz, "/") || strings.Contains(tz, `\`) {
+		return "", nil, fmt.Errorf("无效的时区 %q，请使用标准 IANA 时区名称（如 Asia/Shanghai、UTC）", name)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return "", nil, fmt.Errorf("无效的时区 %q，请使用标准 IANA 时区名称（如 Asia/Shanghai、UTC）", name)
+	}
+	return tz, loc, nil
+}
+
+// LoadTimezone parses an IANA timezone name, falling back to Asia/Shanghai or Local.
+// Use ValidateTimezone for API/user input validation.
+func LoadTimezone(name string) *time.Location {
+	if _, loc, err := ValidateTimezone(name); err == nil {
 		return loc
 	}
-	if name != "Asia/Shanghai" {
-		if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-			return loc
-		}
+	if loc, err := time.LoadLocation(DefaultTimezone); err == nil {
+		return loc
 	}
 	return time.Local
 }

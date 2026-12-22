@@ -13,7 +13,10 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"time"
 )
+
+var pluginSourceDiscoverTimeout = 8 * time.Second
 
 // HostSpec declares optional host-level extensions contributed by a schemaVersion=2 plugin.
 // Keeping these interfaces generic lets private/intranet plugins override feedback channels
@@ -184,10 +187,19 @@ func (s ActivePluginSource) Discover(ctx context.Context, opts DiscoverOptions) 
 	if creds != nil && !creds.IsEmpty() {
 		payload["credentials"] = creds
 	}
-	raw, err := invokeHook(ctx, s.PluginDir, s.PluginID, s.Hook, HookRequest{
+	timeout := pluginSourceDiscoverTimeout
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	if s.Hook != nil && s.Hook.TimeoutSeconds > 0 {
+		if configured := time.Duration(s.Hook.TimeoutSeconds) * time.Second; configured < timeout {
+			timeout = configured
+		}
+	}
+	raw, err := invokeStreamingHook(ctx, timeout, s.PluginDir, s.PluginID, s.Hook, HookRequest{
 		Action:  "discover_plugins",
 		Payload: payload,
-	})
+	}, nil)
 	if err != nil {
 		return nil, err
 	}

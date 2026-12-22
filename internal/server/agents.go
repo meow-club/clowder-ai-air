@@ -266,8 +266,19 @@ func (s *Server) publishAgentsChanged(ctx context.Context, resolved []store.Agen
 }
 
 type agentUpdatePayload struct {
-	store.Agent
-	ResetDefaultName bool `json:"resetDefaultName"`
+	Name             *string   `json:"name"`
+	DisplayName      *string   `json:"displayName"`
+	CustomName       *bool     `json:"customName"`
+	Avatar           *string   `json:"avatar"`
+	Color            *string   `json:"color"`
+	Adapter          *string   `json:"adapter"`
+	AccountID        *string   `json:"accountId"`
+	Model            *string   `json:"model"`
+	ReasoningEffort  *string   `json:"reasoningEffort"`
+	CodexServiceTier *string   `json:"codexServiceTier"`
+	Aliases          *[]string `json:"aliases"`
+	Available        *bool     `json:"available"`
+	ResetDefaultName bool      `json:"resetDefaultName"`
 }
 
 func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
@@ -282,23 +293,13 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(rawBody, &rawFields); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
 	var req agentUpdatePayload
-	if err := json.Unmarshal(rawBody, &req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
-	patch, err := s.prepareAgentPatch(r.Context(), existing, req, rawFields)
+	patch, err := s.prepareAgentPatch(r.Context(), existing, req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -307,7 +308,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	style, _ := s.store.GetUIStyle(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())
 	resolvedExisting := store.ResolveAgentForStyleAndLocale(existing, style, loc)
-	applyAgentUpdateNaming(&patch, existing, req, rawFields, resolvedExisting)
+	applyAgentUpdateNaming(&patch, existing, req, resolvedExisting)
 
 	resolvedPatch := store.ResolveAgentForStyleAndLocale(patch, style, loc)
 	nameChanged := store.NormalizeAgentNameKey(resolvedPatch.Name) != store.NormalizeAgentNameKey(resolvedExisting.Name) ||
@@ -353,40 +354,55 @@ func (s *Server) prepareAgentPatch(
 	ctx context.Context,
 	existing store.Agent,
 	req agentUpdatePayload,
-	rawFields map[string]json.RawMessage,
 ) (store.Agent, error) {
-	_, hasNameField := rawFields["name"]
-	_, hasDisplayNameField := rawFields["displayName"]
-
-	patch := req.Agent
+	patch := existing
 	patch.ID = existing.ID
 	// Member profile is updated independently via PATCH /api/v1/agents/{id}/profile so
-	// routine config saves never overwrite fresh background profile updates.
+	// routine config saves never overwrite fresh background profile updates (ADR 019).
 	patch.Profile = existing.Profile
-	if !hasNameField || strings.TrimSpace(patch.Name) == "" {
-		patch.Name = existing.Name
-	} else {
-		patch.Name = strings.TrimSpace(patch.Name)
+
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		patch.Name = strings.TrimSpace(*req.Name)
 	}
-	if !hasDisplayNameField || strings.TrimSpace(patch.DisplayName) == "" {
-		patch.DisplayName = existing.DisplayName
-	} else {
-		patch.DisplayName = strings.TrimSpace(patch.DisplayName)
+	if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
+		patch.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
-	if patch.Color == "" {
-		patch.Color = existing.Color
+	if req.Avatar != nil {
+		patch.Avatar = *req.Avatar
 	}
-	if patch.Adapter == "" {
-		patch.Adapter = existing.Adapter
+	if req.Color != nil && strings.TrimSpace(*req.Color) != "" {
+		patch.Color = strings.TrimSpace(*req.Color)
+	}
+	if req.Adapter != nil && strings.TrimSpace(*req.Adapter) != "" {
+		patch.Adapter = strings.TrimSpace(*req.Adapter)
 	}
 	if _, err := s.runners.Get(patch.Adapter); err != nil {
 		return store.Agent{}, err
 	}
-	if _, ok := rawFields["codexServiceTier"]; !ok {
-		patch.CodexServiceTier = existing.CodexServiceTier
+	if req.AccountID != nil {
+		patch.AccountID = strings.TrimSpace(*req.AccountID)
+	}
+	if req.Model != nil {
+		patch.Model = *req.Model
+	}
+	if req.ReasoningEffort != nil {
+		patch.ReasoningEffort = *req.ReasoningEffort
+	}
+	if req.CodexServiceTier != nil {
+		patch.CodexServiceTier = *req.CodexServiceTier
 	}
 	if err := normalizeAgentTier(&patch); err != nil {
 		return store.Agent{}, err
+	}
+	if req.Aliases != nil {
+		if *req.Aliases == nil {
+			patch.Aliases = []string{}
+		} else {
+			patch.Aliases = *req.Aliases
+		}
+	}
+	if req.Available != nil {
+		patch.Available = *req.Available
 	}
 	// Switching harness clears any stale account binding unless the caller passed a valid account for the new adapter.
 	if patch.Adapter != existing.Adapter && strings.TrimSpace(patch.AccountID) == existing.AccountID {
@@ -402,27 +418,17 @@ func applyAgentUpdateNaming(
 	patch *store.Agent,
 	existing store.Agent,
 	req agentUpdatePayload,
-	rawFields map[string]json.RawMessage,
 	resolvedExisting store.Agent,
 ) {
-	_, hasNameField := rawFields["name"]
-	_, hasDisplayNameField := rawFields["displayName"]
-	var explicitCustomName *bool
-	if rawCN, ok := rawFields["customName"]; ok && strings.TrimSpace(string(rawCN)) != "null" {
-		var b bool
-		if err := json.Unmarshal(rawCN, &b); err == nil {
-			explicitCustomName = &b
-		}
-	}
-	nameSubmitted := (hasNameField && strings.TrimSpace(req.Agent.Name) != "") ||
-		(hasDisplayNameField && strings.TrimSpace(req.Agent.DisplayName) != "")
-	if req.ResetDefaultName || (explicitCustomName != nil && !*explicitCustomName) {
+	nameSubmitted := (req.Name != nil && strings.TrimSpace(*req.Name) != "") ||
+		(req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "")
+	if req.ResetDefaultName || (req.CustomName != nil && !*req.CustomName) {
 		patch.CustomName = false
 		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
 			patch.Name = minName
 			patch.DisplayName = minName
 		}
-	} else if explicitCustomName != nil && *explicitCustomName {
+	} else if req.CustomName != nil && *req.CustomName {
 		// Honor explicit rename intent unconditionally (e.g. renaming "Inky" to "砚砚" in English UI).
 		patch.CustomName = true
 	} else if !existing.CustomName {

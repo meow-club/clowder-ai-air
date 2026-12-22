@@ -240,11 +240,14 @@ function PluginsSettingsBody({
       ) : (
         <DiscoverPluginsView
           discoverData={actions.discoverData} discoverLoading={actions.discoverLoading}
+          discoverRefreshing={actions.discoverRefreshing} discoverError={actions.discoverError}
           discoverQuery={discoverQuery} installedByID={installedByID} installedIDSet={installedIDSet}
+          installedLoaded={!actions.loading}
           installingDiscover={actions.installingDiscover}
           authenticatingSourceId={actions.authenticatingSourceId}
           onQueryChange={setDiscoverQuery} onInstall={(item) => void actions.handleInstallDiscovered(item)}
           onAuthenticateSource={(src) => void actions.handleAuthenticateSource(src)}
+          onRetry={() => void actions.loadDiscover({ refresh: true })}
         />
       )}
     </div>
@@ -348,7 +351,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         actions={
           <PluginsHeaderActions
             view={view} updatableCount={actions.updatableIds.length} updateBusy={actions.updateBusy}
-            updatingId={actions.updatingId} checking={actions.checking} discoverLoading={actions.discoverLoading}
+            updatingId={actions.updatingId} checking={actions.checking}
+            discoverLoading={actions.discoverLoading || actions.discoverRefreshing}
             addOpen={addOpen} addBtnRef={addBtnRef} onUpdateAll={() => void actions.handleUpdate()}
             onRefresh={() => view === "installed" ? void actions.handleRefreshInstalled() : void actions.loadDiscover({ refresh: true })}
             onToggleAdd={() => setAddOpen((v) => !v)}
