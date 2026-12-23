@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	mcpbrowser "github.com/meow-club/clowder-ai-air/internal/browser"
 	"github.com/meow-club/clowder-ai-air/internal/browser/cdpengine"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -110,16 +108,8 @@ func (h *browserHost) target(raw string) (string, error) {
 func (h *browserHost) report(ctx context.Context, kind string) (browserMap, error) {
 	msg := browserMap{"type": kind}
 	if kind == "hello" {
-		var tools []any
-		for _, v := range mcpbrowser.Tools() {
-			if runtime.GOOS == "darwin" && v["name"] == "browser_upload" {
-				continue
-			}
-			tools = append(tools, v["name"])
-		}
 		msg["browser"] = "Clowder"
 		msg["kind"] = "embedded"
-		msg["capabilities"] = tools
 	}
 	err := h.onUI(ctx, func() error {
 		tabs := []browserMap{}
@@ -386,7 +376,7 @@ func (t *browserTab) begin(req browserRequest, cancel context.CancelFunc) error 
 	if err := t.available(); err != nil {
 		return err
 	}
-	if !t.host.canOperate(t, req.SessionID) {
+	if !t.host.canOperate(t, req) {
 		return errors.New("tab belongs to another session")
 	}
 	if t.suspend != nil {
@@ -425,7 +415,6 @@ func (t *browserTab) finish() {
 				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
 					return
 				}
-				t.expireDialog()
 				t.Operator = ""
 				t.collabHold = nil
 				t.emit()

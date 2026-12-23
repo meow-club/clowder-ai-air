@@ -314,7 +314,7 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		old.conn.CloseNow()
 	}
 	if desktop && onEmbedded != nil {
-		go onEmbedded()
+		onEmbedded()
 	}
 	applog.Info("browser", "ext.connected", "conn", ec.id)
 

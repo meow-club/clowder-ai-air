@@ -291,14 +291,12 @@ func TestDarwinDialogAndSameDocumentNavigation(t *testing.T) {
 	tab := &browserTab{host: h, browserState: browserState{TabID: "a", Owner: "s", URL: "https://example.org/"}}
 	h.addTab(tab)
 	defer h.shutdown()
-	for _, kind := range []string{"nav_start", "terminated", "expired", "answer"} {
+	for _, kind := range []string{"nav_start", "terminated", "answer"} {
 		h.handleEvent(darwinEBEvent{Kind: "dialog", TabID: "a", ErrDesc: `{"type":"confirm","message":"Continue?"}`})
 		if len(tab.engine.Dialog()) == 0 {
 			t.Fatal("missing dialog")
 		}
 		switch kind {
-		case "expired":
-			tab.expireDialog()
 		case "answer":
 			_ = tab.answerDialog(true, "")
 		default:

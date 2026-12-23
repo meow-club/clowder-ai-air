@@ -505,6 +505,7 @@ function useBrowserTransientFlags(loading: boolean, navigationId: number | undef
 
 function useBrowserTabSync(
   tab: BrowserTab,
+  topicId: string,
   supported: boolean,
   address: RefObject<HTMLInputElement | null>,
   onReleased: (id: string) => void,
@@ -548,7 +549,7 @@ function useBrowserTabSync(
     const seq = ++refreshSeq.current;
     const req = isManagedRef.current
       ? browserCommand("state", tab.id, { pinned: pinned.current })
-      : browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current }).then((s) =>
+      : browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current, topicId }).then((s) =>
           s.limit ? s : browserCommand("state", tab.id, { pinned: pinned.current }),
         );
     void req
@@ -569,7 +570,7 @@ function useBrowserTabSync(
         setReconnecting(false);
         fail(e);
       });
-  }, [supported, tab.id, fail, finishSynced]);
+  }, [supported, tab.id, topicId, fail, finishSynced]);
 
   useEffect(() => {
     if (!supported) return;
@@ -609,7 +610,7 @@ function useBrowserTabSync(
 
   function run(action: string, target = current) {
     setError("");
-    void browserCommand(action, tab.id, { url: target, pinned: pinned.current })
+    void browserCommand(action, tab.id, { url: target, pinned: pinned.current, topicId })
       .then((s) => {
         if (s.limit) setState(s);
       })
@@ -701,12 +702,14 @@ function useBrowserTabSync(
 
 export function BrowserTabView({
   tab,
+  topicId = "",
   agents = [],
   onQuote,
   onReleased,
   windowFixed,
 }: {
   tab: BrowserTab;
+  topicId?: string;
   agents?: Agent[];
   windowFixed: boolean;
   onReleased: (id: string) => void;
@@ -719,7 +722,7 @@ export function BrowserTabView({
     url, setURL, state, error, slow, notice, setNotice, releasing,
     controlBusy, disconnected, reconnecting, eventBanner, setEventBanner,
     fail, current, loading, run, runControl, replacePage, cleanManagedTabs, cancelKeep, reconnect,
-  } = useBrowserTabSync(tab, supported, address, onReleased);
+  } = useBrowserTabSync(tab, topicId, supported, address, onReleased);
   const limit = state?.limit;
   const issue = error || state?.error;
   const waiting = loading && ((!state?.canBack && !state?.title) || slow);

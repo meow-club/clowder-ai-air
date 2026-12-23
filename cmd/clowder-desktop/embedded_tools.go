@@ -73,12 +73,7 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 		return nil, err
 	}
 	if len(h.tabs)-h.userCount() >= 4 {
-		var oldest *browserTab
-		for _, t := range h.tabs {
-			if t.Owner == req.SessionID && !t.Paused && t.Operation == "" && !t.Loading && t != h.active && (oldest == nil || t.used.Before(oldest.used)) {
-				oldest = t
-			}
-		}
+		oldest := h.evictionCandidate(req.SessionID)
 		if oldest == nil {
 			return nil, errors.New("CAPACITY: all four managed tabs are busy or protected")
 		}
@@ -100,8 +95,38 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 	}
 	return t, nil
 }
-func (h *browserHost) canOperate(t *browserTab, sid string) bool {
-	return t.Owner == sid || t.Owner == "" && h.collaboration
+// evictionCandidate picks the least-recently-used idle managed tab to free a
+// capacity slot while keeping the global cap of four WebViews. Tabs owned by the
+// requesting session are preferred; when none is idle, the oldest idle tab from
+// another session may be reclaimed. Busy, paused, loading, foreground and user
+// tabs are always protected.
+func (h *browserHost) evictionCandidate(sessionID string) *browserTab {
+	var oldest, oldestLocal *browserTab
+	for _, t := range h.tabs {
+		if t.Owner == "" || t.Paused || t.Operation != "" || t.Loading || t == h.active {
+			continue
+		}
+		if oldest == nil || t.used.Before(oldest.used) {
+			oldest = t
+		}
+		if t.Owner == sessionID && (oldestLocal == nil || t.used.Before(oldestLocal.used)) {
+			oldestLocal = t
+		}
+	}
+	if oldestLocal != nil {
+		return oldestLocal
+	}
+	return oldest
+}
+func (h *browserHost) canOperate(t *browserTab, req browserRequest) bool {
+	if t.Owner == req.SessionID {
+		return true
+	}
+	if t.Owner != "" || !h.collaboration {
+		return false
+	}
+	// User tabs are operatable by an agent only within the topic that owns them.
+	return t.TopicID != "" && req.TopicID != "" && t.TopicID == req.TopicID
 }
 func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, error) {
 	if req.Type != "call" {
@@ -120,7 +145,7 @@ func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, erro
 		}
 		slices.SortFunc(tabs, func(a, b *browserTab) int { return a.BrowserID - b.BrowserID })
 		for _, t := range tabs {
-			if h.canOperate(t, req.SessionID) {
+			if h.canOperate(t, req) {
 				fmt.Fprintf(&b, "t%d %s %s (managed=%t paused=%t)\n", t.BrowserID, t.Title, t.URL, t.Owner != "", t.Paused)
 			}
 		}
@@ -143,7 +168,7 @@ func (h *browserHost) resolve(req browserRequest) (*browserTab, browserMap, erro
 		target = t
 	} else {
 		for _, t := range h.tabs {
-			if t.BrowserID == id && h.canOperate(t, req.SessionID) {
+			if t.BrowserID == id && h.canOperate(t, req) {
 				target = t
 				break
 			}

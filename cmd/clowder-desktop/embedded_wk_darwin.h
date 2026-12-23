@@ -26,10 +26,13 @@ static void clowderEBClearDialog(ClowderEBTab *tab) {
     [answer release];
 }
 
-static void clowderEBCheckLoad(ClowderEBHost *host, ClowderEBTab *tab, WKNavigation *nav, NSURL *dest, NSString *cur) {
+// traverse is YES only for back/forward history traversal, where moving between
+// fragment entries is a same-document jump. Address-bar navigation always
+// loads the destination, including when the current URL carries a fragment.
+static void clowderEBCheckLoad(ClowderEBHost *host, ClowderEBTab *tab, WKNavigation *nav, NSURL *dest, NSString *cur, BOOL traverse) {
     NSString *old = [cur componentsSeparatedByString:@"#"].firstObject;
     NSString *next = [dest.absoluteString componentsSeparatedByString:@"#"].firstObject;
-    if (!nav || ([old isEqualToString:next] && (dest.fragment != nil || [cur containsString:@"#"]))) {
+    if (!nav || ([old isEqualToString:next] && (dest.fragment != nil || (traverse && [cur containsString:@"#"])))) {
         tab.pendingURL = nil;
         clowderEBEmitTabEvent(host,tab,"cancelled",nil,1,0,nil,nil);
     }

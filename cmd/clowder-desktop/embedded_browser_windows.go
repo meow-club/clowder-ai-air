@@ -313,7 +313,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 				h.bridge.emitSSE("browser_state", s)
 				return s, nil
 			}
-			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID}, used: time.Now()}
+			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID, TopicID: c.TopicID}, used: time.Now()}
 			h.addTab(t)
 		}
 		t.pinned = c.Pinned

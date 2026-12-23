@@ -502,3 +502,168 @@ func TestEmbeddedBrowserAutoRegisterAndOptOut(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedBrowserAutoRegisterLifecycle(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+
+	// A closed server must not schedule the auto-register on the background wait group.
+	srv.Close()
+	srv.scheduleEmbeddedBrowserAutoRegister()
+	if v, err := mgr.View(); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, m := range v.MCP {
+			if m.Name == "clowder-browser" {
+				t.Fatal("closed server resurrected clowder-browser MCP")
+			}
+		}
+	}
+}
+
+func TestEmbeddedBrowserAutoRegisterConcurrentUninstall(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	defer srv.Close()
+
+	hasBrowserMCP := func() bool {
+		v, err := mgr.View()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range v.MCP {
+			if m.Name == "clowder-browser" {
+				return true
+			}
+		}
+		return false
+	}
+
+	srv.autoRegisterEmbeddedBrowserMCP()
+	if !hasBrowserMCP() {
+		t.Fatal("expected registration before uninstall")
+	}
+	// Uninstall sets opt-out and removes the MCP while an auto-register may be
+	// racing; the mutex serializes them and the opt-out must win.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/browser/uninstall", strings.NewReader(`{}`))
+	req.Host = "127.0.0.1:3030"
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		srv.Handler().ServeHTTP(rec, req)
+		close(done)
+	}()
+	for i := 0; i < 20; i++ {
+		go srv.autoRegisterEmbeddedBrowserMCP()
+	}
+	<-done
+	if rec.Code != http.StatusOK {
+		t.Fatalf("uninstall failed: %d %s", rec.Code, rec.Body.String())
+	}
+	for i := 0; i < 20; i++ {
+		srv.autoRegisterEmbeddedBrowserMCP()
+	}
+	if hasBrowserMCP() {
+		t.Fatal("auto-register resurrected clowder-browser after uninstall")
+	}
+}
+
+func TestEmbeddedBrowserAutoRegisterViewErrorAborts(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt library.json so mgr.View() returns an error.
+	if err := os.WriteFile(filepath.Join(libDir, "library.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := library.NewManager(libDir, library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	defer srv.Close()
+
+	if _, err := mgr.View(); err == nil {
+		t.Fatal("expected View error for corrupt library")
+	}
+	srv.autoRegisterEmbeddedBrowserMCP()
+	// The corrupt library must not be overwritten by a registration attempt.
+	raw, err := os.ReadFile(filepath.Join(libDir, "library.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{not json" {
+		t.Fatalf("auto-register overwrote corrupt library despite View failure: %s", raw)
+	}
+}
+
+func TestEmbeddedBrowserAutoRegisterWaitsOnClose(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	// Schedule on a live server, then close immediately: Server.Close must wait
+	// for the background task and the cancelled lifecycle context must prevent
+	// registration from proceeding.
+	srv.scheduleEmbeddedBrowserAutoRegister()
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// After Close returns, no background auto-register may still be running.
+	srv.lifecycle.bgWG.Wait()
+	v, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range v.MCP {
+		if m.Name == "clowder-browser" {
+			t.Fatal("auto-register ran to completion after lifecycle context was cancelled")
+		}
+	}
+}

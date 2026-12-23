@@ -19,6 +19,7 @@ type browserCommand struct {
 	Rect               [4]float64
 	Width, Height      float64
 	Pinned             bool
+	TopicID            string
 }
 type browserChoice struct {
 	TabID  string `json:"tabId"`

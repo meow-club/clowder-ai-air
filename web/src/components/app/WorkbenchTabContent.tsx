@@ -91,6 +91,7 @@ function TerminalTabContent({
 
 function BrowserTabContent({
   tab,
+  topicId,
   agents,
   windowFixed,
   workbenchByTopicRef,
@@ -98,6 +99,7 @@ function BrowserTabContent({
   quoteInlineInChatRef,
 }: {
   tab: BrowserTab;
+  topicId: string;
   agents: Agent[];
   windowFixed: boolean;
   workbenchByTopicRef: WorkbenchTabContentProps["workbenchByTopicRef"];
@@ -108,6 +110,7 @@ function BrowserTabContent({
     <BrowserTabView
       key={tab.id}
       tab={tab}
+      topicId={topicId}
       agents={agents}
       windowFixed={windowFixed}
       onReleased={(id) => {
@@ -215,6 +218,7 @@ export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
     return (
       <BrowserTabContent
         tab={activeWorkbenchTab}
+        topicId={activeTopic.id}
         agents={agents}
         windowFixed={windowFixed}
         workbenchByTopicRef={workbenchByTopicRef}

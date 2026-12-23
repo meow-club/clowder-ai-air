@@ -166,7 +166,27 @@ func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.browserStatusPayload())
 }
 
+// scheduleEmbeddedBrowserAutoRegister runs autoRegisterEmbeddedBrowserMCP on the
+// server lifecycle background wait group, checking closed under lifecycle.mu
+// exactly like triggerAsyncHarnessRefresh so Server.Close waits for it and a
+// closed server never resurrects the MCP registration.
+func (s *Server) scheduleEmbeddedBrowserAutoRegister() {
+	s.lifecycle.mu.Lock()
+	if s.lifecycle.closed {
+		s.lifecycle.mu.Unlock()
+		return
+	}
+	s.lifecycle.bgWG.Add(1)
+	s.lifecycle.mu.Unlock()
+	go func() {
+		defer s.lifecycle.bgWG.Done()
+		s.autoRegisterEmbeddedBrowserMCP()
+	}()
+}
+
 func (s *Server) autoRegisterEmbeddedBrowserMCP() {
+	s.browserState.mcpMu.Lock()
+	defer s.browserState.mcpMu.Unlock()
 	ctx := s.lifeCtxOrBg()
 	if s.store != nil {
 		optOut, err := s.store.GetSetting(ctx, browserAutoRegisterOptOutKey)
@@ -179,11 +199,14 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 		}
 	}
 	mgr := s.libMgr()
-	if view, err := mgr.View(); err == nil {
-		for _, m := range view.MCP {
-			if m.Name == "clowder-browser" {
-				return
-			}
+	view, err := mgr.View()
+	if err != nil {
+		applog.Warn("browser", "autoregister.view_failed", "err", err)
+		return
+	}
+	for _, m := range view.MCP {
+		if m.Name == "clowder-browser" {
+			return
 		}
 	}
 	if _, err := mgr.UpsertBuiltinMCP(library.MCPServer{
@@ -214,6 +237,13 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Re-enabling explicitly clears any previous uninstall opt-out.
+	s.browserState.mcpMu.Lock()
+	mcpLocked := true
+	defer func() {
+		if mcpLocked {
+			s.browserState.mcpMu.Unlock()
+		}
+	}()
 	if s.store != nil {
 		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, ""); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -248,6 +278,8 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updatedView.Problems = res.Problems
+	s.browserState.mcpMu.Unlock()
+	mcpLocked = false
 
 	// Step 3: if extension is not connected yet and caller asked for guided install,
 	// open the extensions page in the user's active/preferred Chromium browser.
@@ -302,6 +334,14 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	}
 
 	wantRemoveFolder := body.RemoveFolder
+
+	s.browserState.mcpMu.Lock()
+	mcpLocked := true
+	defer func() {
+		if mcpLocked {
+			s.browserState.mcpMu.Unlock()
+		}
+	}()
 
 	if s.store != nil {
 		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "1"); err != nil {
@@ -369,6 +409,8 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updatedView.Problems = syncRes.Problems
+	s.browserState.mcpMu.Unlock()
+	mcpLocked = false
 	resp := map[string]any{
 		"closedTabs":     closedTabs,
 		"folderRemoved":  folderRemoved,
@@ -456,6 +498,6 @@ func (s *Server) initDesktopBrowser(db string) error {
 	}
 	s.browserState.desktopToken = token
 	s.browserState.relay.SetDesktopToken(token)
-	s.browserState.relay.SetOnEmbeddedConnected(s.autoRegisterEmbeddedBrowserMCP)
+	s.browserState.relay.SetOnEmbeddedConnected(s.scheduleEmbeddedBrowserAutoRegister)
 	return nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -114,9 +115,9 @@ func TestBrowserCapacity(t *testing.T) {
 
 func TestEmbeddedBrowserOwnership(t *testing.T) {
 	h := &browserHost{relayHost: relayHost{selected: map[string]int{}}, bridge: &desktopBridge{}, tabs: map[string]*browserTab{}, starting: true}
-	user := &browserTab{host: h, browserState: browserState{TabID: "user"}}
+	user := &browserTab{host: h, browserState: browserState{TabID: "user", TopicID: "topic-a"}}
 	h.addTab(user)
-	req := browserRequest{Type: "call", SessionID: "s", Tool: "browser_tabs"}
+	req := browserRequest{Type: "call", SessionID: "s", TopicID: "topic-a", Tool: "browser_tabs"}
 	req.Args.Action = "close"
 	req.Args.Tab = "t1"
 	if _, _, err := h.resolve(req); err == nil || !user.live() {
@@ -129,6 +130,17 @@ func TestEmbeddedBrowserOwnership(t *testing.T) {
 	h.collaboration = true
 	if target, _, err := h.resolve(req); err != nil || target != user {
 		t.Fatalf("user tab unavailable with Mode A collaboration enabled: target=%v err=%v", target, err)
+	}
+	// A different topic must not see or operate this user tab.
+	crossTopic := req
+	crossTopic.TopicID = "topic-b"
+	if _, _, err := h.resolve(crossTopic); err == nil {
+		t.Fatal("user tab exposed to another topic")
+	}
+	noTopic := req
+	noTopic.TopicID = ""
+	if _, _, err := h.resolve(noTopic); err == nil {
+		t.Fatal("user tab exposed without a topic")
 	}
 	req.Tool = "browser_tabs"
 	req.Args.Action = "close"
@@ -149,8 +161,13 @@ func TestEmbeddedBrowserOwnership(t *testing.T) {
 		tab.Loading = false
 	}
 	req.SessionID = "other"
-	if _, err := h.newManaged(req); err == nil {
-		t.Fatal("evicted another session")
+	// With four idle managed tabs from another session, the global cap is kept
+	// by reclaiming the oldest idle tab instead of starving the new session.
+	if _, err := h.newManaged(req); err != nil {
+		t.Fatalf("expected cross-session eviction of idle tab: %v", err)
+	}
+	if got := len(h.tabs) - h.userCount(); got != 4 {
+		t.Fatalf("global managed cap exceeded: %d", got)
 	}
 	h.reap(browserRequest{Type: "clean_all"})
 	if len(h.tabs) != 1 || !user.live() {
@@ -165,7 +182,7 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 		tabs:      map[string]*browserTab{},
 		starting:  true,
 	}
-	user := &browserTab{host: h, browserState: browserState{TabID: "u1", URL: "https://a.example/"}}
+	user := &browserTab{host: h, browserState: browserState{TabID: "u1", TopicID: "topic-42", URL: "https://a.example/"}}
 	h.addTab(user)
 	// Mode A: short-command gap retains Operator until reap_session / hold expiry.
 	req := browserRequest{Type: "call", SessionID: "s1", AgentID: "agent-a", TopicID: "topic-42", Tool: "browser_snapshot"}
@@ -229,6 +246,9 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 	if err != nil || len(kept.Limit) == 0 || managed.Owner != "s1" {
 		t.Fatalf("expected keep on full user tabs to return limit choices safely, got state=%+v err=%v owner=%q", kept, err, managed.Owner)
 	}
+	if managed.TopicID != "topic-42" {
+		t.Fatalf("expected keep to preserve TopicID, got %q", managed.TopicID)
+	}
 
 	// clean_managed closes only unpaused managed tabs and preserves user tabs.
 	cleaned, err := h.command(browserCommand{Action: "clean_managed"})
@@ -255,5 +275,83 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 	}
 	if string(decoded["tabs"]) != "[]" {
 		t.Fatalf("expected empty list to serialize tabs as [], got %s", decoded["tabs"])
+	}
+}
+
+func TestEmbeddedBrowserUserTabTopicBinding(t *testing.T) {
+	h := &browserHost{
+		relayHost: relayHost{selected: map[string]int{}, collaboration: true},
+		bridge:    &desktopBridge{},
+		tabs:      map[string]*browserTab{},
+		starting:  true,
+	}
+	// Creating a user tab binds it to the topic passed on the command.
+	if _, err := h.command(browserCommand{Action: "create", TabID: "u1", URL: "https://example.org/", TopicID: "topic-a"}); err != nil {
+		t.Fatal(err)
+	}
+	tab := h.tabs["u1"]
+	if tab == nil || tab.TopicID != "topic-a" {
+		t.Fatalf("expected user tab bound to topic-a, got %+v", tab)
+	}
+	// User tabs have no numeric browser id until added to the host; resolve by
+	// explicit tab id is the agent path. Exercises list visibility instead.
+	req := browserRequest{Type: "call", SessionID: "s", TopicID: "topic-a", Tool: "browser_tabs"}
+	req.Args.Action = "list"
+	_, out, err := h.resolve(req)
+	if err != nil || !strings.Contains(out["text"].(string), "example.org") {
+		t.Fatalf("expected topic-a to list its own tab, out=%v err=%v", out, err)
+	}
+	req.TopicID = "topic-b"
+	_, out, err = h.resolve(req)
+	if err != nil || strings.Contains(out["text"].(string), "example.org") {
+		t.Fatalf("topic-b must not see topic-a tab, out=%v err=%v", out, err)
+	}
+	req.TopicID = ""
+	_, out, err = h.resolve(req)
+	if err != nil || strings.Contains(out["text"].(string), "example.org") {
+		t.Fatalf("empty topic must not see topic-a tab, out=%v err=%v", out, err)
+	}
+	// A later navigate command with a different topic must not re-bind the document.
+	if _, err := h.command(browserCommand{Action: "navigate", TabID: "u1", URL: "https://example.org/next", TopicID: "topic-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if tab.TopicID != "topic-a" {
+		t.Fatalf("navigate re-bound TopicID to %q", tab.TopicID)
+	}
+}
+
+func TestEmbeddedBrowserCapacityProtectsBusyTabs(t *testing.T) {
+	h := &browserHost{tabs: map[string]*browserTab{}, starting: true, bridge: &desktopBridge{}}
+	now := time.Now()
+	add := func(id string, ageSeconds int, mut func(*browserTab)) {
+		tb := &browserTab{host: h, browserState: browserState{TabID: id, Owner: "s1"}, used: now.Add(-time.Duration(ageSeconds) * time.Second)}
+		if mut != nil {
+			mut(tb)
+		}
+		h.tabs[id] = tb
+	}
+	add("paused", 100, func(t *browserTab) { t.Paused = true })
+	add("busy", 90, func(t *browserTab) { t.Operation = "browser_click" })
+	add("loading", 80, func(t *browserTab) { t.Loading = true })
+	add("front", 70, nil)
+	h.active = h.tabs["front"]
+	req := browserRequest{Type: "call", SessionID: "s2", TopicID: "topic", Tool: "browser_navigate"}
+	req.Args.URL = "https://example.org/"
+	if _, err := h.newManaged(req); err == nil {
+		t.Fatal("expected CAPACITY when every managed tab is protected")
+	}
+	// Once one idle tab exists, only that idle tab is eligible for eviction.
+	add("idle", 5, nil)
+	created, err := h.newManaged(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created == nil || h.tabs["idle"] != nil {
+		t.Fatal("expected oldest idle tab to be evicted")
+	}
+	for _, id := range []string{"paused", "busy", "loading", "front"} {
+		if h.tabs[id] == nil {
+			t.Fatalf("protected tab %s was evicted", id)
+		}
 	}
 }

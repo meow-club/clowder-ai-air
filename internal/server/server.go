@@ -67,6 +67,7 @@ type serverBrowserState struct {
 	desktopToken  string
 	url           string
 	bin           string
+	mcpMu         sync.Mutex
 	detectedMu    sync.Mutex
 	detectedCache []browser.BrowserInfo
 	detectedAt    time.Time

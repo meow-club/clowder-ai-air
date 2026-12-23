@@ -529,7 +529,7 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 	}
 	switch ev.Kind {
 	case "dialog":
-		if t.Paused || t.Owner == "" && t.Operation == "" && t.collabHold == nil {
+		if t.Paused || t.Owner == "" && t.Operation == "" {
 			h.native.Show(t.TabID, ev.ErrDesc)
 			return
 		}
@@ -648,7 +648,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			}
 			t = &browserTab{
 				host:         h,
-				browserState: browserState{TabID: c.TabID},
+				browserState: browserState{TabID: c.TabID, TopicID: c.TopicID},
 				used:         time.Now(),
 			}
 			h.addTab(t)

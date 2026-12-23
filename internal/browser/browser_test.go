@@ -440,6 +440,46 @@ func TestDesktopAndExtension(t *testing.T) {
 	}
 }
 
+func TestDesktopConnectInvokesEmbeddedCallback(t *testing.T) {
+	r := NewRelay()
+	defer r.Close()
+	r.SetDesktopToken("test")
+	var mu sync.Mutex
+	var calls int
+	done := make(chan struct{}, 1)
+	r.SetOnEmbeddedConnected(func() {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	})
+	srv := httptest.NewServer(http.HandlerFunc(r.ServeWS))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
+		HTTPHeader: http.Header{"X-Clowder-Desktop-Token": {"test"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("embedded connected callback was not invoked")
+	}
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("expected one callback invocation, got %d", got)
+	}
+}
+
 func TestHTTPBrowserSession(t *testing.T) {
 	r := NewRelay()
 	defer r.Close()

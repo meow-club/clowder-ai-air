@@ -580,7 +580,7 @@ void clowderEBNavigate(void *hostPtr, const char *tabIDC, const char *urlC) {
             tab.pendingURL = urlStr;
             NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
             WKNavigation *nav = [tab.webView loadRequest:[NSURLRequest requestWithURL:u]];
-            clowderEBCheckLoad(host,tab,nav,u,cur);
+            clowderEBCheckLoad(host,tab,nav,u,cur,NO);
         }
     });
 }
@@ -670,21 +670,22 @@ void clowderEBAction(void *hostPtr, const char *tabIDC, int kind) {
             NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
             WKNavigation *nav = nil;
             NSURL *dest = nil;
+            BOOL traverse = NO;
             switch (kind) {
                 case 1: // reload
                     nav = [tab.webView reload];
                     break;
                 case 2: // back
-                    dest = tab.webView.backForwardList.backItem.URL; nav = [tab.webView goBack];
+                    dest = tab.webView.backForwardList.backItem.URL; nav = [tab.webView goBack]; traverse = YES;
                     break;
                 case 3: // forward
-                    dest = tab.webView.backForwardList.forwardItem.URL; nav = [tab.webView goForward];
+                    dest = tab.webView.backForwardList.forwardItem.URL; nav = [tab.webView goForward]; traverse = YES;
                     break;
                 case 4: // stop
                     [tab.webView stopLoading];
                     break;
             }
-            clowderEBCheckLoad(host,tab,nav,dest,cur);
+            clowderEBCheckLoad(host,tab,nav,dest,cur,traverse);
         }
     });
 }

@@ -187,8 +187,3 @@ func (n *cgoDarwinBrowserNative) Show(tab, info string) {
 	defer C.free(unsafe.Pointer(s))
 	C.clowderEBShow(n.ptr, k, s)
 }
-func (t *browserTab) expireDialog() {
-	if len(t.engine.Dialog()) > 0 {
-		_ = t.answerDialog(false, "")
-	}
-}
