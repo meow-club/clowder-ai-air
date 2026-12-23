@@ -12632,6 +12632,115 @@
         "worksIframeSteady": 16
       },
       "webAttempted": true
+    },
+    {
+      "hash": "c6f3b60f",
+      "fullHash": "c6f3b60fb7ef374048f5fcb8cc3d46e224d67fe8",
+      "tag": "",
+      "ts": 1798017412,
+      "msg": "test(friends): wait for async reject before resending in TestLookupIDFirstAndAmbiguityRejection",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 22665714,
+          "bytes": 5167648,
+          "allocs": 5803,
+          "mbps": 123.18
+        },
+        "ClaudeParserLongReply": {
+          "ns": 12603703,
+          "bytes": 4850848,
+          "allocs": 5782,
+          "mbps": 203.64
+        },
+        "CodexParserLongReply": {
+          "ns": 18600087,
+          "bytes": 3360224,
+          "allocs": 4071,
+          "mbps": 137.58
+        },
+        "StreamBufferLongTurn": {
+          "ns": 2565255,
+          "bytes": 2501403,
+          "allocs": 1097
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 879315,
+          "bytes": 368839,
+          "allocs": 4021
+        },
+        "BuildSystemPrompt": {
+          "ns": 77269,
+          "bytes": 114620,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 214548,
+          "bytes": 282963,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 6554229,
+          "bytes": 945858,
+          "allocs": 13688
+        },
+        "ListAttentionTopics300": {
+          "ns": 499400,
+          "bytes": 23887,
+          "allocs": 395
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 10419420,
+          "bytes": 11077940,
+          "allocs": 1768
+        },
+        "SearchFTS3000Messages": {
+          "ns": 5039652,
+          "bytes": 190681,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 117047,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 413304,
+          "bytes": 286644,
+          "allocs": 17
+        },
+        "ListWorks200": {
+          "ns": 881249,
+          "bytes": 373132,
+          "allocs": 7672
+        },
+        "BuildSummary3000Calls": {
+          "ns": 35995176,
+          "bytes": 9172153,
+          "allocs": 73476
+        },
+        "HTTPListTopics300": {
+          "ns": 5863123,
+          "bytes": 1677214,
+          "allocs": 13758
+        },
+        "HTTPInbox300": {
+          "ns": 710983,
+          "bytes": 41587,
+          "allocs": 570
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 12071219,
+          "bytes": 14692437,
+          "allocs": 952
+        },
+        "SSEStream200Deltas": {
+          "ns": 793813,
+          "bytes": 269322,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
