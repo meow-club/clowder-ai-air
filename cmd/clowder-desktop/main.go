@@ -132,6 +132,16 @@ func main() {
 		return
 	}
 
+	// Probe tray availability before any window exists: Wails v3 does not expose
+	// window methods until app.Run starts its event loop, so a hidden launch
+	// must decide here whether the window can start hidden at all.
+	requestedHidden := shell.startHidden
+	var trayUnavailableReason string
+	shell.startHidden, trayUnavailableReason = resolveEffectiveStartHidden(requestedHidden, checkPlatformTrayAvailableFn)
+	if requestedHidden && trayUnavailableReason != "" {
+		applog.Warn("desktop", "tray.unavailable", "reason", trayUnavailableReason)
+	}
+
 	app := shell.createApplication(safeNotifier, cleanupDesktop)
 	shell.initMainWindow(app, backend.URL)
 	shell.initTrayAndWatchers(app, backend)

@@ -88,29 +88,64 @@ func clearMandatoryIntegrity(path string, isDir bool) error {
 	// Clearing the explicit Mandatory Label SACL lets Windows inherit the
 	// caller's integrity level naturally (Medium for standard UAC users,
 	// High for Administrator/UAC-disabled sessions matching explorer.exe).
-	err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, nil)
-	if err != nil {
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, nil); err != nil {
 		return err
 	}
-	stillLow, checkErr := isLowMandatoryIntegrity(path)
-	if checkErr != nil || !stillLow {
+	stillCapping, checkErr := hasCappingMandatoryIntegrity(path)
+	if checkErr != nil {
+		return checkErr
+	}
+	if !stillCapping {
 		return nil
 	}
-	// An ancestor directory above the install folder still propagates a Low label.
-	// Try protecting the SACL first so no explicit capping label is left behind.
+	// An ancestor directory above the install folder still propagates a
+	// capping label (Low or Medium). Try protecting the SACL first so no
+	// inherited capping label is left behind.
 	if protErr := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION|windows.PROTECTED_SACL_SECURITY_INFORMATION, nil, nil, nil, nil); protErr == nil {
-		stillLow, checkErr = isLowMandatoryIntegrity(path)
-		if checkErr != nil || !stillLow {
+		stillCapping, checkErr = hasCappingMandatoryIntegrity(path)
+		if checkErr != nil {
+			return checkErr
+		}
+		if !stillCapping {
 			return nil
 		}
 	}
-	// Fallback: stamp an explicit label matching the current process's own IL so
-	// Low is repaired without capping below the current session's explorer.exe.
+	stillLow, checkErr := isLowMandatoryIntegrity(path)
+	if checkErr != nil {
+		return checkErr
+	}
+	if !stillLow && currentProcessIntegrityRID() < securityMandatoryMediumRID {
+		// A label that still caps Medium can only be removed by stamping one at
+		// or above the caller's own IL. Standard UAC (Medium) processes cannot
+		// out-stamp an inherited Medium label with PROTECTED_SACL; leaving that
+		// inherited Medium is correct because explorer.exe runs at Medium too.
+		return nil
+	}
+	// Fallback: stamp an explicit label at the caller's own IL (High sessions
+	// get HI; lower sessions get the matching Medium/Low label) and verify the
+	// cap is actually gone.
 	trustee := "ME"
 	if currentProcessIntegrityRID() >= securityMandatoryHighRID {
 		trustee = "HI"
 	}
-	return setMandatoryIntegrityLabel(path, isDir, trustee)
+	if err := setMandatoryIntegrityLabel(path, isDir, trustee); err != nil {
+		return err
+	}
+	stillCapping, checkErr = hasCappingMandatoryIntegrity(path)
+	if checkErr != nil {
+		return checkErr
+	}
+	if stillCapping {
+		stillLow, lowErr := isLowMandatoryIntegrity(path)
+		if lowErr != nil {
+			return lowErr
+		}
+		if stillLow {
+			return fmt.Errorf("low mandatory integrity label on %s is still set after repair", path)
+		}
+		return fmt.Errorf("failed to clear capping mandatory integrity label on %s", path)
+	}
+	return nil
 }
 
 func ensurePathIntegrity(path string, isDir bool) error {
@@ -119,7 +154,10 @@ func ensurePathIntegrity(path string, isDir bool) error {
 		return nil
 	}
 	capping, err := hasCappingMandatoryIntegrity(p)
-	if err != nil || !capping {
+	if err != nil {
+		return err
+	}
+	if !capping {
 		return nil
 	}
 	if err := clearMandatoryIntegrity(p, isDir); err != nil {

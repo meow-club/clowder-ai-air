@@ -263,6 +263,66 @@ func TestHideHandedOverDesktopUIWithoutInvokeStillHidesDock(t *testing.T) {
 	}
 }
 
+func TestResolveEffectiveStartHidden(t *testing.T) {
+	cases := []struct {
+		name          string
+		requested     bool
+		trayAvailable bool
+		trayReason    string
+		wantHidden    bool
+		wantReason    bool
+	}{
+		{
+			name:          "not requested, tray available",
+			requested:     false,
+			trayAvailable: true,
+			wantHidden:    false,
+		},
+		{
+			name:          "not requested, tray unavailable",
+			requested:     false,
+			trayAvailable: false,
+			trayReason:    "access denied",
+			wantHidden:    false,
+		},
+		{
+			name:          "requested, tray available",
+			requested:     true,
+			trayAvailable: true,
+			wantHidden:    true,
+		},
+		{
+			name:          "requested, tray unavailable",
+			requested:     true,
+			trayAvailable: false,
+			trayReason:    "access denied",
+			wantHidden:    false,
+			wantReason:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probeCalls := 0
+			gotHidden, gotReason := resolveEffectiveStartHidden(tc.requested, func() (bool, string) {
+				probeCalls++
+				return tc.trayAvailable, tc.trayReason
+			})
+			if gotHidden != tc.wantHidden {
+				t.Fatalf("resolveEffectiveStartHidden() hidden = %v, want %v", gotHidden, tc.wantHidden)
+			}
+			if (gotReason != "") != tc.wantReason {
+				t.Fatalf("resolveEffectiveStartHidden() reason = %q, want non-empty=%v", gotReason, tc.wantReason)
+			}
+			if tc.wantReason && !strings.Contains(gotReason, tc.trayReason) {
+				t.Fatalf("expected reason to carry %q, got %q", tc.trayReason, gotReason)
+			}
+			if !tc.requested && probeCalls != 0 {
+				t.Fatalf("expected no tray probe when hidden start was not requested, got %d calls", probeCalls)
+			}
+		})
+	}
+}
+
 type fakeTrayClickTarget struct {
 	clickHandler       func()
 	doubleClickHandler func()

@@ -5,7 +5,6 @@ package main
 import (
 	"strings"
 	"testing"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -70,12 +69,19 @@ func TestPlatformTrayAvailable(t *testing.T) {
 // registered (>= 0xC000, non-exempt) message rather than WM_NULL, whose reply
 // UIPI exempts and which therefore hides an integrity mismatch.
 func TestTrayProbeMessageIsUIPIProtected(t *testing.T) {
-	msg, err := windows.UTF16PtrFromString(trayProbeMessageName)
-	if err != nil {
-		t.Fatal(err)
+	origSend := traySendMessageTimeoutW
+	t.Cleanup(func() { traySendMessageTimeoutW = origSend })
+
+	var sentID uintptr
+	traySendMessageTimeoutW = func(hwnd, msg, wParam, lParam, flags, timeout, result uintptr) (uintptr, uintptr, error) {
+		sentID = msg
+		return 1, 0, nil
 	}
-	msgID, _, _ := procTrayRegisterWindowMessage.Call(uintptr(unsafe.Pointer(msg)))
+	if _, err := realTrayProbeMessage(0x100E8); err != nil {
+		t.Fatalf("realTrayProbeMessage failed: %v", err)
+	}
+	msgID := sentID
 	if msgID < 0xC000 {
-		t.Fatalf("expected registered probe message >= 0xC000, got 0x%X", msgID)
+		t.Fatalf("expected realTrayProbeMessage to send a registered message >= 0xC000, got 0x%X", msgID)
 	}
 }

@@ -303,9 +303,6 @@ func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backen
 	s.uiMu.Unlock()
 	if ok, reason := checkPlatformTrayAvailableFn(); !ok {
 		applog.Warn("desktop", "tray.unavailable", "reason", reason)
-		if s.startHidden {
-			s.showMainWindow()
-		}
 	}
 	if br != nil {
 		br.SetBadgeController(newBadgeCtrl)

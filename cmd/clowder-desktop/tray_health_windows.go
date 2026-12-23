@@ -55,7 +55,7 @@ func realTrayProbeMessage(hwnd uintptr) (uintptr, error) {
 		return 0, errors.New("RegisterWindowMessageW returned 0")
 	}
 	var result uintptr
-	ret, _, callErr := procTraySendMessageTimeoutW.Call(
+	ret, _, callErr := traySendMessageTimeoutW(
 		hwnd,
 		msgID,
 		0,
@@ -65,6 +65,14 @@ func realTrayProbeMessage(hwnd uintptr) (uintptr, error) {
 		uintptr(unsafe.Pointer(&result)),
 	)
 	return ret, callErr
+}
+
+// traySendMessageTimeoutW is a seam over SendMessageTimeoutW so tests can
+// observe the message id the production probe actually sends.
+var traySendMessageTimeoutW = realTraySendMessageTimeoutW
+
+func realTraySendMessageTimeoutW(hwnd, msg, wParam, lParam, flags, timeout, result uintptr) (uintptr, uintptr, error) {
+	return procTraySendMessageTimeoutW.Call(hwnd, msg, wParam, lParam, flags, timeout, result)
 }
 
 func platformTrayAvailable() (bool, string) {
