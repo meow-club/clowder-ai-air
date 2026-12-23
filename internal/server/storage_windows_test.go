@@ -70,3 +70,39 @@ func TestStorageWorktreeSharingViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStorageRechecksUnlinkedJunction(t *testing.T) {
+	repo, tree, _ := junctionFixture(t)
+	shared := t.TempDir()
+	makeJunction(t, filepath.Join(tree, "bin"), shared)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	if _, err := st.EnsureProject(ctx, "repo", repo); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: st}
+	entries, err := s.storageWorktrees(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.CleanKind != "merged_worktree" {
+			continue
+		}
+		if len(e.Status.Ignored) != 1 {
+			t.Fatal(e.Status)
+		}
+		if err := s.storageRemover()(ctx, e, &storage.BranchResult{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(shared); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal(entries)
+}

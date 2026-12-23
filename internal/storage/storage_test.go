@@ -720,3 +720,11 @@ func TestTieredStorageCapabilities(t *testing.T) {
 		t.Fatal(m.Snapshot())
 	}
 }
+
+func TestRevealRejectsNonLocalPaths(t *testing.T) {
+	for _, p := range []string{"relative/path", `\\server\share\test`, `\\?\C:\test`} {
+		if err := new(Manager).Reveal(p, func(string) error { t.Fatal("opened", p); return nil }); !errors.Is(err, ErrUnsafe) {
+			t.Fatal(p, err)
+		}
+	}
+}

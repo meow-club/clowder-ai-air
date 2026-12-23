@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,25 +19,21 @@ func matchesRemoval(e storage.Entry, w worktreeEntryView) bool {
 	if e.Status == nil || w.status == nil || e.Status.Digest != w.status.Digest || w.Detached != e.Detached || w.Lifecycle != e.Lifecycle {
 		return false
 	}
-	// The Windows removal plan may have unlinked ignored junctions. Never accept new ignored paths.
-	i := 0
-	for _, path := range w.status.Ignored {
-		for i < len(e.Status.Ignored) && e.Status.Ignored[i] != path {
-			i++
-		}
-		if i == len(e.Status.Ignored) {
-			return false
-		}
-		i++
-	}
 	if e.CleanKind == storage.KeepBranchWorktree {
 		return !w.Detached && w.Lifecycle == "unmerged"
 	}
 	return e.CleanKind == storage.ForceWorktree && (w.Lifecycle == "dirty" || w.Detached && w.Lifecycle == "unmerged")
 }
 
-func (in repoInspection) recheck(target storage.Entry, old worktreeEntryView, base string, key storage.PRKey, proof storage.Proof) func(context.Context) error {
-	return func(ctx context.Context) error {
+func sameIgnored(before, after []string, removed map[string]bool) bool {
+	if len(removed) > 0 {
+		before = slices.DeleteFunc(slices.Clone(before), func(path string) bool { return removed[strings.TrimSuffix(path, "/")] })
+	}
+	return slices.Equal(before, after)
+}
+
+func (in repoInspection) recheck(target storage.Entry, old worktreeEntryView, base string, key storage.PRKey, proof storage.Proof) func(context.Context, map[string]bool) error {
+	return func(ctx context.Context, removed map[string]bool) error {
 		start := time.Now()
 		defer func() { log.Printf("worktree recheck elapsed=%s", time.Since(start)) }()
 		for _, v := range in.views(ctx, "", &target) {
@@ -46,6 +43,9 @@ func (in repoInspection) recheck(target storage.Entry, old worktreeEntryView, ba
 			for _, w := range v.Worktrees {
 				if w.IsMain || w.Prunable || w.Head != old.Head || w.Branch != old.Branch || removalPathKey(w.Path) != removalPathKey(old.Path) {
 					continue
+				}
+				if in.storageScan && (target.Status == nil || w.status == nil || !sameIgnored(target.Status.Ignored, w.status.Ignored, removed)) {
+					return removalFailure("changed", "", storage.ErrUnsafe)
 				}
 				if old.keepBranch {
 					if !storage.SameFileIdentity(target) || !matchesRemoval(target, w) {
@@ -70,7 +70,7 @@ func removalMessage(err error) string {
 	if errors.As(err, &failure) {
 		switch failure.Reason {
 		case "partial_removed":
-			return "Git 登记已移除，目录仍有残留，已保留分支"
+			return "Git 登记已移除，目录仍有残留，未删除任何本地分支"
 		case "remove_timeout":
 			return "移除超时，请刷新确认结果"
 		case "junction_blocked":
@@ -86,7 +86,7 @@ func removalFailure(reason, file string, err error) error {
 	return &storage.WorktreeError{WorktreeResult: storage.WorktreeResult{Reason: reason, File: file}, Err: err}
 }
 
-func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView, branch *storage.BranchResult, check func(context.Context) error) error {
+func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView, branch *storage.BranchResult, check func(context.Context, map[string]bool) error) error {
 	if wt.IsMain || !wt.Removable || ctx.Err() != nil || procutil.IsUNCOrDevicePath(wt.Path) {
 		return storage.ErrUnsafe
 	}
@@ -104,6 +104,7 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 	if !root.IsDir() || root.Mode()&os.ModeSymlink != 0 {
 		return storage.ErrUnsafe
 	}
+	var removed map[string]bool
 	validate := func() error {
 		fi, err := os.Lstat(wt.Path)
 		if err != nil {
@@ -120,12 +121,13 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 			return storage.ErrUnsafe
 		}
 		if check != nil {
-			return check(ctx)
+			return check(ctx, removed)
 		}
 		return nil
 	}
 	start := time.Now()
-	changed, err := unlinkJunctions(ctx, wt.Path, validate)
+	removed, err = unlinkJunctions(ctx, wt.Path, validate)
+	changed := len(removed) > 0
 	log.Printf("worktree junctions elapsed=%s changed=%t", time.Since(start), changed)
 	if err == nil {
 		err = validate()

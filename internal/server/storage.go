@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"slices"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
@@ -129,11 +128,14 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 				if !gitOID.MatchString(e.Head) || wt.Head != e.Head || wt.Branch != e.Name || wt.Detached != e.Detached {
 					return storage.ErrUnsafe
 				}
+				if e.Status == nil || wt.status == nil || !sameIgnored(e.Status.Ignored, wt.status.Ignored, nil) {
+					return removalFailure("changed", "", storage.ErrUnsafe)
+				}
 				if e.PRNumber > 0 && !applyProof(ctx, v, &wt, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID}) {
 					return storage.ErrUnsafe
 				}
 				if e.CleanKind == storage.KeepBranchWorktree || e.CleanKind == storage.ForceWorktree {
-					if !matchesRemoval(e, wt) || !slices.Equal(e.Status.Ignored, wt.status.Ignored) {
+					if !matchesRemoval(e, wt) {
 						return removalFailure("changed", "", storage.ErrUnsafe)
 					}
 					wt.Removable = true

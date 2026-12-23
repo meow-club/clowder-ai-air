@@ -131,7 +131,7 @@ func TestWorktreeJunctionBlocked(t *testing.T) {
 	check := func() {
 		changed, err := unlinkJunctions(t.Context(), tree, func() error { return nil })
 		var failure *storage.WorktreeError
-		if changed || !errors.As(err, &failure) || failure.Reason != "junction_blocked" || failure.File == "" || strings.Contains(removalMessage(err), tree) {
+		if len(changed) > 0 || !errors.As(err, &failure) || failure.Reason != "junction_blocked" || failure.File == "" || strings.Contains(removalMessage(err), tree) {
 			t.Fatal(changed, err)
 		}
 		if _, err := os.Lstat(first); err != nil {
@@ -269,7 +269,7 @@ func TestWorktreeJunctionPNPM(t *testing.T) {
 	before := handles()
 	peak := before
 	start := time.Now()
-	err := removeWorktree(t.Context(), repo, "main", w, &storage.BranchResult{}, func(context.Context) error {
+	err := removeWorktree(t.Context(), repo, "main", w, &storage.BranchResult{}, func(context.Context, map[string]bool) error {
 		// The pre-unlink validation runs with all link handles pinned.
 		peak = max(peak, handles())
 		return nil

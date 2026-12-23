@@ -283,19 +283,28 @@ function WorktreeTargets({ targets, L }: { targets: StorageEntry[]; L: Bilingual
     [L("无本地分支", "No local branch"), targets.filter(e => e.cleanKind === "merged_worktree" && e.detached)],
     ["", targets.filter(e => e.cleanKind === "force_worktree")],
   ] as const;
-  return <div className="storage-targets">
+  const [keep, remove, detached, review] = groups.map(([, entries]) => entries.length);
+  const summary = [
+    keep && L(`保留 ${keep} 个本地分支`, `Keep ${keep} local branches`),
+    remove && L(`复核后尝试删除 ${remove} 个本地分支`, `Try deleting ${remove} local branches after verification`),
+    detached && L(`无分支工作树 ${detached} 个`, `${detached} detached worktrees`),
+  ].filter(Boolean).join(" · ");
+  return <>
+    {targets.length > 1 && <p>{summary}</p>}
+    {review > 0 && <p>{targets[0].detached ? L("分离 HEAD · 独有提交可能失去引用", "Detached HEAD · Unique commits may lose their reference") : L("保留本地分支", "Keep local branch")}</p>}
+    <div className="storage-targets">
     {groups.map(([label, entries]) => entries.length > 0 && <section key={label}>
       {label && <strong>{label}</strong>}
       {entries.map(e => <div key={e.path}>
         <p>{targets.length > 1 && <strong>{e.name} · {size(e.bytes)}<br /></strong>}{e.path}</p>
         {!!e.worktreeStatus?.ignored?.length && <small>{L("以下 Git 忽略项随目录一起移除", "Ignored items below will be removed with the folder")}</small>}
         <WorktreePaths status={e.worktreeStatus} L={L} />
-        {e.cleanKind === "force_worktree" && <p>{e.detached ? L("分离 HEAD · 独有提交可能失去引用", "Detached HEAD · Unique commits may lose their reference") : L("保留本地分支", "Keep local branch")}</p>}
         <button className="storage-link" onClick={() => void api.revealStorage(e.path, true).catch(err => setError(String(err)))}>{L("打开文件夹", "Open folder")}</button>
       </div>)}
     </section>)}
     {error && <p role="alert">{error}</p>}
-  </div>;
+    </div>
+  </>;
 }
 
 function StorageCleanupDialog({
@@ -326,7 +335,7 @@ function StorageCleanupDialog({
         <p>{warnings[target.cleanKind]}</p>
         <b>{L("清理后无法撤销", "Cleanup cannot be undone")}</b>
         </>}
-        {review && <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> {target.worktreeStatus?.count ? L("已核对，确认丢弃这些改动", "I reviewed and accept discarding these changes") : L("已核对，确认移除分离的工作树", "I reviewed this detached worktree")}</label>}
+        {review && <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> {target.detached && target.worktreeStatus?.count ? L("确认丢弃未提交改动，并知晓独有提交可能失去引用", "Discard uncommitted changes and accept that unique commits may lose their reference") : target.worktreeStatus?.count ? L("已核对，确认丢弃这些改动", "I reviewed and accept discarding these changes") : L("已核对，确认移除分离的工作树", "I reviewed this detached worktree")}</label>}
         <div className="storage-line">
           <button className="btn" onClick={() => dialog.current?.close()}>{L("取消", "Cancel")}</button>
           <button className="btn storage-clean" disabled={busy || (review && !confirmed)} onClick={() => onConfirm(confirmed)}>{action}</button>

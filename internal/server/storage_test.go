@@ -156,6 +156,43 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	if target.CleanKind != "merged_worktree" {
 		t.Fatal(items)
 	}
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	if err := os.WriteFile(exclude, []byte("*.local\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ignored := filepath.Join(tree, "new.local")
+	if err := os.WriteFile(ignored, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.storageRemover()(ctx, target, &storage.BranchResult{}); !errors.Is(err, storage.ErrUnsafe) {
+		t.Fatal(err)
+	}
+	projects, err := st.ListProjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.prepareRepos(ctx, projects, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.storageScan = true
+	view := in.views(ctx, "", &target)[0]
+	old := view.Worktrees[0]
+	if old.IsMain || len(old.status.Ignored) != 1 {
+		t.Fatal(old)
+	}
+	scanned := target
+	scanned.Status = old.status
+	check := in.recheck(scanned, old, view.MainBranch, storage.PRKey{}, storage.Proof{})
+	if err := check(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ignored); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(ctx, nil); !errors.Is(err, storage.ErrUnsafe) {
+		t.Fatal("missing ignored item accepted", err)
+	}
 	broken, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -240,6 +277,10 @@ func TestStorageTierRemoval(t *testing.T) {
 				}
 			}
 			if mode == "dirty" {
+				if err := os.Mkdir(filepath.Join(tree, "drafts"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				write("drafts/one.md")
 				for _, n := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
 					write(n)
 				}
@@ -264,11 +305,11 @@ func TestStorageTierRemoval(t *testing.T) {
 			}
 			remove := s.storageRemover()
 			if mode == "dirty" {
-				write("z")
+				write("drafts/two.md")
 				if err := remove(ctx, target, &storage.BranchResult{}); !errors.Is(err, storage.ErrUnsafe) {
 					t.Fatal(err)
 				}
-				if err := os.Remove(filepath.Join(tree, "z")); err != nil {
+				if err := os.Remove(filepath.Join(tree, "drafts/two.md")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -284,5 +325,13 @@ func TestStorageTierRemoval(t *testing.T) {
 			}
 			mustRunGit(t, repo, "show-ref", "--verify", "refs/heads/feature")
 		})
+	}
+}
+
+func TestIgnoredRemovalPlan(t *testing.T) {
+	before := []string{"bin/", "web/node_modules/"}
+	plan := map[string]bool{"web/node_modules": true}
+	if !sameIgnored(before, before[:1], plan) || sameIgnored(before, before[:1], nil) || sameIgnored(before, before[1:], plan) || sameIgnored(before, []string{"other/"}, plan) {
+		t.Fatal("unexpected ignored change accepted or planned link refused")
 	}
 }

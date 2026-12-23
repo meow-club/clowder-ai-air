@@ -399,6 +399,9 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) Reveal(p string, fn func(string) error) error {
+	if procutil.IsUNCOrDevicePath(p) || !filepath.IsAbs(p) {
+		return ErrUnsafe
+	}
 	snap := m.Snapshot()
 	entries := snap.Entries
 	// Reveal the containing folder only. Even resolving a dangling shell is unsafe.

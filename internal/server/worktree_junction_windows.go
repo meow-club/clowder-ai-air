@@ -208,7 +208,7 @@ func checkIgnored(ctx context.Context, root string, plan []junction) error {
 	return nil
 }
 
-func unlinkJunctions(ctx context.Context, root string, validate func() error) (bool, error) {
+func unlinkJunctions(ctx context.Context, root string, validate func() error) (map[string]bool, error) {
 	var plan []junction
 	var pins []windows.Handle
 	defer func() {
@@ -222,27 +222,28 @@ func unlinkJunctions(ctx context.Context, root string, validate func() error) (b
 		}
 	}()
 	if err := planLinks(ctx, root, ".", &plan, &pins); err != nil || len(plan) == 0 {
-		return false, err
+		return nil, err
 	}
 	if err := validate(); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := checkIgnored(ctx, root, plan); err != nil {
-		return false, err
+		return nil, err
 	}
 	// Ancestors of planned links have remained pinned since discovery.
 	for _, h := range pins {
 		var info windows.ByHandleFileInformation
 		if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-			return false, removalFailure("junction_blocked", plan[0].rel, err)
+			return nil, removalFailure("junction_blocked", plan[0].rel, err)
 		}
 		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return false, removalFailure("junction_blocked", plan[0].rel, storage.ErrUnsafe)
+			return nil, removalFailure("junction_blocked", plan[0].rel, storage.ErrUnsafe)
 		}
 	}
-	for i, j := range plan {
+	removed := make(map[string]bool, len(plan))
+	for _, j := range plan {
 		if err := ctx.Err(); err != nil {
-			return i > 0, err
+			return removed, err
 		}
 		del := byte(1)
 		err := windows.SetFileInformationByHandle(j.handle, windows.FileDispositionInfo, &del, 1)
@@ -251,8 +252,9 @@ func unlinkJunctions(ctx context.Context, root string, validate func() error) (b
 			err = windows.SetFileInformationByHandle(j.handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flag)), 4)
 		}
 		if err != nil {
-			return i > 0, removalFailure("junction_blocked", j.rel, err)
+			return removed, removalFailure("junction_blocked", j.rel, err)
 		}
+		removed[filepath.ToSlash(j.rel)] = true
 	}
-	return true, nil
+	return removed, nil
 }
