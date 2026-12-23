@@ -363,12 +363,18 @@ const PERF_ITEMS = [
   { id: "BuildSummary3000Calls:bytes", group: "后端内存", name: "用量汇总堆分配", color: "#84259c", read: r => r.go?.BuildSummary3000Calls?.bytes ? r.go.BuildSummary3000Calls.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
   { id: "ACPParserLongReply:bytes", group: "后端内存", name: "ACP 长回复内存分配", color: "#84259c", read: r => r.go?.ACPParserLongReply?.bytes ? r.go.ACPParserLongReply.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
   { id: "HTTPListMessagesPageHeavyTools:bytes", group: "后端内存", name: "重消息 HTTP 序列化", color: "#84259c", read: r => r.go?.HTTPListMessagesPageHeavyTools?.bytes ? r.go.HTTPListMessagesPageHeavyTools.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "ListTopics300:bytes", group: "后端内存", name: "300 话题列表堆分配", color: "#84259c", read: r => r.go?.ListTopics300?.bytes ? r.go.ListTopics300.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "HTTPListTopics300:bytes", group: "后端内存", name: "HTTP 300 话题列表堆分配", color: "#84259c", read: r => r.go?.HTTPListTopics300?.bytes ? r.go.HTTPListTopics300.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "ListAttentionTopics300:bytes", group: "后端内存", name: "收件箱关注列表堆分配", color: "#84259c", read: r => r.go?.ListAttentionTopics300?.bytes ? r.go.ListAttentionTopics300.bytes / 1024 : null, fmt: v => v.toFixed(1) + " KB" },
+  { id: "HTTPInbox300:bytes", group: "后端内存", name: "HTTP 收件箱堆分配", color: "#84259c", read: r => r.go?.HTTPInbox300?.bytes ? r.go.HTTPInbox300.bytes / 1024 : null, fmt: v => v.toFixed(1) + " KB" },
+  { id: "SearchFTS3000Messages:bytes", group: "后端内存", name: "3000 消息 FTS 堆分配", color: "#84259c", read: r => r.go?.SearchFTS3000Messages?.bytes ? r.go.SearchFTS3000Messages.bytes / 1024 : null, fmt: v => v.toFixed(1) + " KB" },
   { id: "web:streamTtftMs", group: "前端体感", name: "4路流式首字上屏 TTFT", color: "#0f7b6c", read: r => typeof r.web?.streamTtftMs === "number" ? r.web.streamTtftMs : null, fmt: v => v.toFixed(1) + " ms" },
   { id: "web:streamScriptMs", group: "前端体感", name: "4路流式 JS 脚本耗时", color: "#0f7b6c", read: r => typeof r.web?.streamScriptMs === "number" ? r.web.streamScriptMs : null, fmt: v => v.toFixed(0) + " ms" },
   { id: "web:streamHeapPeakMB", group: "前端体感", name: "4路流式 JS 堆峰值", color: "#c47f17", read: r => typeof r.web?.streamHeapPeakMB === "number" ? r.web.streamHeapPeakMB : null, fmt: v => v.toFixed(2) + " MB" },
   { id: "web:bootDomNodes", group: "前端体感", name: "首屏 DOM 节点数", color: "#c47f17", read: r => typeof r.web?.bootDomNodes === "number" ? r.web.bootDomNodes : null, fmt: v => Math.round(v).toLocaleString("zh-CN") },
   { id: "perfIdx", group: "综合", name: "性能总指数", color: "#0f7b6c", read: r => typeof r.perfIdx === "number" ? r.perfIdx : null, fmt: v => v.toFixed(2) + "x" },
   { id: "memIdx", group: "综合", name: "后端内存指数", color: "#84259c", read: r => typeof r.memIdx === "number" ? r.memIdx : null, fmt: v => v.toFixed(2) + "x" },
+  { id: "memWorstRatio", group: "综合", name: "后端内存最差单项", color: "#c44536", read: r => typeof r.memWorstRatio === "number" ? r.memWorstRatio : null, fmt: v => v.toFixed(2) + "x" },
 ];
 
 function cssVar(name) {
@@ -801,8 +807,11 @@ function renderPerfCabin() {
 
   const pIdxPair = resolvePair(r => typeof r.perfIdx === "number" ? r.perfIdx : null);
   const mIdxPair = resolvePair(r => typeof r.memIdx === "number" ? r.memIdx : null);
+  const mWorstPair = resolvePair(r => typeof r.memWorstRatio === "number" ? r.memWorstRatio : null);
   const ttftPair = resolvePair(r => typeof r.web?.streamTtftMs === "number" ? r.web.streamTtftMs : null);
   const domPair = resolvePair(r => typeof r.web?.bootDomNodes === "number" ? r.web.bootDomNodes : null);
+  const latestMemRegressions = Array.isArray(toC.memRegressions) ? toC.memRegressions : [];
+  const worstMemAlert = latestMemRegressions.length > 0 ? latestMemRegressions[0] : null;
 
   const goMeasuredCount = records.filter(r => r.go && Object.keys(r.go).length > 0).length;
   const webMeasuredCount = records.filter(r => r.web && Object.keys(r.web).length > 0).length;
@@ -818,11 +827,20 @@ function renderPerfCabin() {
       pct: pIdxPair.nv !== null ? Math.min(100, pIdxPair.nv * 75) : 0,
     },
     {
-      id: "memIdx", name: "后端内存指数", color: "#84259c",
-      val: mIdxPair.nv !== null ? mIdxPair.nv.toFixed(2) + "x" : "—",
-      oldV: mIdxPair.ov, newV: mIdxPair.nv,
-      sub: toGoRec.go?.BuildSummary3000Calls ? `用量 ${fmtBenchBytes(toGoRec.go.BuildSummary3000Calls.bytes)} · ACP ${fmtBenchBytes(toGoRec.go?.ACPParserLongReply?.bytes)}` : "Go 核心热路径分配",
-      pct: mIdxPair.nv !== null ? Math.min(100, mIdxPair.nv * 75) : 0,
+      id: worstMemAlert ? "memWorstRatio" : "memIdx",
+      name: worstMemAlert ? "后端内存最差单项" : "后端内存指数",
+      color: worstMemAlert ? "#c44536" : "#84259c",
+      val: worstMemAlert
+        ? `${worstMemAlert.ratio.toFixed(2)}x`
+        : (mIdxPair.nv !== null ? mIdxPair.nv.toFixed(2) + "x" : "—"),
+      oldV: worstMemAlert ? mWorstPair.ov : mIdxPair.ov,
+      newV: worstMemAlert ? worstMemAlert.ratio : mIdxPair.nv,
+      sub: worstMemAlert
+        ? `告警 ${worstMemAlert.key} +${worstMemAlert.deltaPct.toFixed(1)}% · 均值 ${mIdxPair.nv !== null ? mIdxPair.nv.toFixed(2) + "x" : "—"}`
+        : (toGoRec.go?.BuildSummary3000Calls ? `用量 ${fmtBenchBytes(toGoRec.go.BuildSummary3000Calls.bytes)} · 列表 ${fmtBenchBytes(toGoRec.go?.ListTopics300?.bytes)}` : "Go 核心热路径分配"),
+      pct: worstMemAlert
+        ? Math.min(100, worstMemAlert.ratio * 75)
+        : (mIdxPair.nv !== null ? Math.min(100, mIdxPair.nv * 75) : 0),
     },
     hasWeb && ttftPair.nv !== null
       ? {
@@ -1805,16 +1823,19 @@ function renderInspector(list) {
   const a = AUTHOR_MAP[c.a] || { name: c.a };
   const minGlobal = list[0].i - 1;
   const maxGlobal = list[list.length - 1].i - 1;
-  const ciPartial = c.testSec == null && (c.goTestSec != null || c.webTestSec != null);
-  const ciBadgeVal = c.testSec != null
-    ? fmtSec(c.testSec)
-    : c.goTestSec != null
-      ? `Go ${fmtSec(c.goTestSec)} · Web 未采集`
-      : c.webTestSec != null
-        ? `Go 未采集 · Web ${fmtSec(c.webTestSec)}`
-        : "—";
+  const ciFailed = Boolean(c.ciConclusion && c.ciConclusion !== "success");
+  const ciPartial = !ciFailed && c.testSec == null && (c.goTestSec != null || c.webTestSec != null);
+  const ciBadgeVal = ciFailed
+    ? `失败 (${c.ciConclusion})`
+    : c.testSec != null
+      ? fmtSec(c.testSec)
+      : c.goTestSec != null
+        ? `Go ${fmtSec(c.goTestSec)} · Web 未采集`
+        : c.webTestSec != null
+          ? `Go 未采集 · Web ${fmtSec(c.webTestSec)}`
+          : "—";
   const ciLink = c.ciRunId
-    ? `<a class="badge badge-amber mono" href="${repoBase}/actions/runs/${c.ciRunId}" target="_blank" rel="noopener" title="${ciPartial ? "部分采集，点击查看 GitHub Actions 日志" : "查看 GitHub Actions 实测日志"}">CI ${ciBadgeVal} ↗</a>`
+    ? `<a class="badge ${ciFailed ? "badge-red" : "badge-amber"} mono" href="${repoBase}/actions/runs/${c.ciRunId}" target="_blank" rel="noopener" title="${ciFailed ? `CI ${c.ciConclusion}${c.ciFailedJobs?.length ? ` (${c.ciFailedJobs.join(", ")})` : ""}，点击查看日志` : (ciPartial ? "部分采集，点击查看 GitHub Actions 日志" : "查看 GitHub Actions 实测日志")}">CI ${ciBadgeVal} ↗</a>`
     : "";
   const dRoutesSingle = (c.routes ?? 0) - (prev.routes ?? 0);
   const singleBizNet = c.bizNet ?? c.net ?? 0;
