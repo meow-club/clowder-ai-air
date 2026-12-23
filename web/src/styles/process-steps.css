@@ -96,6 +96,10 @@
   max-width: 100%;
 }
 
+.msg-process-fold .ps-summary {
+  font-variant-numeric: tabular-nums;
+}
+
 .msg-process-expanded {
   display: flex;
   flex-direction: column;

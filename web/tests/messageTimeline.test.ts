@@ -580,3 +580,38 @@ test("partitionAgentProcessBlocks leaves single-group, legacy, and prose-only me
   );
   assert.equal(partitionAgentProcessBlocks(singleInterleaved).every((s) => s.kind === "block"), true);
 });
+
+test("partitionAgentProcessBlocks preserves latest prose before a trailing steer across all states", () => {
+  const segsText = ["p1", "p2", "p3"];
+  const content = segsText.join("\n\n");
+  const o1 = segsText[0].length;
+  const o2 = o1 + 2 + segsText[1].length;
+  const o3 = content.length;
+
+  const trailingSteerBlocks = buildMessageTimeline(
+    makeMsg({
+      content,
+      toolEvents: [
+        { id: "a", type: "tool_use", toolName: "Bash", input: "1", status: "pending", textOffset: o1, timestamp: "" },
+        { id: "a", type: "tool_result", toolName: "Bash", output: "ok", status: "ok", textOffset: o1, timestamp: "" },
+        { id: "b", type: "tool_use", toolName: "Bash", input: "2", status: "pending", textOffset: o2, timestamp: "" },
+        { id: "b", type: "tool_result", toolName: "Bash", output: "ok", status: "ok", textOffset: o2, timestamp: "" },
+        { id: "s1", type: "steer", toolName: "Steer", input: "丰哥", output: "先查 #288", textOffset: o3, timestamp: "" },
+      ],
+    }),
+  );
+
+  const states = [
+    { name: "complete", opts: {} },
+    { name: "streaming", opts: { streaming: true } },
+    { name: "error", opts: { hasError: true } },
+    { name: "interrupted", opts: { interrupted: true } },
+  ];
+  for (const st of states) {
+    const part = partitionAgentProcessBlocks(trailingSteerBlocks, st.opts);
+    assert.equal(part.length, 3, st.name);
+    assert.equal(part[0].kind === "fold" && part[0].stepCount, 2, st.name);
+    assert.equal(part[1].kind === "block" && part[1].block.kind === "text" && part[1].block.text, "p3", st.name);
+    assert.equal(part[2].kind === "block" && part[2].block.kind, "steer", st.name);
+  }
+});

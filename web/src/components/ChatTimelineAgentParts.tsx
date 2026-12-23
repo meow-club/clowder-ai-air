@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { dshAuthHint } from "../lib/dshAuth";
 import {
   ChevronRight,
@@ -228,7 +228,7 @@ function AgentProcessFoldRegion({
   const [open, setOpen] = useState(searchHit);
   const anchorRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (searchHit) setOpen(true);
   }, [searchHit]);
 
@@ -247,7 +247,10 @@ function AgentProcessFoldRegion({
         type="button"
         className="ps-summary"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          props.onToggleBody();
+          setOpen((v) => !v);
+        }}
       >
         <ChevronRight size={13} className={`ps-chev${open ? " is-open" : ""}`} />
         <span className="ps-summary-text">{summaryText}</span>
@@ -262,6 +265,7 @@ function AgentProcessFoldRegion({
             type="button"
             className="ps-summary msg-process-tail-collapse"
             onClick={() => {
+              props.onToggleBody();
               setOpen(false);
               anchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
             }}

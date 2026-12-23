@@ -326,8 +326,10 @@ export function partitionAgentProcessBlocks(
   opts: PartitionAgentProcessOptions = {},
 ): AgentProcessSegment[] {
   let totalSteps = 0;
+  let lastTextIdx = -1;
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].kind === "steps") totalSteps++;
+    else if (blocks[i].kind === "text") lastTextIdx = i;
   }
   if (totalSteps < 2) {
     return blocks.map((block, originalIndex) => ({ kind: "block", block, originalIndex }));
@@ -341,7 +343,11 @@ export function partitionAgentProcessBlocks(
     if (start >= end) return;
     let keepFrom = end;
 
-    if (barrier === "pending") {
+    if (barrier === "steer") {
+      if (lastTextIdx >= start && lastTextIdx < end) {
+        keepFrom = lastTextIdx;
+      }
+    } else if (barrier === "pending") {
       if (blocks[end - 1].kind === "text") {
         keepFrom = end - 1;
       }
