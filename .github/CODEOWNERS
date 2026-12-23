@@ -1,0 +1,8 @@
+/AGENTS.md @liu-zhengdong @whutzefengxie-ops
+/docs/ADR.md @liu-zhengdong @whutzefengxie-ops
+/internal/store/store_schema.go @liu-zhengdong @whutzefengxie-ops
+/internal/store/schema_guard_test.go @liu-zhengdong @whutzefengxie-ops
+/internal/memory/schema.go @liu-zhengdong @whutzefengxie-ops
+/internal/memory/schema_guard_test.go @liu-zhengdong @whutzefengxie-ops
+/scripts/health/ratchet.json @liu-zhengdong @whutzefengxie-ops
+/.github/ @liu-zhengdong @whutzefengxie-ops
