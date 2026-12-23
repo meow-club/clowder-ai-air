@@ -192,3 +192,74 @@ export function worktreeLabel(e: StorageEntry, fallback: string, L: (zh: string,
     pr.state === "MERGED" && e.lifecycle === "unmerged" ? L("当前主线未核实", "Unverified on main") : "";
   return [e.lifecycle === "dirty" && fallback, state + " #" + pr.number, detail].filter(Boolean).join(" · ");
 }
+
+export function createCleanupStore() {
+  type Receipt = ReturnType<typeof buildCleanupReceipt>;
+  let current: StorageSnapshot["cleanup"];
+  let entries: StorageEntry[] = [];
+  let task: { targets: StorageEntry[]; total: number } | undefined;
+  let receipt: Receipt | undefined;
+  let failures = new Map<string, Receipt["skipped"][number]>();
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(fn => fn());
+
+  function settle(results: WorktreeCleanupResult[]) {
+    if (!task || !results.length || results.length > task.total) return notify();
+    const ids = new Set(task.targets.map(e => e.cleanTargetId));
+    if (!results.every(r => r.targetId && ids.delete(r.targetId))) return notify();
+    receipt = buildCleanupReceipt(task.targets, results, task.total);
+    failures = new Map(failures);
+    for (const r of receipt.skipped) failures.set(r.path, r);
+    task = current = undefined;
+    notify();
+  }
+
+  return {
+    get: () => current,
+    busy: () => !!current,
+    receipt: () => receipt,
+    failures: () => failures,
+    settle,
+    begin(targets: StorageEntry[]) {
+      task = { targets, total: targets.length };
+      receipt = undefined;
+      current = { phase: "checking", total: targets.length, completed: 0, removed: 0, skipped: 0, currentPath: targets[0].path };
+      notify();
+    },
+    update(snapshot: StorageSnapshot) {
+      if (snapshot.entries) entries = snapshot.entries;
+      current = snapshot.cleanup;
+      if (current && !task) {
+        task = { targets: entries, total: current.total };
+        receipt = undefined;
+      }
+      if (snapshot.cleanupResults?.length) return settle(snapshot.cleanupResults);
+      notify();
+    },
+    disconnected() {
+      if (!task) return;
+      current = undefined;
+      receipt = buildCleanupReceipt(task.targets, [], task.total, true);
+      notify();
+    },
+    dismiss(path?: string) {
+      if (path) {
+        failures = new Map(failures);
+        failures.delete(path);
+      }
+      if (!path || receipt?.skipped.some(r => r.path === path)) {
+        current = receipt = task = undefined;
+      }
+      notify();
+    },
+    reset() {
+      task = current = receipt = undefined;
+      failures = new Map();
+      notify();
+    },
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+  };
+}

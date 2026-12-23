@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCleanupReceipt, reviewStorageCount, worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { createCleanupStore, isOpenPRWorktree, buildCleanupReceipt, reviewStorageCount, worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -280,4 +280,49 @@ test("cleanup receipts count only returned results, including stopped and interr
     assert.equal(r.uncertain, !done);
     assert.deepEqual(r.skipped.map(e => e.path), done >= 4 ? ["/repo/3"] : []);
   }
+});
+
+const batch = Array.from({ length: 5 }, (_, i) => ({ cleanTargetId: "id" + i, path: "/repo/" + i, name: "branch-" + i } as StorageEntry));
+const stopped = { cleanupResults: batch.slice(0, 4).map((e, i) => ({
+  targetId: e.cleanTargetId, removed: i !== 3, branchStatus: i === 0 ? "kept" : undefined,
+})) } as StorageSnapshot;
+
+for (const timing of ["early", "late", "reopened"]) {
+  test("stopped cleanup settles once with skipped and kept branches: " + timing, () => {
+    const store = createCleanupStore();
+    if (timing === "reopened") {
+      store.update({ entries: batch, cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, phase: "checking" } } as StorageSnapshot);
+    } else {
+      store.begin(batch);
+      if (timing === "early") store.update(stopped);
+      store.update({ entries: [] } as StorageSnapshot);
+      store.disconnected();
+      if (timing === "late") assert.equal(store.receipt()?.uncertain, true);
+    }
+    store.update(stopped);
+    const r = store.receipt()!;
+    assert.deepEqual([r.total, r.removed, r.skipped.length, r.remaining, r.uncertain], [5, 3, 1, 1, false]);
+    assert.equal(r.kept[0].name, batch[0].name);
+    assert.equal(store.failures().get(batch[3].path)?.targetId, "id3");
+  });
+}
+
+test("unmatched results cannot unlock pending cleanup and dismissed tasks stay dismissed", () => {
+  for (const clear of ["dismiss", "reset"] as const) {
+    const store = createCleanupStore();
+    store.begin(batch);
+    store.disconnected();
+    store.update({ cleanupResults: [{ targetId: "foreign", removed: true }] } as StorageSnapshot);
+    assert.equal(store.receipt()?.uncertain, true);
+    store[clear]();
+    store.update(stopped);
+    assert.equal(store.receipt(), undefined);
+  }
+});
+
+test("dirty open PR stays in All with single removal only", () => {
+  const e = { ...batch[0], group: "worktrees", cleanKind: "force_worktree", singleOnly: true, lifecycle: "dirty", pr: { number: 232, state: "OPEN" } } as StorageEntry;
+  assert.ok(isOpenPRWorktree(e));
+  assert.equal(reviewStorageCount([e]), 0);
+  assert.deepEqual(mergedWorktrees([e]), []);
 });

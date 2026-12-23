@@ -1,32 +1,9 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { api, type Agent, type StorageEntry, type StorageSnapshot, type WorktreeCleanupResult } from "../lib/api";
+import { api, type Agent, type StorageEntry, type WorktreeCleanupResult } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { branchReceipt } from "../ui/WorktreePRHint";
-import { canRevealStorage, type buildCleanupReceipt } from "../lib/storage";
+import { canRevealStorage, type buildCleanupReceipt, type createCleanupStore } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
-
-type Progress = StorageSnapshot["cleanup"];
-
-export function createCleanupStore() {
-  let current: Progress;
-  let results: StorageSnapshot["cleanupResults"];
-  const listeners = new Set<() => void>();
-  return {
-    get: () => current,
-    busy: () => !!current,
-    results: () => results,
-    begin(next: Progress) { results = undefined; this.set(next); },
-    set(next: Progress, terminal?: StorageSnapshot["cleanupResults"]) {
-      if (terminal) results = terminal;
-      current = next;
-      listeners.forEach(fn => fn());
-    },
-    subscribe(fn: () => void) {
-      listeners.add(fn);
-      return () => { listeners.delete(fn); };
-    },
-  };
-}
 
 export type Failure = WorktreeCleanupResult & { path: string; bytes: number };
 export type Receipt = ReturnType<typeof buildCleanupReceipt>;
@@ -57,14 +34,14 @@ export function useCleanupRow(path: string) {
   return { label, failure: failures.get(path) };
 }
 
-export function CleanupBar({ entries, receipt, busy, onLocate }: {
-  entries: StorageEntry[]; receipt?: Receipt; busy: boolean; onLocate: (path: string) => void;
+export function CleanupBar({ receipt, busy, onLocate }: {
+  receipt?: Receipt; busy: boolean; onLocate: (path: string) => void;
 }) {
   const { store, dismiss, scan, scanUntracked, error } = useContext(CleanupContext);
   const p = useSyncExternalStore(store.subscribe, store.get);
   const { L } = useI18n();
   const current = p?.currentPath;
-  const name = current && (entries.find(e => e.path === current)?.name || current.split(/[\\/]/).pop());
+  const name = current?.split(/[\\/]/).pop();
   const first = receipt?.skipped[0];
   const hasPartial = Boolean(receipt?.skipped.some(r => r.reason === "partial_removed"));
   if (!p && !receipt) return null;
@@ -79,7 +56,7 @@ export function CleanupBar({ entries, receipt, busy, onLocate }: {
         <span style={{ width: 100 * p.skipped / p.total + "%", background: "var(--amber)" }} />
       </div>
       <div className="storage-line">
-        {p.completed < p.total && <span>{p.phase === "checking" ? L("正在检查", "Checking") : p.phase === "diagnosing" ? L("正在诊断", "Diagnosing") : L("正在清理", "Removing")}{name && " · " + name}</span>}
+        {p.completed < p.total && <span title={current}>{p.phase === "checking" ? L("正在检查", "Checking") : p.phase === "diagnosing" ? L("正在诊断", "Diagnosing") : L("正在清理", "Removing")}{name && " · " + name}</span>}
       {p.completed + 1 < p.total && <button className="storage-link" disabled={p.stopping}
         onClick={() => void api.stopStorageCleanup().catch(err => error(String(err)))}>
         {p.stopping ? L("当前项完成后停止", "Stopping after this item") : L("停止后续清理", "Stop after this item")}

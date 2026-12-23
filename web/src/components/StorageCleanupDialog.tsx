@@ -30,7 +30,7 @@ export function WorktreePaths({ status, L }: { status: StorageEntry["worktreeSta
 function WorktreeTargets({ targets, L }: { targets: StorageEntry[]; L: BilingualFn }) {
   const [error, setError] = useState("");
   const groups = [
-    [isOpenPRWorktree(targets[0]) ? L(`PR #${targets[0].pr?.number} 仍在进行中 · 工作区干净 · 保留本地分支`, `PR #${targets[0].pr?.number} open · Clean · Keep local branch`) : L("工作区干净 · 保留本地分支", "Clean · Keep local branch"), targets.filter(e => e.cleanKind === "keep_branch_worktree")],
+    [L("工作区干净 · 保留本地分支", "Clean · Keep local branch"), targets.filter(e => e.cleanKind === "keep_branch_worktree")],
     [L("复核通过后尝试删除本地分支", "Try deleting local branches after verification"), targets.filter(e => e.cleanKind === "merged_worktree" && !e.detached)],
     [L("无本地分支", "No local branch"), targets.filter(e => e.cleanKind === "merged_worktree" && e.detached)],
     ["", targets.filter(e => e.cleanKind === "force_worktree")],
@@ -42,6 +42,7 @@ function WorktreeTargets({ targets, L }: { targets: StorageEntry[]; L: Bilingual
     detached && L(`无分支工作树 ${detached} 个`, `${detached} detached worktrees`),
   ].filter(Boolean).join(" · ");
   return <>
+    {targets.length === 1 && isOpenPRWorktree(targets[0]) && <p><strong>{L("PR #" + targets[0].pr?.number + " 仍在进行中", "PR #" + targets[0].pr?.number + " is open")}</strong></p>}
     {targets.length > 1 && <p>{summary}</p>}
     {review > 0 && <p>{targets[0].detached ? L("分离 HEAD · 独有提交可能失去引用", "Detached HEAD · Unique commits may lose their reference") : L("保留本地分支", "Keep local branch")}</p>}
     <div className="storage-targets">
