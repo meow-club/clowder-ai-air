@@ -72,7 +72,7 @@ export function CleanupBar({ receipt, busy, onLocate }: {
         {first && <button className="storage-link" onClick={() => onLocate(first.path)}>{L("定位跳过项", "First failure")}</button>}
         {hasPartial && scanUntracked && <button className="storage-link" disabled={busy} onClick={scanUntracked}>{L("扫描未登记目录", "Scan unregistered")}</button>}
         <button className="storage-link" disabled={busy} onClick={scan}>{L("重新扫描", "Rescan")}</button>
-        <button onClick={() => dismiss()}>{L("收起", "Dismiss")}</button>
+        {!receipt.uncertain && <button onClick={() => dismiss()}>{L("收起", "Dismiss")}</button>}
       </div>
       {receipt.kept.map((line, i) => <div key={i}>{line.name} · {branchReceipt(line.result)}</div>)}
     </>}

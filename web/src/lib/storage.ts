@@ -146,7 +146,7 @@ export function cleanupReason(code?: string) {
 }
 
 export function storageUpdate(prev: StorageSnapshot | undefined, next: StorageSnapshot) {
-  if (next.cleanup && !next.entries) return prev;
+  if (next.cleanup && !next.entries?.length) return prev;
   if (
     next.status === "scanning" &&
     prev?.entries?.length &&
@@ -163,7 +163,7 @@ export function applyStorageScanEvent(
   next: StorageSnapshot,
   onProgress?: (next: StorageSnapshot) => void,
 ) {
-  if (next.cleanup && !next.entries) return state;
+  if (next.cleanup && !next.entries?.length) return state;
   // Lightweight scanning progress events never carry full entries and must NOT
   // bump revision; otherwise an in-flight auto-scan HTTP response with the cached
   // snapshot would be discarded and leave the initial screen empty.
@@ -196,8 +196,8 @@ export function worktreeLabel(e: StorageEntry, fallback: string, L: (zh: string,
 export function createCleanupStore() {
   type Receipt = ReturnType<typeof buildCleanupReceipt>;
   let current: StorageSnapshot["cleanup"];
-  let entries: StorageEntry[] = [];
-  let task: { targets: StorageEntry[]; total: number } | undefined;
+  let latest: StorageSnapshot | undefined;
+  let task: { targets: StorageEntry[]; total: number; recovered?: boolean } | undefined;
   let receipt: Receipt | undefined;
   let failures = new Map<string, Receipt["skipped"][number]>();
   const listeners = new Set<() => void>();
@@ -227,13 +227,25 @@ export function createCleanupStore() {
       notify();
     },
     update(snapshot: StorageSnapshot) {
-      if (snapshot.entries) entries = snapshot.entries;
-      current = snapshot.cleanup;
-      if (current && !task) {
-        task = { targets: entries, total: current.total };
-        receipt = undefined;
+      const { cleanup, cleanupResults, entries, status } = snapshot;
+      if (receipt?.uncertain && !cleanupResults?.length) {
+        if (status !== "done" || snapshot.cached || cleanup || !entries) return;
+        // Reconnecting can replay the same completed scan without verifying anything.
+        if (latest?.scannedAt && !(Date.parse(snapshot.scannedAt ?? "") > Date.parse(latest.scannedAt))) return;
+        latest = snapshot;
+        return this.reset();
       }
-      if (snapshot.cleanupResults?.length) return settle(snapshot.cleanupResults);
+      if (entries?.length || (!cleanup && entries)) latest = snapshot;
+      if (cleanupResults?.length) return settle(cleanupResults);
+      if (cleanup) {
+        current = cleanup;
+        if (!task || (task.recovered && entries?.length)) {
+          task = { targets: latest?.entries ?? [], total: cleanup.total, recovered: true };
+          receipt = undefined;
+        }
+      } else if (task?.recovered && (entries || status)) {
+        return this.disconnected();
+      }
       notify();
     },
     disconnected() {
@@ -243,6 +255,7 @@ export function createCleanupStore() {
       notify();
     },
     dismiss(path?: string) {
+      if (!path && receipt?.uncertain) return;
       if (path) {
         failures = new Map(failures);
         failures.delete(path);

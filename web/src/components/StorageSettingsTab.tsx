@@ -174,8 +174,8 @@ function useStorageActions(
   function scan(priorityPath?: string, scope?: StorageScanScope, full?: boolean) {
     void run(async () => {
       await api.scanStorage(priorityPath, undefined, scope, full);
-      store.reset();
-      await refresh();
+      if (!receipt?.uncertain) store.reset();
+      await refresh(!receipt?.uncertain);
     });
   }
 
@@ -296,7 +296,7 @@ function StorageSummaryCard({
         <button className="btn primary btn-sm" disabled={busy} onClick={onScan}>{L("立即扫描核验", "Rescan to verify")}</button>
       </div>
     )}
-    {showErrorBanner && (
+    {!unverified && showErrorBanner && (
       <div className="storage-error-inline" role="alert">
         <span>{L("后台刷新失败，当前保留上次扫描结果", "Refresh failed. Showing the previous scan result.")}{snapshot.error ? ` · ${snapshot.error}` : ""}</span>
         <div className="storage-error-actions">
@@ -309,7 +309,7 @@ function StorageSummaryCard({
       <span>{L("部分项目或 Git 仓库无法读取，工作树清单可能不完整。", "Some projects or Git repositories could not be read. The worktree list may be incomplete.")}</span>
       <button className="storage-link" disabled={busy} onClick={onScan}>{L("重新扫描", "Rescan")}</button>
     </div>}
-    {snapshot.truncated && !scanning && (
+    {!unverified && snapshot.truncated && !scanning && (
       <div className="storage-truncated-bar" role="alert">
         <span>
           {L("快速扫描未完成：", "Quick scan incomplete: ")}

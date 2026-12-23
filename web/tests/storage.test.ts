@@ -307,17 +307,77 @@ for (const timing of ["early", "late", "reopened"]) {
   });
 }
 
-test("unmatched results cannot unlock pending cleanup and dismissed tasks stay dismissed", () => {
-  for (const clear of ["dismiss", "reset"] as const) {
+const progress = { cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, phase: "checking" } } as StorageSnapshot;
+function disconnectedBatch() {
+  const store = createCleanupStore();
+  store.begin(batch);
+  store.disconnected();
+  return store;
+}
+
+test("foreign receipts and dismissal cannot unlock an uncertain task", () => {
+  const store = disconnectedBatch();
+  store.update({ cleanupResults: [{ targetId: "foreign", removed: true }] } as StorageSnapshot);
+  store.dismiss();
+  assert.equal(store.receipt()?.uncertain, true);
+  store.update(stopped);
+  assert.equal(store.receipt()?.removed, 3);
+});
+
+test("only a fresh complete scan or matching terminal unlocks after a rescan request", () => {
+  const done = { entries: batch, status: "done", scannedAt: "2026-12-23T14:30:25Z" } as StorageSnapshot;
+  for (const late of [true, false]) {
     const store = createCleanupStore();
+    store.update(done);
     store.begin(batch);
+    store.update(done);
+    assert.equal(store.busy(), true);
     store.disconnected();
-    store.update({ cleanupResults: [{ targetId: "foreign", removed: true }] } as StorageSnapshot);
-    assert.equal(store.receipt()?.uncertain, true);
-    store[clear]();
-    store.update(stopped);
-    assert.equal(store.receipt(), undefined);
+    for (const next of [done, { ...done, cached: true }, { ...done, ...progress }, ...["scanning", "canceled", "error"].map(status => ({ ...done, status }))]) {
+      store.update(next as StorageSnapshot);
+      assert.equal(store.receipt()?.uncertain, true);
+    }
+    if (late) {
+      store.update(stopped);
+      assert.equal(store.receipt()?.removed, 3);
+    } else {
+      store.update({ ...done, scannedAt: "2026-12-23T14:31:00Z" });
+      store.update(stopped);
+      assert.equal(store.receipt(), undefined);
+    }
   }
+});
+
+test("late progress cannot cover the unverified receipt", () => {
+  const store = disconnectedBatch();
+  store.update(progress);
+  assert.equal(store.get(), undefined);
+  assert.equal(store.receipt()?.uncertain, true);
+});
+
+test("lightweight progress with empty entries preserves the last inventory", () => {
+  const store = createCleanupStore();
+  store.update({ entries: batch } as StorageSnapshot);
+  store.update({ ...progress, entries: [] });
+  store.update(stopped);
+  assert.equal(store.receipt()?.removed, 3);
+});
+
+test("reopening with progress before inventory binds the later full task", () => {
+  const store = createCleanupStore();
+  store.update(progress);
+  store.update({ ...progress, entries: batch });
+  store.update(stopped);
+  assert.equal(store.receipt()?.skipped[0].path, batch[3].path);
+});
+
+test("reopened cleanup missing its terminal becomes uncertain on an ordinary snapshot", () => {
+  const store = createCleanupStore();
+  store.update({ ...progress, entries: batch });
+  store.update({ entries: [], status: "done" } as StorageSnapshot);
+  assert.equal(store.receipt()?.uncertain, true);
+  store.update(stopped);
+  assert.equal(store.receipt()?.remaining, 1);
 });
 
 test("dirty open PR stays in All with single removal only", () => {
@@ -325,4 +385,13 @@ test("dirty open PR stays in All with single removal only", () => {
   assert.ok(isOpenPRWorktree(e));
   assert.equal(reviewStorageCount([e]), 0);
   assert.deepEqual(mergedWorktrees([e]), []);
+});
+
+test("dismissing a verified result prevents duplicate terminal events from restoring it", () => {
+  const store = createCleanupStore();
+  store.begin(batch);
+  store.update(stopped);
+  store.dismiss();
+  store.update(stopped);
+  assert.equal(store.receipt(), undefined);
 });
