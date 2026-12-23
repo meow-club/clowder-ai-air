@@ -327,14 +327,14 @@ func resolveGalleryItemPath(worksRoot, relDir, fileName string) (string, int, er
 	return resolved, 0, nil
 }
 
-// resolveRequestedItem resolves the requested gallery member for raw?item=N.
-// A zero index means "no item selector": gallery versions fall back to the cover (first
-// member) so legacy clients never white-screen, and single-file versions keep their
-// existing StorageRelPath behavior. For a normal single-file version item=1 maps to that
-// file and any other index is rejected.
-func resolveRequestedItem(worksRoot string, work store.Work, ver store.WorkVersion, itemIndex int) (store.WorkImageItem, string, int, error) {
+// resolveRequestedItem resolves one manifest member of a work version. rawIndex is the
+// 0-based positional index used by the desktop download API; raw's 1-based ?item=N selector
+// converts via rawIndex = itemIndex-1. A negative index means "no selector": gallery versions
+// fall back to the cover (first member) so legacy clients never white-screen, and single-file
+// versions keep their StorageRelPath behavior.
+func resolveRequestedItem(worksRoot string, work store.Work, ver store.WorkVersion, rawIndex int) (store.WorkImageItem, string, int, error) {
 	if len(ver.Items) == 0 {
-		if itemIndex != 0 && itemIndex != 1 {
+		if rawIndex >= 1 {
 			return store.WorkImageItem{}, "", http.StatusBadRequest, errors.New("single-file work version only has item=1")
 		}
 		resolved, err := procutil.ResolveWithinRoot(worksRoot, ver.StorageRelPath, procutil.ResolveRootOptions{RequireExisting: true})
@@ -346,15 +346,15 @@ func resolveRequestedItem(worksRoot string, work store.Work, ver store.WorkVersi
 		}
 		return store.WorkImageItem{Name: ver.FileName, Mime: ver.MimeType}, resolved, 0, nil
 	}
-	if itemIndex == 0 {
-		itemIndex = 1
+	if rawIndex < 0 {
+		rawIndex = 0
 	}
-	if itemIndex < 1 || itemIndex > len(ver.Items) {
+	if rawIndex >= len(ver.Items) {
 		return store.WorkImageItem{}, "", http.StatusBadRequest,
-			fmt.Errorf("gallery item index %d out of range (1..%d)", itemIndex, len(ver.Items))
+			fmt.Errorf("gallery item index %d out of range (1..%d)", rawIndex+1, len(ver.Items))
 	}
-	target := ver.Items[itemIndex-1]
-	resolved, status, err := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(itemIndex-1, target.Name))
+	target := ver.Items[rawIndex]
+	resolved, status, err := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(rawIndex, target.Name))
 	return target, resolved, status, err
 }
 
@@ -363,6 +363,88 @@ type galleryZipEntry struct {
 	file *os.File
 	info os.FileInfo
 	item store.WorkImageItem
+}
+
+// openGalleryZipEntries resolves, opens and manifest-checks every gallery member up front so a
+// missing/truncated snapshot fails before a ZIP (HTTP or file) is started. Callers own closing
+// the returned files.
+func openGalleryZipEntries(worksRoot string, work store.Work, ver store.WorkVersion) ([]galleryZipEntry, int, error) {
+	items := ver.Items
+	entries := make([]galleryZipEntry, 0, len(items))
+	closeAll := func() {
+		for i := range entries {
+			_ = entries[i].file.Close()
+		}
+	}
+	for i, item := range items {
+		path, status, resolveErr := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(i, item.Name))
+		if resolveErr != nil {
+			closeAll()
+			return nil, status, resolveErr
+		}
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			closeAll()
+			if errors.Is(openErr, os.ErrNotExist) {
+				return nil, http.StatusNotFound, fmt.Errorf("snapshot file %q missing", item.Name)
+			}
+			return nil, http.StatusInternalServerError, errors.New("failed to read snapshot file")
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			closeAll()
+			return nil, http.StatusNotFound, fmt.Errorf("snapshot file %q unavailable", item.Name)
+		}
+		if info.Size() != item.Size {
+			_ = f.Close()
+			closeAll()
+			return nil, http.StatusInternalServerError,
+				fmt.Errorf("snapshot file %q size %d does not match manifest size %d", item.Name, info.Size(), item.Size)
+		}
+		entries = append(entries, galleryZipEntry{file: f, info: info, item: item})
+	}
+	return entries, 0, nil
+}
+
+// galleryZipArchiveName derives the download archive name from the version's cover file name.
+func galleryZipArchiveName(ver store.WorkVersion) string {
+	archiveName := sanitizeWorkFileName(ver.FileName)
+	archiveName = strings.TrimSuffix(archiveName, filepath.Ext(archiveName))
+	if archiveName == "" || archiveName == "work.bin" {
+		archiveName = "gallery"
+	}
+	return archiveName + ".zip"
+}
+
+// writeGalleryZip streams the pre-flighted gallery entries into w as a stored-method ZIP.
+// It returns an error (without writing a central directory) when the context is cancelled,
+// a member read fails, or the copied size drifts from the manifest.
+func writeGalleryZip(w io.Writer, ctx context.Context, entries []galleryZipEntry) error {
+	zw := zip.NewWriter(w)
+	for i := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entry := &entries[i]
+		header := &zip.FileHeader{Name: galleryItemFileName(i, entry.item.Name), Method: zip.Store}
+		header.Modified = entry.info.ModTime()
+		dst, err := zw.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		written, err := io.Copy(dst, entry.file)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if written != entry.item.Size {
+			return fmt.Errorf("snapshot file %q size %d does not match manifest size %d", entry.item.Name, written, entry.item.Size)
+		}
+	}
+	return zw.Close()
 }
 
 // serveGalleryZip streams the ordered gallery members as an on-demand ZIP archive.
@@ -375,83 +457,25 @@ func (s *Server) serveGalleryZip(w http.ResponseWriter, r *http.Request, work st
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	items := ver.Items
-	entries := make([]galleryZipEntry, 0, len(items))
+	entries, status, err := openGalleryZipEntries(worksRoot, work, ver)
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
 	defer func() {
 		for i := range entries {
 			_ = entries[i].file.Close()
 		}
 	}()
 
-	for i, item := range items {
-		path, status, resolveErr := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(i, item.Name))
-		if resolveErr != nil {
-			writeErr(w, status, resolveErr)
-			return
-		}
-		f, openErr := os.Open(path)
-		if openErr != nil {
-			if errors.Is(openErr, os.ErrNotExist) {
-				writeErr(w, http.StatusNotFound, fmt.Errorf("snapshot file %q missing", item.Name))
-			} else {
-				writeErr(w, http.StatusInternalServerError, errors.New("failed to read snapshot file"))
-			}
-			return
-		}
-		info, statErr := f.Stat()
-		if statErr != nil || !info.Mode().IsRegular() {
-			_ = f.Close()
-			writeErr(w, http.StatusNotFound, fmt.Errorf("snapshot file %q unavailable", item.Name))
-			return
-		}
-		if info.Size() != item.Size {
-			_ = f.Close()
-			writeErr(w, http.StatusInternalServerError,
-				fmt.Errorf("snapshot file %q size %d does not match manifest size %d", item.Name, info.Size(), item.Size))
-			return
-		}
-		entries = append(entries, galleryZipEntry{file: f, info: info, item: item})
-	}
-
-	archiveName := sanitizeWorkFileName(ver.FileName)
-	archiveName = strings.TrimSuffix(archiveName, filepath.Ext(archiveName))
-	if archiveName == "" || archiveName == "work.bin" {
-		archiveName = "gallery"
-	}
-	archiveName += ".zip"
-
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
-	w.Header().Set("Content-Disposition", attachmentContentDisposition(archiveName))
+	w.Header().Set("Content-Disposition", attachmentContentDisposition(galleryZipArchiveName(ver)))
 
-	zw := zip.NewWriter(w)
-	aborted := false
-	for i := range entries {
-		if r.Context().Err() != nil {
-			aborted = true
-			break
-		}
-		entry := &entries[i]
-		header := &zip.FileHeader{Name: galleryItemFileName(i, entry.item.Name), Method: zip.Store}
-		header.Modified = entry.info.ModTime()
-		dst, createErr := zw.CreateHeader(header)
-		if createErr != nil {
-			aborted = true
-			break
-		}
-		written, copyErr := io.Copy(dst, entry.file)
-		if copyErr != nil || r.Context().Err() != nil || written != entry.item.Size {
-			aborted = true
-			break
-		}
-	}
-	if aborted {
-		// Never write a central directory for a partial archive; the client observes a truncated stream.
-		return
-	}
-	_ = zw.Close()
+	// Never write a central directory for a partial archive; the client observes a truncated stream.
+	_ = writeGalleryZip(w, r.Context(), entries)
 }
 
 // workVersionItemCount mirrors store's gallery member count projection (0 = single file).

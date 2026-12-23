@@ -229,3 +229,143 @@ func TestArtifactsMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// artifactsMCPSetup mirrors TestArtifactsMCP's isolated server + JSON-RPC harness for the
+// gallery tool tests so each gallery scenario can run independently.
+func artifactsMCPSetup(t *testing.T) (call func(string, map[string]any, bool) map[string]any, home string) {
+	t.Helper()
+	home = t.TempDir()
+	db := filepath.Join(home, "test.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:3030", "clowder", db)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	h := srv.Handler()
+	const endpoint = "/api/v1/artifacts/mcp"
+	call = func(name string, args map[string]any, wantError bool) map[string]any {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "method": "tools/call", "id": 1,
+			"params": map[string]any{"name": name, "arguments": args},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", endpoint, bytes.NewReader(body))
+		req.Host = "127.0.0.1:3030"
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var rpc struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &rpc); err != nil || len(rpc.Result.Content) != 1 || rpc.Result.IsError != wantError {
+			t.Fatalf("%s: %.500s", name, rec.Body.String())
+		}
+		var out map[string]any
+		if !wantError {
+			if err := json.Unmarshal([]byte(rpc.Result.Content[0].Text), &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	return call, home
+}
+
+func writeGalleryArtifactFixture(t *testing.T, dir string, files map[string][]byte) map[string]string {
+	t.Helper()
+	out := make(map[string]string, len(files))
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out[name] = path
+	}
+	return out
+}
+
+func TestArtifactsMCPGalleryFilePaths(t *testing.T) {
+	t.Parallel()
+	call, home := artifactsMCPSetup(t)
+	dir := t.TempDir()
+	files := writeGalleryArtifactFixture(t, dir, map[string][]byte{
+		"2.png": pngBytes("two"), "10.png": pngBytes("ten"), "1.gif": gifBytes("one"),
+	})
+	// Member count is validated before any path is touched.
+	for _, args := range []map[string]any{
+		{"file_paths": []string{files["2.png"]}},
+		{"file_path": files["2.png"], "file_paths": []string{files["2.png"], files["10.png"]}},
+		{"file_paths": []string{files["2.png"], files["10.png"]}, "html": "<p>x</p>"},
+	} {
+		call("publish_artifact", args, true)
+	}
+	// Relative paths, UNC/device paths, directories and non-regular targets are rejected.
+	for _, bad := range []string{"2.png", `\\server\share\a.png`, `\\?\C:\evil\a.png`, dir} {
+		call("publish_artifact", map[string]any{"file_paths": []string{files["2.png"], bad}}, true)
+	}
+	// Missing member file is rejected.
+	call("publish_artifact", map[string]any{"file_paths": []string{files["2.png"], filepath.Join(dir, "missing.png")}}, true)
+
+	// Explicit paths publish in the given order as one image gallery version.
+	gallery := call("publish_artifact", map[string]any{
+		"file_paths": []string{files["10.png"], files["2.png"], files["1.gif"]},
+		"title":      "表情包图集", "slug": "mcp-gallery", "note": "3 张",
+	}, false)
+	if gallery["kind"] != "image" || gallery["version"] != float64(1) || gallery["itemCount"] != float64(3) {
+		t.Fatalf("unexpected gallery metadata: %v", gallery)
+	}
+	items, ok := gallery["items"].([]any)
+	if !ok || len(items) != 3 {
+		t.Fatalf("publish result missing items: %v", gallery)
+	}
+	first := items[0].(map[string]any)
+	if first["name"] != "10.png" || first["mime"] != "image/png" {
+		t.Fatalf("gallery order not preserved: %v", items)
+	}
+	if _, leaked := gallery["text"]; leaked {
+		t.Fatalf("gallery response should not expose text: %v", gallery)
+	}
+
+	// list_artifacts exposes itemCount for the gallery (and omits items from the list projection).
+	listed := call("list_artifacts", map[string]any{"q": "mcp-gallery"}, false)
+	arts, _ := listed["artifacts"].([]any)
+	if len(arts) != 1 {
+		t.Fatalf("list_artifacts returned %d artifacts", len(arts))
+	}
+	if got := arts[0].(map[string]any)["itemCount"]; got != float64(3) {
+		t.Fatalf("list itemCount=%v want 3", got)
+	}
+
+	// read_artifact returns itemCount and the ordered items; a later single-file revision keeps
+	// itemCount/items out of the single-file version while older gallery versions stay intact.
+	read := call("read_artifact", map[string]any{"id": "mcp-gallery"}, false)
+	if read["itemCount"] != float64(3) || len(read["items"].([]any)) != 3 {
+		t.Fatalf("read_artifact gallery metadata: %v", read)
+	}
+	single := call("publish_artifact", map[string]any{
+		"file_path": files["2.png"], "slug": "mcp-gallery", "title": "表情包图集",
+	}, false)
+	if single["version"] != float64(2) {
+		t.Fatalf("expected v2 single revision, got %v", single["version"])
+	}
+	if _, ok := single["itemCount"]; ok {
+		t.Fatalf("single-file revision should not carry itemCount: %v", single)
+	}
+	oldGallery := call("read_artifact", map[string]any{"id": "mcp-gallery", "version": 1}, false)
+	if oldGallery["itemCount"] != float64(3) || len(oldGallery["items"].([]any)) != 3 {
+		t.Fatalf("v1 gallery metadata lost after v2: %v", oldGallery)
+	}
+	_ = home
+}

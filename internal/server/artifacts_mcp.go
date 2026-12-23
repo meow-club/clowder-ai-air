@@ -43,16 +43,17 @@ func artifactTools() []map[string]any {
 	}
 	version := map[string]string{"id": "string", "version": "integer"}
 	return []map[string]any{
-		tool("publish_artifact", artifactInstructions+" Supply exactly one absolute file_path or inline html (up to 2 MiB, optional name).", map[string]string{"file_path": "string", "html": "string", "name": "string", "slug": "string", "title": "string", "note": "string"}),
-		tool("list_artifacts", "Find works by query, kind (html, image, doc, media) or current topic. Default 20, maximum 50.", map[string]string{"q": "string", "kind": "string", "current_topic": "boolean", "limit": "integer"}),
-		tool("read_artifact", "Read by ID or slug, default latest version. Text up to 200 KiB, metadata only for binary files.", version, "id"),
+		tool("publish_artifact", artifactInstructions+" Supply exactly one of file_path (single file), file_paths (2-100 ordered images for a gallery) or inline html (up to 2 MiB, optional name).", map[string]string{"file_path": "string", "file_paths": "array", "html": "string", "name": "string", "slug": "string", "title": "string", "note": "string"}),
+		tool("list_artifacts", "Find works by query, kind (html, image, doc, media) or current topic. Default 20, maximum 50. Gallery artifacts include itemCount.", map[string]string{"q": "string", "kind": "string", "current_topic": "boolean", "limit": "integer"}),
+		tool("read_artifact", "Read by ID or slug, default latest version. Text up to 200 KiB, metadata only for binary files. Gallery versions return itemCount and items.", version, "id"),
 		tool("open_artifact", "Open by ID or slug in the default browser only when the user explicitly asks to view it.", version, "id"),
 		tool("delete_artifact", "Delete all versions by ID or slug only when the user explicitly requests deletion.", map[string]string{"id": "string"}, "id"),
 	}
 }
 
 type artifactArgs struct {
-	FilePath                             string `json:"file_path"`
+	FilePath                             string   `json:"file_path"`
+	FilePaths                            []string `json:"file_paths"`
 	HTML                                 *string
 	Name, Slug, Title, Note, Q, Kind, ID string
 	CurrentTopic                         bool `json:"current_topic"`
@@ -156,6 +157,14 @@ func (s *Server) artifactMetadata(work store.Work, version int) map[string]any {
 	if work.TopicID != "" {
 		out["topicId"] = work.TopicID
 	}
+	if work.Latest != nil && work.Latest.Version == version {
+		if n := workVersionItemCount(*work.Latest); n > 0 {
+			out["itemCount"] = n
+		}
+		if len(work.Latest.Items) > 0 {
+			out["items"] = work.Latest.Items
+		}
+	}
 	return out
 }
 
@@ -230,6 +239,12 @@ func (s *Server) callArtifact(r *http.Request, name string, a artifactArgs) (any
 	out["versions"] = work.Versions
 	out["fileName"] = ver.FileName
 	out["mimeType"] = ver.MimeType
+	// Gallery versions expose the ordered member manifest in metadata; single-file versions
+	// (and older gallery versions without items) omit these keys.
+	if n := workVersionItemCount(ver); n > 0 && len(ver.Items) == n {
+		out["itemCount"] = n
+		out["items"] = ver.Items
+	}
 	if strings.HasPrefix(ver.MimeType, "text/") || workMediaType(ver.MimeType) == "application/json" {
 		f, err := os.Open(path)
 		if err != nil {
@@ -248,8 +263,20 @@ func (s *Server) callArtifact(r *http.Request, name string, a artifactArgs) (any
 }
 
 func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) (any, error) {
-	if (a.FilePath != "") == (a.HTML != nil) {
-		return nil, errors.New("supply exactly one of file_path or html")
+	single := strings.TrimSpace(a.FilePath) != ""
+	gallery := len(a.FilePaths) > 0
+	sources := 0
+	if single {
+		sources++
+	}
+	if gallery {
+		sources++
+	}
+	if a.HTML != nil {
+		sources++
+	}
+	if sources != 1 {
+		return nil, errors.New("supply exactly one of file_path, file_paths or html")
 	}
 	root, err := s.engineWorksRoot()
 	if err != nil {
@@ -257,6 +284,35 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 	}
 	in := workPublishInput{Root: root, Slug: a.Slug, Title: a.Title, Note: a.Note, TopicID: topic, AgentID: r.Header.Get(memory.HeaderAgentID)}
 	in.AllowMissingTopic = true
+	if gallery {
+		// Member count is validated before any path is touched; each path then gets the
+		// same UNC/device, absolute, EvalPath and regular-file checks as single-file publishing.
+		if len(a.FilePaths) < 2 {
+			return nil, errors.New("file_paths requires at least 2 image files")
+		}
+		if len(a.FilePaths) > maxWorkGalleryItems {
+			return nil, fmt.Errorf("file_paths supports at most %d images", maxWorkGalleryItems)
+		}
+		files, err := resolveGalleryArtifactFiles(a.FilePaths)
+		if err != nil {
+			return nil, err
+		}
+		defer closeGalleryArtifactFiles(files)
+		if strings.TrimSpace(a.Slug) == "" {
+			a.Slug = generatedArtifactSlug(a.Title)
+		}
+		in.Slug = a.Slug
+		in.Files = files
+		result, _, err := s.publishWorkGallery(r.Context(), in)
+		if err != nil {
+			return nil, err
+		}
+		out := s.artifactMetadata(result.Work, result.Version.Version)
+		if result.MessageID != "" {
+			out["messageId"] = result.MessageID
+		}
+		return out, nil
+	}
 	if a.HTML != nil {
 		if len(*a.HTML) > maxWorkHTMLBytes {
 			return nil, errors.New("html exceeds 2 MiB")
@@ -296,11 +352,7 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		in.File, in.FileName, in.SourcePath = f, filepath.Base(path), path
 	}
 	if strings.TrimSpace(a.Slug) == "" {
-		seed := store.NormalizeWorkSlug(a.Title, "artifact")
-		if len(seed) > 60 {
-			seed = strings.ToValidUTF8(seed[:60], "")
-		}
-		in.Slug = seed + "-" + uuid.NewString()[:8]
+		in.Slug = generatedArtifactSlug(a.Title)
 	}
 	result, _, err := s.publishWork(r.Context(), in)
 	if err != nil {
@@ -311,4 +363,63 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		out["messageId"] = result.MessageID
 	}
 	return out, nil
+}
+
+// generatedArtifactSlug derives a random-suffixed slug from the title when the caller omits one.
+func generatedArtifactSlug(title string) string {
+	seed := store.NormalizeWorkSlug(title, "artifact")
+	if len(seed) > 60 {
+		seed = strings.ToValidUTF8(seed[:60], "")
+	}
+	return seed + "-" + uuid.NewString()[:8]
+}
+
+// closeGalleryArtifactFiles releases every opened gallery member file.
+func closeGalleryArtifactFiles(files []workUploadFile) {
+	for i := range files {
+		if c, ok := files[i].File.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+}
+
+// resolveGalleryArtifactFiles opens every gallery member for streaming. On any failure all
+// already-opened files are closed before returning.
+func resolveGalleryArtifactFiles(paths []string) ([]workUploadFile, error) {
+	files := make([]workUploadFile, 0, len(paths))
+	for i, raw := range paths {
+		if procutil.IsUNCOrDevicePath(raw) {
+			closeGalleryArtifactFiles(files)
+			return nil, procutil.ErrPathUNCOrDevice
+		}
+		if !filepath.IsAbs(raw) {
+			closeGalleryArtifactFiles(files)
+			return nil, fmt.Errorf("file_paths[%d] must be absolute", i)
+		}
+		path, err := procutil.EvalPath(raw)
+		if err != nil {
+			closeGalleryArtifactFiles(files)
+			return nil, fmt.Errorf("file_paths[%d]: %w", i, err)
+		}
+		if procutil.IsUNCOrDevicePath(path) {
+			closeGalleryArtifactFiles(files)
+			return nil, procutil.ErrPathUNCOrDevice
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			closeGalleryArtifactFiles(files)
+			return nil, fmt.Errorf("file_paths[%d]: %w", i, err)
+		}
+		if !info.Mode().IsRegular() {
+			closeGalleryArtifactFiles(files)
+			return nil, fmt.Errorf("file_paths[%d] must point to a regular file", i)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			closeGalleryArtifactFiles(files)
+			return nil, fmt.Errorf("file_paths[%d]: %w", i, err)
+		}
+		files = append(files, workUploadFile{FileName: filepath.Base(path), File: f})
+	}
+	return files, nil
 }

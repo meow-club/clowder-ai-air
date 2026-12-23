@@ -634,7 +634,7 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, idxErr)
 		return
 	}
-	target, resolved, itemStatus, itemErr := resolveRequestedItem(worksRoot, work, ver, itemIndex)
+	target, resolved, itemStatus, itemErr := resolveRequestedItem(worksRoot, work, ver, itemIndex-1)
 	if itemErr != nil {
 		writeErr(w, itemStatus, itemErr)
 		return

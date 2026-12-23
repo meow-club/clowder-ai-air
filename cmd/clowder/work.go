@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,9 +44,125 @@ func runWorkCLI(args []string, defaultDB string, out io.Writer) error {
 func printWorkUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--open] [--silent] [--json]")
+	fmt.Fprintln(w, "  clowder work publish --gallery <dir|files...> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--open] [--silent] [--json]")
 	fmt.Fprintln(w, "  clowder work open <id|slug> [--version <n>] [--topic <id>] [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder work list [--topic <id> | --current] [--kind html|image|doc|media] [--q <query>] [--limit 30] [--json]")
 	fmt.Fprintln(w, "  clowder work rm <id|slug>... [--api <url>] [--json]")
+	fmt.Fprintln(w, "  --gallery accepts a directory (direct regular png/jpg/jpeg/gif/webp, natural sort)")
+	fmt.Fprintln(w, "  or 2-100 explicit image paths in argument order; single-file downloads also accept ?item=1.")
+}
+
+// galleryImageExts mirrors server-side gallery bitmap types (SVG stays excluded).
+var galleryImageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true}
+
+// isGalleryImageName reports whether a base name carries a gallery bitmap extension.
+func isGalleryImageName(name string) bool {
+	return galleryImageExts[strings.ToLower(filepath.Ext(name))]
+}
+
+// naturalLess compares two file names so that digit runs order numerically ("2.png" < "10.png").
+func naturalLess(a, b string) bool {
+	la, lb := strings.ToLower(a), strings.ToLower(b)
+	i, j := 0, 0
+	for i < len(la) && j < len(lb) {
+		ca, cb := la[i], lb[j]
+		if ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9' {
+			si, sj := i, j
+			for i < len(la) && la[i] >= '0' && la[i] <= '9' {
+				i++
+			}
+			for j < len(lb) && lb[j] >= '0' && lb[j] <= '9' {
+				j++
+			}
+			na := strings.TrimLeft(la[si:i], "0")
+			nb := strings.TrimLeft(lb[sj:j], "0")
+			if len(na) != len(nb) {
+				return len(na) < len(nb)
+			}
+			if na != nb {
+				return na < nb
+			}
+			continue
+		}
+		if ca != cb {
+			return ca < cb
+		}
+		i++
+		j++
+	}
+	if len(la)-i != len(lb)-j {
+		return len(la)-i < len(lb)-j
+	}
+	return a < b
+}
+
+// resolveWorkGalleryPaths turns the --gallery arguments into the ordered image path list:
+// one directory lists its direct regular bitmap files in natural order; otherwise the
+// arguments are explicit image paths kept in argument order.
+func resolveWorkGalleryPaths(args []string) ([]string, error) {
+	if len(args) == 0 {
+		return nil, fmt.Errorf("gallery requires a directory or image files")
+	}
+	if len(args) == 1 {
+		info, err := os.Stat(args[0])
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", args[0], err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("gallery requires a directory or at least 2 image files (got 1 file %q)", args[0])
+		}
+		entries, err := os.ReadDir(args[0])
+		if err != nil {
+			return nil, fmt.Errorf("read gallery directory %s: %w", args[0], err)
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || !isGalleryImageName(entry.Name()) {
+				continue
+			}
+			names = append(names, entry.Name())
+		}
+		slices.SortStableFunc(names, func(a, b string) int {
+			switch {
+			case naturalLess(a, b):
+				return -1
+			case naturalLess(b, a):
+				return 1
+			default:
+				return 0
+			}
+		})
+		paths := make([]string, 0, len(names))
+		for _, name := range names {
+			paths = append(paths, filepath.Join(args[0], name))
+		}
+		if len(paths) < 2 {
+			return nil, fmt.Errorf("gallery directory %s has %d supported image(s); need at least 2", args[0], len(paths))
+		}
+		if len(paths) > 100 {
+			return nil, fmt.Errorf("gallery supports at most 100 images (got %d)", len(paths))
+		}
+		return paths, nil
+	}
+	if len(args) > 100 {
+		return nil, fmt.Errorf("gallery supports at most 100 images (got %d)", len(args))
+	}
+	for _, p := range args {
+		if !isGalleryImageName(p) {
+			return nil, fmt.Errorf("gallery member %q is not a supported image type (png, jpg, jpeg, gif, webp)", p)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", p, err)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("gallery member %q is a directory", p)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("gallery member %q is not a regular file", p)
+		}
+	}
+	return args, nil
 }
 
 func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
@@ -60,6 +177,7 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	openInApp := fs.Bool("open", false, "Open the published work directly inside Clowder")
 	silent := fs.Bool("silent", false, "Do not post an inline work card into the topic")
 	asJSON := fs.Bool("json", false, "Output JSON")
+	gallery := fs.Bool("gallery", false, "Publish an image gallery from a directory or 2-100 image paths")
 
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"-api": true, "--api": true, "-slug": true, "--slug": true,
@@ -67,37 +185,130 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 		"-topic": true, "--topic": true, "-agent": true, "--agent": true,
 	}, map[string]bool{
 		"-open": true, "--open": true,
-		"-silent": true, "--silent": true, "-json": true, "--json": true, "-h": true, "--help": true,
+		"-silent": true, "--silent": true, "-json": true, "--json": true,
+		"-gallery": true, "--gallery": true, "-h": true, "--help": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--open]")
-	}
-
-	absPath, f, err := openPublishWorkFile(strings.TrimSpace(fs.Arg(0)))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
 	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if apiURL == "" {
 		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
 	}
 	fields := map[string]string{
 		"slug": *slug, "title": *title, "note": *note,
-		"topicId": *topicID, "agentId": *agentID, "sourcePath": absPath,
+		"topicId": *topicID, "agentId": *agentID,
 	}
 	if *openInApp {
 		fields["open"] = "1"
 	}
+	if *gallery {
+		paths, err := resolveWorkGalleryPaths(fs.Args())
+		if err != nil {
+			return err
+		}
+		body, err := uploadWorkGalleryMultipart(apiURL, paths, fields, *silent)
+		if err != nil {
+			return err
+		}
+		return writeWorkPublishResult(body, *asJSON, out)
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--open]")
+	}
+	absPath, f, err := openPublishWorkFile(strings.TrimSpace(fs.Arg(0)))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fields["sourcePath"] = absPath
 	body, err := uploadWorkMultipart(apiURL, absPath, f, fields, *silent)
 	if err != nil {
 		return err
 	}
 	return writeWorkPublishResult(body, *asJSON, out)
+}
+
+// uploadWorkGalleryMultipart streams the gallery members one by one into repeated "file"
+// multipart fields on POST /api/v1/works?gallery=1, opening at most one member file at a
+// time so large galleries never hold more than one file descriptor.
+func uploadWorkGalleryMultipart(apiURL string, paths []string, fields map[string]string, silent bool) ([]byte, error) {
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		var wErr error
+		defer func() {
+			_ = mw.Close()
+			if wErr != nil {
+				_ = pw.CloseWithError(wErr)
+			} else {
+				_ = pw.Close()
+			}
+		}()
+		for k, v := range fields {
+			if strings.TrimSpace(v) == "" {
+				continue
+			}
+			if err := mw.WriteField(k, strings.TrimSpace(v)); err != nil {
+				wErr = err
+				return
+			}
+		}
+		if silent {
+			if err := mw.WriteField("silent", "1"); err != nil {
+				wErr = err
+				return
+			}
+		}
+		for _, p := range paths {
+			if err := writeGalleryMultipartFile(mw, p); err != nil {
+				wErr = err
+				return
+			}
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, apiURL+"/api/v1/works?gallery=1", pr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("publish work gallery: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, parsePeerHTTPError("work publish", resp.StatusCode, body)
+	}
+	return body, nil
+}
+
+// writeGalleryMultipartFile opens one gallery member, streams it into its own "file" part
+// and closes it before the next member is opened.
+func writeGalleryMultipartFile(mw *multipart.Writer, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("gallery member %q is a directory", path)
+	}
+	part, err := mw.CreateFormFile("file", filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	return nil
 }
 
 func openPublishWorkFile(rawPath string) (string, *os.File, error) {
@@ -193,9 +404,28 @@ func writeWorkPublishResult(body []byte, asJSON bool, out io.Writer) error {
 		fmt.Fprintln(out)
 		return nil
 	}
-	fmt.Fprintf(out, "已发布作品：%s（slug=%s, v%d, kind=%s, id=%s）\n",
-		payload.Work.Title, payload.Work.Slug, payload.Version.Version, payload.Work.Kind, payload.Work.ID)
+	fmt.Fprintf(out, "已发布作品：%s（slug=%s, v%d, kind=%s, id=%s%s）\n",
+		payload.Work.Title, payload.Work.Slug, payload.Version.Version, payload.Work.Kind, payload.Work.ID,
+		galleryCountSuffix(payload.Version.ItemCount, payload.Work.Latest))
 	return nil
+}
+
+// lockGalleryCount renders the trailing gallery member count suffix for text output.
+func galleryCountSuffix(itemCount int, latest *store.WorkVersion) string {
+	if n := max(itemCount, latestWorkItemCount(latest)); n > 0 {
+		return fmt.Sprintf(", 图集 %d 张", n)
+	}
+	return ""
+}
+
+func latestWorkItemCount(latest *store.WorkVersion) int {
+	if latest == nil {
+		return 0
+	}
+	if latest.ItemCount > 0 {
+		return latest.ItemCount
+	}
+	return len(latest.Items)
 }
 
 func runWorkOpenCLI(args []string, defaultDB string, out io.Writer) error {
@@ -337,7 +567,8 @@ func runWorkListCLI(args []string, defaultDB string, out io.Writer) error {
 		if origin == "" {
 			origin = "全局"
 		}
-		fmt.Fprintf(out, "- [%s] %s  (slug=%s, v%d, 来源=%s)\n", w.Kind, w.Title, w.Slug, w.LatestVersion, origin)
+		fmt.Fprintf(out, "- [%s] %s  (slug=%s, v%d, 来源=%s%s)\n", w.Kind, w.Title, w.Slug, w.LatestVersion, origin,
+			galleryCountSuffix(0, w.Latest))
 	}
 	return nil
 }

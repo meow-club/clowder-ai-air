@@ -1,6 +1,8 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -523,5 +525,198 @@ func TestUserHomeDownloadsDirPrefersClowderHostHome(t *testing.T) {
 	want = filepath.Join(otherHome, "Downloads")
 	if !procutil.SamePath(got, want) {
 		t.Fatalf("userHomeDownloadsDir() without host env = %q, want %q", got, want)
+	}
+}
+
+// publishGalleryForDownloadTest uploads the shared three-member gallery fixture (png/gif/webp)
+// and returns the created work/version plus its immutable snapshot root.
+func publishGalleryForDownloadTest(t *testing.T, env *workDownloadTestEnv, slug string) (store.Work, store.WorkVersion) {
+	t.Helper()
+	resp := uploadMultipartGallery(t, env.ts.URL, "gallery=1", map[string]string{
+		"slug": slug, "title": slug, "silent": "1",
+	}, galleryThree())
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("publish gallery %s status=%d body=%s", slug, resp.StatusCode, string(b))
+	}
+	var pub workPublication
+	if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+		t.Fatalf("decode gallery publish: %v", err)
+	}
+	return pub.Work, pub.Version
+}
+
+func TestWorkDownloadGalleryItemAndBundleZip(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, ver := publishGalleryForDownloadTest(t, env, "gallery-dl")
+	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
+
+	// ?item=N saves the N-th gallery member under its own file name.
+	rec := doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?item=2", "", nil)
+	itemPath, itemIdx := decodeWorkDownloadResponse(t, rec)
+	if itemIdx != 0 || filepath.Base(itemPath) != "anim.gif" {
+		t.Fatalf("item download path=%q index=%d", itemPath, itemIdx)
+	}
+	if got, err := os.ReadFile(itemPath); err != nil || !bytes.Equal(got, gifBytes("anim-2")) {
+		t.Fatalf("item content mismatch: %q err=%v", string(got), err)
+	}
+
+	// A second item download deduplicates the file name instead of overwriting.
+	rec = doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?item=2", "", nil)
+	dupPath, dupIdx := decodeWorkDownloadResponse(t, rec)
+	if dupIdx != 1 || filepath.Base(dupPath) != "anim (1).gif" {
+		t.Fatalf("duplicate item download path=%q index=%d", dupPath, dupIdx)
+	}
+
+	// ?bundle=zip saves the whole gallery archive whose members match the snapshots byte-for-byte.
+	rec = doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?bundle=zip", "", nil)
+	zipPath, zipIdx := decodeWorkDownloadResponse(t, rec)
+	if zipIdx != 0 || filepath.Base(zipPath) != "cover.zip" {
+		t.Fatalf("bundle download path=%q index=%d", zipPath, zipIdx)
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open downloaded zip: %v", err)
+	}
+	defer zr.Close()
+	if len(zr.File) != len(ver.Items) {
+		t.Fatalf("zip members=%d want %d", len(zr.File), len(ver.Items))
+	}
+	for i, member := range zr.File {
+		rc, err := member.Open()
+		if err != nil {
+			t.Fatalf("open zip member %d: %v", i, err)
+		}
+		got, readErr := io.ReadAll(rc)
+		_ = rc.Close()
+		want, srcErr := os.ReadFile(filepath.Join(env.worksRoot, work.ID, "v1", galleryItemFileName(i, ver.Items[i].Name)))
+		if readErr != nil || srcErr != nil || !bytes.Equal(got, want) {
+			t.Fatalf("zip member %d mismatch readErr=%v srcErr=%v", i, readErr, srcErr)
+		}
+	}
+
+	// Selectors reject malformed combinations and out-of-range indexes before touching disk.
+	for _, query := range []string{"?item=0", "?item=4", "?item=-1", "?item=abc", "?bundle=zip&item=1", "?bundle=rarb"} {
+		rec := doLocalRequest(t, env.handler, http.MethodPost, downloadURL+query, "", nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d body=%s", query, rec.Code, rec.Body.String())
+		}
+	}
+	// Single-file versions keep rejecting item/bundle selectors beyond their single member.
+	plain, _ := publishWorkForDownloadTest(t, env.ts.URL, "plain-dl", "plain.html", []byte("<h1>plain</h1>"))
+	plainURL := "/api/v1/works/" + plain.ID + "/versions/1/download"
+	for _, query := range []string{"?item=2", "?item=0", "?bundle=zip"} {
+		rec := doLocalRequest(t, env.handler, http.MethodPost, plainURL+query, "", nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("plain %s: expected 400, got %d body=%s", query, rec.Code, rec.Body.String())
+		}
+	}
+	// Single-file ?item=1 maps to the source file.
+	rec = doLocalRequest(t, env.handler, http.MethodPost, plainURL+"?item=1", "", nil)
+	singlePath, _ := decodeWorkDownloadResponse(t, rec)
+	if filepath.Base(singlePath) != "plain.html" {
+		t.Fatalf("plain item=1 path=%q", singlePath)
+	}
+}
+
+func TestWorkDownloadGalleryRevealSelectors(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, _ := publishGalleryForDownloadTest(t, env, "gallery-reveal")
+	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
+	revealURL := downloadURL + "/reveal"
+
+	itemPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?item=3", "", nil))
+	zipPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?bundle=zip", "", nil))
+
+	var revealed []string
+	env.srv.osHooks.revealFile = func(path string) error {
+		revealed = append(revealed, path)
+		return nil
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		return doLocalRequest(t, env.handler, http.MethodPost, revealURL, body,
+			map[string]string{"Content-Type": "application/json"})
+	}
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"item":3}`, itemPath},
+		{`{"bundle":"zip"}`, zipPath},
+	} {
+		revealed = nil
+		rec := post(tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reveal %s: got %d body=%s", tc.body, rec.Code, rec.Body.String())
+		}
+		if len(revealed) != 1 || !procutil.SamePath(revealed[0], tc.want) {
+			t.Fatalf("reveal %s -> %+v, want [%q]", tc.body, revealed, tc.want)
+		}
+	}
+	// Default gallery reveal targets the bundle ZIP that the main download button saves.
+	revealed = nil
+	if rec := post(`{"index":0}`); rec.Code != http.StatusOK {
+		t.Fatalf("default reveal: got %d body=%s", rec.Code, rec.Body.String())
+	} else if len(revealed) != 1 || !procutil.SamePath(revealed[0], zipPath) {
+		t.Fatalf("default reveal -> %+v, want [%q]", revealed, zipPath)
+	}
+	// Selector combinations and out-of-range indexes are rejected without invoking the OS.
+	revealed = nil
+	for _, body := range []string{
+		`{"bundle":"zip","item":1}`, `{"item":0}`, `{"item":4}`, `{"item":-1}`,
+		`{"bundle":"rar"}`, `{"index":-1}`,
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("reveal %s: expected 400, got %d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if len(revealed) != 0 {
+		t.Fatalf("rejected reveals invoked OS reveal: %+v", revealed)
+	}
+}
+
+func TestWorkDownloadGalleryZipFailureLeavesNoPartialFile(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, ver := publishGalleryForDownloadTest(t, env, "gallery-broken")
+	// Truncate a member snapshot so the ZIP stream aborts mid-write after headers/members.
+	member := filepath.Join(env.worksRoot, work.ID, "v1", galleryItemFileName(1, ver.Items[1].Name))
+	if err := os.WriteFile(member, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := doLocalRequest(t, env.handler, http.MethodPost,
+		"/api/v1/works/"+work.ID+"/versions/1/download?bundle=zip", "", nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for truncated member, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	entries, err := os.ReadDir(env.downloads)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read downloads: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed bundle download left files behind: %+v", entries)
+	}
+}
+
+func TestWorkDownloadGalleryRejectsNonLoopback(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, _ := publishGalleryForDownloadTest(t, env, "gallery-sec")
+	base := "/api/v1/works/" + work.ID + "/versions/1/download"
+	for _, target := range []string{base + "?bundle=zip", base + "?item=1", base + "/reveal"} {
+		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"index":0}`))
+		req.RemoteAddr = "192.168.1.50:4567"
+		req.Host = "127.0.0.1:3030"
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d body=%s", target, rec.Code, rec.Body.String())
+		}
+	}
+	if entries, err := os.ReadDir(env.downloads); err == nil && len(entries) != 0 {
+		t.Fatalf("forbidden gallery requests wrote files: %+v", entries)
 	}
 }
