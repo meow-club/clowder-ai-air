@@ -9,6 +9,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { mergeAccountReadings } from "../../lib/quotaTrend";
+import { executeReorderCommit } from "../../lib/usePointerReorder";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
 import { toast } from "../../lib/toast";
 import {
@@ -384,9 +385,9 @@ export function useAccountsSnapshot({
     return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
   });
   const snapshotRequest = useRef(0);
-  const reorderSeqRef = useRef(0);
   const latestSnap = useRef(cachedSnap);
   const pendingProvider = useRef(initialProvider);
+  const [busyReorder, setBusyReorder] = useState(false);
 
   const applySnap = useCallback((incoming: AccountsSnapshot) => {
     const next = mergeAccountReadings(latestSnap.current, incoming);
@@ -432,68 +433,65 @@ export function useAccountsSnapshot({
     selection, setSelection, applySnap, showNotice, setErrMsg, onAccountsChanged,
   });
 
+  const commitReorder = useCallback(
+    async (optimistic: AccountsSnapshot, run: () => Promise<AccountsSnapshot>) => {
+      if (busyReorder) return;
+      await executeReorderCommit(optimistic, run, {
+        getConfirmed: () => latestSnap.current,
+        applyConfirmed: applySnap,
+        setDisplay: setSnap,
+        nextRequestId: () => ++snapshotRequest.current,
+        isCurrentRequest: (id) => id === snapshotRequest.current,
+        setBusy: setBusyReorder,
+        onSuccess: onAccountsChanged,
+        onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
+      });
+    },
+    [applySnap, busyReorder, onAccountsChanged],
+  );
+
   const handleReorderAccounts = useCallback(
     async (adapter: string, ids: string[]) => {
       const prev = latestSnap.current;
       if (!prev) return;
-      const seq = ++reorderSeqRef.current;
-      ++snapshotRequest.current;
       const byId = new Map(prev.accounts.filter((a) => a.adapter === adapter).map((a) => [a.id, a]));
       const ordered = ids.map((id) => byId.get(id)).filter((x): x is AccountView => Boolean(x));
-      if (ordered.length > 0) {
-        const seen = new Set(ordered.map((x) => x.id));
-        const rest = prev.accounts.filter((a) => a.adapter === adapter && !seen.has(a.id));
-        const merged = [...ordered, ...rest];
-        let cursor = 0;
-        applySnap({
-          ...prev,
-          accounts: prev.accounts.map((a) => (a.adapter === adapter ? merged[cursor++] : a)),
-        });
-      }
-      try {
-        const res = await api.reorderAccounts(adapter, ids);
-        if (seq === reorderSeqRef.current) applySnap(res.snapshot);
-        onAccountsChanged?.();
-      } catch (e) {
-        if (seq === reorderSeqRef.current) applySnap(prev);
-        toast.error(e instanceof Error ? e.message : String(e));
-      }
+      if (ordered.length === 0) return;
+      const seen = new Set(ordered.map((x) => x.id));
+      const merged = [...ordered, ...prev.accounts.filter((a) => a.adapter === adapter && !seen.has(a.id))];
+      let cursor = 0;
+      const optimistic: AccountsSnapshot = {
+        ...prev,
+        accounts: prev.accounts.map((a) => (a.adapter === adapter ? merged[cursor++] : a)),
+      };
+      await commitReorder(optimistic, async () => (await api.reorderAccounts(adapter, ids)).snapshot);
     },
-    [applySnap, onAccountsChanged],
+    [commitReorder],
   );
 
   const handleReorderProviderKeys = useCallback(
     async (providerId: string, ids: string[]) => {
       const prev = latestSnap.current;
-      if (!prev?.providers) return;
-      const target = prev.providers.find((p) => p.id === providerId);
-      if (!target) return;
-      const seq = ++reorderSeqRef.current;
-      ++snapshotRequest.current;
+      const target = prev?.providers?.find((p) => p.id === providerId);
+      if (!prev || !target) return;
       const byId = new Map(target.keys.map((k) => [k.id, k]));
       const ordered = ids.map((id) => byId.get(id)).filter((x): x is typeof target.keys[number] => Boolean(x));
+      if (ordered.length === 0) return;
       const seen = new Set(ordered.map((x) => x.id));
       const nextKeys = [...ordered, ...target.keys.filter((k) => !seen.has(k.id))];
-      applySnap({
+      const optimistic: AccountsSnapshot = {
         ...prev,
-        providers: prev.providers.map((p) => (p.id === providerId ? { ...p, keys: nextKeys } : p)),
-      });
-      try {
-        const res = await api.reorderAPIProviderKeys(providerId, ids);
-        if (seq === reorderSeqRef.current) applySnap(res.snapshot);
-        onAccountsChanged?.();
-      } catch (e) {
-        if (seq === reorderSeqRef.current) applySnap(prev);
-        toast.error(e instanceof Error ? e.message : String(e));
-      }
+        providers: prev.providers?.map((p) => (p.id === providerId ? { ...p, keys: nextKeys } : p)),
+      };
+      await commitReorder(optimistic, async () => (await api.reorderAPIProviderKeys(providerId, ids)).snapshot);
     },
-    [applySnap, onAccountsChanged],
+    [commitReorder],
   );
 
   return {
     snap, loading, selection, setSelection, adapters, accounts, providers, adapterMap,
     setErrMsg, applySnap, showNotice, loadAccounts,
-    handleReorderAccounts, handleReorderProviderKeys,
+    busyReorder, handleReorderAccounts, handleReorderProviderKeys,
     ...switchAction,
     ...metaActions,
     ...refreshActions,

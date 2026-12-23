@@ -19,9 +19,7 @@ import (
 
 func TestAccountsAndProviderKeyReorderEndpoints(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
+	dir := isolateAccountsTestEnv(t)
 	st, err := store.Open(filepath.Join(dir, "clowder.db"))
 	if err != nil {
 		t.Fatal(err)

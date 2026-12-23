@@ -1,4 +1,4 @@
-import { Download, GripVertical, Plus } from "lucide-react";
+import { Download, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountView, AccountsSnapshot, AdapterAccountCapability, Agent } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -7,6 +7,7 @@ import { usePointerReorder } from "../../lib/usePointerReorder";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../../ui/AgentAvatar";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { AccountCard } from "./AccountCard";
+import { AccountReorderRow } from "./AccountReorderRow";
 import type { AddTabMode } from "./accountUtils";
 
 export interface PlatformAccountsWorkspaceProps {
@@ -31,6 +32,7 @@ export interface PlatformAccountsWorkspaceProps {
   onCommitAlias: (acc: AccountView, nextAlias: string) => Promise<boolean>;
   onToggleInPool: (acc: AccountView) => Promise<void>;
   onDelete: (acc: AccountView) => Promise<boolean>;
+  busyReorder?: boolean;
   onReorder?: (ids: string[]) => void;
 }
 
@@ -192,7 +194,7 @@ function PlatformAccountsListBody({
   busySwitchId, busyRefreshAll, busyRefreshIds, busyRediscover,
   canFold, isOpen, managedAccId,
   onRediscoverLive, onToggleFold, onToggleManage, onCloseManage,
-  onSwitch, onRefreshOne, onOpenAdd, onOpenTrend, onCommitAlias, onToggleInPool, onDelete, onReorder,
+  onSwitch, onRefreshOne, onOpenAdd, onOpenTrend, onCommitAlias, onToggleInPool, onDelete, busyReorder = false, onReorder,
 }: {
   snap: AccountsSnapshot | null;
   cap: AdapterAccountCapability;
@@ -216,6 +218,7 @@ function PlatformAccountsListBody({
   onCommitAlias: (acc: AccountView, nextAlias: string) => Promise<boolean>;
   onToggleInPool: (acc: AccountView) => Promise<void>;
   onDelete: (acc: AccountView) => Promise<boolean>;
+  busyReorder?: boolean;
   onReorder?: (ids: string[]) => void;
 }) {
   const { L } = useI18n();
@@ -226,7 +229,7 @@ function PlatformAccountsListBody({
     itemIds,
     rowSelector: "[data-acct-row-id]",
     lockedPrefixCount,
-    disabled: !canSort || busySwitchId !== "",
+    disabled: !canSort || busySwitchId !== "" || busyReorder,
     onCommit: (nextIds) => onReorder?.(nextIds),
   });
   const gripTip = L("拖动排序 · Alt + ↑ / ↓ 微调 · Esc 取消", "Drag to reorder · Alt + ↑ / ↓ · Esc to cancel");
@@ -259,63 +262,44 @@ function PlatformAccountsListBody({
 
       {platformAccounts.map((acc, idx) => {
         const open = isOpen(acc);
-        const isLocked = idx < lockedPrefixCount;
-        const isDragging = drag.draggingId === acc.id;
-        const dragFrom = drag.dragStateRef.current?.fromIndex;
-        const showBefore =
-          drag.draggingId !== null &&
-          drag.dropSlot === idx &&
-          drag.dropTargetIndex !== dragFrom;
-        const showAfter =
-          drag.draggingId !== null &&
-          idx === platformAccounts.length - 1 &&
-          drag.dropSlot === platformAccounts.length &&
-          drag.dropTargetIndex !== dragFrom;
-        const grip = canSort ? (
-          isLocked ? (
-            <span className="acct-drag-spacer" aria-hidden="true" />
-          ) : (
-            <button
-              type="button"
-              className="icon-btn acct-card-icon-btn acct-drag-grip"
-              aria-label={`${acc.alias} ${gripTip}`}
-              title={gripTip}
-              onPointerDown={(e) => drag.handleStartDrag(e, acc.id, idx)}
-              onKeyDown={(e) => drag.handleKeyDown(e, idx)}
-            >
-              <GripVertical size={13} />
-            </button>
-          )
-        ) : undefined;
-
         return (
-          <div
+          <AccountReorderRow
             key={acc.id}
-            data-acct-row-id={acc.id}
-            className={`acct-reorder-row${isDragging ? " is-dragging" : ""}${showBefore ? " is-drop-before" : ""}${showAfter ? " is-drop-after" : ""}`}
+            rowAttr="data-acct-row-id"
+            id={acc.id}
+            label={acc.alias}
+            index={idx}
+            totalCount={platformAccounts.length}
+            locked={idx < lockedPrefixCount}
+            canSort={canSort}
+            busyReorder={busyReorder}
+            gripTip={gripTip}
+            drag={drag}
           >
-            <AccountCard
-              acc={acc}
-              cap={cap}
-              boundAgents={boundAgentsByAccount.get(acc.id) ?? []}
-              canFold={canFold(acc)}
-              isOpen={open}
-              expanded={managedAccId === acc.id}
-              busySwitchId={busySwitchId}
-              refreshing={busyRefreshAll || busyRefreshIds.has(acc.id)}
-              onToggleFold={() => onToggleFold(acc.id, !open)}
-              onToggleManage={() => onToggleManage(acc.id)}
-              onCloseManage={onCloseManage}
-              onSwitch={onSwitch}
-              onRefreshOne={onRefreshOne}
-              onReauth={(account, mode) => onOpenAdd(account.adapter, mode, account.alias)}
-              onOpenTrend={onOpenTrend}
-              onCommitAlias={onCommitAlias}
-              onToggleInPool={onToggleInPool}
-              onDelete={onDelete}
-              reorderGrip={grip}
-            />
-          </div>
+            {(grip) => (
+              <AccountCard
+                acc={acc}
+                cap={cap}
+                boundAgents={boundAgentsByAccount.get(acc.id) ?? []}
+                canFold={canFold(acc)}
+                isOpen={open}
+                expanded={managedAccId === acc.id}
+                busySwitchId={busySwitchId}
+                refreshing={busyRefreshAll || busyRefreshIds.has(acc.id)}
+                onToggleFold={() => onToggleFold(acc.id, !open)}
+                onToggleManage={() => onToggleManage(acc.id)}
+                onCloseManage={onCloseManage}
+                onSwitch={onSwitch}
+                onRefreshOne={onRefreshOne}
+                onReauth={(account, mode) => onOpenAdd(account.adapter, mode, account.alias)}
+                onOpenTrend={onOpenTrend}
+                onCommitAlias={onCommitAlias}
+                onToggleInPool={onToggleInPool}
+                onDelete={onDelete}
+                reorderGrip={grip}
+              />
+            )}
+          </AccountReorderRow>
         );
       })}
     </div>
@@ -326,7 +310,7 @@ export function PlatformAccountsWorkspace({
   snap, cap, platformAccounts, agents, initialFocusAccountId, switchTick,
   busySwitchId, busyRefreshAll, busyRefreshIds, busyRediscover, busyImport,
   onOpenAdd, onToggleAutoSwitch, onRediscoverLive, onImportMagpie,
-  onSwitch, onRefreshOne, onOpenTrend, onCommitAlias, onToggleInPool, onDelete, onReorder,
+  onSwitch, onRefreshOne, onOpenTrend, onCommitAlias, onToggleInPool, onDelete, busyReorder = false, onReorder,
 }: PlatformAccountsWorkspaceProps) {
   const [openQuotas, setOpenQuotas] = useState<Record<string, boolean>>({});
   const [managedAccId, setManagedAccId] = useState<string>("");
@@ -409,7 +393,7 @@ export function PlatformAccountsWorkspace({
           onCloseManage={() => setManagedAccId("")}
           onSwitch={onSwitch} onRefreshOne={onRefreshOne} onOpenAdd={onOpenAdd}
           onOpenTrend={onOpenTrend} onCommitAlias={onCommitAlias}
-          onToggleInPool={onToggleInPool} onDelete={onDelete} onReorder={onReorder}
+          onToggleInPool={onToggleInPool} onDelete={onDelete} busyReorder={busyReorder} onReorder={onReorder}
         />
       )}
     </>

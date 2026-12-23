@@ -194,6 +194,7 @@ function AccountsMainWorkspace({
         onNotice={state.showNotice}
         onError={state.setErrMsg}
         onSnapshot={state.applySnap}
+        busyReorder={state.busyReorder}
         onReorderKeys={(ids) => void state.handleReorderProviderKeys(vm.currentProvider!.id, ids)}
         onOpenAddKey={(prov) => openAddModal(undefined, undefined, "", "provider", prov)}
         onProviderDeleted={(nextSnap) => {
@@ -243,6 +244,7 @@ function AccountsMainWorkspace({
       onCommitAlias={state.handleCommitAlias}
       onToggleInPool={state.handleToggleInPool}
       onDelete={state.handleDelete}
+      busyReorder={state.busyReorder}
       onReorder={(ids) => void state.handleReorderAccounts(vm.currentCap!.id, ids)}
     />
   );

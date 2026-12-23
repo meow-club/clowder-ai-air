@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,10 +30,11 @@ func seedVaultForReorderTest(t *testing.T, v VaultFile) (*Manager, string) {
 type stubReorderDriver struct {
 	AccountDriver
 	activeID string
+	found    []Account
 }
 
 func (d stubReorderDriver) ReadLive(context.Context, *Manager) ([]Account, string) {
-	return nil, d.activeID
+	return d.found, d.activeID
 }
 
 func TestToProviderViewPinsActiveKeyFirst(t *testing.T) {
@@ -225,5 +228,91 @@ func TestDeleteProviderKeyPromotesFirstRemainingKey(t *testing.T) {
 	}
 	if len(view.Keys) != 2 || view.Keys[0].ID != "k3" || !view.Keys[0].Active {
 		t.Fatalf("expected k3 promoted to default after deleting k1, got %+v", view.Keys)
+	}
+}
+
+func TestMaybeAutoSwitchFollowsManualOrderAndSkipsLapsed(t *testing.T) {
+	ctx := context.Background()
+	m, _, _, _ := newIsolatedTestManager(t)
+
+	codexAuth := func(tok, email string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{
+			"tokens": map[string]any{
+				"access_token": tok,
+				"account_id":   "acct-" + tok,
+				"id_token":     "",
+			},
+		})
+		_ = email
+		return raw
+	}
+
+	now := time.Now().UTC()
+	m.mu.Lock()
+	v := VaultFile{
+		AutoSwitch: map[string]bool{AdapterCodex: true},
+		Accounts: []Account{
+			{ID: "a-active", Adapter: AdapterCodex, User: "a@example.com", Email: "a@example.com", Alias: "Active", InPool: true, Auth: codexAuth("tok-a", "a@example.com")},
+			{ID: "b-lapsed", Adapter: AdapterCodex, User: "b@example.com", Email: "b@example.com", Alias: "Lapsed", InPool: true, Lapsed: "expired", Auth: codexAuth("tok-b", "b@example.com")},
+			{ID: "c-alpha", Adapter: AdapterCodex, User: "c@example.com", Email: "c@example.com", Alias: "Alpha", InPool: true, Auth: codexAuth("tok-c", "c@example.com")},
+			{ID: "d-zulu", Adapter: AdapterCodex, User: "d@example.com", Email: "d@example.com", Alias: "Zulu", InPool: true, Auth: codexAuth("tok-d", "d@example.com")},
+		},
+	}
+	if err := m.writeVaultLocked(v); err != nil {
+		m.mu.Unlock()
+		t.Fatal(err)
+	}
+	m.quotas["a-active"] = AccountQuota{
+		ReadAt:  &now,
+		Windows: []QuotaWindow{{Name: "5h", UsedPercent: 100}},
+	}
+	m.quotas["c-alpha"] = AccountQuota{
+		ReadAt:  &now,
+		Windows: []QuotaWindow{{Name: "5h", UsedPercent: 10}},
+	}
+	m.quotas["d-zulu"] = AccountQuota{
+		ReadAt:  &now,
+		Windows: []QuotaWindow{{Name: "5h", UsedPercent: 20}},
+	}
+	m.mu.Unlock()
+
+	activeAcc := v.Accounts[0]
+	drv := stubReorderDriver{
+		AccountDriver: m.drivers[AdapterCodex],
+		activeID:      "a-active",
+		found:         []Account{activeAcc},
+	}
+	m.drivers[AdapterCodex] = drv
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-a":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan_type":  "plus",
+				"rate_limit": map[string]any{"primary_window": map[string]any{"used_percent": 100, "limit_window_seconds": 18000, "reset_after_seconds": 3600}},
+			})
+		case "Bearer tok-c", "Bearer tok-d":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan_type":  "plus",
+				"rate_limit": map[string]any{"primary_window": map[string]any{"used_percent": 20, "limit_window_seconds": 18000, "reset_after_seconds": 3600}},
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+	m.codexBaseURL = srv.URL
+
+	// Manually place [Active(exhausted), Lapsed, Zulu(d-zulu), Alpha(c-alpha)]
+	if err := m.ReorderAccounts(ctx, AdapterCodex, []string{"a-active", "b-lapsed", "d-zulu", "c-alpha"}); err != nil {
+		t.Fatal(err)
+	}
+
+	switched, ok := m.MaybeAutoSwitchForModel(ctx, AdapterCodex, "", false)
+	if !ok || switched == nil {
+		t.Fatalf("expected auto-switch to pick d-zulu, got ok=%v switched=%+v", ok, switched)
+	}
+	if switched.ID != "d-zulu" {
+		t.Fatalf("expected auto-switch to skip lapsed b-lapsed and pick manual-order leader d-zulu (not alphabetical c-alpha), got %s", switched.ID)
 	}
 }

@@ -518,6 +518,9 @@
     flex-wrap: wrap;
     row-gap: 6px;
   }
+  .acct-card-who {
+    flex: 1 0 100%;
+  }
   .acct-card-actions {
     margin-left: auto;
   }
