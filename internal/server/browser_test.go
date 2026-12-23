@@ -660,6 +660,9 @@ func TestEmbeddedBrowserAutoRegisterWaitsOnClose(t *testing.T) {
 	// Hold mcpMu so the scheduled auto-register deterministically parks inside
 	// it; Close must then block in bgWG.Wait until the task unwinds, and the
 	// cancelled lifecycle context must keep it from writing to the library.
+	// Waiting on the cancelled lifecycle context (rather than sleeping) proves
+	// Close reached cancellation before mcpMu is released, with no scheduling
+	// assumptions.
 	srv.browserState.mcpMu.Lock()
 	srv.scheduleEmbeddedBrowserAutoRegister()
 	closeDone := make(chan error, 1)
@@ -670,7 +673,18 @@ func TestEmbeddedBrowserAutoRegisterWaitsOnClose(t *testing.T) {
 	case err := <-closeDone:
 		srv.browserState.mcpMu.Unlock()
 		t.Fatalf("Close returned while the background auto-register task still held mcpMu: %v", err)
-	case <-time.After(50 * time.Millisecond):
+	case <-srv.lifeCtxOrBg().Done():
+	case <-time.After(5 * time.Second):
+		srv.browserState.mcpMu.Unlock()
+		t.Fatal("timed out waiting for Close to cancel the lifecycle context")
+	}
+	// Cancellation has happened, but Close must still be blocked on bgWG.Wait
+	// because the background task holds mcpMu.
+	select {
+	case err := <-closeDone:
+		srv.browserState.mcpMu.Unlock()
+		t.Fatalf("Close returned while the background auto-register task still held mcpMu: %v", err)
+	default:
 	}
 	srv.browserState.mcpMu.Unlock()
 	if err := <-closeDone; err != nil {

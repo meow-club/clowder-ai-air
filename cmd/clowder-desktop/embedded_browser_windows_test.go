@@ -340,27 +340,20 @@ func TestEmbeddedBrowserCapacityProtectsBusyTabs(t *testing.T) {
 	if _, err := h.newManaged(req); err == nil {
 		t.Fatal("expected CAPACITY when every managed tab is protected")
 	}
-	// Once one idle tab exists, only that idle tab is eligible for eviction.
-	// When every idle tab is busy or protected the request must fail with
-	// CAPACITY rather than evicting any of them.
-	add("idle", 5, nil)
-	h.tabs["idle"].Operation = "browser_click"
-	if _, err := h.newManaged(req); err == nil {
-		t.Fatal("expected CAPACITY when every managed tab is protected")
-	}
-	if h.tabs["idle"] == nil {
-		t.Fatal("busy idle tab was evicted")
-	}
-	// Once one idle tab exists, only that idle tab is eligible for eviction.
-	h.tabs["idle"].Operation = ""
+	// Release the only eligible tab out of the four managed tabs; the new
+	// page must evict exactly that one and leave the three protected tabs.
+	h.tabs["busy"].Operation = ""
 	created, err := h.newManaged(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created == nil || h.tabs["idle"] != nil {
-		t.Fatal("expected oldest idle tab to be evicted")
+	if created == nil || h.tabs["busy"] != nil {
+		t.Fatal("expected released idle tab to be the only eviction candidate")
 	}
-	for _, id := range []string{"paused", "busy", "loading", "front"} {
+	if len(h.tabs) != 4 {
+		t.Fatalf("expected four managed tabs after eviction, got %d", len(h.tabs))
+	}
+	for _, id := range []string{"paused", "loading", "front"} {
 		if h.tabs[id] == nil {
 			t.Fatalf("protected tab %s was evicted", id)
 		}
