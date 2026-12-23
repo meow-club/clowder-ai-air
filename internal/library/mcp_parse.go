@@ -673,6 +673,7 @@ func yamlKVMap(node *yaml.Node) (map[string]string, bool) {
 // decodeDshJSExpr strictly reverses dshYAMLValNode for:
 //   - process.env.VAR
 //   - "lit" + (process.env.VAR ?? "") + ...
+//
 // Any other JS expression returns ("", false) so ParseIncomplete stays true.
 func decodeDshJSExpr(expr string) (string, bool) {
 	s := strings.TrimSpace(expr)
