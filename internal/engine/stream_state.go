@@ -435,6 +435,12 @@ func (sb *streamBuffer) updateToolProgress(toolID, chunk string, replace bool) (
 	var next string
 	if replace {
 		next = clipToolProgressTail(chunk, maxToolProgressPreviewBytes, maxToolProgressPreviewLines)
+		// Empty replace frames (e.g. ACP parser emitting ToolOutput="" with
+		// ToolOutputReplace=true) must not wipe an existing real preview nor
+		// count as progress that refreshes lastEventAt.
+		if next == "" {
+			return sb.rev, sb.toolEvents[targetIdx].Output, false
+		}
 	} else {
 		next = clipToolProgressTail(sb.toolEvents[targetIdx].Output+chunk, maxToolProgressPreviewBytes, maxToolProgressPreviewLines)
 	}

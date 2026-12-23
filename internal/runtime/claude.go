@@ -256,7 +256,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 			// cannot detach while the CLI tears down intermediate shells.
 			proc.snapshotTree()
 			handle.closeStdin()
-			timer := time.NewTimer(600 * time.Millisecond)
+			timer := time.NewTimer(cancelGracePeriod)
 			select {
 			case <-done:
 				timer.Stop()

@@ -415,7 +415,7 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 			_ = conn.Notify("session/cancel", map[string]any{"sessionId": sessionID})
 		}()
 
-		cancelGrace := time.NewTimer(600 * time.Millisecond)
+		cancelGrace := time.NewTimer(cancelGracePeriod)
 		select {
 		case <-s.handle.allDone:
 			cancelGrace.Stop()

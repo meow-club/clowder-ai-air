@@ -298,7 +298,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		settledCh:  make(chan struct{}),
 	}
 	guard := armStartupCancelProtection(ctx, handle, procCancel, func() {
-		abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		abortCtx, cancel := context.WithTimeout(context.Background(), cancelGracePeriod)
 		defer cancel()
 		_, _ = handle.request(abortCtx, "abort", nil)
 	})
@@ -503,9 +503,10 @@ func (s *piRunSession) sendInitialPrompt(req RunRequest) error {
 	case <-s.settledCh:
 		return nil
 	default:
-		s.handle.closeStdin()
-		s.procCancel()
+		s.proc.snapshotTree()
 		s.proc.killNow()
+		s.procCancel()
+		s.handle.closeStdin()
 		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-s.readerDone:
@@ -523,11 +524,11 @@ func (s *piRunSession) watchCancel() {
 	case <-s.ctx.Done():
 		s.proc.snapshotTree()
 		go func() {
-			abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			abortCtx, cancel := context.WithTimeout(context.Background(), cancelGracePeriod)
 			_, _ = s.handle.request(abortCtx, "abort", nil)
 			cancel()
 		}()
-		grace := time.NewTimer(600 * time.Millisecond)
+		grace := time.NewTimer(cancelGracePeriod)
 		select {
 		case <-s.settledCh:
 			grace.Stop()

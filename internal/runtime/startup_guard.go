@@ -6,7 +6,10 @@ import (
 	"time"
 )
 
-const startupCancelGrace = 600 * time.Millisecond
+// cancelGracePeriod is the shared grace window between a polite cancel request
+// and force-killing the process tree when an adapter is cancelled. It is reused
+// by the startup guard and every steady-state cancel watcher.
+const cancelGracePeriod = 600 * time.Millisecond
 
 // startupCancelWindow covers the startup phase (handshake + initial prompt
 // write) before an adapter's steady-state cancel watcher exists. A child that
@@ -47,7 +50,7 @@ func armStartupCancelProtection(ctx context.Context, conn startupCancelTransport
 					polite()
 				}()
 			}
-			timer := time.NewTimer(startupCancelGrace)
+			timer := time.NewTimer(cancelGracePeriod)
 			select {
 			case <-w.done:
 				timer.Stop()

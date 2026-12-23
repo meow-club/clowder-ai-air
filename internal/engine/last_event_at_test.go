@@ -122,6 +122,66 @@ func TestToolProgressOnlyAdvancesLastEventAtOnRealUpdate(t *testing.T) {
 			t.Fatalf("zero lastEventAt must be omitted from agent_status payload: %v", data)
 		}
 	})
+
+	t.Run("empty replace after real output keeps preview and timestamp", func(t *testing.T) {
+		h := newLastEventHarness(t)
+		h.tr.handleToolProgress(h.st, runtime.Event{
+			Kind:              runtime.EventToolProgress,
+			ToolUseID:         "t1",
+			ToolName:          "bash",
+			ToolOutput:        "real output",
+			ToolOutputReplace: true,
+		})
+		afterReal := h.slot.lastEventAt
+		if afterReal.IsZero() {
+			t.Fatal("real tool_progress did not set lastEventAt")
+		}
+		if got := toolPreview(h, "t1"); got != "real output" {
+			t.Fatalf("real tool_progress preview = %q, want %q", got, "real output")
+		}
+		waitLastEventSSE(t, h.events, "tool_progress")
+
+		time.Sleep(20 * time.Millisecond)
+		h.tr.handleToolProgress(h.st, runtime.Event{
+			Kind:              runtime.EventToolProgress,
+			ToolUseID:         "t1",
+			ToolName:          "bash",
+			ToolOutput:        "",
+			ToolOutputReplace: true,
+		})
+		if !h.slot.lastEventAt.Equal(afterReal) {
+			t.Fatalf("empty replace advanced lastEventAt: got=%v want=%v", h.slot.lastEventAt, afterReal)
+		}
+		if got := toolPreview(h, "t1"); got != "real output" {
+			t.Fatalf("empty replace wiped preview: got=%q want=%q", got, "real output")
+		}
+		waitLastEventSSE(t, h.events, "agent_status")
+
+		time.Sleep(20 * time.Millisecond)
+		h.tr.handleToolProgress(h.st, runtime.Event{
+			Kind:              runtime.EventToolProgress,
+			ToolUseID:         "t1",
+			ToolName:          "bash",
+			ToolOutput:        "real output",
+			ToolOutputReplace: true,
+		})
+		if !h.slot.lastEventAt.Equal(afterReal) {
+			t.Fatalf("repeated unchanged output advanced lastEventAt: got=%v want=%v", h.slot.lastEventAt, afterReal)
+		}
+		if got := toolPreview(h, "t1"); got != "real output" {
+			t.Fatalf("repeated unchanged output changed preview: got=%q want=%q", got, "real output")
+		}
+	})
+}
+
+func toolPreview(h *lastEventHarness, toolID string) string {
+	_, _, events, _ := h.tr.seg.sb.snapshot()
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].ID == toolID && events[i].Type == "tool_use" {
+			return events[i].Output
+		}
+	}
+	return ""
 }
 
 func TestUsageOnlyAdvancesLastEventAtWhenTokenCountsAdvance(t *testing.T) {

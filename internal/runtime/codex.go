@@ -464,7 +464,7 @@ func (s *codexRunSession) watchLifecycle(conn *jsonrpcConn) {
 				intCancel()
 			}()
 		}
-		grace := time.NewTimer(600 * time.Millisecond)
+		grace := time.NewTimer(cancelGracePeriod)
 		select {
 		case <-s.turnDoneCh:
 			grace.Stop()
