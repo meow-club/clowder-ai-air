@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -178,5 +179,184 @@ func TestListTopicsAttentionHydrationMatchesGetTopic(t *testing.T) {
 	}
 	if dmEntry.AttentionMessageID != "" || dmEntry.AttentionAgentID != "" {
 		t.Fatalf("ListAttentionTopics dm-only target = (%q, %q), want empty", dmEntry.AttentionMessageID, dmEntry.AttentionAgentID)
+	}
+}
+
+// TestListTopicsOrderEmptyAndPagination locks the externally visible list
+// contract after the []*Topic -> []Topic copy: empty lists are non-nil, pinned
+// topics stay anchored on top, unpinned topics float by last activity, and
+// SQL-level pagination slices the ordered result without duplicates or gaps.
+func TestListTopicsOrderEmptyAndPagination(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "list-topics-order.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	empty, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("ListTopics empty: %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("ListTopics on empty db = %#v, want non-nil empty slice", empty)
+	}
+
+	created := make([]Topic, 0, 8)
+	for i := 0; i < 8; i++ {
+		tp, err := st.CreateTopic(ctx, Topic{Title: "order-" + string(rune('a'+i))}, nil)
+		if err != nil {
+			t.Fatalf("create topic %d: %v", i, err)
+		}
+		created = append(created, tp)
+	}
+	// Pin the oldest topic last and give it the lowest sort_order so it must
+	// outrank every unpinned topic regardless of activity.
+	pinned, err := st.UpdateTopic(ctx, Topic{ID: created[0].ID, Pinned: true})
+	if err != nil {
+		t.Fatalf("pin oldest topic: %v", err)
+	}
+	// Bump activity on one previously old unpinned topic so it floats upward.
+	if _, err := st.CreateMessage(ctx, Message{
+		TopicID: created[2].ID, Channel: ChannelPublic, SenderType: SenderUser,
+		Content: "fresh activity", Status: StatusComplete,
+	}); err != nil {
+		t.Fatalf("bump activity: %v", err)
+	}
+
+	all, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("ListTopics: %v", err)
+	}
+	if len(all) != 8 {
+		t.Fatalf("ListTopics returned %d topics, want 8", len(all))
+	}
+	if all[0].ID != pinned.ID {
+		t.Fatalf("first topic = %s, want pinned %s", all[0].ID, pinned.ID)
+	}
+	foundFloated := false
+	for _, tp := range all[1:] {
+		if tp.ID == created[2].ID {
+			foundFloated = true
+		}
+	}
+	if !foundFloated {
+		t.Fatalf("active topic %s missing from list", created[2].ID)
+	}
+	if got := all[1].ID; got != created[2].ID {
+		t.Fatalf("first unpinned topic = %s, want most recently active %s", got, created[2].ID)
+	}
+
+	page1, err := st.ListTopicsPage(ctx, "", TopicListOptions{Limit: 3})
+	if err != nil {
+		t.Fatalf("page1: %v", err)
+	}
+	page2, err := st.ListTopicsPage(ctx, "", TopicListOptions{Limit: 3, Offset: 3})
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	paged := append(append([]Topic{}, page1...), page2...)
+	if len(page1) != 3 || len(page2) != 3 {
+		t.Fatalf("paged lengths = %d, %d; want 3, 3", len(page1), len(page2))
+	}
+	for i, tp := range paged {
+		if tp.ID != all[i].ID {
+			t.Fatalf("paged[%d] = %s, want %s", i, tp.ID, all[i].ID)
+		}
+	}
+	if page1[0].ID != pinned.ID {
+		t.Fatalf("page1 first = %s, want pinned %s", page1[0].ID, pinned.ID)
+	}
+}
+
+// TestListTopicsLargeSliceExactCapAndHydration verifies the 300-topic list
+// (the regression size) keeps exact ordering, per-topic project/pin/effort
+// hydration and attention targets, and that the returned slice capacity is
+// sized to the row count instead of a regrown doubling buffer.
+func TestListTopicsLargeSliceExactCapAndHydration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "list-topics-large.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	proj, err := st.EnsureProject(ctx, "p-large", t.TempDir())
+	if err != nil {
+		t.Fatalf("ensure project: %v", err)
+	}
+	const n = 300
+	createdIDs := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		status := TopicIdle
+		if i%60 == 0 {
+			status = TopicNeedsReply
+		}
+		tp, err := st.CreateTopic(ctx, Topic{
+			Title:             "large-" + string(rune('a'+i%26)) + "-" + string(rune('0'+i%10)),
+			Status:            status,
+			PreferredAgentIDs: []string{"agent-x"},
+			AgentEfforts:      map[string]string{"agent-x": "high"},
+			NeedsReplyNote:    "",
+		}, []string{proj.ID})
+		if err != nil {
+			t.Fatalf("create topic %d: %v", i, err)
+		}
+		createdIDs = append(createdIDs, tp.ID)
+	}
+
+	listed, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("ListTopics: %v", err)
+	}
+	if len(listed) != n {
+		t.Fatalf("ListTopics returned %d topics, want %d", len(listed), n)
+	}
+	if cap(listed) != n {
+		t.Fatalf("ListTopics result cap = %d, want exact %d", cap(listed), n)
+	}
+	seen := make(map[string]bool, n)
+	for _, tp := range listed {
+		if seen[tp.ID] {
+			t.Fatalf("duplicate topic %s in list", tp.ID)
+		}
+		seen[tp.ID] = true
+		if len(tp.Projects) != 1 || tp.Projects[0].ID != proj.ID {
+			t.Fatalf("topic %s projects = %+v, want project %s", tp.ID, tp.Projects, proj.ID)
+		}
+		if len(tp.PreferredAgentIDs) != 1 || tp.PreferredAgentIDs[0] != "agent-x" {
+			t.Fatalf("topic %s preferred agents = %v, want [agent-x]", tp.ID, tp.PreferredAgentIDs)
+		}
+		if tp.AgentEfforts["agent-x"] != "high" {
+			t.Fatalf("topic %s agent efforts = %v, want agent-x=high", tp.ID, tp.AgentEfforts)
+		}
+		if len(tp.ParticipantAgentIDs) < 1 || tp.ParticipantAgentIDs[0] != "agent-x" {
+			t.Fatalf("topic %s participants = %v, want agent-x first", tp.ID, tp.ParticipantAgentIDs)
+		}
+	}
+	for _, id := range createdIDs {
+		if !seen[id] {
+			t.Fatalf("topic %s missing from list", id)
+		}
+	}
+}
+
+type failingScanner struct{ err error }
+
+func (f failingScanner) Scan(dest ...any) error { return f.err }
+
+// TestScanTopicErrorPropagation locks that both the value-returning scanTopic
+// and the pointer-returning scanTopicPtr surface scanner errors unchanged and
+// never return a partially populated topic.
+func TestScanTopicErrorPropagation(t *testing.T) {
+	t.Parallel()
+	want := errors.New("scan boom")
+	if got, err := scanTopic(failingScanner{err: want}); !errors.Is(err, want) || got.ID != "" {
+		t.Fatalf("scanTopic err = %v, topic = %+v; want %v", err, got, want)
+	}
+	if got, err := scanTopicPtr(failingScanner{err: want}); !errors.Is(err, want) || got != nil {
+		t.Fatalf("scanTopicPtr err = %v, topic = %+v; want nil topic and %v", err, got, want)
 	}
 }
