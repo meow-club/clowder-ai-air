@@ -4,7 +4,8 @@ import type { LibraryMCPServer } from "../src/lib/api";
 import {
   buildMcpFormState,
   buildMcpServerPayload,
-  findLossyEditedFields,
+  hasMultilineArgs,
+  hasMultilineKV,
   parseArgsLines,
   parseKVLinesExact,
 } from "../src/components/library/mcpFormSerializer.ts";
@@ -84,10 +85,16 @@ test("parseArgsLines and parseKVLinesExact preserve whitespace and intermediate 
   });
 });
 
-test("findLossyEditedFields blocks editing fields with multiline raw values", () => {
+test("multiline raw fields are detected for read-only mode and preserved verbatim on save", () => {
   const existing = sampleStdioServer();
-  assert.deepEqual(findLossyEditedFields(existing, { note: true }, "stdio"), []);
-  assert.deepEqual(findLossyEditedFields(existing, { env: true }, "stdio"), ["env"]);
+  assert.equal(hasMultilineKV(existing.env), true);
+  assert.equal(hasMultilineArgs(existing.args), false);
+  const saved = buildMcpServerPayload(
+    { ...buildMcpFormState("edit", existing), note: "edited note while env is read-only" },
+    existing,
+    { note: true },
+  );
+  assert.deepEqual(saved, { ...existing, note: "edited note while env is read-only" });
 
   const httpExisting: LibraryMCPServer = {
     name: "sample-http",
@@ -96,8 +103,13 @@ test("findLossyEditedFields blocks editing fields with multiline raw values", ()
     headers: { "X-Cert": "BEGIN\nEND" },
     agents: ["claude"],
   };
-  assert.deepEqual(findLossyEditedFields(httpExisting, { url: true }, "http"), []);
-  assert.deepEqual(findLossyEditedFields(httpExisting, { headers: true }, "http"), ["headers"]);
+  assert.equal(hasMultilineKV(httpExisting.headers), true);
+  const savedHttp = buildMcpServerPayload(
+    { ...buildMcpFormState("edit", httpExisting), url: "https://example.com/v2" },
+    httpExisting,
+    { url: true },
+  );
+  assert.deepEqual(savedHttp, { ...httpExisting, url: "https://example.com/v2" });
 });
 
 test("switching transport clears fields from the previous transport family", () => {

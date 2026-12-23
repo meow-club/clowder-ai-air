@@ -17,7 +17,6 @@ import {
   buildMcpFormState,
   buildMcpServerPayload,
   EMPTY_MCP_FORM,
-  findLossyEditedFields,
   hasMultilineArgs,
   hasMultilineKV,
   type McpDirtyFields,
@@ -50,8 +49,8 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
   const multilineEnv = hasMultilineKV(existing?.env);
   const multilineHeaders = hasMultilineKV(existing?.headers);
   const multilineHint = L(
-    "含多行原始值：未修改时保存会原样保留；如需修改请先改为外部管理或单行值，避免保存被拦截。",
-    "Contains multiline raw values: untouched saves preserve them verbatim; editing is blocked to prevent truncation.",
+    "含多行原始值，行格式无法无损编辑，已设为只读；如需修改请直接编辑原始配置文件。",
+    "Contains multiline raw values that cannot be edited losslessly in line format, so this field is read-only; edit the raw config file directly to change it.",
   );
 
   if (form.transport === "stdio") {
@@ -72,7 +71,10 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             className="lib-textarea"
             style={{ minHeight: 84 }}
             value={form.argsText}
-            onChange={(e) => patchForm({ argsText: e.target.value }, "args")}
+            readOnly={multilineArgs}
+            onChange={(e) => {
+              if (!multilineArgs) patchForm({ argsText: e.target.value }, "args");
+            }}
             placeholder={"-y\nchrome-devtools-mcp@latest"}
           />
           {multilineArgs && <div className="lib-field-hint is-warn">{multilineHint}</div>}
@@ -83,7 +85,10 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             className="lib-textarea"
             style={{ minHeight: 84 }}
             value={form.envText}
-            onChange={(e) => patchForm({ envText: e.target.value }, "env")}
+            readOnly={multilineEnv}
+            onChange={(e) => {
+              if (!multilineEnv) patchForm({ envText: e.target.value }, "env");
+            }}
             placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
           />
           {multilineEnv && <div className="lib-field-hint is-warn">{multilineHint}</div>}
@@ -108,7 +113,10 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
           className="lib-textarea"
           style={{ minHeight: 72 }}
           value={form.headersText}
-          onChange={(e) => patchForm({ headersText: e.target.value }, "headers")}
+          readOnly={multilineHeaders}
+          onChange={(e) => {
+            if (!multilineHeaders) patchForm({ headersText: e.target.value }, "headers");
+          }}
           placeholder="Authorization=Bearer ${TOKEN}"
         />
         {multilineHeaders && <div className="lib-field-hint is-warn">{multilineHint}</div>}
@@ -248,16 +256,6 @@ export function McpFormModal({
     if (loadingDetail || detailLoadFailed) return;
     setFormError("");
     const existing = loadedServer ?? data.mcp.find((m) => m.name === form.editingName);
-    const lossy = findLossyEditedFields(existing, dirty, form.transport);
-    if (lossy.length > 0) {
-      setFormError(
-        L(
-          `字段 ${lossy.join("、")} 含多行原始值，当前行格式无法无损编辑保存。请关闭弹窗并改用原始配置文件修改，或避免改动这些字段。`,
-          `Field(s) ${lossy.join(", ")} contain multiline raw values that cannot be edited losslessly in line format. Close the modal and edit the config directly, or leave these fields untouched.`,
-        ),
-      );
-      return;
-    }
     const srv = buildMcpServerPayload(form, existing, dirty);
     const res = await runMutation(
       () => api.upsertLibraryMCP(srv),
@@ -280,20 +278,26 @@ export function McpFormModal({
             <X size={15} />
           </button>
         </div>
-        <div className="lib-modal-body">
-          {formError && (
-            <div className="lib-banner is-err" role="alert" style={{ marginBottom: 12 }}>
-              <span>{formError}</span>
-            </div>
-          )}
-          {loadingDetail ? (
-            <div className="lib-banner" role="status" style={{ marginBottom: 12 }}>
-              <span>{L("正在加载 MCP 完整配置…", "Loading full MCP configuration…")}</span>
-            </div>
-          ) : detailLoadFailed ? null : (
-            <McpFormFields form={form} existing={loadedServer} mcpTargets={mcpTargets} patchForm={patchForm} />
-          )}
-        </div>
+        {!detailLoadFailed && (
+          <div className="lib-modal-body">
+            {loadingDetail ? (
+              <div className="lib-banner" role="status">
+                <span>{L("正在加载 MCP 完整配置…", "Loading full MCP configuration…")}</span>
+              </div>
+            ) : (
+              <McpFormFields form={form} existing={loadedServer} mcpTargets={mcpTargets} patchForm={patchForm} />
+            )}
+          </div>
+        )}
+        {formError && (
+          <div
+            className="lib-banner is-err"
+            role="alert"
+            style={{ margin: detailLoadFailed ? "16px" : "0 16px 12px", flexShrink: 0 }}
+          >
+            <span>{formError}</span>
+          </div>
+        )}
         <div className="lib-modal-foot is-split">
           <label className="lib-check-label">
             <input

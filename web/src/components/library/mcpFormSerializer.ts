@@ -107,22 +107,6 @@ export function buildMcpFormState(
   return { ...EMPTY_MCP_FORM, scope: { agents: [], allAgents: true } };
 }
 
-export function findLossyEditedFields(
-  existing: LibraryMCPServer | undefined,
-  dirty: McpDirtyFields,
-  transport: "stdio" | "http" | "sse",
-): ("args" | "env" | "headers")[] {
-  if (!existing) return [];
-  const lossy: ("args" | "env" | "headers")[] = [];
-  if (transport === "stdio") {
-    if (dirty.args && hasMultilineArgs(existing.args)) lossy.push("args");
-    if (dirty.env && hasMultilineKV(existing.env)) lossy.push("env");
-  } else if (dirty.headers && hasMultilineKV(existing.headers)) {
-    lossy.push("headers");
-  }
-  return lossy;
-}
-
 function normalizeTransport(raw?: string): "stdio" | "http" | "sse" {
   return raw === "http" || raw === "sse" ? raw : "stdio";
 }
@@ -169,19 +153,15 @@ export function buildMcpServerPayload(
   const switchedFamily = (prevTransport === "stdio") !== (nextTransport === "stdio");
 
   const payload: LibraryMCPServer = {
+    ...existing,
     name: dirty.name ? form.name.trim() : existing.name,
-    pluginId: existing.pluginId,
     transport: nextTransport,
     agents: dirty.scope ? [...form.scope.agents] : [...(existing.agents ?? [])],
-    allAgents: dirty.scope ? form.scope.allAgents : existing.allAgents,
-    startupTimeout: existing.startupTimeout,
-    callTimeout: existing.callTimeout,
-    local: dirty.local ? form.local : existing.local,
-    disabled: existing.disabled,
-    pausedAgents: existing.pausedAgents ? [...existing.pausedAgents] : undefined,
-    note: dirty.note ? form.note.trim() || undefined : existing.note,
-    routeMode: existing.routeMode,
   };
+  if (existing.pausedAgents) payload.pausedAgents = [...existing.pausedAgents];
+  if (dirty.scope) payload.allAgents = form.scope.allAgents;
+  if (dirty.local) payload.local = form.local;
+  if (dirty.note) payload.note = form.note.trim() || undefined;
 
   if (nextTransport === "stdio") {
     payload.command = dirty.command || switchedFamily ? form.command.trim() : existing.command;
