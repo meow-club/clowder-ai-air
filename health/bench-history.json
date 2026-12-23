@@ -13086,6 +13086,157 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "c6889e77",
+      "fullHash": "c6889e777a05d4158b6fb71bbba07f87c1600ea8",
+      "tag": "",
+      "ts": 1798024617,
+      "msg": "feat(works): 图集聚合卡、单张与总览、消息和拍板锁版预览（PR 3/3） (#325)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 17854169,
+          "bytes": 5165724,
+          "allocs": 5796,
+          "mbps": 156.37
+        },
+        "ClaudeParserLongReply": {
+          "ns": 9954796,
+          "bytes": 4850770,
+          "allocs": 5782,
+          "mbps": 257.83
+        },
+        "CodexParserLongReply": {
+          "ns": 13821645,
+          "bytes": 3359677,
+          "allocs": 4070,
+          "mbps": 185.14
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1974926,
+          "bytes": 2501505,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 693562,
+          "bytes": 368703,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 61047,
+          "bytes": 114622,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 178432,
+          "bytes": 282764,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 5780772,
+          "bytes": 945844,
+          "allocs": 13688
+        },
+        "ListAttentionTopics300": {
+          "ns": 336161,
+          "bytes": 23887,
+          "allocs": 395
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9527446,
+          "bytes": 11077949,
+          "allocs": 1769
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4639828,
+          "bytes": 190780,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 133506,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 253857,
+          "bytes": 284564,
+          "allocs": 17
+        },
+        "ListWorks200": {
+          "ns": 694851,
+          "bytes": 373134,
+          "allocs": 7672
+        },
+        "BuildSummary3000Calls": {
+          "ns": 28251284,
+          "bytes": 9168576,
+          "allocs": 73472
+        },
+        "HTTPListTopics300": {
+          "ns": 4724550,
+          "bytes": 1590406,
+          "allocs": 13754
+        },
+        "HTTPInbox300": {
+          "ns": 483335,
+          "bytes": 41477,
+          "allocs": 570
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 11086394,
+          "bytes": 14427010,
+          "allocs": 953
+        },
+        "SSEStream200Deltas": {
+          "ns": 600854,
+          "bytes": 269295,
+          "allocs": 3876
+        },
+        "StorageUntrackedDirectory/normal": {
+          "ns": 2289499
+        },
+        "StorageUntrackedDirectory/all": {
+          "ns": 3931575
+        }
+      },
+      "web": {
+        "bootInteractiveMs": 835.2,
+        "bootDomNodes": 4577,
+        "bootHeapMB": 13.51,
+        "topicSwitchMedianMs": 107.5,
+        "topicSwitchTbtMs": 21,
+        "topicSwitchLayouts": 4,
+        "topicSwitchStyles": 6,
+        "scrollFps": 43.8,
+        "scrollFrameP95Ms": 133.4,
+        "scrollTbtMs": 56,
+        "streamDeltas": 640,
+        "streamTtftMs": 50,
+        "streamFps": 57.6,
+        "streamFrameP95Ms": 16.8,
+        "streamFrameMaxMs": 83.2,
+        "streamLongTasks": 2,
+        "streamTbtMs": 39,
+        "streamScriptMs": 2102.5,
+        "streamLayouts": 123,
+        "streamHeapPeakMB": 67.13,
+        "streamHeapAfterGcMB": 19.67,
+        "streamHeapRetainedMB": 3.96,
+        "idleScriptMs": 7.1,
+        "idleLayouts": 0,
+        "idleLongTasks": 0,
+        "idleCpuPct": 19.674322437450723,
+        "idleRssMB": 593.9306640625,
+        "idleThreads": 173,
+        "sampleMs": 78.21577700000125,
+        "worksFrameP95Ms": 33.4,
+        "worksFrameMaxMs": 50,
+        "worksTbtMs": 0,
+        "worksIframePeak": 24,
+        "worksIframeSteady": 16
+      },
+      "webAttempted": true
     }
   ]
 }
