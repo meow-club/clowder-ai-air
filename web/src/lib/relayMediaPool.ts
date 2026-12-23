@@ -20,9 +20,12 @@ export class RelayMediaPool {
     }
     entry.refs++;
     const owned = entry;
+    let released = false;
     return {
       url: owned.url,
       release: () => {
+        if (released) return;
+        released = true;
         if (--owned.refs) return;
         if (this.entries.get(key) === owned) this.entries.delete(key);
         // A late result after unmount still needs revocation. Consumers handle load failures.

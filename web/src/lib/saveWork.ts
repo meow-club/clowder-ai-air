@@ -2,7 +2,21 @@ import { ApiError } from "./api/client.ts";
 import { relayClient } from "./relayClient.ts";
 import { tr } from "./i18n.ts";
 
-export async function saveRelayWork(path: string, name: string, hostId?: string) {
+export function galleryZipName(name: string) {
+  return name.replace(/\.[^.]+$/, "") + ".zip";
+}
+
+export async function saveRelayWork(path: string, name: string, hostId?: string, busyRef = { current: false }) {
+  if (busyRef.current) return;
+  busyRef.current = true;
+  try {
+    await downloadRelayFile(path, name, hostId);
+  } finally {
+    busyRef.current = false;
+  }
+}
+
+async function downloadRelayFile(path: string, name: string, hostId?: string) {
   const response = await relayClient.request(path, { method: "GET" }, hostId);
   if (!response.ok) throw new ApiError(response.status, await response.text() || "HTTP " + response.status);
   const link = document.createElement("a");

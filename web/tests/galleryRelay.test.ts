@@ -2,8 +2,47 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { relayClient } from "../src/lib/relayClient.ts";
 import { ApiError } from "../src/lib/api/client.ts";
-import { saveRelayWork } from "../src/lib/saveWork.ts";
+import { galleryZipName, saveRelayWork } from "../src/lib/saveWork.ts";
 import { createWorkDownloadController, type WorkDownloadState } from "../src/lib/workDownload.ts";
+
+for (const timing of ["before", "after"]) {
+  test("duplicate release " + timing + " response preserves the other lease", async t => {
+    const revoke = t.mock.method(URL, "revokeObjectURL");
+    t.mock.method(relayClient, "request", async () => ({ ok: true, headers: {}, bytes: new Uint8Array([42]) }));
+    const a = relayClient.acquireBlobUrl("/shared", "A");
+    const b = relayClient.acquireBlobUrl("/shared", "A");
+    if (timing === "after") await a.url;
+    a.release();
+    a.release();
+    const url = await b.url;
+    assert.equal(await a.url, url);
+    assert.deepEqual(new Uint8Array(await (await fetch(url)).arrayBuffer()), new Uint8Array([42]));
+    assert.equal(revoke.mock.callCount(), 0);
+    b.release();
+    await Promise.resolve();
+    assert.equal(revoke.mock.callCount(), 1);
+    assert.equal(revoke.mock.calls[0].arguments[0], url);
+  });
+}
+
+test("gallery archive keeps the stem with or without an extension", () => {
+  assert.equal(galleryZipName("album.v2.webp"), "album.v2.zip");
+  assert.equal(galleryZipName("album"), "album.zip");
+});
+
+test("same-tick remote saves share a synchronous lock and release it on failure", async t => {
+  const error = new Error("offline");
+  const request = t.mock.method(relayClient, "request", async () => { throw error; });
+  const lock = { current: false };
+  const save = () => saveRelayWork("/raw?bundle=zip", "album.zip", "A", lock);
+  const first = save();
+  const second = save();
+  await assert.rejects(first, e => e === error);
+  await second;
+  assert.equal(request.mock.callCount(), 1);
+  await assert.rejects(save(), e => e === error);
+  assert.equal(request.mock.callCount(), 2);
+});
 
 test("100 members share concurrent loads and release every URL, including late arrivals", async t => {
   const request = t.mock.method(relayClient, "request", async () => ({

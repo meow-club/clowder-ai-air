@@ -4,7 +4,7 @@ import { workVersionRawUrl, type WorkImageItem, type WorkTarget, type WorkVersio
 import { useI18n } from "../../lib/i18n";
 import { relayClient } from "../../lib/relayClient";
 import { ApiError } from "../../lib/api/client";
-import { saveRelayWork } from "../../lib/saveWork";
+import { galleryZipName, saveRelayWork } from "../../lib/saveWork";
 import { galleryMove, galleryView, initialGallery } from "../../lib/workGallery";
 import { observeHtmlThumbVisibility } from "../../lib/workThumbScale";
 import { useRelayMediaUrl } from "../../ui/RelayImage";
@@ -67,15 +67,16 @@ function GalleryDownloads({ workId, version, items, desktop, hostId, index, down
   const { downloadState, startDownload, handleRevealClick } = download;
   const target = downloadState?.target ?? downloadState?.saved?.target;
   const [remoteError, setRemoteError] = useState<{ message: string; oversized: boolean } | null>(null);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
-  const filename = (t: WorkTarget) => t.bundle ? version.fileName.replace(/\.[^.]+$/, "") + ".zip" : items[t.item - 1].name;
+  const filename = (t: WorkTarget) => t.bundle ? galleryZipName(version.fileName) : items[t.item - 1].name;
   const save = async (t: WorkTarget) => {
-    if (busy || downloadState?.phase === "downloading") return;
+    if (busyRef.current || downloadState?.phase === "downloading") return;
     if (!relayClient.isRemoteMode()) return startDownload(t);
     setBusy(true);
     setRemoteError(null);
     try {
-      await saveRelayWork(workVersionRawUrl(workId, version.version, true, t), filename(t), hostId);
+      await saveRelayWork(workVersionRawUrl(workId, version.version, true, t), filename(t), hostId, busyRef);
     } catch (error) {
       setRemoteError({ message: String(error), oversized: !!t.bundle && error instanceof ApiError && error.status === 413 });
     } finally {

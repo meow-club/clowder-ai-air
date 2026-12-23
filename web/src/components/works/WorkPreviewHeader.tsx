@@ -148,7 +148,7 @@ function WorkVersionSelector({
   onSelectVersion: (version: number) => void;
 }) {
   const { L } = useI18n();
-  if (isCompactEmbedded && versions.length > 1) {
+  if ((isCompactEmbedded || versions.length > 4) && versions.length > 1) {
     return (
       <SelectField
         variant="filter"
