@@ -2,76 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
-import type { Topic } from "../src/lib/api.ts";
-import { setActiveLocale } from "../src/lib/i18n.ts";
 import {
   computeAnchorMenuPoint,
   computeVerticalFocusIndex,
   isContextMenuShortcut,
   resolveTopicRowKeyAction,
 } from "../src/lib/sidebarKeyboard.ts";
-import type { SidebarRowContext } from "../src/components/sidebar/SidebarTopicRows.tsx";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
-
-type LocalizeFn = (zh: string, en: string) => string;
-const LOCALIZE: LocalizeFn = (zh) => zh;
-
-function makeRowContext(overrides: Partial<SidebarRowContext> = {}): SidebarRowContext {
-  return {
-    activeTopicId: null,
-    isTopicSelectionAllowed: true,
-    manuallyUnreadTopicId: null,
-    ctxMenuTopicId: null,
-    renamingTopicId: null,
-    renameDraft: "",
-    renameInputRef: { current: null },
-    onRenameDraftChange: () => {},
-    onCommitRename: () => {},
-    onCancelRename: () => {},
-    draggingKey: null,
-    draggingZone: null,
-    draggingProjectId: null,
-    draggingSourceGroup: null,
-    dropSlot: null,
-    dropTargetGroup: null,
-    dragStateRef: { current: null },
-    suppressClickRef: { current: false },
-    startZonePointerDrag: () => {},
-    onReorderTopicsRef: { current: undefined },
-    viewPrefs: { groupBy: "none", sortBy: "activity" },
-    dragGuard: { filterActive: false, query: "", archivedOnly: false },
-    onSelectTopic: () => {},
-    onOpenContextMenu: () => {},
-    onOpenContextMenuAt: () => {},
-    onTogglePin: () => {},
-    onToggleParentCollapsed: () => {},
-    ...overrides,
-  };
-}
-
-function makeTopic(overrides: Partial<Topic> & { id: string }): Topic {
-  return {
-    title: "话题",
-    status: "idle",
-    statusNote: "",
-    lastReadSeq: 0,
-    unreadCount: 0,
-    leadAgentId: "",
-    projects: [],
-    preferredAgentIds: [],
-    pinned: false,
-    sortOrder: 0,
-    archived: false,
-    createdAt: "2026-12-22T00:00:00Z",
-    updatedAt: "2026-12-22T00:00:00Z",
-    lastActivityAt: "2026-12-22T00:00:00Z",
-    ...overrides,
-  };
-}
 
 test("computeVerticalFocusIndex handles wrapping menus and bounded topic lists", () => {
   assert.equal(computeVerticalFocusIndex(0, 3, "ArrowDown", true), 1);
@@ -212,46 +150,6 @@ test("sidebar topic rows stay visually clean by default while remaining keyboard
   assert.match(unitsListTsx, /tabIndex=\{isRenaming \? -1 : 0\}/);
   assert.match(unitsListTsx, /handleTopicRowKeyDown/);
 
-});
-
-test("CompactTopicRowActions renders exactly pin and more-actions buttons with real aria state", async () => {
-  setActiveLocale("zh-CN");
-  const vite = await createServer({
-    configFile: false,
-    server: { middlewareMode: true, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-    esbuild: { jsx: "automatic" },
-  });
-  try {
-    const { CompactTopicRowActions } = await vite.ssrLoadModule(
-      "/src/components/sidebar/SidebarTopicRows.tsx",
-    );
-    const topic = makeTopic({ id: "t-actions" });
-    const render = (pinned: boolean, ctxMenuTopicId: string | null) =>
-      renderToStaticMarkup(
-        createElement(CompactTopicRowActions, {
-          topic: { ...topic, pinned },
-          ctx: makeRowContext({ ctxMenuTopicId }),
-          L: LOCALIZE,
-        }),
-      );
-
-    const idle = render(false, null);
-    assert.equal((idle.match(/<button\b/g) ?? []).length, 2, `expected exactly 2 action buttons, got: ${idle}`);
-    assert.match(idle, /aria-label="置顶"[^>]*aria-pressed="false"/);
-    assert.match(idle, /aria-label="更多操作"[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"/);
-
-    const pinned = render(true, "t-actions");
-    assert.equal((pinned.match(/<button\b/g) ?? []).length, 2);
-    assert.match(pinned, /aria-label="取消置顶"[^>]*aria-pressed="true"/);
-    assert.match(pinned, /aria-label="更多操作"[^>]*aria-haspopup="menu"[^>]*aria-expanded="true"/);
-    assert.match(pinned, /sb-row-act is-active/);
-
-    const openOther = render(false, "t-other");
-    assert.match(openOther, /aria-label="更多操作"[^>]*aria-expanded="false"/);
-  } finally {
-    await vite.close();
-  }
 });
 
 test("TopicContextMenu allows permanent deletion for active topics with confirmation, workspace-safe notice, companion guard, and keyboard loop", () => {

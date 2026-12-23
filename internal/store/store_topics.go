@@ -217,8 +217,7 @@ type TopicListOptions struct {
 	Offset int
 }
 
-// Bounded initial slice capacities for topic list queries (Attention is a small
-// indexed subset; full/paged list queries start at a modest cap).
+// Bounded initial slice caps: full/paged lists start modest, Attention is a small indexed subset.
 const (
 	topicListPrefetchCap      = 64
 	topicAttentionPrefetchCap = 8

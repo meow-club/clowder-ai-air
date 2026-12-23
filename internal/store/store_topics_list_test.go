@@ -158,6 +158,16 @@ func TestListTopicsAttentionHydrationMatchesGetTopic(t *testing.T) {
 	if len(attention) != 3 {
 		t.Fatalf("ListAttentionTopics returned %d topics, want 3 (needs_reply + error + dm-only)", len(attention))
 	}
+	if _, ok := attByID[noteOnly.ID]; ok {
+		t.Fatalf("ListAttentionTopics must not include note-only topic %s", noteOnly.ID)
+	}
+	if isArchived, ok := attByID[archived.ID]; ok {
+		t.Fatalf("ListAttentionTopics must not include archived topic %s (%+v)", archived.ID, isArchived)
+	}
+	dmEntry, ok := attByID[dmOnly.ID]
+	if !ok {
+		t.Fatalf("ListAttentionTopics missing dm-only topic %s", dmOnly.ID)
+	}
 	if want := wantTargets[needsReply.ID]; attByID[needsReply.ID].AttentionMessageID != want[0] || attByID[needsReply.ID].AttentionAgentID != want[1] {
 		t.Fatalf("ListAttentionTopics needs_reply target = (%q, %q), want (%q, %q)",
 			attByID[needsReply.ID].AttentionMessageID, attByID[needsReply.ID].AttentionAgentID, want[0], want[1])
@@ -166,7 +176,7 @@ func TestListTopicsAttentionHydrationMatchesGetTopic(t *testing.T) {
 		t.Fatalf("ListAttentionTopics error target = (%q, %q), want (%q, %q)",
 			attByID[errTopic.ID].AttentionMessageID, attByID[errTopic.ID].AttentionAgentID, want[0], want[1])
 	}
-	if attByID[dmOnly.ID].AttentionMessageID != "" {
-		t.Fatalf("ListAttentionTopics dm-only target = %q, want empty", attByID[dmOnly.ID].AttentionMessageID)
+	if dmEntry.AttentionMessageID != "" || dmEntry.AttentionAgentID != "" {
+		t.Fatalf("ListAttentionTopics dm-only target = (%q, %q), want empty", dmEntry.AttentionMessageID, dmEntry.AttentionAgentID)
 	}
 }
