@@ -26,6 +26,8 @@ type fakeDarwinBrowserNative struct {
 	actions        []string
 	destroyed      []string
 	reloadChecks   int
+	shown          []string
+	answered       []string
 }
 
 func newFakeDarwinBrowserNative() *fakeDarwinBrowserNative {
@@ -249,8 +251,11 @@ func TestDarwinEmbeddedBrowserReloadHook(t *testing.T) {
 	}
 }
 
-func (f *fakeDarwinBrowserNative) Run(string, string, uint64)       {}
-func (f *fakeDarwinBrowserNative) Answer(string, bool, string) bool { return false }
+func (f *fakeDarwinBrowserNative) Run(string, string, uint64) {}
+func (f *fakeDarwinBrowserNative) Answer(tab string, accept bool, text string) bool {
+	f.answered = append(f.answered, tab)
+	return true
+}
 
 func TestDarwinManagedSession(t *testing.T) {
 	h := &browserHost{native: newFakeDarwinBrowserNative(), tabs: map[string]*browserTab{}, relayHost: relayHost{collaboration: true, selected: map[string]int{}, backend: func() string { return "http://localhost:3030" }}}
@@ -284,7 +289,57 @@ func TestDarwinManagedSession(t *testing.T) {
 	}
 }
 
-func (f *fakeDarwinBrowserNative) Show(string, string) {}
+func (f *fakeDarwinBrowserNative) Show(tab, info string) { f.shown = append(f.shown, tab) }
+
+func TestDarwinUserDialogDuringCollabHoldGoesToNativeSheet(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{native: fn, tabs: map[string]*browserTab{}}
+	tab := &browserTab{host: h, browserState: browserState{TabID: "a", URL: "https://example.org/"}}
+	h.addTab(tab)
+	defer h.shutdown()
+	// A user tab that retained the collaboration strip after an agent command
+	// (collabHold) must still hand its dialog to the native sheet instead of
+	// recording an engine dialog the agent would have to answer.
+	tab.collabHold = time.NewTimer(time.Minute)
+	defer tab.stopCollabHold()
+	h.handleEvent(darwinEBEvent{Kind: "dialog", TabID: "a", ErrDesc: `{"type":"confirm","message":"Leave?"}`})
+	if len(tab.engine.Dialog()) != 0 {
+		t.Fatal("dialog recorded into engine for user tab during collabHold")
+	}
+	if len(fn.shown) != 1 || fn.shown[0] != "a" {
+		t.Fatalf("expected native sheet, shown=%v", fn.shown)
+	}
+}
+
+func TestDarwinAgentDialogExpiresAtCollabHoldEnd(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{native: fn, tabs: map[string]*browserTab{}}
+	tab := &browserTab{host: h, browserState: browserState{TabID: "a", URL: "https://example.org/"}}
+	h.addTab(tab)
+	defer h.shutdown()
+	// A dialog captured while the agent operates stays pending in the engine;
+	// once the collaboration hold expires the engine dialog must be released so
+	// the page's JS thread is not frozen by an invisible dialog.
+	tab.Operation = "browser_click"
+	h.handleEvent(darwinEBEvent{Kind: "dialog", TabID: "a", ErrDesc: `{"type":"confirm","message":"Continue?"}`})
+	if len(tab.engine.Dialog()) == 0 {
+		t.Fatal("expected engine dialog while agent operates")
+	}
+	tab.Operation = ""
+	// finish() arms the collaboration hold; the expiry callback calls
+	// expireDialog, which answers the native sheet and clears the engine dialog.
+	tab.Operator = "agent"
+	tab.finish()
+	if tab.collabHold == nil {
+		t.Fatal("expected collaboration hold timer")
+	}
+	tab.stopCollabHold()
+	tab.collabHold = nil
+	tab.expireDialog()
+	if len(tab.engine.Dialog()) != 0 || len(fn.answered) != 1 || fn.answered[0] != "a" {
+		t.Fatalf("dialog not released: dialog=%d answered=%v", len(tab.engine.Dialog()), fn.answered)
+	}
+}
 
 func TestDarwinDialogAndSameDocumentNavigation(t *testing.T) {
 	h := &browserHost{native: newFakeDarwinBrowserNative(), tabs: map[string]*browserTab{}}

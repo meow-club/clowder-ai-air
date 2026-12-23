@@ -120,7 +120,9 @@ func (h *browserHost) evictionCandidate(sessionID string) *browserTab {
 	return oldest
 }
 func (h *browserHost) canOperate(t *browserTab, req browserRequest) bool {
-	if t.Owner == req.SessionID {
+	// A tab owned by a session is only reachable by that session: never let an
+	// empty session id match an empty owner or cross sessions.
+	if req.SessionID != "" && t.Owner == req.SessionID {
 		return true
 	}
 	if t.Owner != "" || !h.collaboration {

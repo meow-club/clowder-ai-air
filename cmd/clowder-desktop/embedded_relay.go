@@ -294,6 +294,15 @@ func (t *browserTab) stopCollabHold() {
 	}
 }
 
+// expireDialog releases a pending dialog after the collaboration hold ends so
+// the page's script thread is not left frozen by an invisible dialog the agent
+// never answered.
+func (t *browserTab) expireDialog() {
+	if len(t.engine.Dialog()) > 0 {
+		_ = t.answerDialog(false, "")
+	}
+}
+
 func (h *browserHost) addTab(t *browserTab) {
 	h.seq++
 	t.BrowserID = h.seq
@@ -415,6 +424,7 @@ func (t *browserTab) finish() {
 				if !t.live() || t.Operation != "" || t.Paused || t.Owner != "" {
 					return
 				}
+				t.expireDialog()
 				t.Operator = ""
 				t.collabHold = nil
 				t.emit()

@@ -293,8 +293,8 @@ func TestEmbeddedBrowserUserTabTopicBinding(t *testing.T) {
 	if tab == nil || tab.TopicID != "topic-a" {
 		t.Fatalf("expected user tab bound to topic-a, got %+v", tab)
 	}
-	// User tabs have no numeric browser id until added to the host; resolve by
-	// explicit tab id is the agent path. Exercises list visibility instead.
+	// User tabs carry no numeric browser id until added to the host; list
+	// visibility is the observable contract for topic binding here.
 	req := browserRequest{Type: "call", SessionID: "s", TopicID: "topic-a", Tool: "browser_tabs"}
 	req.Args.Action = "list"
 	_, out, err := h.resolve(req)
@@ -341,7 +341,18 @@ func TestEmbeddedBrowserCapacityProtectsBusyTabs(t *testing.T) {
 		t.Fatal("expected CAPACITY when every managed tab is protected")
 	}
 	// Once one idle tab exists, only that idle tab is eligible for eviction.
+	// When every idle tab is busy or protected the request must fail with
+	// CAPACITY rather than evicting any of them.
 	add("idle", 5, nil)
+	h.tabs["idle"].Operation = "browser_click"
+	if _, err := h.newManaged(req); err == nil {
+		t.Fatal("expected CAPACITY when every managed tab is protected")
+	}
+	if h.tabs["idle"] == nil {
+		t.Fatal("busy idle tab was evicted")
+	}
+	// Once one idle tab exists, only that idle tab is eligible for eviction.
+	h.tabs["idle"].Operation = ""
 	created, err := h.newManaged(req)
 	if err != nil {
 		t.Fatal(err)
@@ -353,5 +364,46 @@ func TestEmbeddedBrowserCapacityProtectsBusyTabs(t *testing.T) {
 		if h.tabs[id] == nil {
 			t.Fatalf("protected tab %s was evicted", id)
 		}
+	}
+}
+
+func TestEmbeddedBrowserEvictionPrefersOwningSession(t *testing.T) {
+	h := &browserHost{tabs: map[string]*browserTab{}, starting: true, bridge: &desktopBridge{}}
+	now := time.Now()
+	add := func(id, owner string, ageSeconds int) {
+		h.tabs[id] = &browserTab{host: h, browserState: browserState{TabID: id, Owner: owner}, used: now.Add(-time.Duration(ageSeconds) * time.Second)}
+	}
+	// Other session's idle tab is older, but the requesting session's own idle
+	// tab is preferred so cross-session eviction is a last resort.
+	add("other-old", "s2", 100)
+	add("mine-idle", "s1", 10)
+	add("busy-1", "s1", 60)
+	add("busy-2", "s1", 70)
+	h.tabs["busy-1"].Operation = "browser_click"
+	h.tabs["busy-2"].Operation = "browser_click"
+	h.active = h.tabs["busy-1"]
+	req := browserRequest{Type: "call", SessionID: "s1", TopicID: "topic", Tool: "browser_navigate"}
+	req.Args.URL = "https://example.org/"
+	created, err := h.newManaged(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created == nil {
+		t.Fatal("expected new tab")
+	}
+	if h.tabs["mine-idle"] != nil {
+		t.Fatalf("requesting session's own idle tab should be evicted first: remain=%d", len(h.tabs))
+	}
+	if h.tabs["other-old"] == nil {
+		t.Fatal("cross-session older idle tab should be kept when an own idle tab exists")
+	}
+	// Once no own idle tab is left, the idle tab from another session is
+	// reclaimed to keep the global cap of four.
+	created, err = h.newManaged(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created == nil || h.tabs["other-old"] != nil {
+		t.Fatalf("expected cross-session idle tab evicted: created=%v remain=%d", created != nil, len(h.tabs))
 	}
 }

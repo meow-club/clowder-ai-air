@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser"
 	"github.com/meow-club/clowder-ai-air/internal/library"
@@ -579,10 +581,16 @@ func TestEmbeddedBrowserAutoRegisterConcurrentUninstall(t *testing.T) {
 		srv.Handler().ServeHTTP(rec, req)
 		close(done)
 	}()
+	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
-		go srv.autoRegisterEmbeddedBrowserMCP()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv.autoRegisterEmbeddedBrowserMCP()
+		}()
 	}
 	<-done
+	wg.Wait()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("uninstall failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -648,15 +656,26 @@ func TestEmbeddedBrowserAutoRegisterWaitsOnClose(t *testing.T) {
 	srv := New(st, nil, runtime.NewDefaultRegistry())
 	srv.SetLibraryManager(mgr)
 	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
-	// Schedule on a live server, then close immediately: Server.Close must wait
-	// for the background task and the cancelled lifecycle context must prevent
-	// registration from proceeding.
+
+	// Hold mcpMu so the scheduled auto-register deterministically parks inside
+	// it; Close must then block in bgWG.Wait until the task unwinds, and the
+	// cancelled lifecycle context must keep it from writing to the library.
+	srv.browserState.mcpMu.Lock()
 	srv.scheduleEmbeddedBrowserAutoRegister()
-	if err := srv.Close(); err != nil {
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- srv.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		srv.browserState.mcpMu.Unlock()
+		t.Fatalf("Close returned while the background auto-register task still held mcpMu: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	srv.browserState.mcpMu.Unlock()
+	if err := <-closeDone; err != nil {
 		t.Fatal(err)
 	}
-	// After Close returns, no background auto-register may still be running.
-	srv.lifecycle.bgWG.Wait()
 	v, err := mgr.View()
 	if err != nil {
 		t.Fatal(err)

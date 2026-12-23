@@ -188,6 +188,9 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 	s.browserState.mcpMu.Lock()
 	defer s.browserState.mcpMu.Unlock()
 	ctx := s.lifeCtxOrBg()
+	if ctx.Err() != nil {
+		return
+	}
 	if s.store != nil {
 		optOut, err := s.store.GetSetting(ctx, browserAutoRegisterOptOutKey)
 		if err != nil {
@@ -197,6 +200,9 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 		if strings.TrimSpace(optOut) == "1" {
 			return
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	mgr := s.libMgr()
 	view, err := mgr.View()
@@ -208,6 +214,9 @@ func (s *Server) autoRegisterEmbeddedBrowserMCP() {
 		if m.Name == "clowder-browser" {
 			return
 		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	if _, err := mgr.UpsertBuiltinMCP(library.MCPServer{
 		Name:      "clowder-browser",
@@ -335,27 +344,23 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 	wantRemoveFolder := body.RemoveFolder
 
+	// Serialize opt-out + library withdrawal against concurrent auto-register
+	// only; slow I/O (tab cleanup, folder removal, browser launch) runs outside
+	// the lock so a slow uninstall cannot stall Server.Close's bgWG wait.
 	s.browserState.mcpMu.Lock()
-	mcpLocked := true
-	defer func() {
-		if mcpLocked {
-			s.browserState.mcpMu.Unlock()
-		}
-	}()
-
 	if s.store != nil {
 		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "1"); err != nil {
+			s.browserState.mcpMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
 
-	closedTabs := s.browserState.relay.CleanAll(r.Context())
-
 	mgr := s.libMgr()
 	var syncRes library.SyncResult
 	view, err := mgr.View()
 	if err != nil {
+		s.browserState.mcpMu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -363,6 +368,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		if m.Name == "clowder-browser" {
 			res, derr := mgr.DeleteMCP("clowder-browser")
 			if derr != nil {
+				s.browserState.mcpMu.Unlock()
 				writeErr(w, http.StatusInternalServerError, derr)
 				return
 			}
@@ -370,6 +376,15 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 	}
+	updatedView, err := mgr.View()
+	s.browserState.mcpMu.Unlock()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	updatedView.Problems = syncRes.Problems
+
+	closedTabs := s.browserState.relay.CleanAll(r.Context())
 
 	folderRemoved := false
 	folderRemoveError := ""
@@ -403,14 +418,6 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	updatedView, err := mgr.View()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	updatedView.Problems = syncRes.Problems
-	s.browserState.mcpMu.Unlock()
-	mcpLocked = false
 	resp := map[string]any{
 		"closedTabs":     closedTabs,
 		"folderRemoved":  folderRemoved,
