@@ -124,11 +124,20 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	// Collect pointers while scanning, then copy into a single []Topic sized to
 	// the exact row count. Appending into []Topic with a fixed prefetch cap makes
 	// large Topic structs (552 B today) repeatedly regrow through doubling copies.
-	ptrs := make([]*Topic, 0, prefetchCap)
+	// Cap the pointer slice by prefetchCap or the requested page size, and grow it
+	// lazily on the first row so empty lists stay allocation-light.
+	var ptrs []*Topic
+	capHint := prefetchCap
+	if opts.Limit > 0 && opts.Limit < capHint {
+		capHint = opts.Limit
+	}
 	for rows.Next() {
 		t, err := scanTopicPtr(rows)
 		if err != nil {
 			return nil, err
+		}
+		if ptrs == nil {
+			ptrs = make([]*Topic, 0, capHint)
 		}
 		ptrs = append(ptrs, t)
 	}

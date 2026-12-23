@@ -235,15 +235,6 @@ func TestListTopicsOrderEmptyAndPagination(t *testing.T) {
 	if all[0].ID != pinned.ID {
 		t.Fatalf("first topic = %s, want pinned %s", all[0].ID, pinned.ID)
 	}
-	foundFloated := false
-	for _, tp := range all[1:] {
-		if tp.ID == created[2].ID {
-			foundFloated = true
-		}
-	}
-	if !foundFloated {
-		t.Fatalf("active topic %s missing from list", created[2].ID)
-	}
 	if got := all[1].ID; got != created[2].ID {
 		t.Fatalf("first unpinned topic = %s, want most recently active %s", got, created[2].ID)
 	}
@@ -270,11 +261,12 @@ func TestListTopicsOrderEmptyAndPagination(t *testing.T) {
 	}
 }
 
-// TestListTopicsLargeSliceExactCapAndHydration verifies the 300-topic list
-// (the regression size) keeps exact ordering, per-topic project/pin/effort
-// hydration and attention targets, and that the returned slice capacity is
-// sized to the row count instead of a regrown doubling buffer.
-func TestListTopicsLargeSliceExactCapAndHydration(t *testing.T) {
+// TestListTopicsLargeListHydration verifies the 300-topic list (the regression
+// size) keeps full coverage, per-topic project/preferred-agent/effort/participant
+// hydration and attention targets. Capacity is intentionally not asserted: it is
+// not part of the list contract, and the regression is guarded by
+// BenchmarkListTopics300 and Core Perf Diff instead.
+func TestListTopicsLargeListHydration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "list-topics-large.db"))
@@ -313,9 +305,6 @@ func TestListTopicsLargeSliceExactCapAndHydration(t *testing.T) {
 	}
 	if len(listed) != n {
 		t.Fatalf("ListTopics returned %d topics, want %d", len(listed), n)
-	}
-	if cap(listed) != n {
-		t.Fatalf("ListTopics result cap = %d, want exact %d", cap(listed), n)
 	}
 	seen := make(map[string]bool, n)
 	for _, tp := range listed {
