@@ -518,25 +518,35 @@ type WorkCardRef struct {
 	Version   int      `json:"version"`
 	FileName  string   `json:"fileName"`
 	Note      string   `json:"note,omitempty"`
+	ItemCount int      `json:"itemCount,omitempty"`
+}
+
+// WorkImageItem describes one ordered member of an image gallery version.
+type WorkImageItem struct {
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size"`
 }
 
 // WorkVersion represents an immutable snapshot version of a published work.
 type WorkVersion struct {
-	ID             string    `json:"id"`
-	WorkID         string    `json:"workId"`
-	Version        int       `json:"version"`
-	FileName       string    `json:"fileName"`
-	MimeType       string    `json:"mimeType"`
-	SizeBytes      int64     `json:"sizeBytes"`
-	Note           string    `json:"note,omitempty"`
-	Excerpt        string    `json:"excerpt,omitempty"`
-	SourcePath     string    `json:"sourcePath,omitempty"`
-	StorageRelPath string    `json:"-"`
-	MessageID      string    `json:"messageId,omitempty"`
-	AgentID        string    `json:"agentId,omitempty"`
-	AgentName      string    `json:"agentName,omitempty"`
-	RawURL         string    `json:"rawUrl,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID             string          `json:"id"`
+	WorkID         string          `json:"workId"`
+	Version        int             `json:"version"`
+	FileName       string          `json:"fileName"`
+	MimeType       string          `json:"mimeType"`
+	SizeBytes      int64           `json:"sizeBytes"`
+	Note           string          `json:"note,omitempty"`
+	Excerpt        string          `json:"excerpt,omitempty"`
+	SourcePath     string          `json:"sourcePath,omitempty"`
+	StorageRelPath string          `json:"-"`
+	MessageID      string          `json:"messageId,omitempty"`
+	AgentID        string          `json:"agentId,omitempty"`
+	AgentName      string          `json:"agentName,omitempty"`
+	RawURL         string          `json:"rawUrl,omitempty"`
+	ItemCount      int             `json:"itemCount,omitempty"`
+	Items          []WorkImageItem `json:"items,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
 }
 
 // Work represents an explicitly published deliverable in the global works library.

@@ -96,6 +96,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE agents DROP COLUMN persona`,
 	`ALTER TABLE topics DROP COLUMN auto_hops_used`,
 	`ALTER TABLE cat_group_members ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE work_versions ADD COLUMN image_items_json TEXT NOT NULL DEFAULT ''`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

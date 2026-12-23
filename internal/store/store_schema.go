@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS work_versions (
 	excerpt TEXT NOT NULL DEFAULT '',
 	source_path TEXT NOT NULL DEFAULT '',
 	storage_rel_path TEXT NOT NULL,
+	image_items_json TEXT NOT NULL DEFAULT '',
 	message_id TEXT NOT NULL DEFAULT '',
 	agent_id TEXT NOT NULL DEFAULT '',
 	agent_name TEXT NOT NULL DEFAULT '',

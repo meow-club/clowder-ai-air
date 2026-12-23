@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,6 +31,9 @@ type PublishWorkParams struct {
 	Excerpt     string
 	SourcePath  string
 	MessageID   string
+	// ImageItems lists the ordered members of an image gallery version. Empty means a
+	// normal single-file version (image_items_json stays '' and ItemCount stays 0).
+	ImageItems []WorkImageItem
 }
 
 // ListWorksFilter constrains ListWorks queries.
@@ -138,6 +142,10 @@ func (s *Store) PublishWork(
 		AgentName:      strings.TrimSpace(p.AgentName),
 		CreatedAt:      now,
 	}
+	if items := normalizeWorkImageItems(p.ImageItems); len(items) > 0 {
+		ver.Items = items
+		ver.ItemCount = len(items)
+	}
 	if err := insertWorkVersionTx(ctx, tx, ver, nowStr); err != nil {
 		return Work{}, WorkVersion{}, err
 	}
@@ -177,6 +185,42 @@ func normalizePublishWorkParams(p *PublishWorkParams) error {
 		p.MimeType = "application/octet-stream"
 	}
 	return nil
+}
+
+func normalizeWorkImageItems(items []WorkImageItem) []WorkImageItem {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]WorkImageItem, 0, len(items))
+	for _, it := range items {
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			return nil
+		}
+		out = append(out, WorkImageItem{Name: name, Mime: strings.TrimSpace(it.Mime), Size: it.Size})
+	}
+	return out
+}
+
+// encodeWorkImageItems serializes gallery members into the sparse image_items_json
+// column; single-file versions keep the column empty.
+func encodeWorkImageItems(items []WorkImageItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return marshalJSON(items, "")
+}
+
+func decodeWorkImageItems(raw string) []WorkImageItem {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var items []WorkImageItem
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return nil
+	}
+	return items
 }
 
 func resolvePublishedWorkTx(ctx context.Context, tx *sql.Tx, p PublishWorkParams, now time.Time) (Work, bool, error) {
@@ -263,10 +307,12 @@ func insertWorkVersionTx(ctx context.Context, tx *sql.Tx, ver WorkVersion, nowSt
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO work_versions (
 			id, work_id, version, file_name, mime_type, size_bytes, note, excerpt,
-			source_path, storage_rel_path, message_id, agent_id, agent_name, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			source_path, storage_rel_path, message_id, agent_id, agent_name, created_at,
+			image_items_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ver.ID, ver.WorkID, ver.Version, ver.FileName, ver.MimeType, ver.SizeBytes, ver.Note, ver.Excerpt,
 		ver.SourcePath, ver.StorageRelPath, ver.MessageID, ver.AgentID, ver.AgentName, nowStr,
+		encodeWorkImageItems(ver.Items),
 	)
 	return err
 }
@@ -283,7 +329,17 @@ func NewWorkCardRef(work Work, version WorkVersion) WorkCardRef {
 		Version:   version.Version,
 		FileName:  version.FileName,
 		Note:      version.Note,
+		ItemCount: workItemCount(version),
 	}
+}
+
+// workItemCount returns the number of gallery members for a version; 0 means a
+// normal single-file version.
+func workItemCount(v WorkVersion) int {
+	if v.ItemCount > 0 {
+		return v.ItemCount
+	}
+	return len(v.Items)
 }
 
 // SetWorkVersionMessageID binds the published version to the topic notification message ID.
@@ -316,7 +372,8 @@ func (s *Store) ListWorks(ctx context.Context, f ListWorksFilter) ([]Work, error
 			w.id, w.slug, w.title, w.kind, w.topic_id, w.topic_title, w.project_name,
 			w.agent_id, w.agent_name, w.latest_version, w.created_at, w.updated_at,
 			v.id, v.version, v.file_name, v.mime_type, v.size_bytes, v.note, v.excerpt,
-			v.source_path, v.storage_rel_path, v.message_id, v.agent_id, v.agent_name, v.created_at
+			v.source_path, v.storage_rel_path, v.message_id, v.agent_id, v.agent_name, v.created_at,
+			CASE WHEN v.image_items_json IS NULL OR v.image_items_json = '' THEN NULL ELSE json_array_length(v.image_items_json) END
 		FROM works w
 		LEFT JOIN work_versions v ON v.work_id = w.id AND v.version = w.latest_version`
 	if len(conds) > 0 {
@@ -338,13 +395,13 @@ func (s *Store) ListWorks(ctx context.Context, f ListWorksFilter) ([]Work, error
 		var w Work
 		var kindRaw, wCreated, wUpdated string
 		var vID, vFileName, vMime, vNote, vExcerpt, vSource, vStorage, vMsgID, vAgentID, vAgentName, vCreated sql.NullString
-		var vVer, vSize sql.NullInt64
+		var vVer, vSize, vItemCount sql.NullInt64
 
 		err := rows.Scan(
 			&w.ID, &w.Slug, &w.Title, &kindRaw, &w.TopicID, &w.TopicTitle, &w.ProjectName,
 			&w.AgentID, &w.AgentName, &w.LatestVersion, &wCreated, &wUpdated,
 			&vID, &vVer, &vFileName, &vMime, &vSize, &vNote, &vExcerpt,
-			&vSource, &vStorage, &vMsgID, &vAgentID, &vAgentName, &vCreated,
+			&vSource, &vStorage, &vMsgID, &vAgentID, &vAgentName, &vCreated, &vItemCount,
 		)
 		if err != nil {
 			return nil, err
@@ -367,6 +424,10 @@ func (s *Store) ListWorks(ctx context.Context, f ListWorksFilter) ([]Work, error
 				MessageID:      vMsgID.String,
 				AgentID:        vAgentID.String,
 				AgentName:      vAgentName.String,
+			}
+			if vItemCount.Valid && vItemCount.Int64 > 0 {
+				// List projections only carry the gallery member count, never the member list.
+				ver.ItemCount = int(vItemCount.Int64)
 			}
 			ver.CreatedAt, _ = time.Parse(time.RFC3339Nano, vCreated.String)
 			w.Latest = &ver
@@ -417,7 +478,8 @@ func (s *Store) GetWork(ctx context.Context, idOrSlug string) (Work, error) {
 func (s *Store) ListWorkVersions(ctx context.Context, workID string) ([]WorkVersion, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, work_id, version, file_name, mime_type, size_bytes, note, excerpt,
-		       source_path, storage_rel_path, message_id, agent_id, agent_name, created_at
+		       source_path, storage_rel_path, message_id, agent_id, agent_name, created_at,
+		       image_items_json
 		FROM work_versions
 		WHERE work_id = ?
 		ORDER BY version DESC`, workID)
@@ -429,15 +491,19 @@ func (s *Store) ListWorkVersions(ctx context.Context, workID string) ([]WorkVers
 	out := []WorkVersion{}
 	for rows.Next() {
 		var v WorkVersion
-		var createdRaw string
+		var createdRaw, itemsRaw string
 		if err := rows.Scan(
 			&v.ID, &v.WorkID, &v.Version, &v.FileName, &v.MimeType, &v.SizeBytes,
 			&v.Note, &v.Excerpt, &v.SourcePath, &v.StorageRelPath, &v.MessageID,
-			&v.AgentID, &v.AgentName, &createdRaw,
+			&v.AgentID, &v.AgentName, &createdRaw, &itemsRaw,
 		); err != nil {
 			return nil, err
 		}
 		v.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		if items := decodeWorkImageItems(itemsRaw); len(items) > 0 {
+			v.Items = items
+			v.ItemCount = len(items)
+		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
@@ -446,16 +512,17 @@ func (s *Store) ListWorkVersions(ctx context.Context, workID string) ([]WorkVers
 // GetWorkVersion fetches a specific version record of a work.
 func (s *Store) GetWorkVersion(ctx context.Context, workID string, version int) (WorkVersion, error) {
 	var v WorkVersion
-	var createdRaw string
+	var createdRaw, itemsRaw string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, work_id, version, file_name, mime_type, size_bytes, note, excerpt,
-		       source_path, storage_rel_path, message_id, agent_id, agent_name, created_at
+		       source_path, storage_rel_path, message_id, agent_id, agent_name, created_at,
+		       image_items_json
 		FROM work_versions
 		WHERE work_id = ? AND version = ?`, workID, version,
 	).Scan(
 		&v.ID, &v.WorkID, &v.Version, &v.FileName, &v.MimeType, &v.SizeBytes,
 		&v.Note, &v.Excerpt, &v.SourcePath, &v.StorageRelPath, &v.MessageID,
-		&v.AgentID, &v.AgentName, &createdRaw,
+		&v.AgentID, &v.AgentName, &createdRaw, &itemsRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkVersion{}, ErrNotFound
@@ -464,6 +531,10 @@ func (s *Store) GetWorkVersion(ctx context.Context, workID string, version int) 
 		return WorkVersion{}, err
 	}
 	v.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	if items := decodeWorkImageItems(itemsRaw); len(items) > 0 {
+		v.Items = items
+		v.ItemCount = len(items)
+	}
 	return v, nil
 }
 

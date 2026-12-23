@@ -145,10 +145,20 @@ func decorateWorkURLs(w *store.Work) {
 	}
 	if w.Latest != nil {
 		w.Latest.RawURL = fmt.Sprintf("/api/v1/works/%s/versions/%d/raw", url.PathEscape(w.ID), w.Latest.Version)
+		w.Latest.ItemCount = workVersionItemCount(*w.Latest)
 	}
 	for i := range w.Versions {
 		w.Versions[i].RawURL = fmt.Sprintf("/api/v1/works/%s/versions/%d/raw", url.PathEscape(w.ID), w.Versions[i].Version)
+		w.Versions[i].ItemCount = workVersionItemCount(w.Versions[i])
 	}
+}
+
+// workVersionItemCount mirrors store's gallery member count projection (0 = single file).
+func workVersionItemCount(v store.WorkVersion) int {
+	if v.ItemCount > 0 {
+		return v.ItemCount
+	}
+	return len(v.Items)
 }
 
 func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +210,12 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxWorkMediaBytes+512*1024)
+	galleryMode := r.URL.Query().Get("gallery") == "1" || strings.EqualFold(r.URL.Query().Get("gallery"), "true")
+	maxUploadBody := int64(maxWorkMediaBytes + 512*1024)
+	if galleryMode {
+		maxUploadBody = maxWorkGalleryBytes + workGalleryMultipartSlack
+	}
+	r.Body = http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxUploadBody)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		if hasHostPathError(err) {
 			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))
@@ -213,6 +228,10 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 
+	if galleryMode || (r.MultipartForm != nil && len(r.MultipartForm.File["file"]) > 1) {
+		s.handlePublishWorkGallery(w, r, worksRoot)
+		return
+	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("missing multipart field 'file'"))
@@ -239,9 +258,52 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, result)
 }
 
+// handlePublishWorkGallery collects the repeated multipart "file" fields in request order,
+// then validates/publishes them as one immutable gallery version.
+func (s *Server) handlePublishWorkGallery(w http.ResponseWriter, r *http.Request, worksRoot string) {
+	headers := r.MultipartForm.File["file"]
+	if len(headers) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("missing multipart field 'file'"))
+		return
+	}
+	files := make([]workUploadFile, 0, len(headers))
+	for _, hdr := range headers {
+		f, err := hdr.Open()
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("failed to open uploaded file"))
+			return
+		}
+		defer f.Close()
+		files = append(files, workUploadFile{FileName: hdr.Filename, File: f})
+	}
+	silent := strings.TrimSpace(r.FormValue("silent"))
+	openInApp := strings.TrimSpace(r.FormValue("open"))
+	sourcePath := r.FormValue("sourcePath")
+	if relay.IsRemoteTunnel(r.Context()) {
+		sourcePath = ""
+	}
+	result, status, err := s.publishWorkGallery(r.Context(), workPublishInput{
+		Root: worksRoot, Files: files, TopicID: r.FormValue("topicId"), AgentID: r.FormValue("agentId"),
+		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: sourcePath,
+		Silent: silent == "1" || strings.EqualFold(silent, "true"),
+		Open:   openInApp == "1" || strings.EqualFold(openInApp, "true"),
+	})
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
+}
+
+type workUploadFile struct {
+	FileName string
+	File     io.Reader
+}
+
 type workPublishInput struct {
 	Root, FileName, TopicID, AgentID, Slug, Title, Note, SourcePath string
 	File                                                            io.Reader
+	Files                                                           []workUploadFile
 	Silent                                                          bool
 	Open                                                            bool
 	AllowMissingTopic                                               bool
@@ -598,9 +660,33 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	_, ver, resolved, status, err := s.resolveWorkVersionSnapshot(r, worksRoot)
+	work, ver, status, err := s.resolveWorkVersion(r)
 	if err != nil {
 		writeErr(w, status, err)
+		return
+	}
+	q := r.URL.Query()
+	download := q.Get("download") == "1" || q.Get("download") == "true"
+
+	// An on-demand ZIP of the whole gallery is streamed straight from the immutable snapshot
+	// directory; no second archive is persisted and images keep their original bytes.
+	if (q.Get("bundle") == "zip" || q.Get("bundle") == "1") && len(ver.Items) > 0 {
+		if q.Get("item") != "" {
+			writeErr(w, http.StatusBadRequest, errors.New("bundle=zip cannot be combined with item"))
+			return
+		}
+		s.serveGalleryZip(w, r, work, ver)
+		return
+	}
+
+	itemIndex, idxErr := parseWorkItemIndex(q.Get("item"))
+	if idxErr != nil {
+		writeErr(w, http.StatusBadRequest, idxErr)
+		return
+	}
+	target, resolved, itemStatus, itemErr := resolveRequestedItem(worksRoot, work, ver, itemIndex)
+	if itemErr != nil {
+		writeErr(w, itemStatus, itemErr)
 		return
 	}
 
@@ -621,8 +707,10 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(ver.FileName))
-	contentType := strings.TrimSpace(ver.MimeType)
+	// Security headers are derived strictly from the requested immutable member's own file
+	// extension and MIME type—never from the mutable work-level Kind of the latest version.
+	ext := strings.ToLower(filepath.Ext(target.Name))
+	contentType := strings.TrimSpace(target.Mime)
 	if contentType == "" {
 		if m, ok := deterministicAttachmentMIME(ext); ok {
 			contentType = m
@@ -638,16 +726,13 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("Content-Type", contentType)
 
-	// Security headers are derived strictly from the requested immutable version's own file
-	// extension and MIME type—never from the mutable work-level Kind of the latest version.
-	download := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
 	switch {
 	case download:
 		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
-		w.Header().Set("Content-Disposition", attachmentContentDisposition(ver.FileName))
+		w.Header().Set("Content-Disposition", attachmentContentDisposition(target.Name))
 	case isNonHTMLActiveDocument(ext, contentType):
 		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
-		w.Header().Set("Content-Disposition", attachmentContentDisposition(ver.FileName))
+		w.Header().Set("Content-Disposition", attachmentContentDisposition(target.Name))
 	case ext == ".svg" || mediaType == "image/svg+xml":
 		w.Header().Set("Content-Security-Policy", workSVGSandboxCSP)
 	case mediaType == "text/html" || ext == ".html" || ext == ".htm":
@@ -660,7 +745,7 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 	}
 
-	http.ServeContent(w, r, ver.FileName, info.ModTime(), f)
+	http.ServeContent(w, r, target.Name, info.ModTime(), f)
 }
 
 func (s *Server) engineWorksRoot() (string, error) {

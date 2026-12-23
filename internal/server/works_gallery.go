@@ -1,0 +1,382 @@
+package server
+
+import (
+	"archive/zip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+// Image gallery publication bounds (PR 1: server/API only).
+const (
+	maxWorkGalleryItems = 100
+	maxWorkGalleryBytes = 64 * 1024 * 1024 // 64 MiB for the whole gallery
+	// multipart overhead margin on top of the 64 MiB gallery payload.
+	workGalleryMultipartSlack = 4 * 1024 * 1024
+)
+
+// workGalleryImageMIMEs maps the regular bitmap extensions accepted as gallery members.
+// SVG stays out of galleries so active XML content never enters the image path.
+var workGalleryImageMIMEs = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+}
+
+// detectRegularImageMIME verifies that the file head really is one of the regular bitmap
+// formats accepted by the gallery (extension alone is never trusted).
+func detectRegularImageMIME(ext string, head []byte) (string, bool) {
+	switch ext {
+	case ".png":
+		return "image/png", len(head) >= 8 && string(head[:8]) == "\x89PNG\r\n\x1a\n"
+	case ".jpg", ".jpeg":
+		return "image/jpeg", len(head) >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF
+	case ".gif":
+		return "image/gif", len(head) >= 6 && (string(head[:6]) == "GIF87a" || string(head[:6]) == "GIF89a")
+	case ".webp":
+		return "image/webp", len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP"
+	default:
+		return "", false
+	}
+}
+
+// galleryItemFileName mirrors the snapshot on-disk name: zero-padded ordered index plus the
+// sanitized original base name (keeps every member recognizable inside the ZIP bundle).
+func galleryItemFileName(index int, name string) string {
+	return fmt.Sprintf("%03d-%s", index+1, name)
+}
+
+// stageWorkGalleryItem stages one uploaded gallery member to a temp file after verifying
+// its extension and real file signature, enforcing the per-item 32 MiB limit.
+func stageWorkGalleryItem(worksRoot, rawName string, file io.Reader) (tmpPath string, item store.WorkImageItem, status int, err error) {
+	name := sanitizeWorkFileName(rawName)
+	if name == "" || name == "work.bin" {
+		return "", store.WorkImageItem{}, http.StatusBadRequest, fmt.Errorf("invalid gallery file name %q", rawName)
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	if _, ok := workGalleryImageMIMEs[ext]; !ok {
+		return "", store.WorkImageItem{}, http.StatusBadRequest,
+			fmt.Errorf("gallery member %q is not a supported image type (png, jpg, jpeg, gif, webp)", name)
+	}
+	head, headStatus, headErr := readWorkHead(file)
+	if headErr != nil {
+		return "", store.WorkImageItem{}, headStatus, headErr
+	}
+	mimeType, ok := detectRegularImageMIME(ext, head)
+	if !ok {
+		return "", store.WorkImageItem{}, http.StatusBadRequest,
+			fmt.Errorf("gallery member %q content does not match its image extension", name)
+	}
+	if err := os.MkdirAll(worksRoot, 0o700); err != nil {
+		status, safeErr := sanitizeStorageWriteError(err, "failed to prepare work storage directory")
+		return "", store.WorkImageItem{}, status, safeErr
+	}
+	tmpFile, err := os.CreateTemp(worksRoot, ".upload-*")
+	if err != nil {
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", store.WorkImageItem{}, status, safeErr
+	}
+	tmpPath = tmpFile.Name()
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = procutil.Remove(tmpPath)
+	}
+	writtenHead, err := tmpFile.Write(head)
+	if err != nil {
+		cleanup()
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", store.WorkImageItem{}, status, safeErr
+	}
+	writtenTail, err := io.Copy(tmpFile, io.LimitReader(file, maxWorkFileBytes-int64(writtenHead)+1))
+	if err != nil {
+		cleanup()
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return "", store.WorkImageItem{}, http.StatusRequestEntityTooLarge,
+				fmt.Errorf("gallery member %q exceeds limit of %d MB for images", name, maxWorkFileBytes/(1024*1024))
+		}
+		if hasHostPathError(err) {
+			status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+			return "", store.WorkImageItem{}, status, safeErr
+		}
+		return "", store.WorkImageItem{}, http.StatusBadRequest, errors.New("failed to read uploaded file")
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = procutil.Remove(tmpPath)
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", store.WorkImageItem{}, status, safeErr
+	}
+	totalSize := int64(writtenHead) + writtenTail
+	if totalSize > maxWorkFileBytes {
+		_ = procutil.Remove(tmpPath)
+		return "", store.WorkImageItem{}, http.StatusRequestEntityTooLarge,
+			fmt.Errorf("gallery member %q exceeds limit of %d MB for images", name, maxWorkFileBytes/(1024*1024))
+	}
+	return tmpPath, store.WorkImageItem{Name: name, Mime: mimeType, Size: totalSize}, 0, nil
+}
+
+type stagedGalleryItem struct {
+	tmpPath  string
+	item     store.WorkImageItem
+	fileName string // ordered on-disk name inside the version snapshot directory
+}
+
+// publishWorkGallery publishes an ordered image gallery as one immutable work version.
+// All members are validated and staged outside the SQLite transaction; then the whole
+// snapshot directory is materialized atomically and rolled back on any failure.
+func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (workPublication, int, error) {
+	files := in.Files
+	if len(files) < 2 {
+		return workPublication{}, http.StatusBadRequest, errors.New("gallery requires at least 2 image files")
+	}
+	if len(files) > maxWorkGalleryItems {
+		return workPublication{}, http.StatusBadRequest,
+			fmt.Errorf("gallery supports at most %d images", maxWorkGalleryItems)
+	}
+
+	topicID, topicTitle, projectName, status, err := s.resolveWorkTopicMeta(ctx, in.TopicID, in.AllowMissingTopic)
+	if err != nil {
+		return workPublication{}, status, err
+	}
+	agentID, agentName := s.resolveWorkAgentMeta(ctx, in.AgentID)
+
+	staged := make([]stagedGalleryItem, 0, len(files))
+	defer func() {
+		for i := range staged {
+			if staged[i].tmpPath != "" {
+				_ = procutil.Remove(staged[i].tmpPath)
+				staged[i].tmpPath = ""
+			}
+		}
+	}()
+
+	var totalSize int64
+	for i, f := range files {
+		tmpPath, item, stStatus, stErr := stageWorkGalleryItem(in.Root, f.FileName, f.File)
+		if stErr != nil {
+			return workPublication{}, stStatus, stErr
+		}
+		totalSize += item.Size
+		staged = append(staged, stagedGalleryItem{
+			tmpPath:  tmpPath,
+			item:     item,
+			fileName: galleryItemFileName(i, item.Name),
+		})
+		if totalSize > maxWorkGalleryBytes {
+			return workPublication{}, http.StatusRequestEntityTooLarge,
+				fmt.Errorf("gallery exceeds total limit of %d MB", maxWorkGalleryBytes/(1024*1024))
+		}
+	}
+
+	cover := staged[0]
+	workItems := make([]store.WorkImageItem, 0, len(staged))
+	for _, st := range staged {
+		workItems = append(workItems, st.item)
+	}
+	slug, title := buildWorkSlugAndTitle(in.Slug, in.Title, topicID, cover.item.Name)
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
+	if err := store.CheckMaxRunes("note", in.Note, store.MaxSummaryRunes); err != nil {
+		return workPublication{}, http.StatusBadRequest, err
+	}
+
+	var createdWorkDir, createdVersionDir string
+	work, ver, err := s.store.PublishWork(ctx, store.PublishWorkParams{
+		Slug: slug, Title: title, Kind: store.WorkKindImage,
+		TopicID: topicID, TopicTitle: topicTitle, ProjectName: projectName,
+		AgentID: agentID, AgentName: agentName,
+		FileName: cover.item.Name, MimeType: cover.item.Mime,
+		Note: strings.TrimSpace(in.Note), SourcePath: strings.TrimSpace(in.SourcePath),
+		ImageItems: workItems,
+	}, func(workID string, version int) (string, int64, error) {
+		workDir := filepath.Join(in.Root, workID)
+		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
+		versionDir := filepath.Join(in.Root, relDir)
+		if _, statErr := os.Stat(workDir); errors.Is(statErr, os.ErrNotExist) {
+			createdWorkDir = workDir
+		}
+		if mkErr := os.MkdirAll(versionDir, 0o700); mkErr != nil {
+			return "", 0, mkErr
+		}
+		createdVersionDir = versionDir
+		renameFn := s.osHooks.workSnapshotRename
+		if renameFn == nil {
+			renameFn = procutil.RenameWithRetry
+		}
+		for i := range staged {
+			st := &staged[i]
+			destPath := filepath.Join(versionDir, st.fileName)
+			if mvErr := renameFn(st.tmpPath, destPath); mvErr != nil {
+				return "", 0, mvErr
+			}
+			st.tmpPath = ""
+		}
+		return filepath.ToSlash(filepath.Join(relDir, cover.fileName)), totalSize, nil
+	})
+	if err != nil {
+		if createdVersionDir != "" {
+			_ = procutil.RemoveAll(createdVersionDir)
+		}
+		if createdWorkDir != "" {
+			_ = procutil.Remove(createdWorkDir)
+		}
+		if errors.Is(err, store.ErrFieldTooLong) {
+			return workPublication{}, http.StatusBadRequest, err
+		}
+		if hasHostPathError(err) || strings.Contains(err.Error(), in.Root) {
+			status, safeErr := sanitizeStorageWriteError(err, "failed to save work snapshot")
+			return workPublication{}, status, safeErr
+		}
+		return workPublication{}, http.StatusInternalServerError, err
+	}
+
+	if topicID != "" && !in.Silent {
+		s.attachWorkCardToTopic(ctx, topicID, agentID, agentName, &work, &ver)
+	}
+	if fullWork, gErr := s.store.GetWork(ctx, work.ID); gErr == nil {
+		work = fullWork
+	}
+	s.decorateWork(&work)
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "work_published", Data: work})
+	if in.Open {
+		s.publishWorkOpenEvent(work, ver.Version, topicID)
+	}
+	return workPublication{work, ver, ver.MessageID}, http.StatusCreated, nil
+}
+
+// parseWorkItemIndex reads the optional 1-based gallery item selector. Returns 0 when absent.
+func parseWorkItemIndex(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > maxWorkGalleryItems {
+		return 0, fmt.Errorf("invalid item index %q (expected 1..%d)", raw, maxWorkGalleryItems)
+	}
+	return n, nil
+}
+
+// galleryVersionDir derives the immutable snapshot directory (works/<workId>/v<N>) from the
+// version manifest, ignoring StorageRelPath's file component.
+func galleryVersionDir(workID string, ver store.WorkVersion) string {
+	return filepath.ToSlash(filepath.Join(workID, fmt.Sprintf("v%d", ver.Version)))
+}
+
+// resolveGalleryItemPath maps a manifest member to a snapshot file strictly through the
+// version manifest and procutil.ResolveWithinRoot (never a caller supplied relative path).
+func resolveGalleryItemPath(worksRoot, relDir, fileName string) (string, int, error) {
+	resolved, err := procutil.ResolveWithinRoot(worksRoot, filepath.ToSlash(filepath.Join(relDir, fileName)), procutil.ResolveRootOptions{RequireExisting: true})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", http.StatusNotFound, fmt.Errorf("snapshot file %q missing", fileName)
+		}
+		return "", http.StatusForbidden, errors.New("invalid work snapshot path")
+	}
+	return resolved, 0, nil
+}
+
+// resolveRequestedItem resolves the requested gallery member for raw?item=N.
+// A zero index means "no item selector": gallery versions fall back to the cover (first
+// member) so legacy clients never white-screen, and single-file versions keep their
+// existing StorageRelPath behavior. For a normal single-file version item=1 maps to that
+// file and any other index is rejected.
+func resolveRequestedItem(worksRoot string, work store.Work, ver store.WorkVersion, itemIndex int) (store.WorkImageItem, string, int, error) {
+	if len(ver.Items) == 0 {
+		if itemIndex != 0 && itemIndex != 1 {
+			return store.WorkImageItem{}, "", http.StatusBadRequest, errors.New("single-file work version only has item=1")
+		}
+		resolved, err := procutil.ResolveWithinRoot(worksRoot, ver.StorageRelPath, procutil.ResolveRootOptions{RequireExisting: true})
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return store.WorkImageItem{}, "", http.StatusNotFound, errors.New("snapshot file missing")
+			}
+			return store.WorkImageItem{}, "", http.StatusForbidden, errors.New("invalid work snapshot path")
+		}
+		return store.WorkImageItem{Name: ver.FileName, Mime: ver.MimeType}, resolved, 0, nil
+	}
+	if itemIndex == 0 {
+		itemIndex = 1
+	}
+	if itemIndex < 1 || itemIndex > len(ver.Items) {
+		return store.WorkImageItem{}, "", http.StatusBadRequest,
+			fmt.Errorf("gallery item index %d out of range (1..%d)", itemIndex, len(ver.Items))
+	}
+	target := ver.Items[itemIndex-1]
+	resolved, status, err := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(itemIndex-1, target.Name))
+	return target, resolved, status, err
+}
+
+// serveGalleryZip streams the ordered gallery members as an on-demand ZIP archive
+// (store method: images are already compressed; nothing is buffered in memory or on disk).
+func (s *Server) serveGalleryZip(w http.ResponseWriter, r *http.Request, work store.Work, ver store.WorkVersion) {
+	worksRoot, err := s.engineWorksRoot()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	items := ver.Items
+	resolved := make([]string, len(items))
+	for i, item := range items {
+		path, status, err := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(i, item.Name))
+		if err != nil {
+			writeErr(w, status, err)
+			return
+		}
+		resolved[i] = path
+	}
+
+	archiveName := sanitizeWorkFileName(ver.FileName)
+	archiveName = strings.TrimSuffix(archiveName, filepath.Ext(archiveName))
+	if archiveName == "" || archiveName == "work.bin" {
+		archiveName = "gallery"
+	}
+	archiveName += ".zip"
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
+	w.Header().Set("Content-Disposition", attachmentContentDisposition(archiveName))
+
+	zw := zip.NewWriter(w)
+	defer func() { _ = zw.Close() }()
+	for i, item := range items {
+		f, err := os.Open(resolved[i])
+		if err != nil {
+			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
+			return
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || info.IsDir() {
+			_ = f.Close()
+			writeErr(w, http.StatusNotFound, errors.New("snapshot file unavailable"))
+			return
+		}
+		header := &zip.FileHeader{Name: galleryItemFileName(i, item.Name), Method: zip.Store}
+		header.Modified = info.ModTime()
+		entry, err := zw.CreateHeader(header)
+		if err != nil {
+			_ = f.Close()
+			return
+		}
+		_, copyErr := io.Copy(entry, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return
+		}
+	}
+}
