@@ -231,7 +231,6 @@ jobs:
           import { readFileSync, appendFileSync } from 'node:fs'
           import { isNonTestSource } from './scripts/health/analyzer.mjs'
 
-          const I18N_PATH_RE = /(?:^|\/)(?:i18n|locales?)(?:\/|\.[^/]+$)/i
           const records = readFileSync(process.env.RUNNER_TEMP + '/numstat', 'utf8')
           let net = 0, darwin = false
           for (const record of records.split('\0')) {
@@ -244,7 +243,7 @@ jobs:
                 (/^cmd\/clowder-desktop\/[^/]*\.go$/.test(rel) && !rel.includes('_windows'))) {
               darwin = true
             }
-            if (added !== '-' && deleted !== '-' && isNonTestSource(rel) && !I18N_PATH_RE.test(rel)) {
+            if (added !== '-' && deleted !== '-' && isNonTestSource(rel)) {
               net += Number(added) - Number(deleted)
             }
           }
@@ -277,7 +276,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ -n "$GUARD_FILES" ]; then
-            echo "::warning title=架构守卫文件变更::本 PR 修改了守卫测试（$(echo "$GUARD_FILES" | paste -sd ', ' -)），合并前请重点核对未放宽红线门禁。"
+            echo "::warning title=架构守卫文件变更::本次变更涉及治理文件（$(echo "$GUARD_FILES" | paste -sd ', ' -)），请重点核对未放宽红线门禁。"
           fi
 
           {
@@ -341,7 +340,7 @@ jobs:
           fi
 
           if (( NET_BIZ_LOC > 800 )); then
-            if ! LABELS="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels?per_page=100" --jq '[.[].name]')"; then
+            if ! LABELS="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.labels[].name]')"; then
               echo "::warning::Using labels from the original PR event"
               LABELS="$PR_LABELS_JSON"
             fi
