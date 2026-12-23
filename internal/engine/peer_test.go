@@ -334,8 +334,8 @@ func TestCrossTopicHopFuseStopsPingPong(t *testing.T) {
 	// Simulate sender slot in Topic A already at MaxCrossTopicDMHops.
 	eng.mu.Lock()
 	eng.slots[slotKey{topicID: topicA.ID, agentID: "claude"}] = &agentSlot{
-		busy:     true,
-		hopDepth: MaxCrossTopicDMHops,
+		busy:          true,
+		crossTopicHop: MaxCrossTopicDMHops,
 	}
 	eng.mu.Unlock()
 	defer func() {
@@ -354,6 +354,276 @@ func TestCrossTopicHopFuseStopsPingPong(t *testing.T) {
 	if !errors.Is(err, ErrDMQuotaReached) {
 		t.Fatalf("expected ErrDMQuotaReached at hop limit, got %v", err)
 	}
+	gotA, err := st.GetTopic(ctx, topicA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := st.GetTopic(ctx, topicB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotA.DMCountUsed != 0 || gotB.DMCountUsed != 0 {
+		t.Fatalf("expected no quota deducted on hop rejection, got A=%d B=%d", gotA.DMCountUsed, gotB.DMCountUsed)
+	}
+}
+
+func TestCrossTopicDMHopIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("public high hop allows first cross-topic DM and preserves hopDepth", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
+		topicB, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
+
+		key := slotKey{topicID: topicA.ID, agentID: "claude"}
+		s := &agentSlot{busy: true, queue: []queuedTask{{
+			topicID:      topicA.ID,
+			agentID:      "claude",
+			hopDepth:     12,
+			replyChannel: store.ChannelPublic,
+		}}}
+		eng.mu.Lock()
+		eng.slots[key] = s
+		eng.mu.Unlock()
+
+		task, _, cancel, ok := eng.dequeueSlotTask(key, s)
+		if !ok {
+			t.Fatal("expected dequeued task")
+		}
+		defer cancel()
+		eng.mu.Lock()
+		gotHop, gotCross := s.hopDepth, s.crossTopicHop
+		eng.mu.Unlock()
+		if gotHop != 12 || gotCross != 0 {
+			t.Fatalf("expected hopDepth=12 crossTopicHop=0, got hopDepth=%d crossTopicHop=%d", gotHop, gotCross)
+		}
+
+		res, err := eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID:     topicB.ID,
+			FromTopicID: topicA.ID,
+			FromAgentID: "claude",
+			ToAgentID:   "codex",
+			Content:     "first cross-topic DM after long public handoff",
+		})
+		if err != nil {
+			t.Fatalf("expected public high hop not to block first cross-topic DM, got %v", err)
+		}
+		if res.Message.HopDepth != 1 || res.OutMessage == nil || res.OutMessage.HopDepth != 1 {
+			t.Fatalf("expected cross-topic DM hopDepth=1, got in=%d out=%+v", res.Message.HopDepth, res.OutMessage)
+		}
+
+		eng.resetSlotAfterTurn(s, task, store.StatusComplete, false)
+		eng.mu.Lock()
+		afterHop, afterCross := s.hopDepth, s.crossTopicHop
+		delete(eng.slots, key)
+		eng.mu.Unlock()
+		if afterHop != 0 || afterCross != 0 {
+			t.Fatalf("expected reset to zero both depths, got hopDepth=%d crossTopicHop=%d", afterHop, afterCross)
+		}
+		eng.Wait()
+	})
+
+	t.Run("real cross-topic DM allows 4th hop and rejects 5th without quota charge", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
+		topicB, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
+
+		key := slotKey{topicID: topicA.ID, agentID: "claude"}
+		s := &agentSlot{busy: true, queue: []queuedTask{{
+			topicID:        topicA.ID,
+			agentID:        "claude",
+			hopDepth:       MaxCrossTopicDMHops - 1,
+			replyChannel:   store.ChannelDM,
+			replyToTopicID: topicB.ID,
+		}}}
+		eng.mu.Lock()
+		eng.slots[key] = s
+		eng.mu.Unlock()
+
+		task4, _, cancel4, ok := eng.dequeueSlotTask(key, s)
+		if !ok {
+			t.Fatal("expected 4th-hop task")
+		}
+		defer cancel4()
+
+		res, err := eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID:     topicB.ID,
+			FromTopicID: topicA.ID,
+			FromAgentID: "claude",
+			ToAgentID:   "codex",
+			Content:     "4th hop should pass",
+		})
+		if err != nil {
+			t.Fatalf("expected 4th hop to pass, got %v", err)
+		}
+		if res.Message.HopDepth != MaxCrossTopicDMHops {
+			t.Fatalf("expected hopDepth=%d, got %d", MaxCrossTopicDMHops, res.Message.HopDepth)
+		}
+
+		// End turn -> crossTopicHop resets to 0.
+		eng.resetSlotAfterTurn(s, task4, store.StatusComplete, false)
+		eng.mu.Lock()
+		if s.crossTopicHop != 0 || s.hopDepth != 0 {
+			eng.mu.Unlock()
+			t.Fatalf("expected depths cleared after turn, got hop=%d cross=%d", s.hopDepth, s.crossTopicHop)
+		}
+		// Start next real cross-topic DM turn at hop=4 -> 5th hop must be rejected without charging quota.
+		s.queue = []queuedTask{{
+			topicID:        topicA.ID,
+			agentID:        "claude",
+			hopDepth:       MaxCrossTopicDMHops,
+			replyChannel:   store.ChannelDM,
+			replyToTopicID: topicB.ID,
+		}}
+		eng.mu.Unlock()
+
+		task5, _, cancel5, ok := eng.dequeueSlotTask(key, s)
+		if !ok {
+			t.Fatal("expected 5th-hop task")
+		}
+		defer cancel5()
+
+		_, err = eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID:     topicB.ID,
+			FromTopicID: topicA.ID,
+			FromAgentID: "claude",
+			ToAgentID:   "codex",
+			Content:     "5th hop should be rejected",
+		})
+		if !errors.Is(err, ErrDMQuotaReached) {
+			t.Fatalf("expected ErrDMQuotaReached on 5th hop, got %v", err)
+		}
+		gotA, _ := st.GetTopic(ctx, topicA.ID)
+		gotB, _ := st.GetTopic(ctx, topicB.ID)
+		if gotA.DMCountUsed != 1 || gotB.DMCountUsed != 1 {
+			t.Fatalf("expected quota unchanged after 5th hop rejection (1,1), got A=%d B=%d", gotA.DMCountUsed, gotB.DMCountUsed)
+		}
+
+		eng.resetSlotAfterTurn(s, task5, store.StatusComplete, false)
+		eng.mu.Lock()
+		delete(eng.slots, key)
+		eng.mu.Unlock()
+		eng.Wait()
+	})
+
+	t.Run("friend message high hop does not trigger cross-topic fuse", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
+		topicB, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
+
+		key := slotKey{topicID: topicA.ID, agentID: "claude"}
+		s := &agentSlot{busy: true, queue: []queuedTask{{
+			topicID:      topicA.ID,
+			agentID:      "claude",
+			hopDepth:     6, // matches friends.MaxFriendHops
+			replyChannel: store.ChannelPublic,
+		}}}
+		eng.mu.Lock()
+		eng.slots[key] = s
+		eng.mu.Unlock()
+
+		task, _, cancel, ok := eng.dequeueSlotTask(key, s)
+		if !ok {
+			t.Fatal("expected friend-hop task")
+		}
+		defer cancel()
+
+		res, err := eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID:     topicB.ID,
+			FromTopicID: topicA.ID,
+			FromAgentID: "claude",
+			ToAgentID:   "codex",
+			Content:     "cross-topic DM from friend-triggered turn",
+		})
+		if err != nil {
+			t.Fatalf("expected friend high hop not to block cross-topic DM, got %v", err)
+		}
+		if res.Message.HopDepth != 1 {
+			t.Fatalf("expected cross-topic DM hopDepth=1, got %d", res.Message.HopDepth)
+		}
+
+		eng.resetSlotAfterTurn(s, task, store.StatusComplete, false)
+		eng.mu.Lock()
+		delete(eng.slots, key)
+		eng.mu.Unlock()
+		eng.Wait()
+	})
+
+	t.Run("busy steer does not pollute recipient crossTopicHop", func(t *testing.T) {
+		startedB := make(chan struct{})
+		steeredCh := make(chan string, 1)
+		releaseB := make(chan struct{})
+		var once sync.Once
+		eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+			if strings.Contains(req.Prompt, "public work") {
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "working"})
+				once.Do(func() { close(startedB) })
+				select {
+				case msg := <-steerCh:
+					steeredCh <- msg
+				case <-time.After(3 * time.Second):
+				case <-ctx.Done():
+				}
+				<-releaseB
+				return
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
+		topicB, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
+
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: topicB.ID, Content: "@codex public work"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-startedB:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for topic B turn to start")
+		}
+
+		res, err := eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID:     topicB.ID,
+			FromTopicID: topicA.ID,
+			FromAgentID: "claude",
+			ToAgentID:   "codex",
+			Content:     "side note",
+		})
+		if err != nil {
+			t.Fatalf("expected steer delivery to succeed, got %v", err)
+		}
+		if res.Delivered != "steered" {
+			t.Fatalf("expected delivered=steered, got %q", res.Delivered)
+		}
+		select {
+		case <-steeredCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for steer message")
+		}
+
+		eng.mu.Lock()
+		sB := eng.slots[slotKey{topicID: topicB.ID, agentID: "codex"}]
+		var gotHop, gotCross int
+		if sB != nil {
+			gotHop, gotCross = sB.hopDepth, sB.crossTopicHop
+		}
+		eng.mu.Unlock()
+		if sB == nil {
+			t.Fatal("expected active slot for topic B")
+		}
+		if gotHop != 0 || gotCross != 0 {
+			t.Fatalf("expected busy steer to keep recipient hopDepth=0 crossTopicHop=0, got hop=%d cross=%d", gotHop, gotCross)
+		}
+
+		close(releaseB)
+		eng.Wait()
+	})
 }
 
 func waitForTopicSSEEvent(t *testing.T, ch <-chan SSEEvent, wantType string, timeout time.Duration) SSEEvent {

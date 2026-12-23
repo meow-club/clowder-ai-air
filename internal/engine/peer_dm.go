@@ -120,7 +120,7 @@ func (e *Engine) checkAndConsumePeerDMQuota(
 	senderHop := 0
 	e.mu.Lock()
 	if s := e.slots[slotKey{topicID: fromTopic.ID, agentID: fromID}]; s != nil && s.busy {
-		senderHop = s.hopDepth
+		senderHop = s.crossTopicHop
 	}
 	e.mu.Unlock()
 	nextHop := 0
