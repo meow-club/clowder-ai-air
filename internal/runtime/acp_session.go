@@ -68,10 +68,19 @@ func buildACPAgySystemPromptMeta(req RunRequest, supportsAgySysPrompt bool) map[
 }
 
 func (s *acpRunSession) abortConn(conn *jsonrpcConn) {
-	conn.Close()
-	s.procCancel()
+	// Force teardown order: kill the process tree BEFORE closing parent handles
+	// or waiting on any stdin write lock (a full pipe may hold a writer forever).
+	conn.SnapshotTree()
 	conn.Kill()
+	s.procCancel()
+	conn.Close()
 	conn.WaitReaderTimeout(2 * time.Second)
+}
+
+func (s *acpRunSession) activeSessionIDSnapshot() string {
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.activeSessionID
 }
 
 func (s *acpRunSession) jsonrpcHandlers() jsonrpcHandlers {
@@ -394,16 +403,17 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 		s.emitFinal(Event{Kind: EventDone})
 
 	case <-s.ctx.Done():
-		s.handle.mu.Lock()
-		s.handle.closed = true
-		s.handle.mu.Unlock()
 		// Snapshot the full descendant tree BEFORE sending session/cancel so
 		// Store/MSIX children (e.g. Relay's WindowsApps\pwsh.EXE -> PING.EXE)
 		// remain tracked even if the agent kills intermediate shells mid-grace.
+		// Do not take handle.mu or conn.writeMu here: a Steer()/cancel write may
+		// be blocked on a full stdin pipe while holding those locks.
 		conn.SnapshotTree()
 		// Send ACP session/cancel while stdin is still open so compliant CLIs can
 		// abort active turns and child tools cleanly before process tree termination.
-		_ = conn.Notify("session/cancel", map[string]any{"sessionId": sessionID})
+		go func() {
+			_ = conn.Notify("session/cancel", map[string]any{"sessionId": sessionID})
+		}()
 
 		cancelGrace := time.NewTimer(600 * time.Millisecond)
 		select {

@@ -307,17 +307,16 @@ func (tr *turnRunner) handleToolProgress(st *attemptStreamState, ev runtime.Even
 	if st.attempt > 0 && toolID != "" {
 		toolID = fmt.Sprintf("r%d-%s", st.attempt, toolID)
 	}
-	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
-	if isSubagentToolName(ev.ToolName) {
-		if lastLine := lastNonEmptyLine(ev.ToolOutput); lastLine != "" {
-			tr.slot.lastActivity = "子代理 · " + truncateRunes(lastLine, 56)
-		}
-	}
-	startedAt := tr.slot.startedAt
-	tr.e.mu.Unlock()
 	evMsgID, rev, preview, updated := tr.seg.updateToolProgress(toolID, ev.ToolOutput, ev.ToolOutputReplace)
 	if updated {
+		tr.e.mu.Lock()
+		tr.slot.lastEventAt = now
+		if isSubagentToolName(ev.ToolName) {
+			if lastLine := lastNonEmptyLine(ev.ToolOutput); lastLine != "" {
+				tr.slot.lastActivity = "子代理 · " + truncateRunes(lastLine, 56)
+			}
+		}
+		tr.e.mu.Unlock()
 		st.progressEmitter.Emit(toolID, map[string]any{
 			"messageId": evMsgID,
 			"agentId":   tr.agent.ID,
@@ -328,14 +327,22 @@ func (tr *turnRunner) handleToolProgress(st *attemptStreamState, ev runtime.Even
 		}, now)
 	} else if last, ok := st.lastEmptyProgressEmit[toolID]; !ok || now.Sub(last) >= toolProgressEmptySSEThrottle {
 		st.lastEmptyProgressEmit[toolID] = now
+		// Empty/unmodified progress must not advance lastEventAt; broadcast the
+		// existing real timestamp so the UI's silent timer is not falsely refreshed.
+		tr.e.mu.Lock()
+		startedAt := tr.slot.startedAt
+		lastEventAt := tr.slot.lastEventAt
+		tr.e.mu.Unlock()
 		statusData := map[string]any{
-			"agentId":     tr.agent.ID,
-			"status":      "working",
-			"messageId":   tr.seg.currentMsgID(),
-			"lastEventAt": now.Format(time.RFC3339Nano),
+			"agentId":   tr.agent.ID,
+			"status":    "working",
+			"messageId": tr.seg.currentMsgID(),
 		}
 		if !startedAt.IsZero() {
 			statusData["startedAt"] = startedAt.Format(time.RFC3339Nano)
+		}
+		if !lastEventAt.IsZero() {
+			statusData["lastEventAt"] = lastEventAt.Format(time.RFC3339Nano)
 		}
 		tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 			Type: "agent_status",
@@ -488,7 +495,8 @@ func usageAdvanced(prev *store.Usage, ev runtime.Event) bool {
 
 func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event) {
 	nowUTC := time.Now().UTC()
-	if usageAdvanced(st.attemptUsage, ev) {
+	advanced := usageAdvanced(st.attemptUsage, ev)
+	if advanced {
 		st.markOpenToolsModelMoved()
 	}
 	usageModel := strings.TrimSpace(ev.Model)
@@ -510,7 +518,9 @@ func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event)
 		APIDurationMS:    ev.APIDurationMS,
 	}
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = nowUTC
+	if advanced {
+		tr.slot.lastEventAt = nowUTC
+	}
 	tr.e.mu.Unlock()
 	tr.publishLiveUsage(st.attemptUsage)
 }
