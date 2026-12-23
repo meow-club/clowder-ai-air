@@ -1,0 +1,84 @@
+name: Core Perf Diff
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "internal/store/**"
+      - "internal/engine/**"
+      - "internal/server/**"
+      - "internal/runtime/**"
+      - "internal/usage/**"
+      - "scripts/bench/perf_diff.mjs"
+      - "scripts/bench/run.mjs"
+      - ".github/workflows/perf-diff.yml"
+
+concurrency:
+  group: perf-diff-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core-perf-diff:
+    name: Core Perf Diff (B/op & allocs/op)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR head with history for base worktree
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-cache-dirs
+        shell: bash
+        run: |
+          printf 'gomodcache=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          printf 'gocache=%s\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.go-cache-dirs.outputs.gomodcache }}
+          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+
+      - name: Cache Go build artifacts (rolling)
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.go-cache-dirs.outputs.gocache }}
+          key: gobuild-perf-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            gobuild-perf-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            gobuild-perf-${{ runner.os }}-
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run perf-diff unit tests
+        run: node --test scripts/bench/perf_diff.test.mjs
+
+      - name: Compare base vs head B/op and allocs/op on same runner
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node scripts/bench/perf_diff.mjs \
+            --base "$BASE_SHA" \
+            --benchtime 150ms \
+            --count 3 \
+            --max-pct 10 \
+            --min-bytes 1024 \
+            --min-allocs 5 \
+            --github-summary
