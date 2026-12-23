@@ -204,19 +204,21 @@ type Task = {
 type CleanupState =
   | { kind: "idle" }
   | ({ kind: "running" } & Task)
-  | { kind: "uncertain"; receipt: Receipt; group?: string; baseline?: ScanBaseline; sawScanning?: boolean }
+  | { kind: "uncertain"; receipt: Receipt; group?: string; baseline?: ScanBaseline }
   | { kind: "settled"; receipt: Receipt; settledIds: Set<string> };
 
 type ScanBaseline = { scannedAt?: string; groups: Record<string, string | undefined> };
 
-function scanBaseline(snapshot: StorageSnapshot): ScanBaseline {
+function scanBaseline(snapshot?: StorageSnapshot): ScanBaseline | undefined {
+  if (!snapshot?.scannedAt && !snapshot?.groups) return undefined;
   const groups = Object.entries(snapshot.groups ?? {}).map(([key, meta]) => [key, meta.scannedAt]);
   return { scannedAt: snapshot.scannedAt, groups: Object.fromEntries(groups) };
 }
 
-function verifiedScan(snapshot: StorageSnapshot, baseline: ScanBaseline, group?: string) {
+function verifiedScan(snapshot: StorageSnapshot, baseline?: ScanBaseline, group?: string) {
+  if (!baseline) return false;
   const newer = (stamp?: string, before = baseline.scannedAt) =>
-    Boolean(stamp && Date.parse(stamp) > (before ? Date.parse(before) : 0));
+    Boolean(stamp && before && Date.parse(stamp) > Date.parse(before));
   const keys = new Set([...Object.keys(baseline.groups), ...Object.keys(snapshot.groups ?? {})]);
   if (!keys.size) return newer(snapshot.scannedAt);
   const required = group ? [group] : [...keys].filter(key => key !== "cli");
@@ -239,6 +241,7 @@ function matchesResults(task: Task, results: WorktreeCleanupResult[]) {
 export function createCleanupStore() {
   let state: CleanupState = { kind: "idle" };
   let latest: StorageSnapshot | undefined;
+  let lastBaseline: ScanBaseline | undefined;
   let failures = new Map<string, Receipt["skipped"][number]>();
   const listeners = new Set<() => void>();
   function publish(next: CleanupState) {
@@ -250,14 +253,14 @@ export function createCleanupStore() {
     publish({ kind: "running", origin, progress, targets, total: progress.total });
   }
 
-  function disconnected() {
+  function disconnected(trigger?: StorageSnapshot) {
     if (state.kind !== "running") return;
     const { origin, targets, progress, total } = state;
     const matches = (e: StorageEntry) => (progress.currentTargetId && e.cleanTargetId === progress.currentTargetId)
       || (progress.currentPath && e.path === progress.currentPath);
     const group = origin === "local" ? targets?.[0]?.group
       : (targets?.find(matches) ?? latest?.entries?.find(matches))?.group;
-    publish({ kind: "uncertain", group, baseline: latest && scanBaseline(latest),
+    publish({ kind: "uncertain", group, baseline: scanBaseline(trigger) ?? lastBaseline ?? scanBaseline(latest),
       receipt: buildCleanupReceipt([], [], total, true) });
   }
 
@@ -278,19 +281,25 @@ export function createCleanupStore() {
 
   function update(snapshot: StorageSnapshot) {
     const { cleanup, cleanupResults, entries, status } = snapshot;
+    // Lightweight scan events retain the previous inventory timestamps even without entries.
+    const baseline = !cleanup ? scanBaseline(snapshot) : undefined;
+    if (baseline) lastBaseline = baseline;
     if (state.kind === "uncertain") {
       if (cleanup || cleanupResults) return;
-      if (!state.baseline && status === "scanning") state.sawScanning = true;
-      if (status !== "done" || snapshot.cached || !entries) return;
-      latest = snapshot;
-      if (!state.baseline && !state.sawScanning) state.baseline = scanBaseline(snapshot);
-      else if (verifiedScan(snapshot, state.baseline ?? { groups: {} }, state.group)) reset();
+      const done = status === "done" && !snapshot.cached && entries;
+      if (!state.baseline) {
+        state.baseline = baseline;
+        if (done) latest = snapshot;
+      } else if (done && verifiedScan(snapshot, state.baseline, state.group)) {
+        latest = snapshot;
+        reset();
+      }
       return;
     }
     if (entries?.length || (!cleanup && entries)) latest = snapshot;
     if (cleanupResults) return settle(cleanupResults);
     if (!cleanup) {
-      if (state.kind === "running" && state.origin === "recovered" && (entries || status)) disconnected();
+      if (state.kind === "running" && state.origin === "recovered" && (entries || status)) disconnected(snapshot);
       return;
     }
     if (state.kind === "settled" && (!cleanup.currentTargetId || state.settledIds.has(cleanup.currentTargetId))) return;

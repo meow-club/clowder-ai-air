@@ -584,15 +584,29 @@ test("missing batch A terminal cannot be replaced by serial batch B or late A", 
   assert.equal(store.failures().size, 0);
 });
 
-test("no inventory requires a baseline or observed scanning before accepting done", () => {
-  const store = disconnectedBatch();
-  store.update(inventory([]));
-  store.update(inventory([]));
+for (const [count, timestamps] of [[1, true], [2, true], [3, false]] as const) {
+  test("CLI progress cannot verify a missing cleanup terminal: " + count + " events, timestamps=" + timestamps, () => {
+    const store = replay();
+    store.update(progress);
+    for (let i = 0; i < count; i++) {
+      store.update({ ...(timestamps ? inventory([]) : {}), status: "scanning", entries: null, volumes: null,
+        scan: { scope: "cli", current: "cli", files: i, bytes: i * 100 } } as StorageSnapshot);
+      assert.ok(store.receipt()?.uncertain);
+    }
+    store.update(inventory(["cli"]));
+    assert.ok(store.receipt()?.uncertain);
+    store.update(inventory(["worktrees", "clowder", "untracked"]));
+    assert.equal(store.receipt(), undefined);
+  });
+}
+
+test("lightweight progress captures the original timestamps before a covering scan completes", () => {
+  const store = replay();
+  store.update(progress);
+  store.update({ ...inventory([]), status: "scanning", entries: null, scan: { scope: "all" } });
   assert.ok(store.receipt()?.uncertain);
-  const scanning = disconnectedBatch();
-  scanning.update({ status: "scanning" } as StorageSnapshot);
-  scanning.update(inventory([]));
-  assert.equal(scanning.receipt(), undefined);
+  store.update(inventory(["worktrees", "clowder", "untracked"]));
+  assert.equal(store.receipt(), undefined);
 });
 
 test("recovered progress without a target ID cannot authenticate a terminal", () => {
