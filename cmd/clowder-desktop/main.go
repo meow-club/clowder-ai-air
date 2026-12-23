@@ -55,6 +55,10 @@ type desktopShell struct {
 	navCompleted atomic.Bool
 	dataPath     string
 	startHidden  bool
+	// trayUnavailableReason caches the tray probe result taken before the
+	// window exists, so initTrayAndWatchers does not re-probe and log a second
+	// tray.unavailable warning during the same startup.
+	trayUnavailableReason string
 
 	uiMu         sync.Mutex
 	app          *application.App
@@ -136,10 +140,9 @@ func main() {
 	// window methods until app.Run starts its event loop, so a hidden launch
 	// must decide here whether the window can start hidden at all.
 	requestedHidden := shell.startHidden
-	var trayUnavailableReason string
-	shell.startHidden, trayUnavailableReason = resolveEffectiveStartHidden(requestedHidden, checkPlatformTrayAvailableFn)
-	if requestedHidden && trayUnavailableReason != "" {
-		applog.Warn("desktop", "tray.unavailable", "reason", trayUnavailableReason)
+	shell.startHidden, shell.trayUnavailableReason = resolveEffectiveStartHidden(requestedHidden, checkPlatformTrayAvailableFn)
+	if requestedHidden && shell.trayUnavailableReason != "" {
+		applog.Warn("desktop", "tray.unavailable", "reason", shell.trayUnavailableReason)
 	}
 
 	app := shell.createApplication(safeNotifier, cleanupDesktop)

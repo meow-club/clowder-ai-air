@@ -114,21 +114,32 @@ func clearMandatoryIntegrity(path string, isDir bool) error {
 	if checkErr != nil {
 		return checkErr
 	}
-	if !stillLow && currentProcessIntegrityRID() < securityMandatoryMediumRID {
-		// A label that still caps Medium can only be removed by stamping one at
-		// or above the caller's own IL. Standard UAC (Medium) processes cannot
-		// out-stamp an inherited Medium label with PROTECTED_SACL; leaving that
-		// inherited Medium is correct because explorer.exe runs at Medium too.
+	procIL := currentProcessIntegrityRID()
+	if !stillLow && procIL < securityMandatoryHighRID {
+		// An inherited Medium label (from an ancestor folder or the OS default)
+		// is not capping relative to a standard UAC (Medium) Explorer: explorer.exe
+		// runs at Medium too, so leaving it inherited is correct. A non-Low process
+		// cannot out-stamp an inherited Medium label anyway. Low is always capping
+		// and must still be repaired below.
 		return nil
 	}
-	// Fallback: stamp an explicit label at the caller's own IL (High sessions
-	// get HI; lower sessions get the matching Medium/Low label) and verify the
-	// cap is actually gone.
-	trustee := "ME"
-	if currentProcessIntegrityRID() >= securityMandatoryHighRID {
-		trustee = "HI"
+	// Fallback: stamp an explicit label at the caller's own IL and verify the
+	// result. Below High the target is Medium itself, so the only failure left
+	// to check is a residual Low label; at High the label must no longer cap.
+	if procIL < securityMandatoryHighRID {
+		if err := setMandatoryIntegrityLabel(path, isDir, "ME"); err != nil {
+			return err
+		}
+		stillLow, checkErr = isLowMandatoryIntegrity(path)
+		if checkErr != nil {
+			return checkErr
+		}
+		if stillLow {
+			return fmt.Errorf("low mandatory integrity label on %s is still set after repair", path)
+		}
+		return nil
 	}
-	if err := setMandatoryIntegrityLabel(path, isDir, trustee); err != nil {
+	if err := setMandatoryIntegrityLabel(path, isDir, "HI"); err != nil {
 		return err
 	}
 	stillCapping, checkErr = hasCappingMandatoryIntegrity(path)
@@ -136,13 +147,6 @@ func clearMandatoryIntegrity(path string, isDir bool) error {
 		return checkErr
 	}
 	if stillCapping {
-		stillLow, lowErr := isLowMandatoryIntegrity(path)
-		if lowErr != nil {
-			return lowErr
-		}
-		if stillLow {
-			return fmt.Errorf("low mandatory integrity label on %s is still set after repair", path)
-		}
 		return fmt.Errorf("failed to clear capping mandatory integrity label on %s", path)
 	}
 	return nil
