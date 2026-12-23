@@ -10104,6 +10104,110 @@
         "worksIframeSteady": 16
       },
       "webAttempted": true
+    },
+    {
+      "hash": "36860ad9",
+      "fullHash": "36860ad9e5e3aff1d41e442dd71d230ed756c28f",
+      "tag": "",
+      "ts": 1797990764,
+      "msg": "fix(web): improve dark/update-pill contrast, quota action spacing, and small hit targets (#266)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 17313076,
+          "bytes": 5165789,
+          "allocs": 5797,
+          "mbps": 161.26
+        },
+        "ClaudeParserLongReply": {
+          "ns": 8734572,
+          "bytes": 4327304,
+          "allocs": 5582,
+          "mbps": 293.85
+        },
+        "CodexParserLongReply": {
+          "ns": 13776112,
+          "bytes": 3359705,
+          "allocs": 4070,
+          "mbps": 185.75
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1848053,
+          "bytes": 2501567,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 677110,
+          "bytes": 368648,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 59423,
+          "bytes": 113951,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 175161,
+          "bytes": 282703,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 5496215,
+          "bytes": 1400623,
+          "allocs": 13694
+        },
+        "ListAttentionTopics300": {
+          "ns": 330223,
+          "bytes": 29328,
+          "allocs": 393
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 8702753,
+          "bytes": 11077747,
+          "allocs": 1768
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4008502,
+          "bytes": 190755,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 102181,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 246778,
+          "bytes": 282198,
+          "allocs": 17
+        },
+        "BuildSummary3000Calls": {
+          "ns": 26282141,
+          "bytes": 9173360,
+          "allocs": 73476
+        },
+        "HTTPListTopics300": {
+          "ns": 4576284,
+          "bytes": 2133297,
+          "allocs": 13766
+        },
+        "HTTPInbox300": {
+          "ns": 468635,
+          "bytes": 46989,
+          "allocs": 568
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 11113837,
+          "bytes": 15375458,
+          "allocs": 955
+        },
+        "SSEStream200Deltas": {
+          "ns": 587075,
+          "bytes": 269304,
+          "allocs": 3876
+        }
+      },
+      "web": {}
     }
   ]
 }
