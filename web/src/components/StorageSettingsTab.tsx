@@ -100,9 +100,10 @@ function buildStorageCopy(L: BilingualFn) {
     dirty: L("有未提交改动", "Uncommitted or untracked files"),
     unmerged: L("未合并", "Not merged into the main worktree"),
     in_use: L("文件被占用，目录可能已部分移除。关闭相关程序后重新扫描", "File in use. Folder may be partially removed. Close the program and rescan"),
+    changed: L("工作树已变化，请重新扫描", "Worktree changed. Rescan to continue."),
     junction_blocked: L("发现无法安全解除的链接，已停止清理。", "Cleanup stopped at an unsafe link."),
     remove_timeout: L("移除超时，请重新扫描确认结果。", "Removal timed out. Rescan to confirm."),
-    partial_removed: L("Git 工位登记已移除，目录仍有残留，本地分支已保留。", "Git registration removed. Files remain and the local branch was kept."),
+    partial_removed: L("Git 工位登记已移除，目录仍有残留，未删除任何本地分支。", "Git registration removed. Files remain. No local branch was deleted."),
     remove_failed: L("移除失败，未能确定占用者。目录可能已部分移除，请重新扫描。", "Removal failed. Owner unknown. The folder may be partially removed. Rescan to check."),
   };
   const warnings: Record<string, string> = {
@@ -110,7 +111,6 @@ function buildStorageCopy(L: BilingualFn) {
     library_backup: L("删除后无法再用这些备份恢复资源库。", "These backups will no longer be available for recovery."),
     dsh_cache: L("下次使用时会重新生成缓存。", "The cache will be recreated on next use."),
     orphan_topic_dir: L("此目录中的遗留文件将永久删除。", "All remaining files here will be permanently deleted."),
-    merged_worktree: L("将移除所列工作树（包括 Git 忽略的文件），并尝试删除已合入的本地分支。", "Removes the listed worktrees, including Git-ignored files, and attempts to delete merged local branches."),
     untracked_shell: L("仅移除已核验的空目录或解除链接本体，绝不会删除链接指向的目标目录，也不保证释放磁盘空间。", "Only removes verified empty folders or unlinks the junction/symlink itself. Target folders are never deleted, and disk space may not be freed."),
   };
   return { labels, reasons, warnings };
@@ -218,7 +218,7 @@ function useStorageActions(
     });
   }
 
-  function clean() {
+  function clean(confirmed: boolean) {
     if (!target || submitting.current || store.busy()) return;
     submitting.current = true;
     setPending(snapshot);
@@ -228,8 +228,8 @@ function useStorageActions(
     void run(async () => {
       try {
         let results: WorktreeCleanupResult[];
-        if (target.cleanKind === "merged_worktree") {
-          results = (await api.cleanWorktrees(targets)).results ?? [];
+        if (target.group === "worktrees") {
+          results = (await api.cleanWorktrees(targets, confirmed)).results ?? [];
         } else {
           await api.cleanStorage(target);
           results = [{ targetId: target.cleanTargetId, removed: true }];
@@ -260,6 +260,44 @@ function useStorageActions(
   return { operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean };
 }
 
+function WorktreePaths({ status, L }: { status: StorageEntry["worktreeStatus"]; L: BilingualFn }) {
+  return <>
+    {!!status?.count && <div className="storage-paths">
+      {L("未提交改动", "Changes")} · {status.count} {L("项", "items")}
+      {status.noDiff && L(" · 未发现内容差异", " · No content differences found")}
+      {status.changes?.map(c => <div key={c.path}>{changeLabel(c.kind, L)} · {c.path}</div>)}
+      {status.count > 8 && L("仅展示前 8 项", "Showing the first 8 items")}
+    </div>}
+    {!!status?.ignored?.length && <details className="storage-paths">
+      <summary>{L("Git 忽略项", "Ignored by Git")} · {status.ignored.length} {L("项", "items")}</summary>
+      {status.ignored.map(path => <div key={path}>{path}</div>)}
+    </details>}
+  </>;
+}
+
+function WorktreeTargets({ targets, L }: { targets: StorageEntry[]; L: BilingualFn }) {
+  const [error, setError] = useState("");
+  const groups = [
+    [L("工作区干净 · 保留本地分支", "Clean · Keep local branch"), targets.filter(e => e.cleanKind === "keep_branch_worktree")],
+    [L("复核通过后尝试删除本地分支", "Try deleting local branches after verification"), targets.filter(e => e.cleanKind === "merged_worktree" && !e.detached)],
+    [L("无本地分支", "No local branch"), targets.filter(e => e.cleanKind === "merged_worktree" && e.detached)],
+    ["", targets.filter(e => e.cleanKind === "force_worktree")],
+  ] as const;
+  return <div className="storage-targets">
+    {groups.map(([label, entries]) => entries.length > 0 && <section key={label}>
+      {label && <strong>{label}</strong>}
+      {entries.map(e => <div key={e.path}>
+        <p>{targets.length > 1 && <strong>{e.name} · {size(e.bytes)}<br /></strong>}{e.path}</p>
+        {!!e.worktreeStatus?.ignored?.length && <small>{L("以下 Git 忽略项随目录一起移除", "Ignored items below will be removed with the folder")}</small>}
+        <WorktreePaths status={e.worktreeStatus} L={L} />
+        {e.cleanKind === "force_worktree" && <p>{e.detached ? L("分离 HEAD · 独有提交可能失去引用", "Detached HEAD · Unique commits may lose their reference") : L("保留本地分支", "Keep local branch")}</p>}
+        <button className="storage-link" onClick={() => void api.revealStorage(e.path, true).catch(err => setError(String(err)))}>{L("打开文件夹", "Open folder")}</button>
+      </div>)}
+    </section>)}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 function StorageCleanupDialog({
   dialog, targets, warnings, busy, L, onClose, onConfirm,
 }: {
@@ -269,24 +307,29 @@ function StorageCleanupDialog({
   busy: boolean;
   L: BilingualFn;
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (confirmed: boolean) => void;
 }) {
   const target = targets[0];
+  const [confirmed, setConfirmed] = useState(false);
+  const review = target?.cleanKind === "force_worktree";
   const isShell = target?.cleanKind === "untracked_shell";
-  const title = isShell ? L("确认移除空壳", "Confirm remove shell") : L("确认清理", "Confirm cleanup");
-  const action = isShell ? L("移除空壳", "Remove shell") : L("确认清理", "Confirm cleanup");
+  const title = review ? L("核对移除", "Review removal") : isShell ? L("确认移除空壳", "Confirm remove shell") : L("确认清理", "Confirm cleanup");
+  const action = review ? (target.worktreeStatus?.count ? L("丢弃改动并移除", "Discard and remove") : L("确认移除", "Remove")) : isShell ? L("移除空壳", "Remove shell") : L("确认清理", "Confirm cleanup");
   return (
     <dialog className="storage-confirm" ref={dialog} onClose={onClose}
       onKeyDown={e => e.stopPropagation()} aria-label={title}>
       {target && <>
         <h3>{title} · {targets.length === 1 ? target.name : L(targets.length + " 个工作树", targets.length + " worktrees")}</h3>
         <strong>{isShell ? L("空壳 / 链接（不保证释放空间）", "Empty shell / link") : size(targets.reduce((total, e) => total + e.bytes, 0))}</strong>
+        {target.group === "worktrees" ? <WorktreeTargets targets={targets} L={L} /> : <>
         <div className="storage-targets">{targets.map(e => <p key={e.path}>{targets.length > 1 && <strong>{e.name} · {size(e.bytes)}<br /></strong>}{e.path}</p>)}</div>
         <p>{warnings[target.cleanKind]}</p>
         <b>{L("清理后无法撤销", "Cleanup cannot be undone")}</b>
+        </>}
+        {review && <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> {target.worktreeStatus?.count ? L("已核对，确认丢弃这些改动", "I reviewed and accept discarding these changes") : L("已核对，确认移除分离的工作树", "I reviewed this detached worktree")}</label>}
         <div className="storage-line">
           <button className="btn" onClick={() => dialog.current?.close()}>{L("取消", "Cancel")}</button>
-          <button className="btn storage-clean" disabled={busy} onClick={onConfirm}>{action}</button>
+          <button className="btn storage-clean" disabled={busy || (review && !confirmed)} onClick={() => onConfirm(confirmed)}>{action}</button>
         </div>
       </>}
     </dialog>
@@ -455,8 +498,9 @@ function StorageEntryRow({
   const canClean = Boolean(e.cleanTargetId) && !cached && !scanning;
   const showLockedClean = Boolean(e.cleanKind) && !e.cleanTargetId && cached;
   const isShell = e.cleanKind === "untracked_shell";
-  const cleanLabel = isShell ? L("移除空壳", "Remove shell") : L("清理", "Clean");
+  const cleanLabel = e.cleanKind === "force_worktree" ? L("核对移除", "Review") : isShell ? L("移除空壳", "Remove shell") : L("清理", "Clean");
   const status = e.worktreeStatus;
+  const separateStatus = !e.prNumber && (e.pr || e.cleanKind === "force_worktree" || e.cleanKind === "keep_branch_worktree");
   const untrackedTag = e.group === "untracked" ? labels[e.category] || labels.untracked : "";
   return (
     <div className="storage-item" data-storage-path={e.path}>
@@ -466,11 +510,11 @@ function StorageEntryRow({
           <span>
             <b className={e.prNumber ? "storage-pr" : untrackedTag ? "storage-untracked-title" : undefined}>
               {e.prNumber || untrackedTag ? <strong title={e.name}>{e.name}</strong> : e.name}
-              {!failure && (!e.pr || e.prNumber) && e.lifecycle && <span className={"is-" + e.lifecycle}> · {worktreeLabel(e, reasons[e.lifecycle], L)}</span>}
+              {!failure && !separateStatus && e.lifecycle && <span className={"is-" + e.lifecycle}> · {worktreeLabel(e, reasons[e.lifecycle], L)}</span>}
               {untrackedTag && <span className={isShell ? "is-shell-tag" : "is-untracked-tag"}> · {untrackedTag}</span>}
             </b>
             <small title={e.path}>{e.path}</small>
-            {e.pr && !e.prNumber && <small className="storage-fact">{worktreeLabel(e, reasons[e.lifecycle], L)}</small>}
+            {!failure && separateStatus && <small className="storage-fact">{worktreeLabel(e, reasons[e.lifecycle], L)}</small>}
           </span>
           <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
         </button>
@@ -483,16 +527,7 @@ function StorageEntryRow({
       {failure && <CleanupFailure failure={failure} entry={e} reasons={reasons} agents={agents} busy={busy || scanning} onTopic={onTopic} onReveal={onReveal} />}
       {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
       {open && <div className="storage-detail">
-        {!!status?.count && <div className="storage-paths">
-          {L("未提交改动", "Changes")} · {status.count} {L("项", "items")}
-          {status.noDiff && L(" · 未发现内容差异", " · No content differences found")}
-          {status.changes?.map(c => <div key={c.path}>{changeLabel(c.kind, L)} · {c.path}</div>)}
-          {status.count > 8 && L("仅展示前 8 项", "Showing the first 8 items")}
-        </div>}
-        {!!status?.ignored?.length && <details className="storage-paths">
-          <summary>{L("Git 忽略项", "Ignored by Git")} · {status.ignored.length} {L("项", "items")}</summary>
-          {status.ignored.map(path => <div key={path}>{path}</div>)}
-        </details>}
+        <WorktreePaths status={status} L={L} />
         {(active.length > 0 || e.topicId) && <div className="storage-line">
           {active.map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
           {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}
@@ -566,7 +601,7 @@ function StorageGroupSection({
         </div>
         <div className="storage-group-actions">
           {!!merged.length && <button className="storage-clean" disabled={busy} onClick={() => onSetTargets(merged)}>
-            {L("清理已合入项（" + merged.length + "）", "Clean merged (" + merged.length + ")")}
+            {L("清理闲置工作树（" + merged.length + "）", "Clean idle (" + merged.length + ")")}
           </button>}
           <button className="storage-link" disabled={busy || scanning} onClick={() => onScanGroup(g.value)}>
             {scanBtnLabel}
@@ -619,7 +654,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const { L, t } = useI18n();
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
-  const [only, setOnly] = useState(false);
+  const [only, setOnly] = useState<boolean | "review">(false);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [dismissedError, setDismissedError] = useState("");
@@ -691,7 +726,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
       <FolderPickerPopover projects={[]} selectedPaths={[]} onSelectProject={() => setPicking(false)}
         onSelectPath={async path => { await onRegisterProject(path); triggerScan(); }} onClose={() => setPicking(false)} />
     </div>}
-    <StorageCleanupDialog dialog={dialog} targets={targets} warnings={warnings} busy={busy} L={L}
+    <StorageCleanupDialog key={targets[0]?.cleanTargetId} dialog={dialog} targets={targets} warnings={warnings} busy={busy} L={L}
       onClose={() => setTargets([])} onConfirm={clean} />
     <CleanupContext.Provider value={{ store, failures, successes, dismiss, scan: () => triggerScan(), scanUntracked, error: setError }}>
     <div className="settings-body storage-body">
@@ -721,7 +756,8 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
             value={query} onChange={setQuery} placeholder={L("搜索名称或路径", "Search name or path")} />
           <div className="storage-segment">
             <button aria-pressed={!only} onClick={() => setOnly(false)}>{L("全部", "All")}</button>
-            <button aria-pressed={only} onClick={() => setOnly(true)}>{L("仅可清理", "Cleanable")} ({cleanableStorageCount(entries)})</button>
+            <button aria-pressed={only === true} onClick={() => setOnly(true)}>{L("仅可清理", "Cleanable")} ({cleanableStorageCount(entries)})</button>
+            <button aria-pressed={only === "review"} onClick={() => { setGroup(""); setOnly("review"); }}>{L("需确认", "Review")}</button>
           </div>
           <SelectField variant="filter" defaultValue="" align="right" ariaLabel={L("按分类筛选", "Filter by category")}
             className="storage-filter-select" value={group} onChange={setGroup}
@@ -730,7 +766,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
         {groups.map(g => (group && group !== g.value) ? null : (
           <StorageGroupSection
             key={g.value} groupInfo={g} items={rows.filter(e => e.group === g.value)} snapshot={snapshot!}
-            hasProjects={hasProjects} query={query} only={only} scanning={scanning} busy={busy} expanded={expanded}
+            hasProjects={hasProjects} query={query} only={Boolean(only)} scanning={scanning} busy={busy} expanded={expanded}
             agents={agents} reveal={reveal} reasons={reasons} labels={labels} L={L}
             onPickProject={() => setPicking(true)} onSetTargets={setTargets}
             onScan={path => triggerScan(path)}

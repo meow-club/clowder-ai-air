@@ -38,6 +38,9 @@ func TestStorageEndpoints(t *testing.T) {
 	if request("POST", "clean-worktrees", "{}", "192.0.2.3") != 403 {
 		t.Fatal("accepted remote batch")
 	}
+	if request("POST", "clean-worktrees", `{"targets":[{"kind":"force_worktree","targetId":"a","projectId":"p"}]}`, local) != 400 {
+		t.Fatal("missing confirmation accepted")
+	}
 	const batchItem = `{"kind":"merged_worktree","targetId":"a","projectId":"p"}`
 	if request("POST", "clean-worktrees", `{"targets":[`+batchItem+`]}`, local) != 409 {
 		t.Fatal("stale cleanup accepted")
@@ -206,5 +209,80 @@ func TestStorageConflictCodes(t *testing.T) {
 		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["code"] != code {
 			t.Fatal(w.Code, w.Body)
 		}
+	}
+}
+
+func TestStorageTierRemoval(t *testing.T) {
+	for _, mode := range []string{"keep", "dirty", "detached"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			repo := t.TempDir()
+			tree := filepath.Join(t.TempDir(), "feature")
+			mustRunGit(t, repo, "init", "-b", "main")
+			mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
+			mustRunGit(t, repo, "worktree", "add", "-b", "feature", tree)
+			if mode == "detached" {
+				mustRunGit(t, tree, "switch", "--detach")
+			}
+			mustRunGit(t, tree, "commit", "--allow-empty", "-m", "unique")
+			st, err := store.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if _, err = st.EnsureProject(ctx, "repo", repo); err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{store: st}
+			write := func(name string) {
+				if err := os.WriteFile(filepath.Join(tree, name), []byte("local"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "dirty" {
+				for _, n := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
+					write(n)
+				}
+			}
+			src := storage.Sources{Scope: storage.ScopeWorktrees, Worktrees: s.storageWorktrees, DataPath: filepath.Join(t.TempDir(), "db")}
+			snap, err := src.Scan(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var target storage.Entry
+			for _, e := range snap.Entries {
+				if e.CleanTargetID != "" {
+					target = e
+				}
+			}
+			want := storage.ForceWorktree
+			if mode == "keep" {
+				want = storage.KeepBranchWorktree
+			}
+			if target.CleanKind != want || !target.SingleOnly || snap.CleanBytes != 0 || target.Detached != (mode == "detached") {
+				t.Fatal(snap)
+			}
+			remove := s.storageRemover()
+			if mode == "dirty" {
+				write("z")
+				if err := remove(ctx, target, &storage.BranchResult{}); !errors.Is(err, storage.ErrUnsafe) {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(tree, "z")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var branch storage.BranchResult
+			if err := remove(ctx, target, &branch); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(tree); !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if mode != "detached" && branch.BranchStatus != "kept" || mode == "detached" && branch.BranchStatus != "" {
+				t.Fatal(branch)
+			}
+			mustRunGit(t, repo, "show-ref", "--verify", "refs/heads/feature")
+		})
 	}
 }

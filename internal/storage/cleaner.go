@@ -72,7 +72,7 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 			return ErrUnsafe
 		}
 	}
-	if e.Group == "worktrees" && e.CleanKind == "merged_worktree" && s.RemoveWorktree != nil {
+	if e.Group == "worktrees" && worktreeKind(e.CleanKind) && s.RemoveWorktree != nil {
 		if e.PRNumber > 0 && e.MergeOID == "" {
 			return ErrUnsafe
 		}

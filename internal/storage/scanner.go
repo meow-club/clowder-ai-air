@@ -444,19 +444,22 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 			applyProofs(v)
 		}
 	}
-	if verification != nil {
-		for i := range w.result.Entries {
-			e := &w.result.Entries[i]
+	for i := range w.result.Entries {
+		e := &w.result.Entries[i]
+		if verification != nil {
 			e.PR = verification.Facts[e.PRKey]
-			if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" && e.Lifecycle == "unmerged" {
-				e.Lifecycle = "merged"
-				e.PRNumber = proof.Number
-				e.MergeOID = proof.MergeOID
-				if e.SizeState == SizeComplete && e.original != nil && e.original.IsDir() && e.CleanKind == "" {
-					e.CleanKind = "merged_worktree"
-					w.result.grantCleanup(e)
-				}
+		}
+		if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" && e.Lifecycle == "unmerged" {
+			e.Lifecycle = "merged"
+			e.PRNumber = proof.Number
+			e.MergeOID = proof.MergeOID
+			if e.SizeState == SizeComplete && e.original != nil && e.original.IsDir() && e.CleanTargetID == "" {
+				e.CleanKind = "merged_worktree"
+				w.result.grantCleanup(e)
 			}
+		} else if e.CleanKind == KeepBranchWorktree || e.CleanKind == ForceWorktree {
+			e.SingleOnly = e.CleanKind == ForceWorktree || e.PR == nil || e.PR.Different || (e.PR.State != "MERGED" && e.PR.State != "CLOSED")
+			w.result.grantCleanup(e)
 		}
 	}
 	w.result.Status = "done"
@@ -476,13 +479,13 @@ func (w *walker) finish(e Entry) {
 	w.result.Dirs += e.Dirs
 	w.result.SkippedCount += e.SkippedCount
 	w.result.UnreadableCount += e.UnreadableCount
-	if (e.CleanKind != "merged_worktree" && e.UnreadableCount+e.SkippedCount > 0) || e.SizeState != SizeComplete || e.original == nil {
+	if (!worktreeKind(e.CleanKind) && e.UnreadableCount+e.SkippedCount > 0) || e.SizeState != SizeComplete || e.original == nil {
 		e.CleanKind = ""
 	}
-	if e.Bytes == 0 && e.CleanKind != "merged_worktree" && e.CleanKind != CleanKindUntrackedShell {
+	if e.Bytes == 0 && !worktreeKind(e.CleanKind) && e.CleanKind != CleanKindUntrackedShell {
 		e.CleanKind = ""
 	}
-	if e.CleanKind != "" {
+	if e.CleanKind != "" && e.CleanKind != KeepBranchWorktree && e.CleanKind != ForceWorktree {
 		w.result.grantCleanup(&e)
 	}
 	w.result.Entries = append(w.result.Entries, e)
@@ -490,7 +493,7 @@ func (w *walker) finish(e Entry) {
 
 func (s *Snapshot) grantCleanup(e *Entry) {
 	e.CleanTargetID = rand.Text()
-	s.CleanBytes += e.Bytes
+	s.CleanBytes += e.cleanBytes()
 }
 
 // Untracked inventories direct children without resolving a link to its target.

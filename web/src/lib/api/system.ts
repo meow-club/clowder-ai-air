@@ -65,11 +65,11 @@ export const systemApi = {
     }),
   stopStorageCleanup: () => req("/api/v1/storage/clean/cancel", { method: "POST" }),
   cancelStorage: () => req<StorageSnapshot>("/api/v1/storage/scan/cancel", { method: "POST" }),
-  revealStorage: (path: string) => req<void>("/api/v1/storage/reveal", {
-    method: "POST", body: JSON.stringify({ path }),
+  revealStorage: (path: string, openFolder = false) => req<void>("/api/v1/storage/reveal", {
+    method: "POST", body: JSON.stringify({ path, openFolder }),
   }),
-  cleanWorktrees: (entries: StorageEntry[]) => req<{ freedBytes: number; results: WorktreeCleanupResult[] }>("/api/v1/storage/clean-worktrees", {
-    method: "POST", body: JSON.stringify({ targets: entries.map(e => ({
+  cleanWorktrees: (entries: StorageEntry[], confirmed: boolean) => req<{ freedBytes: number; results: WorktreeCleanupResult[] }>("/api/v1/storage/clean-worktrees", {
+    method: "POST", body: JSON.stringify({ confirmed, targets: entries.map(e => ({
       kind: e.cleanKind, targetId: e.cleanTargetId, projectId: e.projectId,
     })) }),
   }),

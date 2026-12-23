@@ -5,6 +5,7 @@ import { openExternalLink } from "../lib/openRouter";
 
 export function branchReceipt(result: BranchResult) {
   if (result.branchStatus !== "kept") return "";
+  if (result.branchReason === "keep_branch") return tr("工位已移除，本地分支已保留", "Worktree removed, local branch kept");
   const reason = result.branchReason === "in_use" ? tr("其他工位正在使用", "In use by another worktree")
     : result.branchReason === "protected" ? tr("未通过分支安全检查", "Branch safety check failed")
     : tr("分支已变化或无法删除", "Branch changed or deletion failed");

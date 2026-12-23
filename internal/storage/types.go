@@ -118,7 +118,8 @@ const (
 
 type Entry struct {
 	Head          string          `json:"-"`
-	Detached      bool            `json:"-"`
+	Detached      bool            `json:"detached,omitempty"`
+	SingleOnly    bool            `json:"singleOnly,omitempty"`
 	Status        *WorktreeStatus `json:"worktreeStatus,omitempty"`
 	PR            *PRFact         `json:"pr,omitempty"`
 	PathExists    *bool           `json:"pathExists,omitempty"`
@@ -152,6 +153,7 @@ type Target struct {
 }
 
 type WorktreeStatus struct {
+	Digest  [32]byte `json:"-"`
 	Changes []Change `json:"changes,omitempty"`
 	Count   int      `json:"count"`
 	Ignored []string `json:"ignored,omitempty"`
@@ -198,4 +200,19 @@ type Sources struct {
 	RemoveUntrackedShell func(context.Context, Entry) error
 	Orphan               func(context.Context, string, string) bool
 	DSHIdle              func(context.Context) bool
+}
+
+const (
+	KeepBranchWorktree = "keep_branch_worktree"
+	ForceWorktree      = "force_worktree"
+)
+
+func worktreeKind(kind string) bool {
+	return kind == "merged_worktree" || kind == KeepBranchWorktree || kind == ForceWorktree
+}
+func (e Entry) cleanBytes() int64 {
+	if e.SingleOnly {
+		return 0
+	}
+	return e.Bytes
 }

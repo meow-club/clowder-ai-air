@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
+	"os"
+	"slices"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/opener"
@@ -63,6 +66,17 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 			}
 			if !wt.IsMain && wt.Removable && !wt.Prunable {
 				e.CleanKind = "merged_worktree"
+			} else if !wt.IsMain && !wt.Prunable && gitOID.MatchString(wt.Head) {
+				switch wt.Lifecycle {
+				case "unmerged":
+					if wt.Detached {
+						e.CleanKind = storage.ForceWorktree
+					} else if wt.Branch != "" {
+						e.CleanKind = storage.KeepBranchWorktree
+					}
+				case "dirty":
+					e.CleanKind = storage.ForceWorktree
+				}
 			}
 			entries = append(entries, e)
 		}
@@ -98,6 +112,7 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 				return err
 			}
 			inspection, _ := s.prepareRepos(ctx, projects, "")
+			inspection.storageScan = true
 			batch = &inspection
 		}
 		for _, v := range batch.views(ctx, "", &e) {
@@ -116,6 +131,13 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 				}
 				if e.PRNumber > 0 && !applyProof(ctx, v, &wt, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID}) {
 					return storage.ErrUnsafe
+				}
+				if e.CleanKind == storage.KeepBranchWorktree || e.CleanKind == storage.ForceWorktree {
+					if !matchesRemoval(e, wt) || !slices.Equal(e.Status.Ignored, wt.status.Ignored) {
+						return removalFailure("changed", "", storage.ErrUnsafe)
+					}
+					wt.Removable = true
+					wt.keepBranch = true
 				}
 				if !wt.Removable {
 					r := storage.WorktreeResult{Reason: wt.Lifecycle, TopicID: wt.TopicID}
@@ -214,13 +236,14 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/v1/storage/clean-worktrees" {
 		var req struct {
-			Targets []storage.Target `json:"targets"`
+			Confirmed bool             `json:"confirmed"`
+			Targets   []storage.Target `json:"targets"`
 		}
 		if err := decodeStrictJSONWithLimit(r, &req, largeJSONBodyLimitBytes); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		result, err := s.storage.CleanWorktrees(r.Context(), s.storageSources(), req.Targets)
+		result, err := s.storage.CleanWorktrees(r.Context(), s.storageSources(), req.Targets, req.Confirmed)
 		if errors.Is(err, storage.ErrInvalidTargets) {
 			writeErr(w, 400, err)
 		} else if err != nil {
@@ -233,7 +256,10 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 	var freed int64
 	var err error
 	if r.URL.Path == "/api/v1/storage/reveal" {
-		var req struct{ Path string }
+		var req struct {
+			Path       string
+			OpenFolder bool
+		}
 		if err = decodeJSON(r, &req); err != nil {
 			writeErr(w, 400, err)
 			return
@@ -241,6 +267,21 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 		fn := s.osHooks.revealFile
 		if fn == nil {
 			fn = opener.RevealPath
+		}
+		if req.OpenFolder {
+			fn = func(path string) error {
+				info, err := os.Lstat(path)
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() {
+					return storage.ErrUnsafe
+				}
+				if s.osHooks.openFile != nil {
+					return s.osHooks.openFile(path)
+				}
+				return opener.OpenFile(path)
+			}
 		}
 		err = s.storage.Reveal(req.Path, fn)
 	} else {
@@ -279,6 +320,8 @@ func summarizeWorktreeStatus(ctx context.Context, path string, raw []byte, statu
 	if parsed.invalid || len(raw) > 0 && len(parsed.files)+len(parsed.ignored) == 0 {
 		return "check_failed"
 	}
+	// Ignored paths are checked separately because unlinkJunctions removes ignored links before final validation.
+	status.Digest = sha256.Sum256(raw[:len(raw)-parsed.ignoredBytes])
 	status.Ignored = parsed.ignored
 	status.Count = len(parsed.files)
 	if status.Count > 0 {

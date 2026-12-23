@@ -242,3 +242,13 @@ test("historical PR facts preserve dirty state and confer no cleanup permission"
   assert.match(label, /dirty.*#15/);
   assert.deepEqual(mergedWorktrees([entry]), []);
 });
+
+test("idle batch excludes single-only branches and review rows remain sorted by size", () => {
+  const keep = { group: "worktrees", cleanKind: "keep_branch_worktree", cleanTargetId: "1", projectId: "p", bytes: 9 } as StorageEntry;
+  const review = { ...keep, cleanKind: "force_worktree", singleOnly: true };
+  const bigger = { ...review, bytes: 23 };
+  const entries = [review, keep, { ...keep, singleOnly: true }, bigger];
+  assert.deepEqual(storageRows(entries, "", "", "review"), [bigger, review]);
+  assert.deepEqual(mergedWorktrees(entries), [keep]);
+  assert.equal(activeCleanableStorageCount(entries), 1);
+});

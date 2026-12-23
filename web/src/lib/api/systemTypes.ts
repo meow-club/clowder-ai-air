@@ -485,7 +485,7 @@ export interface StartLegacyMigrationResponse {
 
 export interface BranchResult {
   branchStatus?: "kept" | "deleted";
-  branchReason?: "in_use" | "protected" | "changed_or_failed";
+  branchReason?: "keep_branch" | "in_use" | "protected" | "changed_or_failed";
 }
 export interface PRHint {
   prVerifyHint?: "gh_missing" | "auth_required" | "unavailable";
@@ -537,6 +537,8 @@ export interface StorageEntry {
   unreadableCount: number;
   skippedCount: number;
   cleanKind: string;
+  singleOnly?: boolean;
+  detached?: boolean;
   cleanTargetId: string;
   projectId: string;
   lifecycle: string;

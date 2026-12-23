@@ -353,7 +353,7 @@ func recomputeTotals(s *Snapshot) {
 		c.SkippedCount += e.SkippedCount
 		c.UnreadableCount += e.UnreadableCount
 		if e.CleanTargetID != "" && !e.Cached {
-			cleanBytes += e.Bytes
+			cleanBytes += e.cleanBytes()
 		}
 		if !e.Cached && e.SizeState != SizeUnmeasured {
 			allCached = false
@@ -488,20 +488,23 @@ func (m *Manager) BeginRemoval() (context.Context, func(), error) {
 	}, nil
 }
 
-var ErrInvalidTargets = errors.New("expected distinct merged worktree targets")
+var ErrInvalidTargets = errors.New("invalid worktree targets or missing confirmation")
 
 func (m *Manager) Clean(ctx context.Context, s Sources, t Target) (int64, error) {
+	if t.Kind == ForceWorktree || t.Kind == KeepBranchWorktree {
+		return 0, ErrUnsafe
+	}
 	result, err := m.cleanTargets(ctx, s, []Target{t}, false)
 	return result.FreedBytes, err
 }
 
-func (m *Manager) CleanWorktrees(ctx context.Context, s Sources, targets []Target) (BatchResult, error) {
+func (m *Manager) CleanWorktrees(ctx context.Context, s Sources, targets []Target, confirmed bool) (BatchResult, error) {
 	seen := map[string]bool{}
 	if len(targets) == 0 {
 		return BatchResult{}, ErrInvalidTargets
 	}
 	for _, t := range targets {
-		if t.Kind != "merged_worktree" || t.ProjectID == "" || t.TargetID == "" || seen[t.TargetID] {
+		if !worktreeKind(t.Kind) || t.Kind == ForceWorktree && (!confirmed || len(targets) != 1) || t.ProjectID == "" || t.TargetID == "" || seen[t.TargetID] {
 			return BatchResult{}, ErrInvalidTargets
 		}
 		seen[t.TargetID] = true
@@ -529,6 +532,13 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	}
 	if batch && !slices.ContainsFunc(targets, func(t Target) bool { return entries[t] != nil }) {
 		return result, ErrUnsafe
+	}
+	if len(targets) > 1 {
+		for _, t := range targets {
+			if e := entries[t]; e != nil && e.SingleOnly {
+				return result, ErrInvalidTargets
+			}
+		}
 	}
 	progress := CleanupProgress{Total: len(targets)}
 	selectTarget := func(t Target) {
@@ -607,7 +617,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 			}
 			if ok {
 				changed = true
-				v.CleanBytes -= e.Bytes
+				v.CleanBytes -= e.cleanBytes()
 				e.CleanTargetID, e.CleanKind = "", ""
 				e.PRNumber = 0
 				r.PathExists = unchanged(*e)
@@ -630,7 +640,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true, BranchResult: branch})
 		result.FreedBytes += e.Bytes
 		v.subtract(e.Counts)
-		v.CleanBytes -= e.Bytes
+		v.CleanBytes -= e.cleanBytes()
 		if vol, err := volume(filepath.Dir(e.Path)); err == nil {
 			for i, old := range v.Volumes {
 				if old.Name == vol.Name {

@@ -287,7 +287,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 	var published Snapshot
 	m := &Manager{last: v, current: v, notify: func(s Snapshot) { published = s }}
 	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry, _ *BranchResult) error {
-		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrBusy) {
+		if _, err := m.CleanWorktrees(ctx, Sources{}, targets, false); !errors.Is(err, ErrBusy) {
 			t.Fatal("parallel cleanup accepted")
 		}
 		if e.CleanTargetID == targets[0].TargetID {
@@ -295,7 +295,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 		}
 		return nil
 	}}
-	result, err := m.CleanWorktrees(ctx, s, targets)
+	result, err := m.CleanWorktrees(ctx, s, targets, false)
 	if err != nil || len(result.Results) != 2 || result.Results[0].Reason != "locked" || !result.Results[1].Removed || result.FreedBytes != v.Entries[1].Bytes {
 		t.Fatal(result, err)
 	}
@@ -459,7 +459,7 @@ func TestWorktreePRScanAndRecheck(t *testing.T) {
 	}
 	clean := func() WorktreeResult {
 		m := Manager{last: v, current: v, notify: func(Snapshot) {}}
-		result, err := m.CleanWorktrees(ctx, src, []Target{target})
+		result, err := m.CleanWorktrees(ctx, src, []Target{target}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -572,7 +572,7 @@ func TestWorktreeDirtySnapshotAndDisconnect(t *testing.T) {
 			}}
 			done := make(chan BatchResult, 1)
 			go func() {
-				r, err := m.CleanWorktrees(ctx, s, []Target{{Kind: "merged_worktree", TargetID: v.Entries[0].CleanTargetID, ProjectID: "p"}})
+				r, err := m.CleanWorktrees(ctx, s, []Target{{Kind: "merged_worktree", TargetID: v.Entries[0].CleanTargetID, ProjectID: "p"}}, false)
 				if err != nil {
 					t.Error(err)
 				}
@@ -643,7 +643,7 @@ func TestCleanupStopBetweenTargets(t *testing.T) {
 		}
 		return nil
 	}}
-	r, err := m.CleanWorktrees(t.Context(), src, targets)
+	r, err := m.CleanWorktrees(t.Context(), src, targets, false)
 	if err != nil || len(r.Results) != 1 || !r.Results[0].Removed {
 		t.Fatal(r, err)
 	}
@@ -655,5 +655,68 @@ func TestCleanupStopBetweenTargets(t *testing.T) {
 		if event.Entries != nil || event.Cleanup == nil {
 			t.Fatal(event)
 		}
+	}
+}
+
+func TestTieredStorageCapabilities(t *testing.T) {
+	isolateStorageEnv(t)
+	var roots []Entry
+	facts := map[PRKey]*PRFact{}
+	for _, pr := range []*PRFact{{State: "MERGED"}, {State: "CLOSED"}, {State: "OPEN"}, {State: "MERGED", Different: true}, nil, nil} {
+		path := t.TempDir()
+		file(t, filepath.Join(path, "content"))
+		key := PRKey{Repo: path, Owner: "owner/repo"}
+		facts[key] = pr
+		kind := KeepBranchWorktree
+		if len(roots) == 5 {
+			kind = ForceWorktree
+		}
+		roots = append(roots, Entry{Group: "worktrees", CleanKind: kind, Path: path, ProjectID: "p", PRKey: key})
+	}
+	src := Sources{DataPath: filepath.Join(t.TempDir(), "db"), Scope: ScopeWorktrees, Worktrees: func(context.Context) ([]Entry, error) { return roots, nil }, Verify: func(context.Context, []PRKey) Verification { return Verification{Facts: facts} }}
+	snap, err := src.Scan(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []Target
+	var total int64
+	for i, e := range snap.Entries {
+		if e.CleanTargetID == "" || e.SingleOnly != (i >= 2) {
+			t.Fatal(e)
+		}
+		if i < 2 {
+			total += e.Bytes
+		}
+		targets = append(targets, Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID})
+	}
+	if total == 0 || snap.CleanBytes != total {
+		t.Fatal(snap)
+	}
+	m := &Manager{last: snap, current: snap}
+	for _, i := range []int{2, 3, 4, 5} {
+		if _, err := m.CleanWorktrees(t.Context(), src, []Target{targets[0], targets[i]}, true); !errors.Is(err, ErrInvalidTargets) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.CleanWorktrees(t.Context(), src, targets[5:], false); !errors.Is(err, ErrInvalidTargets) {
+		t.Fatal(err)
+	}
+	if _, err := m.Clean(t.Context(), src, targets[5]); !errors.Is(err, ErrUnsafe) {
+		t.Fatal(err)
+	}
+	forged := targets[5]
+	forged.Kind = "merged_worktree"
+	if _, err := m.CleanWorktrees(t.Context(), src, []Target{forged}, true); !errors.Is(err, ErrUnsafe) {
+		t.Fatal(err)
+	}
+	src.RemoveWorktree = func(context.Context, Entry, *BranchResult) error { return nil }
+	for _, batch := range [][]Target{targets[5:], targets[:2]} {
+		r, err := m.CleanWorktrees(t.Context(), src, batch, true)
+		if err != nil || !r.Results[0].Removed {
+			t.Fatal(r, err)
+		}
+	}
+	if m.Snapshot().CleanBytes != 0 {
+		t.Fatal(m.Snapshot())
 	}
 }

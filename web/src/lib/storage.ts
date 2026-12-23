@@ -57,11 +57,11 @@ export function aggregateStorage(entries: StorageEntry[]) {
 }
 
 export function cleanableStorageCount(entries: StorageEntry[]) {
-  return entries.filter(e => Boolean(e.cleanKind)).length;
+  return entries.filter(e => Boolean(e.cleanKind) && e.cleanKind !== "force_worktree").length;
 }
 
 export function activeCleanableStorageCount(entries: StorageEntry[], snapshot?: StorageSnapshot): number {
-  return entries.filter(e => Boolean(e.cleanTargetId) && !isEntryCached(e, snapshot)).length;
+  return entries.filter(e => Boolean(e.cleanTargetId) && !e.singleOnly && !isEntryCached(e, snapshot)).length;
 }
 
 export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSnapshot): { removable: number; cached: number } {
@@ -75,16 +75,16 @@ export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSn
   return { removable, cached };
 }
 
-export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean, retained?: ReadonlyMap<string, number>) {
+export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean | "review", retained?: ReadonlyMap<string, number>) {
   const term = query.trim().toLowerCase();
-  return entries.filter(e => (!group || e.group === group) && (!only || Boolean(e.cleanKind) || Boolean(e.cleanTargetId) || retained?.has(e.path))
+  return entries.filter(e => (!group || e.group === group) && (!only || retained?.has(e.path) || (only === "review" ? e.cleanKind === "force_worktree" : e.cleanKind !== "force_worktree" && Boolean(e.cleanKind || e.cleanTargetId)))
     && (!term || [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term))
       || ((e.category === "memory" || e.category === "config") && e.topChildren?.some(c => c.name.toLowerCase().includes(term)))))
     .sort((a, b) => (retained?.get(b.path) ?? b.bytes) - (retained?.get(a.path) ?? a.bytes));
 }
 
 export function mergedWorktrees(rows: StorageEntry[]) {
-  return rows.filter(e => e.group === "worktrees" && e.cleanKind === "merged_worktree" && e.cleanTargetId && e.projectId);
+  return rows.filter(e => e.group === "worktrees" && (e.cleanKind === "merged_worktree" || (e.cleanKind === "keep_branch_worktree" && !e.singleOnly)) && e.cleanTargetId && e.projectId);
 }
 
 export function storageSize(bytes: number) {

@@ -14,6 +14,27 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 )
 
+func matchesRemoval(e storage.Entry, w worktreeEntryView) bool {
+	if e.Status == nil || w.status == nil || e.Status.Digest != w.status.Digest || w.Detached != e.Detached || w.Lifecycle != e.Lifecycle {
+		return false
+	}
+	// The Windows removal plan may have unlinked ignored junctions. Never accept new ignored paths.
+	i := 0
+	for _, path := range w.status.Ignored {
+		for i < len(e.Status.Ignored) && e.Status.Ignored[i] != path {
+			i++
+		}
+		if i == len(e.Status.Ignored) {
+			return false
+		}
+		i++
+	}
+	if e.CleanKind == storage.KeepBranchWorktree {
+		return !w.Detached && w.Lifecycle == "unmerged"
+	}
+	return e.CleanKind == storage.ForceWorktree && (w.Lifecycle == "dirty" || w.Detached && w.Lifecycle == "unmerged")
+}
+
 func (in repoInspection) recheck(target storage.Entry, old worktreeEntryView, base string, key storage.PRKey, proof storage.Proof) func(context.Context) error {
 	return func(ctx context.Context) error {
 		start := time.Now()
@@ -25,6 +46,12 @@ func (in repoInspection) recheck(target storage.Entry, old worktreeEntryView, ba
 			for _, w := range v.Worktrees {
 				if w.IsMain || w.Prunable || w.Head != old.Head || w.Branch != old.Branch || removalPathKey(w.Path) != removalPathKey(old.Path) {
 					continue
+				}
+				if old.keepBranch {
+					if !storage.SameFileIdentity(target) || !matchesRemoval(target, w) {
+						return removalFailure("changed", "", storage.ErrUnsafe)
+					}
+					return nil
 				}
 				if old.PRNumber > 0 && !applyProof(ctx, v, &w, key, proof) {
 					return storage.ErrUnsafe
@@ -118,7 +145,11 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 		return err
 	}
 	start = time.Now()
-	cmd := procutil.CommandContextTree(ctx, "git", "-C", main, "-c", "core.fsmonitor=false", "worktree", "remove", wt.Path)
+	args := []string{"-C", main, "-c", "core.fsmonitor=false", "worktree", "remove"}
+	if wt.keepBranch && wt.Lifecycle == "dirty" {
+		args = append(args, "--force")
+	}
+	cmd := procutil.CommandContextTree(ctx, "git", append(args, wt.Path)...)
 	cmd.Env = gitCommandEnv()
 	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Run()
@@ -143,7 +174,14 @@ func confirmRemoval(ctx context.Context, main, base string, wt worktreeEntryView
 		}
 	}
 	if err == nil && !registered && os.IsNotExist(diskErr) {
-		finishBranch(ctx, main, base, wt, branch)
+		if wt.keepBranch {
+			if !wt.Detached {
+				branch.BranchStatus = "kept"
+				branch.BranchReason = "keep_branch"
+			}
+		} else {
+			finishBranch(ctx, main, base, wt, branch)
+		}
 		return nil
 	}
 	if errors.Is(cause, context.DeadlineExceeded) {

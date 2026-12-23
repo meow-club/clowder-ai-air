@@ -28,6 +28,7 @@ type worktreeAgentView struct {
 }
 
 type worktreeEntryView struct {
+	keepBranch     bool
 	mergeOID       string
 	status         *storage.WorktreeStatus
 	Detached       bool                `json:"-"`

@@ -21,6 +21,7 @@ type gitRunnerFunc func(ctx context.Context, dir string, args ...string) ([]byte
 type gitNumstatPair struct{ add, del int }
 
 type parsedGitStatus struct {
+	ignoredBytes    int
 	ignored         []string
 	invalid         bool
 	branch          string
@@ -186,12 +187,16 @@ func parseGitPorcelainV2Z(repoPath string, raw []byte) parsedGitStatus {
 			out.invalid = true
 			continue
 		}
+		if out.ignoredBytes > 0 && rec[0] != '!' {
+			out.invalid = true
+		}
 		before := len(out.files)
 		switch rec[0] {
 		case '#':
 			parseGitBranchHeader(rec, &branchOID, &branchHead, &out)
 			continue
 		case '!':
+			out.ignoredBytes += len(rec) + 1
 			out.ignored = append(out.ignored, rec[2:])
 			continue
 		case '1':
