@@ -401,7 +401,7 @@ func TestWorkDownloadErrorsPreserveCauseAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSentinel := errors.New("disk full")
-	if _, _, err := saveWorkDownloadFile(dir, "partial.html", io.MultiReader(strings.NewReader("partial"), errorReader{err: writeSentinel})); !errors.Is(err, writeSentinel) {
+	if _, _, _, err := saveWorkDownloadFile(dir, "partial.html", io.MultiReader(strings.NewReader("partial"), errorReader{err: writeSentinel})); !errors.Is(err, writeSentinel) {
 		t.Fatalf("expected wrapped write error, got %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(dir, "partial.html")); !os.IsNotExist(statErr) {
@@ -628,6 +628,7 @@ func TestWorkDownloadGalleryRevealSelectors(t *testing.T) {
 	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
 	revealURL := downloadURL + "/reveal"
 
+	coverPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil))
 	itemPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?item=3", "", nil))
 	zipPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?bundle=zip", "", nil))
 
@@ -656,12 +657,12 @@ func TestWorkDownloadGalleryRevealSelectors(t *testing.T) {
 			t.Fatalf("reveal %s -> %+v, want [%q]", tc.body, revealed, tc.want)
 		}
 	}
-	// Default gallery reveal targets the bundle ZIP that the main download button saves.
+	// Default gallery reveal targets the cover, exactly matching the default download.
 	revealed = nil
 	if rec := post(`{"index":0}`); rec.Code != http.StatusOK {
 		t.Fatalf("default reveal: got %d body=%s", rec.Code, rec.Body.String())
-	} else if len(revealed) != 1 || !procutil.SamePath(revealed[0], zipPath) {
-		t.Fatalf("default reveal -> %+v, want [%q]", revealed, zipPath)
+	} else if len(revealed) != 1 || !procutil.SamePath(revealed[0], coverPath) {
+		t.Fatalf("default reveal -> %+v, want [%q]", revealed, coverPath)
 	}
 	// Selector combinations and out-of-range indexes are rejected without invoking the OS.
 	revealed = nil
@@ -718,5 +719,87 @@ func TestWorkDownloadGalleryRejectsNonLoopback(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(env.downloads); err == nil && len(entries) != 0 {
 		t.Fatalf("forbidden gallery requests wrote files: %+v", entries)
+	}
+}
+
+// TestWorkDownloadGalleryDefaultSelectorsSymmetric proves /download and /download/reveal share
+// the same default: the cover (first gallery member). Downloading with no parameters must make
+// a no-parameter reveal find that exact file, never a ZIP.
+func TestWorkDownloadGalleryDefaultSelectorsSymmetric(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, _ := publishGalleryForDownloadTest(t, env, "gallery-default")
+	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
+
+	var revealed []string
+	env.srv.osHooks.revealFile = func(path string) error {
+		revealed = append(revealed, path)
+		return nil
+	}
+
+	// Default download saves the cover under its own file name.
+	coverPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil))
+	if filepath.Base(coverPath) != "cover.png" {
+		t.Fatalf("default download saved %q, want cover.png", coverPath)
+	}
+	// Default reveal targets that same cover.
+	rec := doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"/reveal", `{"index":0}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default reveal after default download: %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(revealed) != 1 || !procutil.SamePath(revealed[0], coverPath) {
+		t.Fatalf("default reveal -> %+v, want [%q]", revealed, coverPath)
+	}
+
+	// Explicit bundle=zip downloads the archive; bundle reveal then targets the ZIP.
+	revealed = nil
+	zipPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"?bundle=zip", "", nil))
+	rec = doLocalRequest(t, env.handler, http.MethodPost, downloadURL+"/reveal", `{"bundle":"zip"}`,
+		map[string]string{"Content-Type": "application/json"})
+	if rec.Code != http.StatusOK || len(revealed) != 1 || !procutil.SamePath(revealed[0], zipPath) {
+		t.Fatalf("bundle reveal -> code=%d paths=%+v want [%q]", rec.Code, revealed, zipPath)
+	}
+}
+
+// TestWorkDownloadGalleryTruncatedItemRejected proves a truncated gallery member never lands
+// on disk as a zero-byte success: the request fails and no partial file remains.
+func TestWorkDownloadGalleryTruncatedItemRejected(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, ver := publishGalleryForDownloadTest(t, env, "gallery-trunc")
+	member2 := filepath.Join(env.worksRoot, work.ID, "v1", galleryItemFileName(1, ver.Items[1].Name))
+	if err := os.Truncate(member2, 0); err != nil {
+		t.Fatal(err)
+	}
+	rec := doLocalRequest(t, env.handler, http.MethodPost, "/api/v1/works/"+work.ID+"/versions/1/download?item=2", "", nil)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("truncated item download returned 200 body=%s", rec.Body.String())
+	}
+	entries, err := os.ReadDir(env.downloads)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read downloads: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("truncated item download left files behind: %+v", entries)
+	}
+}
+
+// TestWorkDownloadGalleryItemSurvivesMissingCover proves selecting a later member resolves only
+// its own snapshot; deleting the cover must still let a good member be downloaded.
+func TestWorkDownloadGalleryItemSurvivesMissingCover(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	work, ver := publishGalleryForDownloadTest(t, env, "gallery-nocover")
+	cover := filepath.Join(env.worksRoot, work.ID, "v1", galleryItemFileName(0, ver.Items[0].Name))
+	if err := os.Remove(cover); err != nil {
+		t.Fatal(err)
+	}
+	itemPath, _ := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost,
+		"/api/v1/works/"+work.ID+"/versions/1/download?item=3", "", nil))
+	got, err := os.ReadFile(itemPath)
+	want, wantErr := os.ReadFile(filepath.Join(env.worksRoot, work.ID, "v1", galleryItemFileName(2, ver.Items[2].Name)))
+	if err != nil || wantErr != nil || !bytes.Equal(got, want) || len(got) == 0 {
+		t.Fatalf("item=3 download with missing cover: gotErr=%v wantErr=%v len=%d", err, wantErr, len(got))
 	}
 }

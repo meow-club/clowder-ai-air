@@ -161,6 +161,34 @@ func TestResolveWorkGalleryPaths(t *testing.T) {
 	if _, err := resolveWorkGalleryPaths(many); err == nil {
 		t.Error("expected error for 101 gallery members")
 	}
+
+	// Directory scan keeps only regular files: a symlinked .png and a directory-typed entry
+	// must be skipped, never silently packed. When symlinks are unavailable (unprivileged
+	// Windows), skip the symlink assertions instead of failing the test.
+	linkDir := t.TempDir()
+	src := filepath.Join(linkDir, "real.png")
+	if err := os.WriteFile(src, cliPngBytes("real"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkDir, "other.gif"), cliGifBytes("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(linkDir, "00-link.png")
+	if err := os.Symlink(src, linkPath); err == nil {
+		got, err := resolveWorkGalleryPaths([]string{linkDir})
+		if err != nil {
+			t.Fatalf("resolve dir with symlink: %v", err)
+		}
+		for _, p := range got {
+			if filepath.Base(p) == "00-link.png" {
+				t.Fatalf("directory gallery included symlink %q: %v", p, got)
+			}
+		}
+		// Explicit paths reject symlinks as non-regular members.
+		if _, err := resolveWorkGalleryPaths([]string{linkPath, filepath.Join(linkDir, "other.gif")}); err == nil {
+			t.Errorf("expected symlink gallery member %q to be rejected", linkPath)
+		}
+	}
 }
 
 func TestWorkCLIPublishGalleryDirectoryAndExplicitPaths(t *testing.T) {

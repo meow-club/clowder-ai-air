@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -368,4 +369,70 @@ func TestArtifactsMCPGalleryFilePaths(t *testing.T) {
 		t.Fatalf("v1 gallery metadata lost after v2: %v", oldGallery)
 	}
 	_ = home
+}
+
+// TestArtifactsMCPToolsListSchema exercises the real JSON-RPC tools/list endpoint and checks
+// publish_artifact advertises file_paths as a bounded array of strings alongside the existing
+// exclusive-argument guard rails.
+func TestArtifactsMCPToolsListSchema(t *testing.T) {
+	t.Parallel()
+	srv, _, _, _, _ := newAttachmentTestServer(t)
+	reqBody, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/mcp", bytes.NewReader(reqBody))
+	req.Host = "127.0.0.1:3030"
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var rpc struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpc); err != nil {
+		t.Fatalf("decode tools/list: %v body=%s", err, rec.Body.String())
+	}
+	var publish map[string]any
+	for _, tool := range rpc.Result.Tools {
+		if tool.Name == "publish_artifact" {
+			publish = tool.InputSchema
+		}
+	}
+	if publish == nil {
+		t.Fatalf("publish_artifact missing from tools/list: %s", rec.Body.String())
+	}
+	if publish["additionalProperties"] != false {
+		t.Fatalf("publish_artifact additionalProperties=%v want false", publish["additionalProperties"])
+	}
+	props, ok := publish["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("publish_artifact properties missing: %v", publish)
+	}
+	fp, ok := props["file_paths"].(map[string]any)
+	if !ok {
+		t.Fatalf("publish_artifact file_paths missing: %v", props)
+	}
+	if fp["type"] != "array" {
+		t.Fatalf("file_paths type=%v want array", fp["type"])
+	}
+	if fp["minItems"] != float64(2) || fp["maxItems"] != float64(maxWorkGalleryItems) {
+		t.Fatalf("file_paths bounds minItems=%v maxItems=%v", fp["minItems"], fp["maxItems"])
+	}
+	items, ok := fp["items"].(map[string]any)
+	if !ok || items["type"] != "string" {
+		t.Fatalf("file_paths items=%v want {type:string}", fp["items"])
+	}
+	// The single-file path property stays a plain string.
+	if fpath, ok := props["file_path"].(map[string]any); !ok || fpath["type"] != "string" {
+		t.Fatalf("publish_artifact file_path=%v want {type:string}", props["file_path"])
+	}
 }

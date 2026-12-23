@@ -71,7 +71,7 @@ func workDownloadFileName(fileName string, index int) string {
 
 // saveWorkDownloadFile creates an exclusive file in dir, incrementing the name when a
 // collision exists, and removes any partially written file while preserving the cause.
-func saveWorkDownloadFile(dir, fileName string, src io.Reader) (savedPath string, index int, err error) {
+func saveWorkDownloadFile(dir, fileName string, src io.Reader) (savedPath string, index int, written int64, err error) {
 	for n := 0; n < maxWorkDownloadFiles; n++ {
 		name := workDownloadFileName(fileName, n)
 		target := filepath.Join(dir, name)
@@ -80,21 +80,72 @@ func saveWorkDownloadFile(dir, fileName string, src io.Reader) (savedPath string
 			if errors.Is(openErr, os.ErrExist) {
 				continue
 			}
-			return "", 0, fmt.Errorf("create download file %q: %w", name, openErr)
+			return "", 0, 0, fmt.Errorf("create download file %q: %w", name, openErr)
 		}
-		_, copyErr := io.Copy(dst, src)
+		written, copyErr := io.Copy(dst, src)
 		closeErr := dst.Close()
 		if copyErr != nil {
 			_ = procutil.Remove(target)
-			return "", 0, fmt.Errorf("write download file %q: %w", name, copyErr)
+			return "", 0, 0, fmt.Errorf("write download file %q: %w", name, copyErr)
 		}
 		if closeErr != nil {
 			_ = procutil.Remove(target)
-			return "", 0, fmt.Errorf("close download file %q: %w", name, closeErr)
+			return "", 0, 0, fmt.Errorf("close download file %q: %w", name, closeErr)
 		}
-		return target, n, nil
+		return target, n, written, nil
 	}
-	return "", 0, fmt.Errorf("too many duplicate files named %q", fileName)
+	return "", 0, 0, fmt.Errorf("too many duplicate files named %q", fileName)
+}
+
+// workDownloadSelection is the single selector shared by the desktop download and reveal
+// endpoints. It names the one file a request targets so both endpoints always agree:
+//   - no selector: the cover (first gallery member) or the single-file work's own file;
+//   - item=N: the N-th (1-based) gallery member; single-file versions accept only item=1;
+//   - bundle=zip: the whole-gallery ZIP archive (gallery versions only).
+//
+// item and bundle are mutually exclusive and any unknown bundle is rejected.
+func selectWorkDownloadTarget(ver store.WorkVersion, itemRaw string, item *int, bundleRaw string) (fileName string, itemIndex int, bundleZip bool, status int, err error) {
+	bundle := strings.TrimSpace(bundleRaw)
+	hasItem := item != nil || strings.TrimSpace(itemRaw) != ""
+	if bundle != "" && bundle != "zip" {
+		return "", 0, false, http.StatusBadRequest, fmt.Errorf("unsupported download bundle %q (expected zip)", bundle)
+	}
+	if bundle == "zip" && hasItem {
+		return "", 0, false, http.StatusBadRequest, errors.New("bundle=zip cannot be combined with item")
+	}
+	if bundle == "zip" {
+		if len(ver.Items) == 0 {
+			return "", 0, false, http.StatusBadRequest, errors.New("gallery bundle requires a gallery version")
+		}
+		return galleryZipArchiveName(ver), 0, true, 0, nil
+	}
+	if item == nil {
+		parsed, parseErr := parseWorkItemIndex(itemRaw)
+		if parseErr != nil {
+			return "", 0, false, http.StatusBadRequest, parseErr
+		}
+		if parsed > 0 {
+			item = &parsed
+		}
+	}
+	if len(ver.Items) == 0 {
+		if item != nil && *item != 1 {
+			return "", 0, false, http.StatusBadRequest, errors.New("single-file work version only has item=1")
+		}
+		return ver.FileName, 0, false, 0, nil
+	}
+	index := 0
+	if item != nil {
+		if *item < 1 || *item > maxWorkGalleryItems {
+			return "", 0, false, http.StatusBadRequest, errors.New("invalid gallery item index")
+		}
+		if *item > len(ver.Items) {
+			return "", 0, false, http.StatusBadRequest,
+				fmt.Errorf("gallery item index %d out of range (1..%d)", *item, len(ver.Items))
+		}
+		index = *item - 1
+	}
+	return ver.Items[index].Name, index, false, 0, nil
 }
 
 func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +158,7 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	work, ver, _, status, err := s.resolveWorkVersionSnapshot(r, worksRoot)
+	work, ver, status, err := s.resolveWorkVersion(r)
 	if err != nil {
 		writeErr(w, status, err)
 		return
@@ -115,34 +166,20 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 	// Desktop download selectors: ?bundle=zip downloads the whole gallery as a ZIP archive,
 	// ?item=N downloads the N-th (1-based) gallery member. They are mutually exclusive.
 	q := r.URL.Query()
-	bundle := strings.TrimSpace(q.Get("bundle"))
-	hasItem := strings.TrimSpace(q.Get("item")) != ""
-	if bundle != "" && bundle != "zip" {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported download bundle %q (expected zip)", bundle))
+	_, itemIndex, bundleZip, selStatus, selErr := selectWorkDownloadTarget(ver, q.Get("item"), nil, q.Get("bundle"))
+	if selErr != nil {
+		writeErr(w, selStatus, selErr)
 		return
 	}
-	if bundle == "zip" && hasItem {
-		writeErr(w, http.StatusBadRequest, errors.New("bundle=zip cannot be combined with item"))
-		return
-	}
-	if bundle == "zip" {
+	if bundleZip {
 		s.downloadGalleryZip(w, r, worksRoot, work, ver)
-		return
-	}
-	itemIndex, idxErr := parseWorkItemIndex(q.Get("item"))
-	if idxErr != nil {
-		writeErr(w, http.StatusBadRequest, idxErr)
-		return
-	}
-	if len(ver.Items) == 0 && itemIndex > 1 {
-		writeErr(w, http.StatusBadRequest, errors.New("single-file work version only has item=1"))
 		return
 	}
 
 	var srcName, srcMime string
 	var srcPath string
 	if len(ver.Items) > 0 {
-		target, resolved, itemStatus, itemErr := resolveRequestedItem(worksRoot, work, ver, itemIndex-1)
+		target, resolved, itemStatus, itemErr := resolveRequestedItem(worksRoot, work, ver, itemIndex)
 		if itemErr != nil {
 			writeErr(w, itemStatus, itemErr)
 			return
@@ -184,9 +221,19 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("stat snapshot file: %w", err))
 		return
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
 		return
+	}
+	// Gallery members are checked against their manifest length before any byte is saved so
+	// a truncated member is rejected instead of saved as an empty file.
+	if len(ver.Items) > 0 {
+		expected := ver.Items[itemIndex].Size
+		if info.Size() != expected {
+			writeErr(w, http.StatusInternalServerError,
+				fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, info.Size(), expected))
+			return
+		}
 	}
 
 	dir, err := s.resolveWorkDownloadRoot(true)
@@ -194,9 +241,15 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	savedPath, index, err := saveWorkDownloadFile(dir, srcName, src)
+	savedPath, index, written, err := saveWorkDownloadFile(dir, srcName, src)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(ver.Items) > 0 && written != ver.Items[itemIndex].Size {
+		_ = procutil.Remove(savedPath)
+		writeErr(w, http.StatusInternalServerError,
+			fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, written, ver.Items[itemIndex].Size))
 		return
 	}
 	resp := map[string]any{
@@ -243,7 +296,7 @@ func (s *Server) downloadGalleryZip(w http.ResponseWriter, r *http.Request, work
 	go func() {
 		_ = pw.CloseWithError(writeGalleryZip(pw, r.Context(), entries))
 	}()
-	savedPath, index, err := saveWorkDownloadFile(dir, archiveName, pr)
+	savedPath, index, _, err := saveWorkDownloadFile(dir, archiveName, pr)
 	_ = pr.Close()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -266,10 +319,6 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 		writeErr(w, status, err)
 		return
 	}
-	if err := validateWorkDownloadFileName(ver.FileName); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
 
 	var body struct {
 		Index  int    `json:"index"`
@@ -285,44 +334,15 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Desired target name(s) in Downloads: the legacy single-file name, a selected gallery
-	// member, or the gallery ZIP archive. The client never supplies a path or file name.
-	bundle := strings.TrimSpace(body.Bundle)
-	if bundle != "" && body.Item != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("bundle cannot be combined with item"))
+	// The reveal endpoint reuses the download selector so both sides always agree: the default
+	// target is the cover / single file, item=N selects a member and bundle=zip the archive.
+	// The client never supplies a path or file name.
+	selectedName, _, _, selStatus, selErr := selectWorkDownloadTarget(ver, "", body.Item, body.Bundle)
+	if selErr != nil {
+		writeErr(w, selStatus, selErr)
 		return
 	}
-	fileName := workDownloadFileName(ver.FileName, body.Index)
-	switch {
-	case bundle != "":
-		if bundle != "zip" {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported download bundle %q (expected zip)", bundle))
-			return
-		}
-		if len(ver.Items) == 0 {
-			writeErr(w, http.StatusBadRequest, errors.New("gallery bundle requires a gallery version"))
-			return
-		}
-		fileName = workDownloadFileName(galleryZipArchiveName(ver), body.Index)
-	case body.Item != nil:
-		item := *body.Item
-		if item < 1 || item > maxWorkGalleryItems {
-			writeErr(w, http.StatusBadRequest, errors.New("invalid gallery item index"))
-			return
-		}
-		if item > len(ver.Items) {
-			writeErr(w, http.StatusBadRequest,
-				fmt.Errorf("gallery item index %d out of range (1..%d)", item, len(ver.Items)))
-			return
-		}
-		fileName = workDownloadFileName(ver.Items[item-1].Name, body.Index)
-	default:
-		if len(ver.Items) > 0 {
-			// Gallery versions default to the downloaded ZIP archive so the reveal matches
-			// the bundle download button.
-			fileName = workDownloadFileName(galleryZipArchiveName(ver), body.Index)
-		}
-	}
+	fileName := workDownloadFileName(selectedName, body.Index)
 	if err := validateWorkDownloadFileName(fileName); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

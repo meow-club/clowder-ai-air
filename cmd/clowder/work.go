@@ -117,7 +117,7 @@ func resolveWorkGalleryPaths(args []string) ([]string, error) {
 		}
 		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			if entry.IsDir() || !isGalleryImageName(entry.Name()) {
+			if !entry.Type().IsRegular() || !isGalleryImageName(entry.Name()) {
 				continue
 			}
 			names = append(names, entry.Name())
@@ -235,6 +235,11 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 func uploadWorkGalleryMultipart(apiURL string, paths []string, fields map[string]string, silent bool) ([]byte, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
+	req, err := http.NewRequest(http.MethodPost, apiURL+"/api/v1/works?gallery=1", pr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
 	go func() {
 		var wErr error
 		defer func() {
@@ -268,11 +273,6 @@ func uploadWorkGalleryMultipart(apiURL string, paths []string, fields map[string
 		}
 	}()
 
-	req, err := http.NewRequest(http.MethodPost, apiURL+"/api/v1/works?gallery=1", pr)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
 	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("publish work gallery: %w", err)
@@ -300,6 +300,9 @@ func writeGalleryMultipartFile(mw *multipart.Writer, path string) error {
 	}
 	if info.IsDir() {
 		return fmt.Errorf("gallery member %q is a directory", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("gallery member %q is not a regular file", path)
 	}
 	part, err := mw.CreateFormFile("file", filepath.Base(path))
 	if err != nil {

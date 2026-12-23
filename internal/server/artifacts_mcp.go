@@ -30,10 +30,10 @@ func (s *Server) registerArtifactsRoutes() {
 const artifactInstructions = "Publish only finished deliverables requested by the user. Exclude ordinary source code, temporary files and verification screenshots. Use publish_artifact OR clowder work publish once, never both. Reuse the slug for revisions."
 
 func artifactTools() []map[string]any {
-	tool := func(name, desc string, props map[string]string, required ...string) map[string]any {
+	tool := func(name, desc string, props map[string]any, required ...string) map[string]any {
 		fields := map[string]any{}
-		for key, typ := range props {
-			fields[key] = map[string]string{"type": typ}
+		for key, schema := range props {
+			fields[key] = schema
 		}
 		schema := map[string]any{"type": "object", "properties": fields, "additionalProperties": false}
 		if len(required) > 0 {
@@ -41,13 +41,24 @@ func artifactTools() []map[string]any {
 		}
 		return map[string]any{"name": name, "description": desc, "inputSchema": schema}
 	}
-	version := map[string]string{"id": "string", "version": "integer"}
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	version := map[string]any{"id": str(), "version": map[string]any{"type": "integer"}}
+	filePathsSchema := map[string]any{
+		"type":     "array",
+		"items":    map[string]any{"type": "string"},
+		"minItems": 2,
+		"maxItems": maxWorkGalleryItems,
+	}
 	return []map[string]any{
-		tool("publish_artifact", artifactInstructions+" Supply exactly one of file_path (single file), file_paths (2-100 ordered images for a gallery) or inline html (up to 2 MiB, optional name).", map[string]string{"file_path": "string", "file_paths": "array", "html": "string", "name": "string", "slug": "string", "title": "string", "note": "string"}),
-		tool("list_artifacts", "Find works by query, kind (html, image, doc, media) or current topic. Default 20, maximum 50. Gallery artifacts include itemCount.", map[string]string{"q": "string", "kind": "string", "current_topic": "boolean", "limit": "integer"}),
+		tool("publish_artifact", artifactInstructions+" Supply exactly one of file_path (single file), file_paths (2-100 ordered images for a gallery) or inline html (up to 2 MiB, optional name).", map[string]any{
+			"file_path": str(), "file_paths": filePathsSchema, "html": str(), "name": str(), "slug": str(), "title": str(), "note": str(),
+		}),
+		tool("list_artifacts", "Find works by query, kind (html, image, doc, media) or current topic. Default 20, maximum 50. Gallery artifacts include itemCount.", map[string]any{
+			"q": str(), "kind": str(), "current_topic": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer"},
+		}),
 		tool("read_artifact", "Read by ID or slug, default latest version. Text up to 200 KiB, metadata only for binary files. Gallery versions return itemCount and items.", version, "id"),
 		tool("open_artifact", "Open by ID or slug in the default browser only when the user explicitly asks to view it.", version, "id"),
-		tool("delete_artifact", "Delete all versions by ID or slug only when the user explicitly requests deletion.", map[string]string{"id": "string"}, "id"),
+		tool("delete_artifact", "Delete all versions by ID or slug only when the user explicitly requests deletion.", map[string]any{"id": str()}, "id"),
 	}
 }
 
