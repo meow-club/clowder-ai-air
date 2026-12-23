@@ -44,7 +44,8 @@ import {
 import { computeTopicRelations } from "../../lib/topicTree";
 import { ChatArchivedBanner } from "./ChatArchivedBanner";
 import { useChatFriendDirect } from "./useChatFriendDirect";
-import { useChatStableCallbacks, useSceneOverlayInset } from "./useChatPaneHelpers";
+import { useChatSendCallbacks, useSceneOverlayInset } from "./useChatPaneHelpers";
+import type { TimelineActionsInput } from "../ChatTimelineContext";
 import {
   buildAgentRuntimeMetaMap,
   buildRoutingRefreshKey,
@@ -133,6 +134,10 @@ interface ChatPaneProps {
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
 }
 
+const EMPTY_HARNESSES: DetectedHarness[] = [];
+const EMPTY_WORKS: Work[] = [];
+const EMPTY_TOPICS: Topic[] = [];
+
 function buildSpawnedByMessageMap(allTopics: Topic[], topicId: string): Map<string, Topic[]> {
   const map = new Map<string, Topic[]>();
   for (const t of allTopics) {
@@ -205,9 +210,17 @@ function useChatPaneDerived({
   );
   const topicImages = useMemo(() => collectTopicImages(messages, topic.id), [messages, topic.id]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentEffortsKey = useMemo(() => {
+    const efforts = topic.agentEfforts;
+    if (!efforts) return "";
+    const entries = Object.entries(efforts).sort(([a], [b]) => a.localeCompare(b));
+    return entries.length > 0 ? JSON.stringify(entries) : "";
+  }, [topic.agentEfforts]);
+  const agentEffortsRef = useRef(topic.agentEfforts);
+  agentEffortsRef.current = topic.agentEfforts;
   const agentRuntimeMetaById = useMemo(
-    () => buildAgentRuntimeMetaMap(agents, harnesses, topic.agentEfforts),
-    [agents, harnesses, topic.agentEfforts],
+    () => buildAgentRuntimeMetaMap(agents, harnesses, agentEffortsKey ? agentEffortsRef.current : undefined),
+    [agents, harnesses, agentEffortsKey],
   );
   const worksById = useMemo(() => new Map(works.map((w) => [w.id, w])), [works]);
   const messageById = useMemo(
@@ -371,7 +384,7 @@ interface ChatPaneSectionProps {
   derived: ReturnType<typeof useChatPaneDerived>;
   scroll: ReturnType<typeof useChatTimelineScroll>;
   dragCopy: ReturnType<typeof useChatDragAndCopy>;
-  cbs: ReturnType<typeof useChatStableCallbacks>;
+  cbs: ReturnType<typeof useChatSendCallbacks>;
   harnesses: DetectedHarness[];
   works: Work[];
   chatRightInset: number;
@@ -487,6 +500,27 @@ function ChatPaneTimelineSlot({
   onContinueDirect?: (target: FriendDirectTarget) => void;
 }) {
   const { topic, messages, messagesLoaded, agents } = props;
+  const timelineActions: TimelineActionsInput = {
+    onToggleBody: scroll.releaseBottomPin,
+    onOpenFile: cbs.handleOpenFile,
+    onFillComposer: dragCopy.handleFillComposer,
+    onSendFromVisual: cbs.handleSendFromVisual,
+    onCopyContent: dragCopy.handleCopyContent,
+    onCopyUserMessage: dragCopy.handleCopyUserMessage,
+    onReuseUserMessage: dragCopy.handleReuseUserMessage,
+    onJumpToMessage: scroll.handleJumpToMessage,
+    onResolveApproval: props.onResolveApproval,
+    onOpenWork: props.onOpenWork,
+    onOpenLightbox,
+    onRequestHarnessLogin: props.onRequestHarnessLogin,
+    onSpawnFromMessage:
+      !derived.isCompanionTopic && props.onSpawnSubtopic
+        ? derived.handleSpawnFromMessage
+        : undefined,
+    onSelectTopic: props.onSelectTopic,
+    onContinueDirect,
+    onRelayViaLocalCat: derived.isFriendTopicView ? cbs.handleSendFromVisual : undefined,
+  };
   return (
     <ChatTimelineView
       topic={topic}
@@ -508,8 +542,6 @@ function ChatPaneTimelineSlot({
       friendHostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
       friendTargets={friendTargets}
       orderedMessages={scroll.orderedMessages}
-      onContinueDirect={onContinueDirect}
-      onRelayViaLocalCat={derived.isFriendTopicView ? cbs.handleSendFromVisual : undefined}
       replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
       searchId={searchId}
       humanIndex={humanIndex}
@@ -531,26 +563,7 @@ function ChatPaneTimelineSlot({
       onUserScrollIntent={scroll.handleUserScrollIntent}
       onLoadEarlier={scroll.handleLoadEarlier}
       onJumpToBottom={scroll.handleJumpToBottom}
-      onReleaseBottomPin={scroll.releaseBottomPin}
-      onOpenFile={cbs.handleOpenFile}
-      onFillComposer={dragCopy.handleFillComposer}
-      onSendFromVisual={cbs.handleSendFromVisual}
-      onCopyContent={dragCopy.handleCopyContent}
-      onCopyUserMessage={dragCopy.handleCopyUserMessage}
-      onReuseUserMessage={dragCopy.handleReuseUserMessage}
-      onJumpToMessage={scroll.handleJumpToMessage}
-      onResolveApproval={props.onResolveApproval ? cbs.handleResolveApprovalStable : undefined}
-      onOpenWork={cbs.handleOpenWorkStable}
-      onOpenLightbox={onOpenLightbox}
-      onRequestHarnessLogin={
-        props.onRequestHarnessLogin ? cbs.handleRequestHarnessLoginStable : undefined
-      }
-      onSpawnFromMessage={
-        !derived.isCompanionTopic && props.onSpawnSubtopic
-          ? derived.handleSpawnFromMessage
-          : undefined
-      }
-      onSelectTopic={props.onSelectTopic ? cbs.handleSelectTopicStable : undefined}
+      timelineActions={timelineActions}
       onMigrationStarted={props.onMigrationStarted}
       onOpenMemberSettings={props.onOpenMemberSettings}
     />
@@ -575,8 +588,8 @@ function useTopicEntryReadState(topic: Topic) {
 
 export function ChatPane(props: ChatPaneProps) {
   const {
-    topic, messages, messagesLoaded, agents, harnesses = [], activeAgents,
-    sceneOpen, works = [], allTopics = [], companionSnapshot = null, friendsSnapshot = null,
+    topic, messages, messagesLoaded, agents, harnesses = EMPTY_HARNESSES, activeAgents,
+    sceneOpen, works = EMPTY_WORKS, allTopics = EMPTY_TOPICS, companionSnapshot = null, friendsSnapshot = null,
   } = props;
   const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
   const chatColRef = useRef<HTMLElement>(null);
@@ -614,7 +627,7 @@ export function ChatPane(props: ChatPaneProps) {
     scroll.handleJumpToMessage(attentionTargets[idx], "smooth", "center");
   }, [attentionTargets, scroll.handleJumpToMessage]);
   const dragCopy = useChatDragAndCopy({ topicId: topic.id, topicIdRef, composerRef });
-  const cbs = useChatStableCallbacks(props, scroll.pinBottomForSend);
+  const cbs = useChatSendCallbacks(props, scroll.pinBottomForSend);
   const entryReadState = useTopicEntryReadState(topic);
   const derived = useChatPaneDerived({
     topic, messages, orderedMessages: scroll.orderedMessages, agents, harnesses,

@@ -224,10 +224,12 @@ function MyProfileHero({
   onOpenCard,
   onCopyText,
   onChangeAvatar,
+  onAvatarError,
 }: Pick<MyProfilePaneProps, "snapshot" | "loadingCard" | "onOpenCard" | "onCopyText"> & {
   displayName: string;
   avatar: string;
   onChangeAvatar: (nextAvatar: string) => Promise<void>;
+  onAvatarError: (message: string) => void;
 }) {
   const { L } = useI18n();
   const friendId = snapshot?.friendId || snapshot?.fingerprint || "";
@@ -241,6 +243,7 @@ function MyProfileHero({
             seed="me"
             size={AVATAR_SIZE.hero}
             onChangeAvatar={onChangeAvatar}
+            onError={onAvatarError}
           />
         </div>
         <div style={{ minWidth: 0 }}>
@@ -375,6 +378,7 @@ export function MyProfilePane({
         onOpenCard={onOpenCard}
         onCopyText={onCopyText}
         onChangeAvatar={handleChangeAvatar}
+        onAvatarError={(msg) => onFlashNotice(msg, true)}
       />
       )}
 

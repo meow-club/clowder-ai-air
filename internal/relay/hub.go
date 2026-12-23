@@ -33,6 +33,9 @@ type Hub struct {
 	offlineTimers map[string]*time.Timer
 	invites       *blindInviteStore
 	rooms         *RoomStore
+
+	roomReplayMu sync.Mutex
+	roomReplays  map[string]time.Time
 }
 
 type hubDaemon struct {
@@ -131,6 +134,7 @@ func NewHub(token string, webFS fs.FS, version string) *Hub {
 		sessions:      make(map[string]*hubSession),
 		offlineTimers: make(map[string]*time.Timer),
 		invites:       newBlindInviteStore(),
+		roomReplays:   make(map[string]time.Time),
 	}
 }
 

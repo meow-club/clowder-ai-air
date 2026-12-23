@@ -26,6 +26,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 	}
 	mgr.OnSwitch(func(adapter string) {
 		s.ClearAdapterAuthFailures(adapter)
+		s.ClearAdapterQuotaExhaustions(adapter)
 		if s.store != nil {
 			_ = s.store.ClearUnboundAdapterSessions(context.Background(), adapter)
 		}
@@ -68,6 +69,7 @@ func (s *Server) wireAccountQuotaObservers(mgr *accounts.Manager) {
 			cards = append(cards, accountViewToQuotaCard(view, adapterToUsageProvider(view.Adapter), ""))
 		}
 		s.quotas.RecordAccountCards(ctx, cards)
+		s.ReconcileQuotaObserverUpdates(ctx, views)
 	})
 }
 

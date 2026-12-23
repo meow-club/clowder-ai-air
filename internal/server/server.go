@@ -73,15 +73,18 @@ type serverBrowserState struct {
 }
 
 type serverHarnessState struct {
-	mu              sync.Mutex
-	cache           []runtime.DetectedHarness
-	inFlight        chan struct{}
-	detectFn        func(context.Context) []runtime.DetectedHarness
-	autoProvisionMu sync.Mutex
-	agentMutationMu sync.Mutex
-	loginMgr        *runtime.LoginManager
-	authFailureMu   sync.RWMutex
-	authFailures    map[agentAuthFailureKey]string
+	mu               sync.Mutex
+	cache            []runtime.DetectedHarness
+	inFlight         chan struct{}
+	detectFn         func(context.Context) []runtime.DetectedHarness
+	autoProvisionMu  sync.Mutex
+	agentMutationMu  sync.Mutex
+	loginMgr         *runtime.LoginManager
+	authFailureMu    sync.RWMutex
+	authFailures     map[agentAuthFailureKey]string
+	quotaExhaustedMu sync.RWMutex
+	quotaExhaustions map[agentQuotaFailureKey]agentQuotaExhaustion
+	quotaLastState   map[string]bool
 }
 
 type serverSuggestState struct {
@@ -294,6 +297,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	s.harnessState.loginMgr = runtime.NewLoginManager(func(adapter string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
 		s.ClearAdapterAuthFailures(adapter)
+		s.ClearAdapterQuotaExhaustions(adapter)
 		s.harnessState.mu.Lock()
 		s.harnessState.cache = nil
 		s.harnessState.mu.Unlock()
@@ -310,7 +314,11 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		eng.SetEffortLevelsResolver(s.supportedAgentEffortLevels)
 		eng.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
 		eng.SetAuthFailureObserver(s.ReportAgentAuthFailure)
-		eng.SetTurnSuccessObserver(s.ClearAgentAuthFailure)
+		eng.SetQuotaExhaustedObserver(s.ReportAgentQuotaExhausted)
+		eng.SetTurnSuccessObserver(func(agent store.Agent) {
+			s.ClearAgentAuthFailure(agent)
+			s.ClearAgentQuotaExhausted(agent)
+		})
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
 			eng.Broker().Publish(topicID, ev)
 		})
@@ -398,6 +406,7 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 			s.SetFriendsManager(friendsMgr)
 		}
 		groupsMgr := friends.NewGroupManager(s.store, relayMgr, absData+".attachments")
+		groupsMgr.SetDataDir(filepath.Dir(absData))
 		s.SetGroupsManager(groupsMgr)
 	}
 }

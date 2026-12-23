@@ -2,18 +2,37 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+const defaultRuntimeQuotaCooldown = 30 * time.Minute
 
 type agentAuthFailureKey struct {
 	adapter   string
 	accountID string
 	memberID  string
 	provider  string
+}
+
+type agentQuotaFailureKey struct {
+	adapter    string
+	accountID  string
+	modelGroup string
+	memberID   string
+	provider   string
+}
+
+type agentQuotaExhaustion struct {
+	recordedAt time.Time
+	expiresAt  time.Time
+	resetAt    *time.Time
 }
 
 func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
@@ -26,6 +45,22 @@ func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
 func memberFailureKey(a store.Agent) agentAuthFailureKey {
 	k := makeAuthFailureKey(a.Adapter, a.AccountID)
 	if k.adapter == "deepseek" && k.accountID == "" {
+		k.memberID = a.ID
+		k.provider = runtime.DSHModelTupleProvider(a.Model)
+	}
+	return k
+}
+
+func memberQuotaFailureKey(a store.Agent) agentQuotaFailureKey {
+	adp := strings.ToLower(strings.TrimSpace(a.Adapter))
+	k := agentQuotaFailureKey{
+		adapter:   adp,
+		accountID: strings.TrimSpace(a.AccountID),
+	}
+	if adp == accounts.AdapterAntigravity {
+		k.modelGroup = accounts.QuotaModelGroupKey(a.Model)
+	}
+	if adp == "deepseek" && k.accountID == "" {
 		k.memberID = a.ID
 		k.provider = runtime.DSHModelTupleProvider(a.Model)
 	}
@@ -52,12 +87,90 @@ func (s *Server) EvaluateAgentsReadiness(ctx context.Context, agents []store.Age
 	}
 	harnessMap := s.snapshotHarnessesMap()
 	failures := s.snapshotAuthFailures()
+	now := time.Now().UTC()
+	quotaExhaustions := s.snapshotQuotaExhaustions(now)
 
 	out := make([]store.Agent, len(agents))
 	for i, a := range agents {
-		out[i] = s.evaluateSingleAgentReadiness(a, loc, harnessMap, failures)
+		evaluated := s.evaluateSingleAgentReadiness(a, loc, harnessMap, failures)
+		if !evaluated.RuntimeUnavailable {
+			evaluated = s.evaluateSingleAgentQuota(evaluated, loc, now, quotaExhaustions)
+		}
+		out[i] = evaluated
 	}
 	return out
+}
+
+func (s *Server) snapshotQuotaExhaustions(now time.Time) map[agentQuotaFailureKey]agentQuotaExhaustion {
+	s.harnessState.quotaExhaustedMu.RLock()
+	defer s.harnessState.quotaExhaustedMu.RUnlock()
+	if len(s.harnessState.quotaExhaustions) == 0 {
+		return nil
+	}
+	m := make(map[agentQuotaFailureKey]agentQuotaExhaustion, len(s.harnessState.quotaExhaustions))
+	for k, v := range s.harnessState.quotaExhaustions {
+		if now.Before(v.expiresAt) {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func (s *Server) evaluateSingleAgentQuota(
+	a store.Agent,
+	loc i18n.Locale,
+	now time.Time,
+	runtimeExhaustions map[agentQuotaFailureKey]agentQuotaExhaustion,
+) store.Agent {
+	a.QuotaExhausted = false
+	a.QuotaResetAt = nil
+	a.QuotaExhaustedReason = ""
+
+	adapter := strings.ToLower(strings.TrimSpace(a.Adapter))
+	if !isBuiltinAdapter(adapter) {
+		return a
+	}
+
+	var accountStatus accounts.AgentQuotaStatus
+	if s.accounts != nil {
+		accountStatus = s.accounts.CheckAgentQuotaStatus(adapter, a.AccountID, a.Model, now)
+		if accountStatus.Exhausted {
+			a.QuotaExhausted = true
+			a.QuotaResetAt = accountStatus.ResetAt
+			a.QuotaExhaustedReason = formatQuotaExhaustedReason(loc, accountStatus.ResetAt, now)
+			return a
+		}
+	}
+
+	if rec, ok := runtimeExhaustions[memberQuotaFailureKey(a)]; ok && now.Before(rec.expiresAt) {
+		// If a fresh account quota probe taken AFTER the runtime failure confirms headroom,
+		// prefer the fresher authoritative probe over the stale cooldown record.
+		if accountStatus.ReadAt != nil && accountStatus.ReadAt.After(rec.recordedAt) {
+			return a
+		}
+		a.QuotaExhausted = true
+		a.QuotaResetAt = rec.resetAt
+		a.QuotaExhaustedReason = formatQuotaExhaustedReason(loc, rec.resetAt, now)
+	}
+	return a
+}
+
+func formatQuotaExhaustedReason(loc i18n.Locale, resetAt *time.Time, now time.Time) string {
+	if resetAt != nil && resetAt.After(now) {
+		localNow := now.Local()
+		localReset := resetAt.Local()
+		var ts string
+		if localReset.Year() == localNow.Year() && localReset.YearDay() == localNow.YearDay() {
+			ts = localReset.Format("15:04")
+		} else {
+			ts = localReset.Format("01-02 15:04")
+		}
+		if i18n.IsEnglish(loc) {
+			return fmt.Sprintf("Quota exhausted (resets ~%s)", ts)
+		}
+		return fmt.Sprintf("额度已耗尽（预计 %s 恢复）", ts)
+	}
+	return i18n.Pick(loc, "额度已耗尽", "Quota exhausted")
 }
 
 func (s *Server) snapshotHarnessesMap() map[string]runtime.DetectedHarness {
@@ -217,6 +330,164 @@ func (s *Server) ClearAdapterAuthFailures(adapter string) bool {
 	}
 	s.harnessState.authFailureMu.Unlock()
 	return changed
+}
+
+// ReportAgentQuotaExhausted records a confirmed runtime quota-exhaustion failure for an agent,
+// triggers a non-blocking background quota probe to obtain an accurate reset time, and immediately
+// broadcasts updated agent status over SSE.
+func (s *Server) ReportAgentQuotaExhausted(agent store.Agent, _ string) {
+	if s == nil {
+		return
+	}
+	adapter := strings.ToLower(strings.TrimSpace(agent.Adapter))
+	if !isBuiltinAdapter(adapter) {
+		return
+	}
+	now := time.Now().UTC()
+	var resetAt *time.Time
+	expiresAt := now.Add(defaultRuntimeQuotaCooldown)
+	if s.accounts != nil {
+		st := s.accounts.CheckAgentQuotaStatus(adapter, agent.AccountID, agent.Model, now)
+		if st.ResetAt != nil && st.ResetAt.After(now) {
+			cp := st.ResetAt.UTC()
+			resetAt = &cp
+			expiresAt = cp
+		}
+	}
+
+	key := memberQuotaFailureKey(agent)
+	s.harnessState.quotaExhaustedMu.Lock()
+	if s.harnessState.quotaExhaustions == nil {
+		s.harnessState.quotaExhaustions = map[agentQuotaFailureKey]agentQuotaExhaustion{}
+	}
+	prev, existed := s.harnessState.quotaExhaustions[key]
+	s.harnessState.quotaExhaustions[key] = agentQuotaExhaustion{
+		recordedAt: now,
+		expiresAt:  expiresAt,
+		resetAt:    resetAt,
+	}
+	s.harnessState.quotaExhaustedMu.Unlock()
+
+	if s.quotas != nil {
+		s.quotas.TriggerBackgroundRefresh(adapter, true)
+	}
+	if !existed || !prev.expiresAt.Equal(expiresAt) {
+		s.publishAgentsChanged(context.Background(), nil)
+	}
+}
+
+// ClearAgentQuotaExhausted removes any recorded runtime quota exhaustion for an agent after a successful turn.
+func (s *Server) ClearAgentQuotaExhausted(agent store.Agent) {
+	if s == nil {
+		return
+	}
+	key := memberQuotaFailureKey(agent)
+	s.harnessState.quotaExhaustedMu.Lock()
+	_, existed := s.harnessState.quotaExhaustions[key]
+	if existed {
+		delete(s.harnessState.quotaExhaustions, key)
+	}
+	s.harnessState.quotaExhaustedMu.Unlock()
+
+	if existed {
+		s.publishAgentsChanged(context.Background(), nil)
+	}
+}
+
+// ClearAdapterQuotaExhaustions drops runtime quota exhaustion markers for an adapter (or all when empty)
+// after accounts switch or credentials change.
+func (s *Server) ClearAdapterQuotaExhaustions(adapter string) bool {
+	if s == nil {
+		return false
+	}
+	needle := strings.ToLower(strings.TrimSpace(adapter))
+	s.harnessState.quotaExhaustedMu.Lock()
+	changed := false
+	for k := range s.harnessState.quotaExhaustions {
+		if needle == "" || k.adapter == needle {
+			delete(s.harnessState.quotaExhaustions, k)
+			changed = true
+		}
+	}
+	s.harnessState.quotaExhaustedMu.Unlock()
+	return changed
+}
+
+// ReconcileQuotaObserverUpdates prunes stale runtime exhaustion cooldowns superseded by fresh
+// account quota probes and broadcasts agents_changed whenever any member flips exhausted <-> healthy.
+func (s *Server) ReconcileQuotaObserverUpdates(ctx context.Context, views []accounts.AccountView) {
+	if s == nil || len(views) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	refreshedAdapters := make(map[string]bool, len(views))
+	for _, v := range views {
+		if adp := strings.ToLower(strings.TrimSpace(v.Adapter)); adp != "" {
+			refreshedAdapters[adp] = true
+		}
+	}
+
+	s.harnessState.quotaExhaustedMu.Lock()
+	for k, rec := range s.harnessState.quotaExhaustions {
+		if !now.Before(rec.expiresAt) {
+			delete(s.harnessState.quotaExhaustions, k)
+			continue
+		}
+		if !refreshedAdapters[k.adapter] || s.accounts == nil {
+			continue
+		}
+		modelHint := ""
+		if k.modelGroup == "gemini" {
+			modelHint = "gemini"
+		} else if k.modelGroup == "claude_gpt" {
+			modelHint = "claude"
+		}
+		st := s.accounts.CheckAgentQuotaStatus(k.adapter, k.accountID, modelHint, now)
+		if !st.Exhausted && st.ReadAt != nil && st.ReadAt.After(rec.recordedAt) {
+			delete(s.harnessState.quotaExhaustions, k)
+		} else if st.Exhausted && st.ResetAt != nil && st.ResetAt.After(now) {
+			cp := st.ResetAt.UTC()
+			rec.resetAt = &cp
+			rec.expiresAt = cp
+			s.harnessState.quotaExhaustions[k] = rec
+		}
+	}
+	s.harnessState.quotaExhaustedMu.Unlock()
+
+	if s.store == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	agents, err := s.listResolvedAgents(ctx)
+	if err != nil {
+		return
+	}
+	flipped := false
+	s.harnessState.quotaExhaustedMu.Lock()
+	if s.harnessState.quotaLastState == nil {
+		s.harnessState.quotaLastState = make(map[string]bool, len(agents))
+		for _, a := range agents {
+			s.harnessState.quotaLastState[a.ID] = a.QuotaExhausted
+			if a.QuotaExhausted {
+				flipped = true
+			}
+		}
+	} else {
+		next := make(map[string]bool, len(agents))
+		for _, a := range agents {
+			next[a.ID] = a.QuotaExhausted
+			if prev, ok := s.harnessState.quotaLastState[a.ID]; !ok || prev != a.QuotaExhausted {
+				flipped = true
+			}
+		}
+		s.harnessState.quotaLastState = next
+	}
+	s.harnessState.quotaExhaustedMu.Unlock()
+	if flipped {
+		s.publishAgentsChanged(ctx, nil)
+	}
 }
 
 func (s *Server) listResolvedAgents(ctx context.Context) ([]store.Agent, error) {

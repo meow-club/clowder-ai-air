@@ -196,8 +196,7 @@ function MemoryViewBody({
       {view === "items" && (
         <MemoryItemsPanel
           items={data.items} itemsLoading={data.itemsLoading} itemsErr={data.itemsErr}
-          status={data.status} statusErr={data.statusErr} summary={summary}
-          readyAgent={readyAgent} readyAgents={readyAgents}
+          status={data.status} statusErr={data.statusErr} summary={summary} readyAgents={readyAgents}
           agents={agents} projects={projects} agentMap={agentMap} projectMap={projectMap}
           debouncedQuery={debounced} scopeFilter={scopeFilter} creating={creating}
           onSetCreating={onSetCreating} onOpenSettings={onOpenSettings}

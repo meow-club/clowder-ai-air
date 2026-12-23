@@ -589,6 +589,40 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) deleteTopicAndCleanup(ctx context.Context, tp store.Topic) error {
+	id := tp.ID
+	var directChildIDs []string
+	if rels, rErr := s.store.ListRelatedTopics(ctx, tp); rErr == nil {
+		for _, rel := range rels {
+			if rel.Role == store.TopicRelChild {
+				directChildIDs = append(directChildIDs, rel.Topic.ID)
+			}
+		}
+	}
+	if s.engine != nil {
+		s.engine.Cancel(id, "")
+		s.engine.CancelEndlessTimer(id)
+	}
+	if err := s.store.DeleteTopic(ctx, id); err != nil {
+		return err
+	}
+	s.forgetTopic(id)
+	if s.engine != nil {
+		s.engine.CleanupTopicDirs(id)
+		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
+		s.engine.Broker().Publish(id, ev)
+		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+		for _, childID := range directChildIDs {
+			if child, cErr := s.store.GetTopic(ctx, childID); cErr == nil {
+				childEv := engine.SSEEvent{Type: "topic_updated", Data: child}
+				s.engine.Broker().Publish(child.ID, childEv)
+				s.engine.Broker().Publish(engine.GlobalTopicKey, childEv)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tp, err := s.store.GetTopic(r.Context(), id)
@@ -600,36 +634,18 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("主猫日常话题受保护，不能彻底删除"))
 		return
 	}
-	var directChildIDs []string
-	if rels, rErr := s.store.ListRelatedTopics(r.Context(), tp); rErr == nil {
-		for _, rel := range rels {
-			if rel.Role == store.TopicRelChild {
-				directChildIDs = append(directChildIDs, rel.Topic.ID)
-			}
+	if groupID := store.GroupIDFromExternalKey(tp.ExternalKey); groupID != "" {
+		if _, gErr := s.store.GetCatGroup(r.Context(), groupID); gErr == nil {
+			writeErr(w, http.StatusBadRequest, errors.New("该话题已绑定活跃猫猫群，不能直接删除，请先退出猫猫群"))
+			return
 		}
-	}
-	if s.engine != nil {
-		s.engine.Cancel(id, "")
-		s.engine.CancelEndlessTimer(id)
-	}
-	err = s.store.DeleteTopic(r.Context(), id)
-	if err != nil {
-		writeErrOrNotFound(w, http.StatusInternalServerError, err)
+	} else if _, gErr := s.store.GetCatGroupByTopicID(r.Context(), tp.ID); gErr == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("该话题已绑定活跃猫猫群，不能直接删除，请先退出猫猫群"))
 		return
 	}
-	s.forgetTopic(id)
-	if s.engine != nil {
-		s.engine.CleanupTopicDirs(id)
-		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
-		s.engine.Broker().Publish(id, ev)
-		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
-		for _, childID := range directChildIDs {
-			if child, cErr := s.store.GetTopic(r.Context(), childID); cErr == nil {
-				childEv := engine.SSEEvent{Type: "topic_updated", Data: child}
-				s.engine.Broker().Publish(child.ID, childEv)
-				s.engine.Broker().Publish(engine.GlobalTopicKey, childEv)
-			}
-		}
+	if err := s.deleteTopicAndCleanup(r.Context(), tp); err != nil {
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

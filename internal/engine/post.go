@@ -529,6 +529,9 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	if len(targets) == 0 {
 		return QueueHandoffResult{}, errors.New("未找到可用的交接目标成员（不能交接给自己或离线成员）")
 	}
+	if exhausted := findExhaustedAgents(targets, agents); len(exhausted) > 0 {
+		return QueueHandoffResult{}, quotaExhaustedDelegationError(exhausted, e.resolvedLocale(ctx))
+	}
 
 	actionKind := "handoff"
 	if in.Parallel || len(targets) > 1 {
@@ -710,25 +713,27 @@ func (e *Engine) DismissNeedsReply(ctx context.Context, topicID string) (store.T
 	return updated, nil
 }
 
-// MarkTopicRead advances the human's read watermark without affecting `needs_reply` or sidebar sort order.
+// MarkTopicRead advances the human's read watermark without affecting sidebar sort order;
+// cat-group topics also clear attention flags once caught up.
 func (e *Engine) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (store.Topic, error) {
 	updated, err := e.store.MarkTopicRead(ctx, topicID, upToSeq)
 	if err != nil {
 		return store.Topic{}, err
 	}
+	updated = e.clearGroupAttentionOnRead(ctx, updated)
 	e.publishTopicUpdated(updated)
 	return updated, nil
 }
 
-// MarkTopicsRead batch-advances the human's read watermark across multiple topics
-// without affecting `needs_reply` or sidebar sort order, publishing SSE updates for each matched topic.
+// MarkTopicsRead batch-marks topics as read without affecting sidebar sort order.
 func (e *Engine) MarkTopicsRead(ctx context.Context, topicIDs []string) ([]store.Topic, error) {
 	updated, err := e.store.MarkTopicsRead(ctx, topicIDs)
 	if err != nil {
 		return nil, err
 	}
-	for _, tp := range updated {
-		e.publishTopicUpdated(tp)
+	for i, tp := range updated {
+		updated[i] = e.clearGroupAttentionOnRead(ctx, tp)
+		e.publishTopicUpdated(updated[i])
 	}
 	return updated, nil
 }

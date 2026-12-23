@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -161,5 +163,81 @@ func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
 	srv.ClearAdapterAuthFailures("deepseek")
 	if srv.EvaluateAgentsReadiness(ctx, []store.Agent{a})[0].RuntimeUnavailable {
 		t.Fatal("DSH failure not cleared")
+	}
+}
+
+func TestEvaluateAgentsQuotaExhaustionAwareness(t *testing.T) {
+	isolateAccountsTestEnv(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "quota-readiness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	vaultPath := filepath.Join(t.TempDir(), "accounts.json")
+	rawVault, err := json.Marshal(accounts.VaultFile{
+		Accounts: []accounts.Account{
+			{ID: "acc-feng", Adapter: accounts.AdapterAntigravity, User: "feng@example.com", InPool: true},
+			{ID: "acc-banban", Adapter: accounts.AdapterAntigravity, User: "banban@example.com", InPool: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vaultPath, rawVault, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr := accounts.NewManager(vaultPath)
+	defer mgr.Close()
+	srv.SetAccountsManager(mgr)
+
+	ctx := context.Background()
+	srv.harnessState.mu.Lock()
+	srv.harnessState.cache = []runtime.DetectedHarness{
+		{ID: "antigravity", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
+	}
+	srv.harnessState.mu.Unlock()
+
+	feng := store.Agent{ID: "fb14f044", Name: "feng", DisplayName: "斑斑·丰", Adapter: "antigravity", AccountID: "acc-feng", Model: "gemini-4-neon", Available: true}
+	banban := store.Agent{ID: "antigravity", Name: "banban", DisplayName: "斑斑", Adapter: "antigravity", AccountID: "acc-banban", Model: "gemini-4-neon", Available: true}
+	xianxian := store.Agent{ID: "8183ad15", Name: "xianxian", DisplayName: "宪宪", Adapter: "antigravity", AccountID: "acc-feng", Model: "claude-opus-5-5", Available: true}
+
+	// Runtime quota exhaustion marks only the matching (adapter, accountID, modelGroup) member
+	// and keeps RuntimeUnavailable=false so humans can still explicitly @mention them.
+	srv.ReportAgentQuotaExhausted(feng, "quota exceeded")
+	evaluated := srv.EvaluateAgentsReadiness(ctx, []store.Agent{feng, banban, xianxian})
+	if !evaluated[0].QuotaExhausted || evaluated[0].RuntimeUnavailable {
+		t.Fatalf("expected feng to be QuotaExhausted=true & RuntimeUnavailable=false, got %+v", evaluated[0])
+	}
+	if evaluated[0].QuotaExhaustedReason == "" {
+		t.Fatalf("expected non-empty QuotaExhaustedReason for feng")
+	}
+	if evaluated[1].QuotaExhausted {
+		t.Fatalf("different bound account (banban) must not be marked exhausted: %+v", evaluated[1])
+	}
+	if evaluated[2].QuotaExhausted {
+		t.Fatalf("different model group on same Antigravity account (xianxian claude) must not be marked exhausted: %+v", evaluated[2])
+	}
+
+	// A successful turn clears the runtime quota exhaustion immediately.
+	srv.ClearAgentQuotaExhausted(feng)
+	afterClear := srv.EvaluateAgentsReadiness(ctx, []store.Agent{feng})
+	if afterClear[0].QuotaExhausted {
+		t.Fatalf("expected feng quota exhaustion cleared after ClearAgentQuotaExhausted")
+	}
+
+	// Reason formatting includes reset time when provided.
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	reset := now.Add(90 * time.Minute)
+	if got := formatQuotaExhaustedReason("zh-CN", &reset, now); !strings.Contains(got, "恢复") {
+		t.Fatalf("expected Chinese reset hint, got %q", got)
+	}
+	if got := formatQuotaExhaustedReason("en", &reset, now); !strings.Contains(got, "resets") {
+		t.Fatalf("expected English reset hint, got %q", got)
 	}
 }

@@ -1,4 +1,4 @@
-# 子系统架构决策与红线（ADR 008–021）
+# 子系统架构决策与红线（ADR 008–022）
 
 > 底座级架构决策（ADR 001–007）与全仓开发红线见根目录 [AGENTS.md](../AGENTS.md)。
 > 修改以下任一子系统前，请按需查阅对应条目，遵守其边界、否决前提与硬约束。
@@ -20,6 +20,7 @@
 - [019：成员协作画像（`agents.profile_json`）](#019成员协作画像agentsprofile_json-零新表--成员详情双页签--所见即所得注入)
 - [020：猫猫好友跨机互联（`internal/friends`）](#020猫猫好友跨机互联internalfriends-零新表--独立内网薄口--无状态盲转中继--方案-a-独立主从整岛)
 - [021：无群主端到端加密猫猫群（`internal/friends` + `internal/relay`）](#021无群主端到端加密猫猫群中继对话文件密文仓--本地-cat_groupscat_group_members--方案-b-侧栏融合)
+- [022：长期记忆独立数据库](#022长期记忆独立数据库)
 
 ---
 
@@ -123,3 +124,11 @@
 - **客户端与中继版本条件**：
   - **客户端版本**：猫猫群引入于 `v2.0.51-beta.2`。`v2.0.51-beta.2` 存在 `#270` 本机附件目录与 `.group_files.json` 残留缺陷；需升级至包含 `#270` 修复的后续版本才具备退群同步清理本机附件目录、取消运行中回合与一致的 `topic_deleted` 事件清理。
   - **中继版本（官方中继与自建中继）**：上述成员准入拦截（`ensureMemberTx`）、最后一人销毁房间与文件块（`LeaveRoom`）、2000 条 / 30 天消息滚动窗口与单文件 20 MiB / 单房 200 MiB LRU / 7 天文件 TTL 均由中继服务端执行，要求 `clowder relay` 为 `v2.0.51-beta.2` 及以上版本且启用房间存储（默认开启 `--rooms-dir`；旧版中继或显式禁用 `--rooms-dir=""` 将返回 `501`）。后续若引入退群密钥轮换或中继鉴权升级，官方中继会同步更新，自建中继须同步升级 `clowder relay` 并重启后方可生效。
+
+### 022：长期记忆独立数据库
+
+按 [RFC #11](https://github.com/meow-club/clowder-ai-air/issues/11)，`internal/memory` 将长期记忆存放在独立的 `<dataDir>/memory.db`，主业务库不为记忆新增表或列。
+
+- `memories` 保存记忆正文、作用域和版本。`memories_fts` 是 FTS5 虚拟表，由触发器同步未归档记忆，供全文检索。
+- `dream_runs` 记录整理结果、变更与回滚状态。`settings` 保存记忆子系统配置。
+- `internal/memory/schema_guard_test.go` 校验上述四张表，仅忽略 SQLite 内部表和已知的 FTS5 影子表。新增业务表须先通过 RFC 对齐，并同步更新本决策与守卫。

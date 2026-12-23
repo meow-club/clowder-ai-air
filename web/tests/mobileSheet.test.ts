@@ -6,6 +6,7 @@ import {
   computeSheetDragOffset,
   computeSheetScrimOpacity,
   isRelayTunneledMediaPath,
+  isLocalGroupFile,
   isStalePostSendEcho,
   isUncertainSendError,
   parseFileRefRange,
@@ -289,4 +290,11 @@ test("useMobileTopicSession guards loadOlderMessages with session epoch and acti
   const captureAnchorIdx = olderSlice.indexOf("onCapturePrependAnchor()", awaitIdx);
   assert.ok(awaitIdx > 0 && firstStaleIdx > awaitIdx && firstStaleIdx < captureAnchorIdx);
   assert.match(olderSlice, /finally\s*\{[\s\S]*if \(!isStale\(\)\)/);
+});
+
+test("mobile group files stay out of the relay image viewer", () => {
+  assert.equal(isLocalGroupFile("/api/v1/groups/g/files/p?download=1"), true);
+  assert.equal(isLocalGroupFile("/api/v1/topics/t/attachments/p"), false);
+  assert.equal(isLocalGroupFile("/api/v1/attachments/p"), false);
+  assert.equal(isLocalGroupFile(undefined), false);
 });

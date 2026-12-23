@@ -4,6 +4,7 @@ import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { touchActiveAgentEvent } from "../lib/agentSilence";
 import {
   api,
+  isGroupTopic,
   subscribeTopicEvents,
   type ActiveAgentState,
   type Approval,
@@ -757,15 +758,21 @@ export function useTopicStream(options: UseTopicStreamOptions) {
     setTopics, setExternalTopic, setActiveTopicId, setLoginRequest,
   ]);
 
-  const activeViewedTopicUnread = useMemo(() => {
-    if (!activeViewedTopicId) return 0;
-    return topics.find((t) => t.id === activeViewedTopicId)?.unreadCount ?? 0;
+  const activeViewedTopicNeedsReadSync = useMemo(() => {
+    if (!activeViewedTopicId) return false;
+    const tp = topics.find((t) => t.id === activeViewedTopicId);
+    if (!tp) return false;
+    if ((tp.unreadCount ?? 0) > 0) return true;
+    return (
+      isGroupTopic(tp) &&
+      (tp.status === "needs_reply" || tp.status === "error" || Boolean((tp.needsReplyNote ?? "").trim()))
+    );
   }, [activeViewedTopicId, topics]);
 
   useEffect(() => {
-    if (!activeViewedTopicId || activeViewedTopicUnread <= 0) return;
+    if (!activeViewedTopicId || !activeViewedTopicNeedsReadSync) return;
     markReadIfVisible(activeViewedTopicId);
-  }, [activeViewedTopicId, activeViewedTopicUnread, markReadIfVisible]);
+  }, [activeViewedTopicId, activeViewedTopicNeedsReadSync, markReadIfVisible]);
 
   return {
     topicQueue, setTopicQueue, topicApprovals, fsReconnectTick, watchClientId, subscribeFSTree,

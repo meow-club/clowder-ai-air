@@ -131,6 +131,9 @@ type systemPromptCopy struct {
 }
 
 type turnPromptCopy struct {
+	exhaustedPeersHead     string
+	exhaustedPeerLineFmt   string
+	exhaustedDefaultReason string
 	concurrentPeersHead    string
 	untitledTopic          string
 	peerAgentActFmt        string
@@ -431,6 +434,9 @@ var enSystemCopy = systemPromptCopy{
 }
 
 var zhTurnCopy = turnPromptCopy{
+	exhaustedPeersHead:     "[同伴额度提醒] 以下同伴当前额度已耗尽，请勿向其交接（handoff）、派单（topic spawn --to）或私聊（peer send），优先改派其他可用同伴或自行处理：\n",
+	exhaustedPeerLineFmt:   "- %s（`%s`）：%s\n",
+	exhaustedDefaultReason: "额度已耗尽",
 	concurrentPeersHead:    "[同项目并发提醒] 当前另有话题正在操作相同项目目录，改动公共文件前建议先查看进展或私聊对齐：\n",
 	untitledTopic:          "未命名话题",
 	peerAgentActFmt:        "%s（`%s`：%s）",
@@ -476,6 +482,9 @@ var zhTurnCopy = turnPromptCopy{
 }
 
 var enTurnCopy = turnPromptCopy{
+	exhaustedPeersHead:     "[Teammate Quota Notice] The following teammates are currently out of quota. Do NOT hand off (`handoff`), delegate (`topic spawn --to`), or DM (`peer send`) them; choose another available teammate or handle it yourself:\n",
+	exhaustedPeerLineFmt:   "- %s (`%s`): %s\n",
+	exhaustedDefaultReason: "Quota exhausted",
 	concurrentPeersHead:    "[Same-Project Concurrent Activity] Other topics are currently active in the same project directory. Check progress or DM before editing shared files:\n",
 	untitledTopic:          "Untitled Topic",
 	peerAgentActFmt:        "%s (`%s`: %s)",

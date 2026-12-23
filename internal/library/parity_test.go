@@ -64,10 +64,11 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 		} else {
 			// Verify the target's MCP format is actually writable by syncMCPFile without error.
 			testFile := filepath.Join(t.TempDir(), filepath.Base(tg.MCPPath))
-			written, _, err := mgr.syncMCPFile(testFile, tg.MCPFormat, sampleDesired, map[string]bool{}, false)
+			fileRes, err := mgr.syncMCPFile(testFile, tg.MCPFormat, sampleDesired, map[string]bool{}, false)
 			if err != nil {
 				t.Errorf("CLI %q (%s) MCPFormat=%q 写入失败: %v", sp.ID, sp.Label, tg.MCPFormat, err)
 			}
+			written := fileRes.written
 			if !slices.Contains(written, "clowder-artifacts") {
 				t.Errorf("%s missing clowder-artifacts", tid)
 			}

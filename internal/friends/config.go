@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -352,38 +353,117 @@ func (fs *fileStore) getFriend(deviceID string) (Friend, bool) {
 	return Friend{}, false
 }
 
-func (fs *fileStore) findFriend(query string) (Friend, bool) {
+func cloneFriend(f Friend) Friend {
+	fc := f
+	fc.LANAddrs = append([]string(nil), f.LANAddrs...)
+	fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
+	fc.Cats = append([]FriendCat(nil), f.Cats...)
+	fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
+	return fc
+}
+
+type lookupCandidate struct {
+	deviceID   string
+	name       string
+	deviceName string
+}
+
+// lookupByQueryLayered resolves a query against a slice of peer records in strict priority order:
+//  1. Exact DeviceID, normalized FriendID, or Fingerprint (unique identity; never shadowed by a spoofed name).
+//     If the query itself is strictly a device/friend ID literal and misses Pass 1, return notFoundErr
+//     instead of falling back to another peer whose display name mimics that ID.
+//  2. Exact Name match (case-sensitive first, then case-insensitive); multiple hits return ambiguousErr.
+//  3. DeviceID prefix or exact DeviceName match; multiple hits return ambiguousErr.
+func lookupByQueryLayered(n int, at func(i int) lookupCandidate, query string, notFoundErr, ambiguousErr error) (int, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return Friend{}, false
+		return -1, notFoundErr
 	}
 	qLower := strings.ToLower(q)
 	normDevID, _, hasNorm := NormalizeFriendID(q)
+
+	// Pass 1: exact unique identity match only.
+	for i := 0; i < n; i++ {
+		c := at(i)
+		if strings.EqualFold(c.deviceID, q) ||
+			(hasNorm && strings.EqualFold(c.deviceID, normDevID)) ||
+			strings.EqualFold(relay.FormatFingerprint(c.deviceID), q) {
+			return i, nil
+		}
+	}
+	if IsExactFriendIDSyntax(q) {
+		return -1, notFoundErr
+	}
+
+	formatAmbiguous := func(indices []int) error {
+		parts := make([]string, 0, len(indices))
+		for _, idx := range indices {
+			c := at(idx)
+			parts = append(parts, fmt.Sprintf("%s (%s)", c.deviceID, strings.TrimSpace(c.name)))
+		}
+		return fmt.Errorf("%w: %q matches multiple records: %s (specify device ID)", ambiguousErr, q, strings.Join(parts, ", "))
+	}
+
+	// Pass 2: exact Name match (case-sensitive first, then case-insensitive).
+	var exactName, foldName []int
+	for i := 0; i < n; i++ {
+		name := strings.TrimSpace(at(i).name)
+		if name == "" {
+			continue
+		}
+		if name == q {
+			exactName = append(exactName, i)
+		} else if strings.EqualFold(name, q) {
+			foldName = append(foldName, i)
+		}
+	}
+	if len(exactName) == 1 {
+		return exactName[0], nil
+	}
+	if len(exactName) > 1 {
+		return -1, formatAmbiguous(exactName)
+	}
+	if len(foldName) == 1 {
+		return foldName[0], nil
+	}
+	if len(foldName) > 1 {
+		return -1, formatAmbiguous(foldName)
+	}
+
+	// Pass 3: DeviceID prefix or exact DeviceName match.
+	var fallback []int
+	for i := 0; i < n; i++ {
+		c := at(i)
+		devName := strings.TrimSpace(c.deviceName)
+		if strings.HasPrefix(strings.ToLower(c.deviceID), qLower) || (devName != "" && strings.EqualFold(devName, q)) {
+			fallback = append(fallback, i)
+		}
+	}
+	if len(fallback) == 1 {
+		return fallback[0], nil
+	}
+	if len(fallback) > 1 {
+		return -1, formatAmbiguous(fallback)
+	}
+	return -1, notFoundErr
+}
+
+func (fs *fileStore) findFriendErr(query string) (Friend, error) {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
-	// Pass 1: exact deviceId, normalized friendId, or exact name match
-	for _, f := range fs.state.Friends {
-		if strings.EqualFold(f.DeviceID, q) || (hasNorm && strings.EqualFold(f.DeviceID, normDevID)) || strings.EqualFold(strings.TrimSpace(f.Name), q) {
-			fc := f
-			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
-			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
-			fc.Cats = append([]FriendCat(nil), f.Cats...)
-			fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
-			return fc, true
-		}
+	idx, err := lookupByQueryLayered(len(fs.state.Friends), func(i int) lookupCandidate {
+		f := fs.state.Friends[i]
+		return lookupCandidate{deviceID: f.DeviceID, name: f.Name, deviceName: f.DeviceName}
+	}, query, ErrFriendNotFound, ErrAmbiguousFriend)
+	if err != nil {
+		return Friend{}, err
 	}
-	// Pass 2: deviceId prefix or deviceName exact match
-	for _, f := range fs.state.Friends {
-		if strings.HasPrefix(strings.ToLower(f.DeviceID), qLower) || strings.EqualFold(strings.TrimSpace(f.DeviceName), q) {
-			fc := f
-			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
-			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
-			fc.Cats = append([]FriendCat(nil), f.Cats...)
-			fc.ExposedCatIDs = append([]string(nil), f.ExposedCatIDs...)
-			return fc, true
-		}
-	}
-	return Friend{}, false
+	return cloneFriend(fs.state.Friends[idx]), nil
+}
+
+func (fs *fileStore) findFriend(query string) (Friend, bool) {
+	f, err := fs.findFriendErr(query)
+	return f, err == nil
 }
 
 func (fs *fileStore) upsertFriend(f Friend) error {
@@ -395,7 +475,9 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 	for i := range fs.state.Friends {
 		if fs.state.Friends[i].DeviceID == f.DeviceID {
 			existing := fs.state.Friends[i]
-			if strings.TrimSpace(f.Name) == "" {
+			// Local-only alias (Name) and privacy policy must survive repeated handshakes;
+			// remote payloads never own them. Explicit user renames go through updateFriendMeta.
+			if strings.TrimSpace(existing.Name) != "" {
 				f.Name = existing.Name
 			}
 			if strings.TrimSpace(f.Avatar) == "" {
@@ -519,24 +601,11 @@ func (fs *fileStore) removeFriend(deviceID string) (bool, error) {
 	return true, fs.saveLocked()
 }
 
-func findRequestInSlice(list []FriendRequest, query string) (int, bool) {
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return -1, false
-	}
-	qLower := strings.ToLower(q)
-	normDevID, _, hasNorm := NormalizeFriendID(q)
-	for i, r := range list {
-		if strings.EqualFold(r.DeviceID, q) || (hasNorm && strings.EqualFold(r.DeviceID, normDevID)) || strings.EqualFold(strings.TrimSpace(r.Name), q) {
-			return i, true
-		}
-	}
-	for i, r := range list {
-		if strings.HasPrefix(strings.ToLower(r.DeviceID), qLower) || strings.EqualFold(strings.TrimSpace(r.DeviceName), q) {
-			return i, true
-		}
-	}
-	return -1, false
+func findRequestInSlice(list []FriendRequest, query string) (int, error) {
+	return lookupByQueryLayered(len(list), func(i int) lookupCandidate {
+		r := list[i]
+		return lookupCandidate{deviceID: r.DeviceID, name: r.Name, deviceName: r.DeviceName}
+	}, query, ErrRequestNotFound, ErrAmbiguousRequest)
 }
 
 func (fs *fileStore) upsertIncomingRequest(req FriendRequest) error {
@@ -570,13 +639,14 @@ func (fs *fileStore) getIncomingRequest(deviceID string) (FriendRequest, bool) {
 	return FriendRequest{}, false
 }
 
-func (fs *fileStore) findIncomingRequest(query string) (FriendRequest, bool) {
+func (fs *fileStore) findIncomingRequest(query string) (FriendRequest, error) {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
-	if idx, ok := findRequestInSlice(fs.state.IncomingRequests, query); ok {
-		return cloneFriendRequest(fs.state.IncomingRequests[idx]), true
+	idx, err := findRequestInSlice(fs.state.IncomingRequests, query)
+	if err != nil {
+		return FriendRequest{}, err
 	}
-	return FriendRequest{}, false
+	return cloneFriendRequest(fs.state.IncomingRequests[idx]), nil
 }
 
 func (fs *fileStore) removeIncomingRequest(deviceID string) (FriendRequest, bool, error) {
@@ -627,13 +697,14 @@ func (fs *fileStore) getOutgoingRequest(deviceID string) (FriendRequest, bool) {
 	return FriendRequest{}, false
 }
 
-func (fs *fileStore) findOutgoingRequest(query string) (FriendRequest, bool) {
+func (fs *fileStore) findOutgoingRequest(query string) (FriendRequest, error) {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
-	if idx, ok := findRequestInSlice(fs.state.OutgoingRequests, query); ok {
-		return cloneFriendRequest(fs.state.OutgoingRequests[idx]), true
+	idx, err := findRequestInSlice(fs.state.OutgoingRequests, query)
+	if err != nil {
+		return FriendRequest{}, err
 	}
-	return FriendRequest{}, false
+	return cloneFriendRequest(fs.state.OutgoingRequests[idx]), nil
 }
 
 func (fs *fileStore) removeOutgoingRequest(deviceID string) (FriendRequest, bool, error) {

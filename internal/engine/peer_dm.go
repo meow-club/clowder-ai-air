@@ -97,6 +97,9 @@ func (e *Engine) resolvePeerDMContext(
 			toAgent = a
 		}
 	}
+	if toAgent.QuotaExhausted {
+		return store.Topic{}, store.Topic{}, store.Agent{}, store.Agent{}, false, quotaExhaustedDelegationError([]store.Agent{toAgent}, e.resolvedLocale(ctx))
+	}
 	return fromTopic, toTopic, fromAgent, toAgent, isCrossTopic, nil
 }
 

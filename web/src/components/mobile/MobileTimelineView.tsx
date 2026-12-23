@@ -19,17 +19,15 @@ import type {
   TopicQueueSnapshot,
   Work,
 } from "../../lib/api";
+import type { TimelineItem } from "../../lib/messagePresentation";
 import type { RelayHostState } from "../../lib/relayClient";
 import type { LightboxOpenRequest } from "../../lib/topicImages";
 import { MobileComposer } from "./MobileComposer";
 import {
   MobileDmGroupRow,
   MobileMessageItem,
-  groupMobileTimelineItems,
   type AgentRuntimeBadgeMeta,
 } from "./MobileMessageItem";
-
-type MobileTimelineEntry = ReturnType<typeof groupMobileTimelineItems>[number];
 
 export interface MobileTimelineViewProps {
   activeHost: RelayHostState | undefined;
@@ -42,7 +40,7 @@ export interface MobileTimelineViewProps {
   agentRuntimeMetaById: Map<string, AgentRuntimeBadgeMeta>;
   activeAgentStates: Record<string, ActiveAgentState>;
   topicApprovals: Record<string, Approval>;
-  timelineItems: MobileTimelineEntry[];
+  timelineItems: TimelineItem[];
   hasLoadedContent: boolean;
   hostConnecting: boolean;
   hostConfirmedOffline: boolean;
@@ -204,7 +202,7 @@ interface MobileTimelineMessagesProps {
   agentRuntimeMetaById: Map<string, AgentRuntimeBadgeMeta>;
   activeAgentStates: Record<string, ActiveAgentState>;
   topicApprovals: Record<string, Approval>;
-  timelineItems: MobileTimelineEntry[];
+  timelineItems: TimelineItem[];
   hasMoreMessages: boolean;
   loadingOlder: boolean;
   timelineInnerRef: React.RefCallback<HTMLDivElement>;

@@ -1,24 +1,29 @@
 import { FriendGlassBoxRow, FriendPeerTopicChip, resolveDmGroupSummary } from "../FriendTimelineRows";
-import { ChevronRight, MessageSquare } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { Check, ChevronRight, Copy, MessageSquare } from "lucide-react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   api,
   type ActiveAgentState,
   type Agent,
   type Approval,
   type Attachment,
+  type CatGroupMember,
   type Message,
   type Work,
 } from "../../lib/api";
 import { resolveAgentLastEventMs } from "../../lib/agentSilence";
-import {
-  isFlatFriendTopicMessage,
-  isFriendDMMessage,
-} from "../../lib/friendPrivacy";
+import { isFriendDMMessage } from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";
 import { copyUserMessageToClipboard, writeTextToClipboard } from "../../lib/messageCopy";
+import {
+  classifyTimelineMessage,
+  formatGroupCatByline,
+  type NormalizedGroupMessage,
+} from "../../lib/messagePresentation";
 import { useAgentSilenceHint } from "../../lib/useAgentSilenceHint";
 import { workQuote } from "../../lib/works";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { LightboxShell } from "../markdown/MediaLightbox";
 import type { OpenWork } from "../../ui/MessageWorkCard";
@@ -26,6 +31,7 @@ import {
   formatMsgTime,
   MobileAgentMessage,
   MobileEventMessage,
+  MobileMessageAttachments,
   MobileScheduleMessage,
   MobileSystemMessage,
   MobileUserMessage,
@@ -35,32 +41,6 @@ import { WorkPreviewSurface } from "../WorkPreviewSurface";
 import "./MobileMessageItem.css";
 
 export type { AgentRuntimeBadgeMeta };
-
-export type MobileTimelineItem =
-  | { kind: "message"; message: Message }
-  | { kind: "dm_group"; id: string; messages: Message[] };
-
-export function groupMobileTimelineItems(
-  messages: Message[],
-  topicExternalKey?: string,
-): MobileTimelineItem[] {
-  const items: MobileTimelineItem[] = [];
-  for (const m of messages) {
-    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
-      items.push({ kind: "message", message: m });
-    } else if (m.channel === "dm") {
-      const prev = items[items.length - 1];
-      if (prev && prev.kind === "dm_group") {
-        prev.messages.push(m);
-      } else {
-        items.push({ kind: "dm_group", id: `dm-${m.id}`, messages: [m] });
-      }
-    } else {
-      items.push({ kind: "message", message: m });
-    }
-  }
-  return items;
-}
 
 function summarizeDMPreview(text: string): string {
   const first = text.replace(/\s+/g, " ").trim();
@@ -76,6 +56,7 @@ export interface MobileMessageItemProps {
   agentRuntimeState?: ActiveAgentState;
   topicId: string;
   topicExternalKey?: string;
+  groupMembers?: readonly CatGroupMember[];
   agents: Agent[];
   agentById: Map<string, Agent>;
   worksById?: Map<string, Work>;
@@ -127,25 +108,145 @@ function MobileWorkPreviewModal({
   );
 }
 
+function MobileGroupMessage({
+  msg,
+  group,
+  topicId,
+  agents,
+  worksList,
+  workPreview,
+  openWork,
+  copied,
+  onCopyText,
+  onOpenFile,
+  onOpenLightbox,
+}: {
+  msg: Message;
+  group: NormalizedGroupMessage;
+  topicId: string;
+  agents: Agent[];
+  worksList?: Work[];
+  workPreview: ReactNode;
+  openWork: OpenWork;
+  copied: boolean;
+  onCopyText: (text: string) => void;
+  onOpenFile: (path: string) => void;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
+}) {
+  const { L, resolvedLocale } = useI18n();
+  const atts = msg.attachments ?? [];
+  const isCat = group.kind === "cat";
+  const senderLabel = isCat ? group.catName : group.ownerName;
+
+  const head = (
+    <div className="m-msg-agent-head">
+      <div className="m-msg-agent-who">
+        <span className="msg-author-group">
+          {isCat ? (
+            <AgentAvatar agent={group.catAgent} size={AVATAR_SIZE.compact} showHarnessCorner />
+          ) : (
+            <HumanAvatar
+              name={group.ownerName}
+              avatar={group.ownerAvatar}
+              seed={group.ownerSeed}
+              size={AVATAR_SIZE.compact}
+              title={group.ownerName}
+            />
+          )}
+          <span className="m-msg-agent-name">{senderLabel}</span>
+        </span>
+        {isCat && (
+          <span className="m-msg-group-owner">
+            {formatGroupCatByline(group, resolvedLocale)}
+          </span>
+        )}
+      </div>
+      <div className="m-msg-agent-acts">
+        <span className="m-msg-agent-time">{formatMsgTime(msg.createdAt)}</span>
+        {msg.content?.trim() && (
+          <button
+            type="button"
+            className={`m-msg-head-btn${copied ? " is-copied" : ""}`}
+            aria-label={copied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+            onClick={() => onCopyText(msg.content)}
+          >
+            {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const md = msg.content ? (
+    <MarkdownContent
+      content={msg.content}
+      topicId={topicId}
+      agents={agents}
+      works={worksList}
+      compact={!isCat}
+      onOpenFile={onOpenFile}
+      onOpenWork={openWork}
+      onOpenLightbox={onOpenLightbox}
+    />
+  ) : null;
+
+  const attachments = (
+    <MobileMessageAttachments
+      attachments={atts}
+      onOpenLightbox={onOpenLightbox}
+      onOpenFile={onOpenFile}
+      onCopyText={onCopyText}
+    />
+  );
+
+  if (isCat) {
+    return (
+      <article className="m-msg-agent" id={`msg-${msg.id}`}>
+        {head}
+        {md && <div className="m-msg-body">{md}</div>}
+        {attachments}
+        {workPreview}
+      </article>
+    );
+  }
+  return (
+    <article className="m-msg-group-human" id={`msg-${msg.id}`}>
+      {head}
+      {(md || atts.length > 0) && (
+        <div className="m-msg-group-bubble">
+          {attachments}
+          {md && <div className="m-user-md">{md}</div>}
+        </div>
+      )}
+      {workPreview}
+    </article>
+  );
+}
+
 export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMessageItemProps) {
   const {
-    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, topicExternalKey, agents, agentById,
-    worksById, approval, onResolveApproval, onOpenFile,
+    msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, topicExternalKey, groupMembers,
+    agents, agentById, worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
-  const { L } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [preview, setPreview] = useState<{ id: string; version?: number; title: string } | null>(null);
 
-  const isAgentStreaming = msg.senderType === "agent" && msg.status === "streaming";
+  const classified = classifyTimelineMessage(msg, {
+    topicExternalKey,
+    groupMembers,
+    locale: resolvedLocale,
+  });
+  const isAgentStreaming = classified.kind === "agent" && msg.status === "streaming";
   const agentLastEventMs = isAgentStreaming ? resolveAgentLastEventMs(agentRuntimeState, msg) : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
   const worksList = useMemo(
     () => (worksById ? Array.from(worksById.values()) : undefined),
     [worksById],
   );
-  if (isFlatFriendTopicMessage(msg, topicExternalKey)) {
+  if (classified.kind === "friend_glass") {
     return (
       <FriendGlassBoxRow
         m={msg}
@@ -195,7 +296,7 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
     msg, topicId, agents, worksList, workPreview, openWork,
     onOpenFile, onFillComposer, onOpenLightbox,
   };
-  if (msg.senderType === "user") {
+  if (classified.kind === "user") {
     return (
       <MobileUserMessage
         {...shared}
@@ -205,9 +306,19 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
       />
     );
   }
-  if (msg.senderType === "event") return <MobileEventMessage {...shared} />;
-  if (msg.senderType === "schedule") return <MobileScheduleMessage {...shared} />;
-  if (msg.senderType === "system") {
+  if (classified.kind === "group_cat" || classified.kind === "group_human") {
+    return (
+      <MobileGroupMessage
+        {...shared}
+        group={classified.group}
+        copied={copied}
+        onCopyText={handleCopyText}
+      />
+    );
+  }
+  if (classified.kind === "event") return <MobileEventMessage {...shared} />;
+  if (classified.kind === "schedule") return <MobileScheduleMessage {...shared} />;
+  if (classified.kind === "system") {
     return (
       <MobileSystemMessage
         {...shared}

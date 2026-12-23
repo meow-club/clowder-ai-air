@@ -285,6 +285,11 @@ func (e *Engine) validateSpawnSubtopicInputs(ctx context.Context, srcTopicID str
 		}
 		req.SourceMessageID = srcMsgID
 	}
+	if req.FromAgent && len(req.Targets) > 0 {
+		if _, err := e.resolveSpawnTargets(ctx, req.Targets, store.Topic{}, req.FromAgentID, true); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -361,7 +366,7 @@ func (e *Engine) triggerSpawnedTopicPrompt(
 	isDaily, isCrossProject bool,
 ) (store.Topic, []string, error) {
 	promptText := strings.TrimSpace(req.Prompt)
-	resolvedTargets, tErr := e.resolveSpawnTargets(ctx, req.Targets, created, req.FromAgentID)
+	resolvedTargets, tErr := e.resolveSpawnTargets(ctx, req.Targets, created, req.FromAgentID, req.FromAgent)
 	if tErr != nil {
 		return created, nil, tErr
 	}
@@ -546,7 +551,7 @@ func sameProjectIDSet(a []string, b []store.Project) bool {
 	return true
 }
 
-func (e *Engine) resolveSpawnTargets(ctx context.Context, rawTargets []string, tp store.Topic, fallbackAgentID string) ([]string, error) {
+func (e *Engine) resolveSpawnTargets(ctx context.Context, rawTargets []string, tp store.Topic, fallbackAgentID string, fromAgent bool) ([]string, error) {
 	allAgents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return nil, err
@@ -598,29 +603,49 @@ func (e *Engine) resolveSpawnTargets(ctx context.Context, rawTargets []string, t
 		}
 	}
 	if len(out) > 0 {
-		return out, nil
-	}
-	// Fallback: lead -> caller agent -> first preferred -> first callable.
-	if tp.LeadAgentID != "" {
-		add(tp.LeadAgentID)
-	}
-	if len(out) == 0 && strings.TrimSpace(fallbackAgentID) != "" {
-		add(strings.TrimSpace(fallbackAgentID))
-	}
-	if len(out) == 0 {
-		for _, id := range tp.PreferredAgentIDs {
-			add(id)
-			if len(out) > 0 {
-				break
+		if fromAgent {
+			if exhausted := findExhaustedAgents(out, allAgents); len(exhausted) > 0 {
+				return nil, quotaExhaustedDelegationError(exhausted, e.resolvedLocale(ctx))
 			}
 		}
+		return out, nil
 	}
-	if len(out) == 0 {
-		for _, a := range allAgents {
-			if a.IsCallable() {
-				add(a.ID)
-				break
+	// Fallback: prefer non-exhausted callable agents first (lead -> caller -> preferred -> first callable).
+	addIfHealthy := func(id string, requireHealthy bool) {
+		ag, ok := callable[id]
+		if !ok {
+			return
+		}
+		if requireHealthy && ag.QuotaExhausted {
+			return
+		}
+		add(id)
+	}
+	for _, requireHealthy := range []bool{true, false} {
+		if tp.LeadAgentID != "" {
+			addIfHealthy(tp.LeadAgentID, requireHealthy)
+		}
+		if len(out) == 0 && strings.TrimSpace(fallbackAgentID) != "" {
+			addIfHealthy(strings.TrimSpace(fallbackAgentID), requireHealthy)
+		}
+		if len(out) == 0 {
+			for _, id := range tp.PreferredAgentIDs {
+				addIfHealthy(id, requireHealthy)
+				if len(out) > 0 {
+					break
+				}
 			}
+		}
+		if len(out) == 0 {
+			for _, a := range allAgents {
+				if a.IsCallable() && (!requireHealthy || !a.QuotaExhausted) {
+					add(a.ID)
+					break
+				}
+			}
+		}
+		if len(out) > 0 {
+			break
 		}
 	}
 	return out, nil

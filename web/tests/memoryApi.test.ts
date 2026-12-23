@@ -25,7 +25,6 @@ test("memory API follows /api/v1/memory routes and payloads", async () => {
       projectId: "proj-1", agentId: "" });
     await api.updateMemoryItem("id/with space", { text: "updated", kind: "rule" });
     await api.deleteMemoryItem("item-1");
-    await api.translateMemoryItem("item/with space");
     await api.listMemoryDreams();
     await api.getMemoryDreamDetail("dream/1");
     await api.runMemoryDream();
@@ -35,8 +34,7 @@ test("memory API follows /api/v1/memory routes and payloads", async () => {
       "GET /api/v1/memory/status", "PUT /api/v1/memory/config",
       "GET /api/v1/memory/items", "GET /api/v1/memory/items?q=foo+bar&scope=project",
       "POST /api/v1/memory/items", "PUT /api/v1/memory/items/id%2Fwith%20space",
-      "DELETE /api/v1/memory/items/item-1", "POST /api/v1/memory/items/item%2Fwith%20space/translate",
-      "GET /api/v1/memory/dreams",
+      "DELETE /api/v1/memory/items/item-1", "GET /api/v1/memory/dreams",
       "GET /api/v1/memory/dreams/dream%2F1",
       "POST /api/v1/memory/dreams", "POST /api/v1/memory/dreams/dream-1/rollback",
     ]) assert.ok(routes.includes(route), `missing route ${route}`);

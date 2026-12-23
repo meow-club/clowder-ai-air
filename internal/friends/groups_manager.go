@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +42,9 @@ type LocalProfileProvider func(ctx context.Context) (displayName string, avatar 
 // FriendCheckProvider reports whether a deviceID is in the local trusted friends list.
 type FriendCheckProvider func(deviceID string) bool
 
+// FriendSignPubProvider returns the pinned base64url P-256 SignPub for a trusted local friend.
+type FriendSignPubProvider func(deviceID string) (signPubB64 string, ok bool)
+
 // IncomingMessageHandler persists a decrypted group message into the local topic and dispatches any @-wakes.
 type IncomingMessageHandler func(ctx context.Context, ev IncomingMessageEvent) error
 
@@ -65,29 +70,79 @@ type GroupManager struct {
 	attachmentsDir string
 	httpClient     *http.Client
 
-	mu             sync.RWMutex
-	profileFn      LocalProfileProvider
-	isFriendFn     FriendCheckProvider
-	onIncomingFn   IncomingMessageHandler
-	ensureTopicFn  TopicEnsurer
-	renameTopicFn  TopicRenamer
-	deleteTopicFn  TopicDeleter
-	onUpdatedFn    func(GroupSnapshotView)
-	onWorkingFn    func(groupID string, working []WorkingPayload)
-	workingByGroup map[string]map[string]workingEntry // groupID -> "deviceId|catName" -> entry
-	fileIndexMu    sync.Mutex
-	syncMu         sync.Mutex
+	mu              sync.RWMutex
+	dataDir         string
+	visualsDir      string
+	profileFn       LocalProfileProvider
+	isFriendFn      FriendCheckProvider
+	friendSignPubFn FriendSignPubProvider
+	onIncomingFn    IncomingMessageHandler
+	ensureTopicFn   TopicEnsurer
+	renameTopicFn   TopicRenamer
+	deleteTopicFn   TopicDeleter
+	onUpdatedFn     func(GroupSnapshotView)
+	onWorkingFn     func(groupID string, working []WorkingPayload)
+	workingByGroup  map[string]map[string]workingEntry // groupID -> "deviceId|catName" -> entry
+	fileIndexMu     sync.Mutex
+	syncMu          sync.Mutex
 }
 
 // NewManager creates a Cat Groups manager backed by the local SQLite store and relay manager.
 func NewGroupManager(st *store.Store, relayMgr *relay.Manager, attachmentsDir string) *GroupManager {
+	attDir := strings.TrimSpace(attachmentsDir)
+	dataDir := ""
+	visualsDir := ""
+	if attDir != "" {
+		cleanAtt := filepath.Clean(attDir)
+		dataDir = filepath.Dir(cleanAtt)
+		if strings.HasSuffix(cleanAtt, ".attachments") {
+			visualsDir = strings.TrimSuffix(cleanAtt, ".attachments") + ".visuals"
+		}
+	}
 	return &GroupManager{
 		store:          st,
 		relayMgr:       relayMgr,
-		attachmentsDir: strings.TrimSpace(attachmentsDir),
+		attachmentsDir: attDir,
+		dataDir:        dataDir,
+		visualsDir:     visualsDir,
 		httpClient:     &http.Client{Timeout: httpRequestTimeout},
 		workingByGroup: make(map[string]map[string]workingEntry),
 	}
+}
+
+// SetFriendSignPubProvider registers the trusted friend public-key lookup used to verify sealed invites.
+func (m *GroupManager) SetFriendSignPubProvider(fn FriendSignPubProvider) {
+	m.mu.Lock()
+	m.friendSignPubFn = fn
+	m.mu.Unlock()
+}
+
+// SetDataDir sets the current Clowder data directory protected from accidental file exfiltration.
+func (m *GroupManager) SetDataDir(dir string) {
+	m.mu.Lock()
+	m.dataDir = strings.TrimSpace(dir)
+	m.mu.Unlock()
+}
+
+// DataDir returns the current Clowder data directory associated with this manager.
+func (m *GroupManager) DataDir() string {
+	m.mu.RLock()
+	d := m.dataDir
+	m.mu.RUnlock()
+	return d
+}
+
+// AttachmentsDir returns the sandboxed local attachments root directory.
+func (m *GroupManager) AttachmentsDir() string {
+	return m.attachmentsDir
+}
+
+// VisualsDir returns the optional local visuals output directory exempt from dataDir upload blocking.
+func (m *GroupManager) VisualsDir() string {
+	m.mu.RLock()
+	v := m.visualsDir
+	m.mu.RUnlock()
+	return v
 }
 
 // SetProviders wires host callbacks for local profile, friend checks, topic lifecycle, and incoming messages.
@@ -154,6 +209,21 @@ func (m *GroupManager) IsFriend(deviceID string) bool {
 	return fn(deviceID)
 }
 
+func (m *GroupManager) friendSignPub(deviceID string) (string, bool) {
+	m.mu.RLock()
+	fn := m.friendSignPubFn
+	m.mu.RUnlock()
+	if fn == nil {
+		return "", false
+	}
+	pub, ok := fn(deviceID)
+	pub = strings.TrimSpace(pub)
+	if !ok || pub == "" {
+		return "", false
+	}
+	return pub, true
+}
+
 func (m *GroupManager) myDeviceID() string {
 	if m.relayMgr == nil || m.relayMgr.Identity() == nil {
 		return ""
@@ -207,12 +277,9 @@ func (m *GroupManager) doHubJSON(ctx context.Context, hubURL, method, reqPath st
 	if m.relayMgr == nil || m.relayMgr.Identity() == nil {
 		return errors.New("relay identity unavailable")
 	}
-	base := strings.TrimRight(strings.TrimSpace(hubURL), "/")
-	if base == "" {
-		base = m.defaultHubURL()
-	}
-	if base == "" {
-		return errors.New("未配置中继服务器地址")
+	base, err := m.validateHubURL(hubURL)
+	if err != nil {
+		return err
 	}
 	var bodyBytes []byte
 	var bodyReader io.Reader
@@ -234,13 +301,11 @@ func (m *GroupManager) doHubJSON(ctx context.Context, hubURL, method, reqPath st
 	if bodyBytes != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if tok := m.relayMgr.RelayAuthToken(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
+	m.attachHubAuth(req, base)
 	if err := relay.SignRoomRequest(req, m.relayMgr.Identity(), bodyHash); err != nil {
 		return err
 	}
-	resp, err := m.httpClient.Do(req)
+	resp, err := m.hubHTTPClient(base, httpRequestTimeout).Do(req)
 	if err != nil {
 		return err
 	}
@@ -333,6 +398,11 @@ func (m *GroupManager) notifyUpdated(ctx context.Context) {
 	}
 }
 
+// NotifyUpdated pushes a fresh group snapshot to registered observers.
+func (m *GroupManager) NotifyUpdated(ctx context.Context) {
+	m.notifyUpdated(ctx)
+}
+
 func (m *GroupManager) reconcileRelayWatch(ctx context.Context) {
 	if m.relayMgr == nil {
 		return
@@ -376,17 +446,17 @@ func cleanGroupName(raw string) string {
 // and broadcasts the initial group name & member profile.
 func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []string, targets []InviteTarget, hubURL string) (GroupView, error) {
 	name = cleanGroupName(name)
-	hub := strings.TrimRight(strings.TrimSpace(hubURL), "/")
-	if hub == "" {
-		hub = m.defaultHubURL()
-	}
-	if hub == "" {
-		return GroupView{}, errors.New("未配置可用的中继服务器")
+	hub, err := m.validateHubURL(hubURL)
+	if err != nil {
+		return GroupView{}, err
 	}
 
 	var created relay.RoomSummary
 	if err := m.doHubJSON(ctx, hub, http.MethodPost, "/relay/rooms", map[string]any{}, &created); err != nil {
 		return GroupView{}, err
+	}
+	if !IsSafeGroupIdentifier(created.RoomID) {
+		return GroupView{}, ErrInvalidGroupIdentifier
 	}
 	roomKey, err := GenerateRoomKey()
 	if err != nil {
@@ -431,6 +501,7 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          m.filterMyCats(ctx, myCatIDs),
+		ReplaceCats:   true,
 		Online:        true,
 	})
 
@@ -502,7 +573,7 @@ func (m *GroupManager) InviteMember(ctx context.Context, groupID string, target 
 		Added   bool                     `json:"added"`
 		Members []relay.RoomMemberRecord `json:"members"`
 	}
-	if err := m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/members", map[string]any{
+	if err := m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+url.PathEscape(g.ID)+"/members", map[string]any{
 		"deviceId":     target.DeviceID,
 		"signPub":      target.SignPub,
 		"sealedInvite": sealed,
@@ -567,6 +638,7 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          myCats,
+		ReplaceCats:   true,
 		Online:        true,
 	})
 	if renamed {
@@ -585,7 +657,8 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 			SenderCats:   myCats,
 			Text:         fmt.Sprintf("%s 将群名修改为「%s」", myName, updated.Name),
 		})
-	} else if catsChanged {
+	}
+	if catsChanged {
 		_, _ = m.sendWireMessage(ctx, updated, WireMessage{
 			Version:      1,
 			Kind:         "profile",
@@ -619,7 +692,7 @@ func (m *GroupManager) LeaveGroup(ctx context.Context, groupID string) (dissolve
 	var res struct {
 		Dissolved bool `json:"dissolved"`
 	}
-	_ = m.doHubJSON(ctx, g.HubURL, http.MethodDelete, "/relay/rooms/"+g.ID+"/members/me", nil, &res)
+	_ = m.doHubJSON(ctx, g.HubURL, http.MethodDelete, "/relay/rooms/"+url.PathEscape(g.ID)+"/members/me", nil, &res)
 
 	topicID := g.TopicID
 	if err := m.store.DeleteCatGroup(ctx, g.ID); err != nil {
@@ -634,128 +707,4 @@ func (m *GroupManager) LeaveGroup(ctx context.Context, groupID string) (dissolve
 	m.reconcileRelayWatch(ctx)
 	m.notifyUpdated(ctx)
 	return res.Dissolved, nil
-}
-
-// SendHumanMessage encrypts and appends a human message (with optional already-uploaded files) to the room.
-func (m *GroupManager) SendHumanMessage(ctx context.Context, groupID, text string, files []GroupFileRef) (relay.RoomMessageRecord, WireMessage, error) {
-	g, err := m.store.GetCatGroup(ctx, groupID)
-	if err != nil {
-		return relay.RoomMessageRecord{}, WireMessage{}, err
-	}
-	text = strings.TrimSpace(text)
-	if text == "" && len(files) == 0 {
-		return relay.RoomMessageRecord{}, WireMessage{}, errors.New("消息内容不能为空")
-	}
-	myName, _, _ := m.localProfile(ctx)
-	members := m.resolvedMembers(ctx, g)
-	wire := WireMessage{
-		Version:    1,
-		Kind:       "chat",
-		SenderKind: "human",
-		SenderName: myName,
-		Text:       text,
-		Mentions:   ParseGroupMentions(text, members),
-		Files:      files,
-		SenderCats: m.filterMyCats(ctx, g.MyCatIDs),
-	}
-	rec, err := m.sendWireMessage(ctx, g, wire)
-	if err != nil {
-		return relay.RoomMessageRecord{}, WireMessage{}, err
-	}
-	if len(files) > 0 && g.TopicID != "" {
-		m.saveFileRefs(g.TopicID, files)
-	}
-	return rec, wire, nil
-}
-
-// SendCatMessage encrypts and sends ONLY a cat's final dialogue text (never local tool traces) to the room.
-func (m *GroupManager) SendCatMessage(ctx context.Context, groupID, catID, catName, catColor, catAdapter, replyTo, text string, files []GroupFileRef) (relay.RoomMessageRecord, WireMessage, error) {
-	g, err := m.store.GetCatGroup(ctx, groupID)
-	if err != nil {
-		return relay.RoomMessageRecord{}, WireMessage{}, err
-	}
-	text = strings.TrimSpace(text)
-	if text == "" && len(files) == 0 {
-		return relay.RoomMessageRecord{}, WireMessage{}, nil
-	}
-	myName, _, _ := m.localProfile(ctx)
-	members := m.resolvedMembers(ctx, g)
-	wire := WireMessage{
-		Version:    1,
-		Kind:       "chat",
-		SenderKind: "cat",
-		SenderName: myName,
-		CatID:      strings.TrimSpace(catID),
-		CatName:    strings.TrimSpace(catName),
-		CatColor:   strings.TrimSpace(catColor),
-		CatAdapter: strings.TrimSpace(catAdapter),
-		ReplyTo:    strings.TrimSpace(replyTo),
-		Text:       text,
-		Mentions:   ParseGroupMentions(text, members),
-		Files:      files,
-		SenderCats: m.filterMyCats(ctx, g.MyCatIDs),
-	}
-	rec, err := m.sendWireMessage(ctx, g, wire)
-	if err != nil {
-		return relay.RoomMessageRecord{}, WireMessage{}, err
-	}
-	if len(files) > 0 && g.TopicID != "" {
-		m.saveFileRefs(g.TopicID, files)
-	}
-	return rec, wire, nil
-}
-
-// BroadcastWorking sends a transient (non-persisted) "cat working / stopped" status to online room peers.
-func (m *GroupManager) BroadcastWorking(ctx context.Context, groupID, catID, catName string, working bool) {
-	g, err := m.store.GetCatGroup(ctx, groupID)
-	if err != nil {
-		return
-	}
-	myName, _, _ := m.localProfile(ctx)
-	payload := WorkingPayload{
-		DeviceID:  m.myDeviceID(),
-		OwnerName: myName,
-		CatID:     strings.TrimSpace(catID),
-		CatName:   strings.TrimSpace(catName),
-		Working:   working,
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	ct, err := SealGroupPayload(g.RoomKeyB64, g.ID, g.Epoch, raw)
-	if err != nil {
-		return
-	}
-	_ = m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/working", map[string]string{"ct": ct}, nil)
-}
-
-func (m *GroupManager) sendWireMessage(ctx context.Context, g store.CatGroup, wire WireMessage) (relay.RoomMessageRecord, error) {
-	raw, err := json.Marshal(wire)
-	if err != nil {
-		return relay.RoomMessageRecord{}, err
-	}
-	ct, err := SealGroupPayload(g.RoomKeyB64, g.ID, g.Epoch, raw)
-	if err != nil {
-		return relay.RoomMessageRecord{}, err
-	}
-	randBytes, err := relay.RandomBytes(10)
-	if err != nil {
-		return relay.RoomMessageRecord{}, err
-	}
-	msgID := "gm_" + relay.B64U(randBytes)
-	var rec relay.RoomMessageRecord
-	if err := m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/messages", map[string]any{
-		"msgId": msgID,
-		"epoch": g.Epoch,
-		"ct":    ct,
-	}, &rec); err != nil {
-		return relay.RoomMessageRecord{}, err
-	}
-	// Only advance last_synced_seq when this message is strictly contiguous with our local cursor
-	// so sending a message before catching up never skips earlier missed messages.
-	if cur, cerr := m.store.GetCatGroup(ctx, g.ID); cerr == nil && rec.Seq == cur.LastSyncedSeq+1 {
-		_ = m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq)
-	}
-	return rec, nil
 }

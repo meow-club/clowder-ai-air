@@ -198,6 +198,54 @@ func TestClassifyRuntimeError(t *testing.T) {
 			wantKind:      ErrorKindUnknown,
 			wantRetryable: false,
 		},
+		{
+			name: "node tls warning with EPIPE must classify as transient not auth",
+			errText: strings.Join([]string{
+				"active run can no longer accept steer: [ACP] Server started: http://127.0.0.1:59683",
+				"(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.",
+				"(Use `node --trace-warnings ...` to show where the warning was created)",
+				"error: EPIPE: broken pipe, write",
+				"    at emitError (node:events:50:13)",
+			}, "\n"),
+			wantKind:      ErrorKindTransient,
+			wantRetryable: true,
+		},
+		{
+			name:          "single-line node tls warning with EPIPE must classify as transient not auth",
+			errText:       "active run can no longer accept steer: [ACP] Server started: http://127.0.0.1:59683 (node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification. error: EPIPE: broken pipe, write",
+			wantKind:      ErrorKindTransient,
+			wantRetryable: true,
+		},
+		{
+			name:          "node tls warning with generic crash must not classify as auth",
+			errText:       "(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.\nexit status 1: worker exited unexpectedly",
+			wantKind:      ErrorKindUnknown,
+			wantRetryable: false,
+		},
+		{
+			name:          "camelCase rejectUnauthorized option must not classify as auth",
+			errText:       "tls config rejectUnauthorized=false: connection reset by peer",
+			wantKind:      ErrorKindTransient,
+			wantRetryable: true,
+		},
+		{
+			name:          "node tls warning followed by real 401 unauthorized stays fatal auth",
+			errText:       "(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.\nHTTP 401 Unauthorized: token expired",
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "standalone json unauthorized error stays fatal auth",
+			errText:       `{"error":"unauthorized","message":"access denied"}`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "standalone grpc unauthenticated stays fatal auth",
+			errText:       "rpc error: code = Unauthenticated desc = credentials expired",
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
 	}
 
 	for _, tc := range cases {

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -56,6 +58,7 @@ func (m *GroupManager) BroadcastLocalProfile(ctx context.Context) {
 				Avatar:        myAvatar,
 				ReplaceAvatar: true,
 				Cats:          myCats,
+				ReplaceCats:   true,
 				Online:        true,
 			})
 		}
@@ -105,21 +108,44 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 	if m.relayMgr == nil || m.relayMgr.Identity() == nil {
 		return errors.New("missing identity")
 	}
-	_, plain, err := OpenInviteFromPeer(m.relayMgr.Identity(), sealedB64)
+	fromDeviceID, err := PeekInviteSender(sealedB64)
 	if err != nil {
 		return err
+	}
+	if !m.IsFriend(fromDeviceID) {
+		return ErrUnauthorizedPeer
+	}
+	friendPubB64, ok := m.friendSignPub(fromDeviceID)
+	if !ok {
+		return ErrUnauthorizedPeer
+	}
+	expectedPub, err := relay.DecodeB64U(friendPubB64)
+	if err != nil || len(expectedPub) != 65 || relay.KeyIDFromPublicBytes(expectedPub) != fromDeviceID {
+		return ErrUnauthorizedPeer
+	}
+	openedFrom, plain, err := OpenInviteFromPeer(m.relayMgr.Identity(), sealedB64, expectedPub)
+	if err != nil {
+		return err
+	}
+	if openedFrom != fromDeviceID {
+		return ErrUnauthorizedPeer
 	}
 	var inv InvitePayload
 	if err := json.Unmarshal(plain, &inv); err != nil {
 		return err
 	}
-	if strings.TrimSpace(inv.RoomID) == "" || strings.TrimSpace(inv.RoomKeyB64) == "" {
+	inv.RoomID = strings.TrimSpace(inv.RoomID)
+	if !IsSafeGroupIdentifier(inv.RoomID) || strings.TrimSpace(inv.RoomKeyB64) == "" {
 		return errors.New("invalid invite payload")
+	}
+	hubURL, err := m.validateHubURL(inv.HubURL)
+	if err != nil {
+		return err
 	}
 	existing, gerr := m.store.GetCatGroup(ctx, inv.RoomID)
 	topicID := ""
 	myCatIDs := []string{}
-	wakePolicy := store.GroupWakeAll
+	wakePolicy := store.GroupWakeFriends
 	if gerr == nil {
 		topicID = existing.TopicID
 		myCatIDs = existing.MyCatIDs
@@ -141,10 +167,6 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 			}
 			topicID = tp.ID
 		}
-	}
-	hubURL := strings.TrimSpace(inv.HubURL)
-	if hubURL == "" {
-		hubURL = m.defaultHubURL()
 	}
 	g, err := m.store.UpsertCatGroup(ctx, store.CatGroup{
 		ID:         inv.RoomID,
@@ -179,9 +201,10 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          myCats,
+		ReplaceCats:   true,
 		Online:        true,
 	})
-	_ = m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/invite/ack", map[string]any{}, nil)
+	_ = m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+url.PathEscape(g.ID)+"/invite/ack", map[string]any{}, nil)
 	// Broadcast our display name, avatar & exposed cats into the group so existing members see them immediately.
 	if gerr != nil {
 		_, _ = m.sendWireMessage(ctx, g, WireMessage{
@@ -196,16 +219,22 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 }
 
 func (m *GroupManager) syncGroupLocked(ctx context.Context, groupID string) error {
+	if !IsSafeGroupIdentifier(groupID) {
+		return ErrInvalidGroupIdentifier
+	}
 	g, err := m.store.GetCatGroup(ctx, groupID)
 	if err != nil {
 		return err
+	}
+	if !IsSafeGroupIdentifier(g.ID) {
+		return ErrInvalidGroupIdentifier
 	}
 	for {
 		var resp struct {
 			Messages []relay.RoomMessageRecord `json:"messages"`
 			Members  []relay.RoomMemberRecord  `json:"members"`
 		}
-		reqPath := fmt.Sprintf("/relay/rooms/%s/messages?afterSeq=%d&limit=%d", g.ID, g.LastSyncedSeq, syncPageLimit)
+		reqPath := fmt.Sprintf("/relay/rooms/%s/messages?afterSeq=%d&limit=%d", url.PathEscape(g.ID), g.LastSyncedSeq, syncPageLimit)
 		if err := m.doHubJSON(ctx, g.HubURL, http.MethodGet, reqPath, nil, &resp); err != nil {
 			return err
 		}
@@ -261,6 +290,7 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 			Avatar:        store.SanitizeUserAvatarLenient(wire.SenderAvatar),
 			ReplaceAvatar: wire.Kind == "profile",
 			Cats:          sanitizeGroupCats(wire.SenderCats),
+			ReplaceCats:   wire.Kind == "profile",
 			Online:        true,
 		})
 	}
@@ -282,6 +312,14 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 	if wire.Kind == "profile" {
 		m.notifyUpdated(ctx)
 		return nil
+	}
+	m.mu.RLock()
+	ensureTopic := m.ensureTopicFn
+	m.mu.RUnlock()
+	if ensureTopic != nil {
+		if tp, terr := ensureTopic(ctx, g.ID, g.Name); terr == nil && tp.ID != "" && tp.ID != g.TopicID {
+			g.TopicID = tp.ID
+		}
 	}
 	if len(wire.Files) > 0 && g.TopicID != "" {
 		m.saveFileRefs(g.TopicID, wire.Files)
@@ -319,16 +357,18 @@ func (m *GroupManager) handleRelayRoomEvent(op string, payload json.RawMessage) 
 		}
 		if json.Unmarshal(payload, &ev) == nil && strings.TrimSpace(ev.SealedInvite) != "" {
 			if err := m.acceptSealedInvite(ctx, ev.SealedInvite); err == nil {
-				m.syncMu.Lock()
-				_ = m.syncGroupLocked(ctx, ev.RoomID)
-				m.syncMu.Unlock()
+				if IsSafeGroupIdentifier(ev.RoomID) {
+					m.syncMu.Lock()
+					_ = m.syncGroupLocked(ctx, ev.RoomID)
+					m.syncMu.Unlock()
+				}
 				m.reconcileRelayWatch(ctx)
 				m.notifyUpdated(ctx)
 			}
 		}
 	case "room_msg":
 		var rec relay.RoomMessageRecord
-		if json.Unmarshal(payload, &rec) == nil && rec.RoomID != "" {
+		if json.Unmarshal(payload, &rec) == nil && IsSafeGroupIdentifier(rec.RoomID) {
 			if g, err := m.store.GetCatGroup(ctx, rec.RoomID); err == nil {
 				if rec.Seq > g.LastSyncedSeq+1 {
 					m.syncMu.Lock()
@@ -344,7 +384,7 @@ func (m *GroupManager) handleRelayRoomEvent(op string, payload json.RawMessage) 
 			RoomID  string                   `json:"roomId"`
 			Members []relay.RoomMemberRecord `json:"members"`
 		}
-		if json.Unmarshal(payload, &ev) == nil && ev.RoomID != "" && len(ev.Members) > 0 {
+		if json.Unmarshal(payload, &ev) == nil && IsSafeGroupIdentifier(ev.RoomID) && len(ev.Members) > 0 {
 			m.reconcileRoster(ctx, ev.RoomID, ev.Members)
 			m.reconcileRelayWatch(ctx)
 			m.notifyUpdated(ctx)
@@ -355,7 +395,7 @@ func (m *GroupManager) handleRelayRoomEvent(op string, payload json.RawMessage) 
 			SenderDeviceID string `json:"senderDeviceId"`
 			Ct             string `json:"ct"`
 		}
-		if json.Unmarshal(payload, &ev) != nil || ev.RoomID == "" || ev.Ct == "" {
+		if json.Unmarshal(payload, &ev) != nil || !IsSafeGroupIdentifier(ev.RoomID) || ev.Ct == "" {
 			return
 		}
 		g, err := m.store.GetCatGroup(ctx, ev.RoomID)
@@ -412,33 +452,79 @@ func (m *GroupManager) activeWorking(groupID string) []WorkingPayload {
 	return out
 }
 
-// LocalFilePath returns the sandboxed local attachment file path for a downloaded group file.
-func (m *GroupManager) localFilePath(topicID, fileID, name string) string {
-	dir := filepath.Join(m.attachmentsDir, strings.TrimSpace(topicID))
-	return filepath.Join(dir, "gf_"+strings.TrimSpace(fileID)+"_"+SanitizeFileName(name))
+// localFilePath returns the sandboxed local attachment file path for a downloaded group file.
+func (m *GroupManager) localFilePath(topicID, fileID, name string) (string, error) {
+	base := strings.TrimSpace(m.attachmentsDir)
+	topicID = strings.TrimSpace(topicID)
+	fileID = strings.TrimSpace(fileID)
+	if base == "" {
+		return "", errors.New("attachments directory unavailable")
+	}
+	if !IsSafeIdentifier(topicID) || !IsSafeGroupIdentifier(fileID) {
+		return "", ErrInvalidGroupIdentifier
+	}
+	baseAbs, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	baseClean := filepath.Clean(baseAbs)
+	topicDir := filepath.Clean(filepath.Join(baseClean, topicID))
+	if !procutil.HasPathPrefix(topicDir, baseClean) || procutil.SamePath(topicDir, baseClean) {
+		return "", ErrInvalidGroupIdentifier
+	}
+	full := filepath.Clean(filepath.Join(topicDir, "gf_"+fileID+"_"+SanitizeFileName(name)))
+	if !procutil.HasPathPrefix(full, topicDir) || procutil.SamePath(full, topicDir) || !procutil.HasPathPrefix(full, baseClean) {
+		return "", ErrInvalidGroupIdentifier
+	}
+	return full, nil
 }
 
-func (m *GroupManager) fileIndexPath(topicID string) string {
-	return filepath.Join(m.attachmentsDir, strings.TrimSpace(topicID), ".group_files.json")
+func (m *GroupManager) fileIndexPath(topicID string) (string, error) {
+	base := strings.TrimSpace(m.attachmentsDir)
+	topicID = strings.TrimSpace(topicID)
+	if base == "" || !IsSafeIdentifier(topicID) {
+		return "", ErrInvalidGroupIdentifier
+	}
+	baseAbs, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	baseClean := filepath.Clean(baseAbs)
+	topicDir := filepath.Clean(filepath.Join(baseClean, topicID))
+	if !procutil.HasPathPrefix(topicDir, baseClean) || procutil.SamePath(topicDir, baseClean) {
+		return "", ErrInvalidGroupIdentifier
+	}
+	return filepath.Join(topicDir, ".group_files.json"), nil
 }
 
 func (m *GroupManager) saveFileRefs(topicID string, refs []GroupFileRef) {
-	if strings.TrimSpace(m.attachmentsDir) == "" || strings.TrimSpace(topicID) == "" || len(refs) == 0 {
+	if strings.TrimSpace(m.attachmentsDir) == "" || len(refs) == 0 {
+		return
+	}
+	idxPath, err := m.fileIndexPath(topicID)
+	if err != nil {
 		return
 	}
 	m.fileIndexMu.Lock()
 	defer m.fileIndexMu.Unlock()
 
-	idxPath := m.fileIndexPath(topicID)
 	_ = os.MkdirAll(filepath.Dir(idxPath), 0o700)
 	index := make(map[string]GroupFileRef)
 	if raw, err := os.ReadFile(idxPath); err == nil {
 		_ = json.Unmarshal(raw, &index)
 	}
+	changed := false
 	for _, r := range refs {
-		if strings.TrimSpace(r.FileID) != "" {
-			index[r.FileID] = r
+		fid := strings.TrimSpace(r.FileID)
+		if !IsSafeGroupIdentifier(fid) {
+			continue
 		}
+		r.FileID = fid
+		index[fid] = r
+		changed = true
+	}
+	if !changed {
+		return
 	}
 	if b, err := json.Marshal(index); err == nil {
 		_ = os.WriteFile(idxPath, b, 0o600)
@@ -446,12 +532,17 @@ func (m *GroupManager) saveFileRefs(topicID string, refs []GroupFileRef) {
 }
 
 func (m *GroupManager) lookupFileRef(topicID, fileID string) (GroupFileRef, bool) {
-	if strings.TrimSpace(m.attachmentsDir) == "" || strings.TrimSpace(topicID) == "" {
+	fid := strings.TrimSpace(fileID)
+	if strings.TrimSpace(m.attachmentsDir) == "" || !IsSafeGroupIdentifier(fid) {
+		return GroupFileRef{}, false
+	}
+	idxPath, err := m.fileIndexPath(topicID)
+	if err != nil {
 		return GroupFileRef{}, false
 	}
 	m.fileIndexMu.Lock()
 	defer m.fileIndexMu.Unlock()
-	raw, err := os.ReadFile(m.fileIndexPath(topicID))
+	raw, err := os.ReadFile(idxPath)
 	if err != nil {
 		return GroupFileRef{}, false
 	}
@@ -459,6 +550,10 @@ func (m *GroupManager) lookupFileRef(topicID, fileID string) (GroupFileRef, bool
 	if err := json.Unmarshal(raw, &index); err != nil {
 		return GroupFileRef{}, false
 	}
-	ref, ok := index[strings.TrimSpace(fileID)]
-	return ref, ok
+	ref, ok := index[fid]
+	if !ok || !IsSafeGroupIdentifier(ref.FileID) {
+		return GroupFileRef{}, false
+	}
+	ref.FileID = strings.TrimSpace(ref.FileID)
+	return ref, true
 }

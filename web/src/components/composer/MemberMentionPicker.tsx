@@ -167,13 +167,21 @@ function MentionPickerMemberRow({
   const { L } = useI18n();
   const isRemoteGroupCat = isCatGroup && isGroupRemoteCatAgent(agent);
   const spec = resolveFormattedAgentRuntime(agent, harnesses, effortOverride);
+  const quotaHint = !isRemoteGroupCat && agent.quotaExhausted
+    ? agent.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+    : "";
+  const rowTitle = isRemoteGroupCat
+    ? `@${agent.name}`
+    : quotaHint
+      ? `${spec.fullText} · ${quotaHint}`
+      : spec.fullText;
   return (
     <button
       type="button"
       role="menuitemcheckbox"
       aria-checked={selected}
-      title={isRemoteGroupCat ? `@${agent.name}` : spec.fullText}
-      className={`member-pop-row is-member${selected ? " is-selected" : ""}`}
+      title={rowTitle}
+      className={`member-pop-row is-member${selected ? " is-selected" : ""}${quotaHint ? " is-quota-exhausted" : ""}`}
       onClick={onToggle}
     >
       <span className="member-pop-left">
@@ -181,6 +189,11 @@ function MentionPickerMemberRow({
         <span className="member-pop-stack">
           <span className="member-pop-top">
             <span className="member-pop-name">{agent.displayName}</span>
+            {quotaHint && (
+              <span className="member-pop-quota-tag" title={quotaHint}>
+                {L("额度耗尽", "Quota out")}
+              </span>
+            )}
             {!selected && isImplicitHit && (
               <span className="member-pop-default">
                 {summaryKind === "steer" ? L("实时插话", "Steer") : L("当前默认", "Default")}

@@ -1,4 +1,5 @@
 import type { Topic, Work } from "./api";
+import { isAuthErrorText } from "./authError.ts";
 import {
   clearDesktopNativeNotification,
   fetchDesktopNotificationPermission,
@@ -233,10 +234,6 @@ export async function sendPreviewDesktopNotification(opts: {
   } catch {
     return false;
   }
-}
-
-function isAuthErrorText(text: string): boolean {
-  return /登录|凭证|认证|auth|login|token.*过期|未授权|unauthorized|expired/i.test(text);
 }
 
 /**

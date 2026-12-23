@@ -202,21 +202,81 @@ func newDshInsertEntry(plugin *yaml.Node) *yaml.Node {
 	}
 }
 
-func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owned map[string]bool) ([]string, bool, error) {
+func (m *Manager) collectDshUnmanagedNames(seq *yaml.Node, opts mcpSyncOpts) map[string]bool {
+	unmanaged := map[string]bool{}
+	if opts.allowOverwriteUnmanaged || seq == nil {
+		return unmanaged
+	}
+	for _, entry := range seq.Content {
+		if entry.Kind != yaml.MappingNode {
+			continue
+		}
+		insertNode := yamlMapValue(entry, "insert")
+		if insertNode == nil || insertNode.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, plugin := range insertNode.Content {
+			srvName, isMCP, managed := dshPluginNodeMeta(plugin, entry)
+			if !isMCP || srvName == "" || managed || strings.EqualFold(srvName, RouterEntryName) {
+				continue
+			}
+			if isBuiltinMCPName(srvName) {
+				if parsed, ok := parseDshPluginNode(plugin); ok && m.isBuiltinMCPResidual(parsed.Server) {
+					continue
+				}
+			}
+			unmanaged[srvName] = true
+		}
+	}
+	return unmanaged
+}
+
+func (m *Manager) detectDshUnmanagedConflicts(path string, desired map[string]MCPServer) []unmanagedMCPConflict {
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return nil
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
+		return nil
+	}
+	unmanaged := m.collectDshUnmanagedNames(doc.Content[0], mcpSyncOpts{})
+	if len(unmanaged) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(desired))
+	for n := range desired {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var conflicts []unmanagedMCPConflict
+	for _, n := range names {
+		if !unmanaged[n] {
+			continue
+		}
+		if validateMCPForFormat(fmtDsh, desired[n]) != nil {
+			continue
+		}
+		conflicts = append(conflicts, unmanagedMCPConflict{name: n, path: path})
+	}
+	return conflicts
+}
+
+func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owned map[string]bool, opts mcpSyncOpts) (mcpFileSyncResult, error) {
 	raw, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !os.IsNotExist(err) {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	if !existed && len(desired) == 0 {
-		return nil, false, nil
+		return mcpFileSyncResult{}, nil
 	}
 
 	orig := string(raw)
 	var doc yaml.Node
 	if strings.TrimSpace(orig) != "" {
 		if err := yaml.Unmarshal([]byte(orig), &doc); err != nil {
-			return nil, false, err
+			return mcpFileSyncResult{}, err
 		}
 	}
 	if len(doc.Content) == 0 {
@@ -225,11 +285,13 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	}
 	seq := doc.Content[0]
 	if seq.Kind != yaml.SequenceNode {
-		return nil, false, fmt.Errorf("parse %s: expected YAML sequence", path)
+		return mcpFileSyncResult{}, fmt.Errorf("parse %s: expected YAML sequence", path)
 	}
 
+	unmanaged := m.collectDshUnmanagedNames(seq, opts)
 	desiredNodes := map[string]*yaml.Node{}
 	var written []string
+	var conflicts []unmanagedMCPConflict
 	names := make([]string, 0, len(desired))
 	for n := range desired {
 		names = append(names, n)
@@ -238,6 +300,10 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	for _, n := range names {
 		node, rerr := renderDshPluginNode(desired[n])
 		if rerr != nil {
+			continue
+		}
+		if unmanaged[n] {
+			conflicts = append(conflicts, unmanagedMCPConflict{name: n, path: path})
 			continue
 		}
 		desiredNodes[n] = node
@@ -295,7 +361,7 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	}
 
 	if !didChange {
-		return written, false, nil
+		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
 	}
 	seq.Content = keptEntries
 
@@ -305,22 +371,22 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 	} else {
 		outBytes, merr := yaml.Marshal(&doc)
 		if merr != nil {
-			return nil, false, merr
+			return mcpFileSyncResult{}, merr
 		}
 		next = string(outBytes)
 	}
 
 	if next == orig {
-		return written, false, nil
+		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
 	}
 	if existed {
 		_ = m.backupFile(path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	if err := atomicWriteFile(path, []byte(next), 0o600); err != nil {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
-	return written, true, nil
+	return mcpFileSyncResult{written: written, changed: true, conflicts: conflicts}, nil
 }

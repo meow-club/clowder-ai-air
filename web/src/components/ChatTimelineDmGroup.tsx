@@ -9,6 +9,7 @@ import {
 import { useI18n } from "../lib/i18n";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
+import { useTimelineActions, useTimelineEnv } from "./ChatTimelineContext";
 import { formatTime } from "./ChatTimelineRowParts";
 import { FriendPeerTopicChip, resolveDmGroupSummary } from "./FriendTimelineRows";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -16,15 +17,7 @@ import { MarkdownContent } from "./markdown/MarkdownContent";
 export interface TimelineDmGroupRowProps {
   groupId: string;
   messages: Message[];
-  topicId: string;
-  agents: Agent[];
-  agentMap: Map<string, Agent>;
-  works?: readonly Work[];
   highlightedDmId: string | null;
-  onOpenFile: (fileRef: string) => void;
-  onOpenWork?: OpenWork;
-  onFillComposer: (text: string) => void;
-  onSelectTopic?: (topicId: string) => void;
 }
 
 function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boolean {
@@ -192,11 +185,14 @@ function TimelineDmItem({
 export const TimelineDmGroupRow = memo(
   function TimelineDmGroupRow(props: TimelineDmGroupRowProps) {
     const { L } = useI18n();
+    const env = useTimelineEnv();
+    const actions = useTimelineActions();
     const { streaming, preview, isFriendGroup, foldTitle } = resolveDmGroupSummary(
       props.messages,
-      props.agentMap,
+      env.agentMap,
       L,
     );
+    const onSelectTopic = env.canSelectTopic ? actions.onSelectTopic : undefined;
 
     return (
       <details className="dm-fold" data-scroll-anchor={props.groupId}>
@@ -221,17 +217,17 @@ export const TimelineDmGroupRow = memo(
               <TimelineDmItem
                 key={dm.id}
                 dm={dm}
-                topicId={props.topicId}
-                agents={props.agents}
-                agentMap={props.agentMap}
-                works={props.works}
+                topicId={env.topicId}
+                agents={env.agents}
+                agentMap={env.agentMap}
+                works={env.works}
                 highlightedDmId={props.highlightedDmId}
                 resendInfo={resendInfo}
                 alreadyResent={alreadyResent}
-                onOpenFile={props.onOpenFile}
-                onOpenWork={props.onOpenWork}
-                onFillComposer={props.onFillComposer}
-                onSelectTopic={props.onSelectTopic}
+                onOpenFile={actions.onOpenFile}
+                onOpenWork={actions.onOpenWork}
+                onFillComposer={actions.onFillComposer}
+                onSelectTopic={onSelectTopic}
               />
             );
           })}
@@ -241,14 +237,6 @@ export const TimelineDmGroupRow = memo(
   },
   (prev, next) =>
     prev.groupId === next.groupId &&
-    prev.topicId === next.topicId &&
-    prev.agents === next.agents &&
-    prev.agentMap === next.agentMap &&
-    prev.works === next.works &&
     prev.highlightedDmId === next.highlightedDmId &&
-    prev.onOpenFile === next.onOpenFile &&
-    prev.onOpenWork === next.onOpenWork &&
-    prev.onFillComposer === next.onFillComposer &&
-    prev.onSelectTopic === next.onSelectTopic &&
     areDmMessagesEqual(prev.messages, next.messages),
 );

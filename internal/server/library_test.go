@@ -710,3 +710,85 @@ func TestLibraryProjectsHTTPPathDedupAndDelete(t *testing.T) {
 		t.Fatalf("expected 0 projects after delete, got %+v", view.Projects)
 	}
 }
+
+func TestLibraryMCPUnmanagedConflictAndDeleteHTTP(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudePath := filepath.Join(home, ".claude.json")
+	orig := `{"mcpServers":{"github":{"type":"stdio","command":"docker","args":["run","ghcr.io/github/github-mcp-server"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"ghp_my_real_token"}}}}` + "\n"
+	if err := os.WriteFile(claudePath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. GET /api/v1/library surfaces github as discovered (unmanaged).
+	rec := doReq(http.MethodGet, "/api/v1/library", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"name":"github"`)) {
+		t.Fatalf("GET library expected discovered github: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. POST /api/v1/library/mcp with same name targeting claude -> reports mcp_unmanaged, leaves file untouched.
+	rec = doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name":      "github",
+		"transport": "stdio",
+		"command":   "npx",
+		"args":      []string{"-y", "other-server"},
+		"agents":    []string{"claude"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST mcp: %d %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":"mcp_unmanaged"`)) {
+		t.Fatalf("expected structured mcp_unmanaged problem in response: %s", rec.Body.String())
+	}
+	afterPost, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterPost) != orig {
+		t.Fatalf("unmanaged ~/.claude.json was modified by POST /api/v1/library/mcp:\n%s", string(afterPost))
+	}
+
+	// 3. DELETE /api/v1/library/mcp/github -> removes library item without deleting user's unmanaged entry.
+	rec = doReq(http.MethodDelete, "/api/v1/library/mcp/github", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE mcp: %d %s", rec.Code, rec.Body.String())
+	}
+	afterDelete, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterDelete) != orig {
+		t.Fatalf("unmanaged ~/.claude.json was deleted/modified by DELETE /api/v1/library/mcp/github:\n%s", string(afterDelete))
+	}
+}

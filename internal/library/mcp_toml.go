@@ -26,29 +26,124 @@ type tomlSection struct {
 func parseTOMLSections(lines []string) []tomlSection {
 	var sections []tomlSection
 	for i, raw := range lines {
-		trim := strings.TrimSpace(raw)
-		if !strings.HasPrefix(trim, "[") || strings.HasPrefix(trim, "[[") {
+		key, isArray, ok := parseTOMLTableHeader(raw)
+		if !ok {
 			continue
 		}
-		hdr := stripTOMLComment(trim)
-		if !strings.HasSuffix(hdr, "]") {
-			continue
-		}
-		inner := strings.TrimSpace(hdr[1 : len(hdr)-1])
-		if inner == "" {
-			continue
-		}
-		if len(sections) > 0 {
+		if len(sections) > 0 && sections[len(sections)-1].end == len(lines) {
 			sections[len(sections)-1].end = i
 		}
+		if isArray {
+			continue
+		}
 		sections = append(sections, tomlSection{
-			header: trim,
-			key:    inner,
+			header: strings.TrimSpace(raw),
+			key:    key,
 			start:  i,
 			end:    len(lines),
 		})
 	}
 	return sections
+}
+
+func parseTOMLTableHeader(raw string) (key string, isArray bool, ok bool) {
+	trim := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trim, "[") {
+		return "", false, false
+	}
+	hdr := stripTOMLComment(trim)
+	if strings.HasPrefix(hdr, "[[") {
+		if len(hdr) < 4 || !strings.HasSuffix(hdr, "]]") {
+			return "", false, false
+		}
+		inner := strings.TrimSpace(hdr[2 : len(hdr)-2])
+		if !isValidTOMLTableKey(inner) {
+			return "", false, false
+		}
+		return inner, true, true
+	}
+	if len(hdr) < 2 || !strings.HasSuffix(hdr, "]") {
+		return "", false, false
+	}
+	inner := strings.TrimSpace(hdr[1 : len(hdr)-1])
+	if !isValidTOMLTableKey(inner) {
+		return "", false, false
+	}
+	return inner, false, true
+}
+
+func isValidTOMLTableKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	for {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			return false
+		}
+		switch s[i] {
+		case '"':
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' {
+					if i+1 >= len(s) {
+						return false
+					}
+					i += 2
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return false
+			}
+		case '\'':
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\'' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return false
+			}
+		default:
+			start := i
+			for i < len(s) && isTOMLBareKeyChar(s[i]) {
+				i++
+			}
+			if i == start {
+				return false
+			}
+		}
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i == len(s) {
+			return true
+		}
+		if s[i] != '.' {
+			return false
+		}
+		i++
+	}
+}
+
+func isTOMLBareKeyChar(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
 func stepTOMLQuote(c byte, inSingle, inDouble, escaped bool) (bool, bool, bool) {
@@ -255,14 +350,14 @@ func renderTOMLInlineTable(m map[string]string) string {
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
-func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool) ([]string, bool, error) {
+func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, opts mcpSyncOpts) (mcpFileSyncResult, error) {
 	raw, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !os.IsNotExist(err) {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	if !existed && len(desired) == 0 {
-		return nil, false, nil
+		return mcpFileSyncResult{}, nil
 	}
 
 	orig := string(raw)
@@ -274,28 +369,30 @@ func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[str
 		lines = strings.Split(strings.TrimRight(norm, "\n"), "\n")
 	}
 
-	desiredBlocks, written := renderDesiredTOMLBlocks(format, desired)
-	outLines := mergeTOMLMCPLines(lines, desiredBlocks, written, owned)
-	next := formatTOMLOutput(outLines, useCRLF)
+	existingNames := map[string]bool{}
+	for _, sec := range parseTOMLSections(lines) {
+		if name, _, ok := tomlMCPServerName(sec.key); ok {
+			existingNames[name] = true
+		}
+	}
 
-	if next == orig {
-		return written, false, nil
+	var parsedByName map[string]MCPServer
+	isResidual := func(name string) func() bool {
+		return func() bool {
+			if parsedByName == nil {
+				parsedByName = map[string]MCPServer{}
+				for _, item := range readTOMLMCPServersParsed(norm) {
+					parsedByName[item.Server.Name] = item.Server
+				}
+			}
+			srv, ok := parsedByName[name]
+			return ok && m.isBuiltinMCPResidual(srv)
+		}
 	}
-	if existed {
-		_ = m.backupFile(path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, false, err
-	}
-	if err := atomicWriteFile(path, []byte(next), 0o600); err != nil {
-		return nil, false, err
-	}
-	return written, true, nil
-}
 
-func renderDesiredTOMLBlocks(format mcpFormat, desired map[string]MCPServer) (map[string][]string, []string) {
 	desiredBlocks := map[string][]string{}
 	var written []string
+	var conflicts []unmanagedMCPConflict
 	names := make([]string, 0, len(desired))
 	for name := range desired {
 		names = append(names, name)
@@ -306,10 +403,30 @@ func renderDesiredTOMLBlocks(format mcpFormat, desired map[string]MCPServer) (ma
 		if rerr != nil {
 			continue
 		}
+		if existingNames[name] && m.isUnmanagedExistingMCP(name, owned, opts, isResidual(name)) {
+			conflicts = append(conflicts, unmanagedMCPConflict{name: name, path: path})
+			continue
+		}
 		desiredBlocks[name] = blk
 		written = append(written, name)
 	}
-	return desiredBlocks, written
+
+	outLines := mergeTOMLMCPLines(lines, desiredBlocks, written, owned)
+	next := formatTOMLOutput(outLines, useCRLF)
+
+	if next == orig {
+		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
+	}
+	if existed {
+		_ = m.backupFile(path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return mcpFileSyncResult{}, err
+	}
+	if err := atomicWriteFile(path, []byte(next), 0o600); err != nil {
+		return mcpFileSyncResult{}, err
+	}
+	return mcpFileSyncResult{written: written, changed: true, conflicts: conflicts}, nil
 }
 
 func mergeTOMLMCPLines(lines []string, desiredBlocks map[string][]string, written []string, owned map[string]bool) []string {

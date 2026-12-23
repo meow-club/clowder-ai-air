@@ -30,7 +30,7 @@ func (friendSendHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
 	return store.ApprovalWakeOnReject
 }
 
-func (h friendSendHandler) Validate(_ context.Context, _ store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
+func (h friendSendHandler) Validate(_ context.Context, tp store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	var p friendSendPayload
 	var result engine.ApprovalValidation
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -38,6 +38,7 @@ func (h friendSendHandler) Validate(_ context.Context, _ store.Topic, raw json.R
 	}
 	p.Text = strings.TrimSpace(p.Text)
 	p.TargetCat = strings.TrimSpace(p.TargetCat)
+	p.ThreadID = strings.TrimSpace(p.ThreadID)
 	if p.Text == "" {
 		return result, errors.New("消息内容不能为空")
 	}
@@ -51,6 +52,16 @@ func (h friendSendHandler) Validate(_ context.Context, _ store.Topic, raw json.R
 	if !ok {
 		return result, friends.ErrFriendNotFound
 	}
+	resolvedThreadID, err := h.s.remoteState.friends.ResolveOutgoingThread(friends.SendRequest{
+		FriendDeviceID: f.DeviceID,
+		ThreadID:       p.ThreadID,
+		LocalTopicID:   tp.ID,
+		IsFriendTopic:  store.IsFriendTopicExternalKey(tp.ExternalKey),
+	})
+	if err != nil {
+		return result, err
+	}
+	p.ThreadID = resolvedThreadID
 	target := p.TargetCat
 	if target == "" {
 		target = "默认接待猫"
@@ -62,7 +73,6 @@ func (h friendSendHandler) Validate(_ context.Context, _ store.Topic, raw json.R
 		{Label: "目标猫", Value: target},
 		{Label: "待发正文", Value: p.Text, Mono: true},
 	}
-	var err error
 	result.NormalizedPayload, err = json.Marshal(p)
 	return result, err
 }
@@ -115,7 +125,11 @@ func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f
 		TopicID: topicID, FromAgentID: agentID, Kind: store.ApprovalKindAction, ActionType: friendSendAction, Payload: payload, AllowNote: &allow,
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		status := http.StatusBadRequest
+		if errors.Is(err, friends.ErrHopLimitReached) {
+			status = http.StatusTooManyRequests
+		}
+		writeErr(w, status, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "pending_approval", "approvalId": a.ID, "delivered": false})

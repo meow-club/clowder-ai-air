@@ -1090,6 +1090,7 @@ button.dm-peer-topic:hover {
   min-width: 0;
   color: var(--ink-strong);
   font-size: 0.85714rem;
+  text-decoration: none;
 }
 
 .msg-att-chip-main:hover {

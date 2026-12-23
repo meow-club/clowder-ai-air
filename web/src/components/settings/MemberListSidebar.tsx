@@ -84,11 +84,15 @@ function MemberListRow({
   const spec = resolveFormattedAgentRuntime(agent, harnesses);
   const modelText = display.modelShortLabel || L("默认模型", "Default model");
   const effortText = display.effortLabel;
+  const quotaHint = !agent.runtimeUnavailable && agent.quotaExhausted
+    ? agent.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+    : "";
   const tooltipParts = [
     agent.displayName,
     agent.runtimeUnavailable
       ? L(`未就绪：${agent.runtimeUnavailableReason || "未登录或缺少凭证"}`, `Not ready: ${agent.runtimeUnavailableReason || "Not signed in or missing credentials"}`)
       : spec.fullText,
+    quotaHint,
     displayedAgents.length > 1 ? L("按住上下拖动调序", "Drag up/down to reorder") : "",
   ].filter(Boolean);
   const isDragging = dragState?.id === agent.id;
@@ -138,6 +142,8 @@ function MemberListRow({
         </div>
         {agent.runtimeUnavailable ? (
           <span className="member-row-unready">{L("未就绪", "Not ready")}</span>
+        ) : quotaHint ? (
+          <span className="member-row-unready is-quota-out" title={quotaHint}>{quotaHint}</span>
         ) : modelText ? (
           <span className="member-row-model">{modelText}</span>
         ) : null}

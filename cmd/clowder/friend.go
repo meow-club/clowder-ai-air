@@ -136,21 +136,28 @@ func runFriendListCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 type friendSendArgs struct {
-	apiFlag   string
-	targetCat string
-	threadID  string
-	topicID   string
-	agentID   string
-	asJSON    bool
-	showHelp  bool
-	pos       []string
+	apiFlag             string
+	targetCat           string
+	threadID            string
+	boundThreadID       string
+	boundFriendDeviceID string
+	topicID             string
+	agentID             string
+	asJSON              bool
+	showHelp            bool
+	pos                 []string
 }
 
 func parseFriendSendArgs(args []string) friendSendArgs {
+	envTopicID := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID"))
+	envAgentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
 	out := friendSendArgs{
-		topicID: strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")),
-		agentID: strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")),
+		topicID: envTopicID,
+		agentID: envAgentID,
 	}
+	explicitThread := false
+	explicitTopic := false
+	explicitAgent := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -166,19 +173,25 @@ func parseFriendSendArgs(args []string) friendSendArgs {
 			out.targetCat = strings.TrimPrefix(a, "--cat=")
 		case a == "--thread" && i+1 < len(args):
 			i++
-			out.threadID = args[i]
+			out.threadID = strings.TrimSpace(args[i])
+			explicitThread = out.threadID != ""
 		case strings.HasPrefix(a, "--thread="):
-			out.threadID = strings.TrimPrefix(a, "--thread=")
+			out.threadID = strings.TrimSpace(strings.TrimPrefix(a, "--thread="))
+			explicitThread = out.threadID != ""
 		case a == "--topic" && i+1 < len(args):
 			i++
-			out.topicID = args[i]
+			out.topicID = strings.TrimSpace(args[i])
+			explicitTopic = true
 		case strings.HasPrefix(a, "--topic="):
-			out.topicID = strings.TrimPrefix(a, "--topic=")
+			out.topicID = strings.TrimSpace(strings.TrimPrefix(a, "--topic="))
+			explicitTopic = true
 		case a == "--agent" && i+1 < len(args):
 			i++
-			out.agentID = args[i]
+			out.agentID = strings.TrimSpace(args[i])
+			explicitAgent = true
 		case strings.HasPrefix(a, "--agent="):
-			out.agentID = strings.TrimPrefix(a, "--agent=")
+			out.agentID = strings.TrimSpace(strings.TrimPrefix(a, "--agent="))
+			explicitAgent = true
 		case a == "--json":
 			out.asJSON = true
 		case a == "-h" || a == "--help":
@@ -186,6 +199,16 @@ func parseFriendSendArgs(args []string) friendSendArgs {
 			return out
 		default:
 			out.pos = append(out.pos, a)
+		}
+	}
+	topicSwitched := explicitTopic && out.topicID != envTopicID
+	agentSwitched := explicitAgent && out.agentID != envAgentID
+	if !explicitThread && !topicSwitched && !agentSwitched {
+		bt := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_THREAD_ID"))
+		bf := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_DEVICE_ID"))
+		if bt != "" && bf != "" {
+			out.boundThreadID = bt
+			out.boundFriendDeviceID = bf
 		}
 	}
 	return out
@@ -218,10 +241,19 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 	if apiURL == "" {
 		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
 	}
-	body, _ := json.Marshal(map[string]any{
-		"friend": strings.TrimSpace(parsed.pos[0]), "cat": parsed.targetCat,
-		"text": text, "threadId": parsed.threadID, "topicId": parsed.topicID, "agentId": parsed.agentID,
-	})
+	payload := map[string]any{
+		"friend":   strings.TrimSpace(parsed.pos[0]),
+		"cat":      parsed.targetCat,
+		"text":     text,
+		"threadId": parsed.threadID,
+		"topicId":  parsed.topicID,
+		"agentId":  parsed.agentID,
+	}
+	if parsed.boundThreadID != "" && parsed.boundFriendDeviceID != "" {
+		payload["boundThreadId"] = parsed.boundThreadID
+		payload["boundFriendDeviceId"] = parsed.boundFriendDeviceID
+	}
+	body, _ := json.Marshal(payload)
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -660,30 +692,58 @@ func resolveFriendTarget(list []friends.FriendView, raw string) (friends.FriendV
 	if q == "" {
 		return friends.FriendView{}, errors.New("friend selector is required")
 	}
+	normDevID, _, hasNorm := friends.NormalizeFriendID(q)
+	// Pass 1: exact unique identity match only (deviceId, normalized friendId, fingerprint).
 	for _, f := range list {
-		if f.DeviceID == q || f.Fingerprint == q {
+		if strings.EqualFold(f.DeviceID, q) ||
+			(hasNorm && strings.EqualFold(f.DeviceID, normDevID)) ||
+			strings.EqualFold(f.Fingerprint, q) {
 			return f, nil
 		}
 	}
-	var exact, fold []friends.FriendView
+	// If the selector itself is a standalone Friend/Device ID literal, never fall back to name.
+	if friends.IsExactFriendIDSyntax(q) {
+		return friends.FriendView{}, fmt.Errorf("friend %q not found", q)
+	}
+	// Pass 2: exact Name match (case-sensitive first, then case-insensitive).
+	var exactName, foldName []friends.FriendView
 	for _, f := range list {
-		if f.Name == q || (f.DeviceName != "" && f.DeviceName == q) {
-			exact = append(exact, f)
-		} else if strings.EqualFold(f.DeviceID, q) || strings.EqualFold(f.Name, q) || (f.DeviceName != "" && strings.EqualFold(f.DeviceName, q)) {
-			fold = append(fold, f)
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			continue
+		}
+		if name == q {
+			exactName = append(exactName, f)
+		} else if strings.EqualFold(name, q) {
+			foldName = append(foldName, f)
 		}
 	}
-	if len(exact) == 1 {
-		return exact[0], nil
+	if len(exactName) == 1 {
+		return exactName[0], nil
 	}
-	if len(exact) > 1 {
-		return friends.FriendView{}, ambiguousFriendError(q, exact)
+	if len(exactName) > 1 {
+		return friends.FriendView{}, ambiguousFriendError(q, exactName)
 	}
-	if len(fold) == 1 {
-		return fold[0], nil
+	if len(foldName) == 1 {
+		return foldName[0], nil
 	}
-	if len(fold) > 1 {
-		return friends.FriendView{}, ambiguousFriendError(q, fold)
+	if len(foldName) > 1 {
+		return friends.FriendView{}, ambiguousFriendError(q, foldName)
+	}
+	// Pass 3: exact DeviceName or DeviceID prefix match.
+	qLower := strings.ToLower(q)
+	var fallback []friends.FriendView
+	for _, f := range list {
+		devName := strings.TrimSpace(f.DeviceName)
+		if strings.HasPrefix(strings.ToLower(f.DeviceID), qLower) || (devName != "" && strings.EqualFold(devName, q)) {
+			fallback = append(fallback, f)
+		}
+	}
+	if len(fallback) == 1 {
+		return fallback[0], nil
+	}
+	if len(fallback) > 1 {
+		return friends.FriendView{}, ambiguousFriendError(q, fallback)
 	}
 	return friends.FriendView{}, fmt.Errorf("friend %q not found", q)
 }

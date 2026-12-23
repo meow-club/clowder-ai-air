@@ -158,6 +158,13 @@ test("formatCompanionOrganizeError sanitizes raw Go/env errors and preserves fri
   assert.match(en.message, /missing valid credentials/i);
   assert.doesNotMatch(en.message, /DEEPSEEK_API_KEY|Internal error|turn failed/);
 
+  const tlsNoise = formatCompanionOrganizeError(
+    "Internal error: Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' ... error: EPIPE",
+    undefined,
+    false,
+  );
+  assert.doesNotMatch(tlsNoise.message, /登录或鉴权已失效/);
+
   const alreadyFriendly = formatCompanionOrganizeError(
     "主猫未配置有效凭证，请前往「设置 → 成员」配置账号或切换已就绪主猫",
     "llm-deepseek: no API key",
@@ -228,7 +235,7 @@ test("companion daily conversation blocks web subtopic spawning across chat, lin
   assert.match(chatPaneSrc, /isCompanionDailyTopic\(topic,\s*companionSnapshot\?\.config\.topicId\)/);
   assert.match(
     chatPaneSrc,
-    /onSpawnFromMessage=\{\s*!derived\.isCompanionTopic && props\.onSpawnSubtopic\s*\?\s*derived\.handleSpawnFromMessage\s*:\s*undefined\s*\}/,
+    /onSpawnFromMessage:\s*!derived\.isCompanionTopic && props\.onSpawnSubtopic\s*\?\s*derived\.handleSpawnFromMessage\s*:\s*undefined/,
   );
   assert.match(
     chatPaneSrc,

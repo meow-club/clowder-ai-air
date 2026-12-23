@@ -375,6 +375,8 @@ func (tr *turnRunner) applyFinalStatus(
 		msg.ErrorText = formatErrorForUser(tr.finalCls, tr.errText, totalRetries)
 		if tr.finalCls.Kind == ErrorKindAuth {
 			tr.e.notifyAuthFailure(tr.agent, tr.finalCls.Summary)
+		} else if tr.finalCls.Kind == ErrorKindQuotaExhausted {
+			tr.e.notifyQuotaExhausted(tr.agent, tr.errText)
 		}
 		applog.Error("engine", "turn.fail",
 			"topic", applog.ShortID(tr.task.topicID),

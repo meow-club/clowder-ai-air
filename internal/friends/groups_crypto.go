@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -101,13 +102,40 @@ func SealInviteForPeer(senderID *relay.IdentityKey, targetDeviceID, targetSignPu
 	return relay.B64U(raw), nil
 }
 
-// OpenInviteFromPeer verifies and decrypts a sealed group invite addressed to receiverID.
-func OpenInviteFromPeer(receiverID *relay.IdentityKey, sealedB64 string) (fromDeviceID string, plaintext []byte, err error) {
+// PeekInviteSender extracts the claimed sender deviceID from a sealed group invite envelope
+// so the caller can look up the pinned trusted friend's SignPub before verifying & decrypting.
+func PeekInviteSender(sealedB64 string) (string, error) {
+	raw, err := relay.DecodeB64U(strings.TrimSpace(sealedB64))
+	if err != nil {
+		return "", errors.New("invalid invite encoding")
+	}
+	if len(raw) == 0 || len(raw) > maxWirePacketBytes {
+		return "", errors.New("invalid packet size")
+	}
+	var peek struct {
+		Kind         string `json:"kind"`
+		FromDeviceID string `json:"fromDeviceId"`
+	}
+	if err := json.Unmarshal(raw, &peek); err != nil {
+		return "", errors.New("invalid invite envelope")
+	}
+	if peek.Kind != KindGroupInvite || strings.TrimSpace(peek.FromDeviceID) == "" {
+		return "", ErrInvalidReply
+	}
+	return strings.TrimSpace(peek.FromDeviceID), nil
+}
+
+// OpenInviteFromPeer verifies and decrypts a sealed group invite addressed to receiverID,
+// strictly pinning the sender's signature against expectedPeerPub (65-byte uncompressed P-256 key).
+func OpenInviteFromPeer(receiverID *relay.IdentityKey, sealedB64 string, expectedPeerPub []byte) (fromDeviceID string, plaintext []byte, err error) {
+	if len(expectedPeerPub) != 65 {
+		return "", nil, ErrUnauthorizedPeer
+	}
 	raw, err := relay.DecodeB64U(strings.TrimSpace(sealedB64))
 	if err != nil {
 		return "", nil, errors.New("invalid invite encoding")
 	}
-	opened, err := openPacketWithSkew(receiverID, raw, nil, inviteClockSkew)
+	opened, err := openPacketWithSkew(receiverID, raw, expectedPeerPub, inviteClockSkew)
 	if err != nil {
 		return "", nil, err
 	}

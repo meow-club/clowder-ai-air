@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, type TopicFilePreview } from "../../lib/api";
 import { I18nContext } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
-import { parseFileRefRange } from "../../lib/mobileSheet";
+import { groupTimelineItems } from "../../lib/messagePresentation";
+import { isLocalGroupFile, parseFileRefRange } from "../../lib/mobileSheet";
 import { relayClient } from "../../lib/relayClient";
 import { resolveAgentRuntimeDisplay } from "../../lib/topicEffort";
 import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } from "../../lib/topicImages";
@@ -10,7 +11,7 @@ import { UIStyleContext } from "../../lib/uiStyle";
 import { toast } from "../../lib/toast";
 import { resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
 import { GlobalToast } from "../../ui/GlobalToast";
-import { groupMobileTimelineItems, type AgentRuntimeBadgeMeta } from "./MobileMessageItem";
+import type { AgentRuntimeBadgeMeta } from "./MobileMessageItem";
 import { ImageLightbox } from "../markdown/FilePreviewModal";
 import { MobileDevicesSheet } from "./MobileDevicesSheet";
 import { MobileFilePreviewSheet } from "./MobileFilePreviewSheet";
@@ -325,7 +326,8 @@ function useMobileRelayDerived(
   lightboxImg: LightboxOpenRequest | null,
 ) {
   const topicImages = useMemo(
-    () => collectTopicImages(session.messages, session.activeTopicId || undefined),
+    () => collectTopicImages(session.messages, session.activeTopicId || undefined)
+      .filter((img) => !isLocalGroupFile(img.src)),
     [session.messages, session.activeTopicId],
   );
   const resolvedLightbox = useMemo(
@@ -346,7 +348,9 @@ function useMobileRelayDerived(
   const timelineItems = useMemo(
     () =>
       session.messagesTopicId === session.activeTopic?.id
-        ? groupMobileTimelineItems(session.messages, session.activeTopic?.externalKey)
+        ? groupTimelineItems(session.messages, {
+            topicExternalKey: session.activeTopic?.externalKey,
+          }).items
         : [],
     [session.messages, session.messagesTopicId, session.activeTopic?.id, session.activeTopic?.externalKey],
   );

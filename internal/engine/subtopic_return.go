@@ -166,14 +166,31 @@ func (e *Engine) deliverSpawnReturn(ctx context.Context, returnTopicID, returnAg
 	loc := e.resolvedLocale(ctx)
 	senderName := i18n.Pick(loc, "子话题回传", "Subtopic Return")
 	ag, aErr := e.getResolvedAgent(ctx, returnAgentID)
-	if aErr != nil || !ag.IsCallable() {
+	if aErr != nil || !ag.IsCallable() || ag.QuotaExhausted {
+		note := routingNote
+		if aErr == nil && ag.QuotaExhausted {
+			reason := strings.TrimSpace(ag.QuotaExhaustedReason)
+			if reason == "" {
+				reason = i18n.Pick(loc, "额度已耗尽", "Quota exhausted")
+			}
+			skipNote := i18n.Pick(
+				loc,
+				fmt.Sprintf("%s 当前%s，已跳过自动唤醒", ag.DisplayName, reason),
+				fmt.Sprintf("%s is currently out of quota (%s); auto-wake skipped", ag.DisplayName, reason),
+			)
+			if note != "" {
+				note += " · " + skipNote
+			} else {
+				note = skipNote
+			}
+		}
 		msg, mErr := e.store.CreateMessage(ctx, store.Message{
 			TopicID:     returnTopicID,
 			Channel:     store.ChannelPublic,
 			SenderType:  store.SenderSystem,
 			SenderName:  senderName,
 			Content:     content,
-			RoutingNote: routingNote,
+			RoutingNote: note,
 			Status:      store.StatusComplete,
 		})
 		if mErr == nil {

@@ -43,6 +43,43 @@ type mcpFileGroup struct {
 	members []*Target
 }
 
+type mcpSyncOpts struct {
+	allowOverwriteUnmanaged bool
+}
+
+type unmanagedMCPConflict struct {
+	name string
+	path string
+}
+
+type mcpFileSyncResult struct {
+	written   []string
+	changed   bool
+	conflicts []unmanagedMCPConflict
+}
+
+func (m *Manager) isUnmanagedExistingMCP(name string, owned map[string]bool, opts mcpSyncOpts, isBuiltinResidual func() bool) bool {
+	if opts.allowOverwriteUnmanaged || owned[name] || strings.EqualFold(name, RouterEntryName) {
+		return false
+	}
+	if isBuiltinMCPName(name) && isBuiltinResidual != nil && isBuiltinResidual() {
+		return false
+	}
+	return true
+}
+
+func newUnmanagedMCPProblem(scope, kind string, agents []string, c unmanagedMCPConflict) Problem {
+	return Problem{
+		Scope:  scope,
+		Kind:   kind,
+		Item:   c.name,
+		Code:   ProblemCodeMCPUnmanaged,
+		Path:   c.path,
+		Agents: agents,
+		Error:  (&unmanagedMCPError{Name: c.name, Path: c.path}).Error(),
+	}
+}
+
 // syncMCP syncs all library MCP servers to installed targets, only touching entries owned by Clowder.
 func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 	if lib.Applied == nil {
@@ -94,20 +131,29 @@ func (m *Manager) syncMCPGroup(lib *Library, g *mcpFileGroup, res *SyncResult) {
 	}
 
 	allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
+	effectiveDesired := desired
+	if len(allPaths) > 1 && len(desired) > 0 {
+		effectiveDesired = m.filterMultiPathUnmanagedConflicts(t, memberIDs, allPaths, desired, res)
+	}
+
 	var writtenNames []string
 	wroteOK := true
 	for i, p := range allPaths {
-		w, changed, err := m.syncMCPFile(p, t.MCPFormat, desired, ownedSet, t.ID == "claude")
+		fileRes, err := m.syncMCPFile(p, t.MCPFormat, effectiveDesired, ownedSet, t.ID == "claude")
 		if err != nil {
 			wroteOK = false
 			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "mcp", Item: p, Error: err.Error()})
 			continue
 		}
-		if changed {
+		for _, c := range fileRes.conflicts {
+			res.Problems = append(res.Problems, newUnmanagedMCPProblem(t.ID, "mcp", nonNilStrings(memberIDs), c))
+		}
+		if fileRes.changed {
 			res.Changed++
+			m.invalidateMCPFileCache(p, t.MCPFormat)
 		}
 		if i == 0 {
-			writtenNames = w
+			writtenNames = fileRes.written
 		}
 	}
 	if wroteOK {
@@ -118,6 +164,36 @@ func (m *Manager) syncMCPGroup(lib *Library, g *mcpFileGroup, res *SyncResult) {
 			lib.Applied[member.ID] = ap
 		}
 	}
+}
+
+func (m *Manager) filterMultiPathUnmanagedConflicts(
+	t *Target,
+	memberIDs []string,
+	allPaths []string,
+	desired map[string]MCPServer,
+	res *SyncResult,
+) map[string]MCPServer {
+	blocked := map[string]bool{}
+	for _, p := range allPaths {
+		var conflicts []unmanagedMCPConflict
+		if t.MCPFormat == fmtDsh {
+			conflicts = m.detectDshUnmanagedConflicts(p, desired)
+		}
+		for _, c := range conflicts {
+			blocked[c.name] = true
+			res.Problems = append(res.Problems, newUnmanagedMCPProblem(t.ID, "mcp", nonNilStrings(memberIDs), c))
+		}
+	}
+	if len(blocked) == 0 {
+		return desired
+	}
+	filtered := make(map[string]MCPServer, len(desired))
+	for name, srv := range desired {
+		if !blocked[name] {
+			filtered[name] = srv
+		}
+	}
+	return filtered
 }
 
 func (m *Manager) resolveGroupDesiredMCP(lib *Library, g *mcpFileGroup, primaryID string, useRouter bool) map[string]MCPServer {
@@ -152,22 +228,26 @@ func (m *Manager) resolveGroupDesiredMCP(lib *Library, g *mcpFileGroup, primaryI
 	return desired
 }
 
-func (m *Manager) syncMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, useClaudeLock bool) (written []string, changed bool, err error) {
+func (m *Manager) syncMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, useClaudeLock bool, opts ...mcpSyncOpts) (mcpFileSyncResult, error) {
 	if useClaudeLock {
 		unlock, lerr := acquireMkdirLock(path, 5*time.Second)
 		if lerr != nil {
-			return nil, false, lerr
+			return mcpFileSyncResult{}, lerr
 		}
 		defer unlock()
+	}
+	var opt mcpSyncOpts
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 
 	switch format {
 	case fmtCodex, fmtGrok:
-		return m.syncTOMLMCPFile(path, format, desired, owned)
+		return m.syncTOMLMCPFile(path, format, desired, owned, opt)
 	case fmtDsh:
-		return m.syncDshMCPFile(path, desired, owned)
+		return m.syncDshMCPFile(path, desired, owned, opt)
 	default:
-		return m.syncJSONMCPFile(path, format, desired, owned)
+		return m.syncJSONMCPFile(path, format, desired, owned, opt)
 	}
 }
 
@@ -186,21 +266,21 @@ func jsonMCPKeyPath(format mcpFormat) []string {
 	}
 }
 
-func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool) ([]string, bool, error) {
+func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, opts mcpSyncOpts) (mcpFileSyncResult, error) {
 	raw, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !os.IsNotExist(err) {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	if !existed && len(desired) == 0 {
-		return nil, false, nil
+		return mcpFileSyncResult{}, nil
 	}
 
 	root := map[string]any{}
 	if existed && len(strings.TrimSpace(string(raw))) > 0 {
 		cleaned := stripJSONComments(raw)
 		if err := json.Unmarshal(cleaned, &root); err != nil {
-			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+			return mcpFileSyncResult{}, fmt.Errorf("parse %s: %w", path, err)
 		}
 		if root == nil {
 			root = map[string]any{}
@@ -221,8 +301,9 @@ func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[str
 		}
 	}
 
-	// Upsert desired servers, merging over existing entry to preserve user-added keys.
+	// Upsert desired servers, skipping unmanaged same-named entries without explicit takeover.
 	var written []string
+	var conflicts []unmanagedMCPConflict
 	names := make([]string, 0, len(desired))
 	for name := range desired {
 		names = append(names, name)
@@ -234,6 +315,16 @@ func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[str
 		if !ok {
 			continue
 		}
+		if rawExisting, exists := servers[name]; exists {
+			isResidual := func() bool {
+				parsed, pok := parseJSONMCPServerEntry(name, rawExisting, format)
+				return pok && m.isBuiltinMCPResidual(parsed.Server)
+			}
+			if m.isUnmanagedExistingMCP(name, owned, opts, isResidual) {
+				conflicts = append(conflicts, unmanagedMCPConflict{name: name, path: path})
+				continue
+			}
+		}
 		existing, _ := servers[name].(map[string]any)
 		merged := mergeJSONMCPEntry(existing, entry, format)
 		if !jsonEqual(existing, merged) {
@@ -244,24 +335,24 @@ func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[str
 	}
 
 	if !didChange {
-		return written, false, nil
+		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
 	}
 
 	if existed {
 		_ = m.backupFile(path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	out = append(out, '\n')
 	if err := atomicWriteFile(path, out, 0o600); err != nil {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
-	return written, true, nil
+	return mcpFileSyncResult{written: written, changed: true, conflicts: conflicts}, nil
 }
 
 func buildJSONMCPEntry(format mcpFormat, s MCPServer) (map[string]any, bool) {

@@ -221,7 +221,8 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 	// no temp B-tree sort for ListMessagesPage).
 	attPlan := explainQueryPlan(
 		t, st,
-		`SELECT `+topicSelectCols+` FROM topics t WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') `+topicActiveOrderClause,
+		`SELECT `+topicSelectCols+` FROM topics t WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') AND t.external_key NOT LIKE ? `+topicActiveOrderClause,
+		GroupTopicExternalKeyPrefix+"%",
 	)
 	if !strings.Contains(attPlan, "idx_topics_archived_status") {
 		t.Fatalf("expected ListAttentionTopics query plan to use idx_topics_archived_status, got:\n%s", attPlan)

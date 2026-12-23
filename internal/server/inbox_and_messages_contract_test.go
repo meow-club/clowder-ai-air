@@ -251,6 +251,198 @@ func TestHTTPInboxAttentionMessageTargets(t *testing.T) {
 	}
 }
 
+func TestHTTPInboxExcludesCatGroupAttentionAndReadClearsGroupAttention(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "catgroup-inbox.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// 1. Cat-group topics in needs_reply and error states must stay out of inbox attentionTopics.
+	grpPing, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "猫猫观察局",
+		ExternalKey:    store.GroupTopicExternalKey("rg_ping_1"),
+		Status:         store.TopicNeedsReply,
+		NeedsReplyNote: "斑斑 @了你：请确认是否发群",
+		StatusNote:     "斑斑 @了你：请确认是否发群",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create group ping topic: %v", err)
+	}
+	m1, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    grpPing.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "已请主人确认",
+		PingReason: "请确认是否发群",
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create group msg 1: %v", err)
+	}
+	m2, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    grpPing.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderEvent,
+		Content:    "后续群消息",
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create group msg 2: %v", err)
+	}
+
+	grpErr, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "猫猫报错群",
+		ExternalKey: store.GroupTopicExternalKey("rg_err_1"),
+		Status:      store.TopicError,
+		StatusNote:  "执行失败",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create group error topic: %v", err)
+	}
+
+	// 2. Regular topic in needs_reply stays in inbox AND is NOT auto-cleared by MarkTopicRead.
+	regTopic, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "常规工作话题",
+		Status:         store.TopicNeedsReply,
+		NeedsReplyNote: "砚砚 @了你：请拍板",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create regular topic: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    regTopic.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "codex",
+		Content:    "请拍板",
+		PingReason: "请拍板",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create regular msg: %v", err)
+	}
+
+	// 3. Structured approval raised inside the cat group MUST still surface in pendingApprovals.
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "antigravity",
+		Name:        "斑斑",
+		DisplayName: "斑斑",
+		Adapter:     "mock",
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	apr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     grpPing.ID,
+		FromAgentID: "antigravity",
+		Kind:        store.ApprovalKindDecision,
+		Title:       "是否允许分享本机用量？",
+		Options:     []store.ApprovalOption{{ID: "yes", Label: "允许"}, {ID: "no", Label: "拒绝"}},
+	})
+	if err != nil {
+		t.Fatalf("create group approval: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/inbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var inboxOut struct {
+		PendingApprovals []store.Approval `json:"pendingApprovals"`
+		AttentionTopics  []store.Topic    `json:"attentionTopics"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &inboxOut); err != nil {
+		t.Fatalf("decode inbox: %v", err)
+	}
+	if len(inboxOut.AttentionTopics) != 1 || inboxOut.AttentionTopics[0].ID != regTopic.ID {
+		t.Fatalf("expected only regular topic in attentionTopics, got %+v", inboxOut.AttentionTopics)
+	}
+	if len(inboxOut.PendingApprovals) != 1 || inboxOut.PendingApprovals[0].ID != apr.ID {
+		t.Fatalf("expected group structured approval preserved in pendingApprovals, got %+v", inboxOut.PendingApprovals)
+	}
+
+	// 4. Partial read on cat group (unread still > 0) keeps needs_reply intact.
+	partialRec := httptest.NewRecorder()
+	partialReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/topics/"+grpPing.ID+"/read",
+		strings.NewReader(fmt.Sprintf(`{"upToSeq":%d}`, m1.Seq)),
+	)
+	h.ServeHTTP(partialRec, partialReq)
+	if partialRec.Code != http.StatusOK {
+		t.Fatalf("partial read: %d %s", partialRec.Code, partialRec.Body.String())
+	}
+	var afterPartial store.Topic
+	if err := json.Unmarshal(partialRec.Body.Bytes(), &afterPartial); err != nil {
+		t.Fatalf("decode partial read: %v", err)
+	}
+	if afterPartial.UnreadCount == 0 || afterPartial.Status != store.TopicNeedsReply {
+		t.Fatalf("expected partial group read to keep needs_reply while unread>0, got status=%s unread=%d", afterPartial.Status, afterPartial.UnreadCount)
+	}
+
+	// 5. Full read on cat group clears needs_reply without mutating updatedAt; approval remains pending.
+	beforeRead, err := st.GetTopic(ctx, grpPing.ID)
+	if err != nil {
+		t.Fatalf("get grpPing before read: %v", err)
+	}
+	fullRec := httptest.NewRecorder()
+	fullReq := httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+grpPing.ID+"/read", strings.NewReader(`{}`))
+	h.ServeHTTP(fullRec, fullReq)
+	if fullRec.Code != http.StatusOK {
+		t.Fatalf("full read: %d %s", fullRec.Code, fullRec.Body.String())
+	}
+	var afterFull store.Topic
+	if err := json.Unmarshal(fullRec.Body.Bytes(), &afterFull); err != nil {
+		t.Fatalf("decode full read: %v", err)
+	}
+	if afterFull.Status != store.TopicIdle || afterFull.NeedsReplyNote != "" || afterFull.StatusNote != "" {
+		t.Fatalf("expected full group read to clear attention, got status=%s note=%q statusNote=%q (m2.seq=%d)", afterFull.Status, afterFull.NeedsReplyNote, afterFull.StatusNote, m2.Seq)
+	}
+	if !afterFull.UpdatedAt.Equal(beforeRead.UpdatedAt) {
+		t.Fatalf("expected group read clear not to bump updatedAt: before=%v after=%v", beforeRead.UpdatedAt, afterFull.UpdatedAt)
+	}
+	if gotApr, err := st.GetApproval(ctx, apr.ID); err != nil || gotApr.Status != store.ApprovalPending {
+		t.Fatalf("expected group approval to stay pending after read, got %+v err=%v", gotApr, err)
+	}
+
+	// 6. Cat group with 0 unread messages and error status also clears on read.
+	errReadRec := httptest.NewRecorder()
+	h.ServeHTTP(errReadRec, httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+grpErr.ID+"/read", strings.NewReader(`{}`)))
+	if errReadRec.Code != http.StatusOK {
+		t.Fatalf("group error read: %d %s", errReadRec.Code, errReadRec.Body.String())
+	}
+	var afterErrRead store.Topic
+	if err := json.Unmarshal(errReadRec.Body.Bytes(), &afterErrRead); err != nil {
+		t.Fatalf("decode group error read: %v", err)
+	}
+	if afterErrRead.Status != store.TopicIdle || afterErrRead.StatusNote != "" {
+		t.Fatalf("expected group error to clear on read, got status=%s note=%q", afterErrRead.Status, afterErrRead.StatusNote)
+	}
+
+	// 7. Regular topic full read MUST preserve needs_reply.
+	regReadRec := httptest.NewRecorder()
+	h.ServeHTTP(regReadRec, httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+regTopic.ID+"/read", strings.NewReader(`{}`)))
+	if regReadRec.Code != http.StatusOK {
+		t.Fatalf("regular read: %d %s", regReadRec.Code, regReadRec.Body.String())
+	}
+	var afterReg store.Topic
+	if err := json.Unmarshal(regReadRec.Body.Bytes(), &afterReg); err != nil {
+		t.Fatalf("decode regular read: %v", err)
+	}
+	if afterReg.Status != store.TopicNeedsReply || afterReg.NeedsReplyNote == "" {
+		t.Fatalf("regular topic read must keep needs_reply, got status=%s note=%q", afterReg.Status, afterReg.NeedsReplyNote)
+	}
+}
+
 func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

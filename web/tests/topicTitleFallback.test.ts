@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -88,12 +89,13 @@ test("getTopicDisplayTitle returns trimmed title or localized fallback for empty
 test("desktop sidebar rows, pinned section, and batch list render fallback title for empty/whitespace topics", async () => {
   const vite = await createServer({
     configFile: false,
+    root: path.resolve(import.meta.dirname, ".."),
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
     esbuild: { jsx: "automatic" },
   });
   try {
-    const { SidebarTopicRow, TopicTitleContent } = await vite.ssrLoadModule(
+    const { SidebarTopicRow, TopicTitleContent, CompactTopicRowActions } = await vite.ssrLoadModule(
       "/src/components/sidebar/SidebarTopicRows.tsx",
     );
     const { SidebarPinnedSection } = await vite.ssrLoadModule(
@@ -170,6 +172,40 @@ test("desktop sidebar rows, pinned section, and batch list render fallback title
       }),
     );
     assert.match(renamingHtml, /<input[^>]+aria-label="重命名话题"/);
+
+    // Compact row actions expose exactly two accessible buttons whose ARIA state is
+    // asserted per opening tag, independent of copy, attribute order, or class order.
+    const actionTopic = makeTopic({ id: "t-actions" });
+    const renderActions = (pinned: boolean, ctxMenuTopicId: string | null) =>
+      renderToStaticMarkup(
+        createElement(CompactTopicRowActions, {
+          topic: { ...actionTopic, pinned },
+          ctx: makeRowContext({ ctxMenuTopicId }),
+          L: (zh: string) => zh,
+        }),
+      );
+    const pinButton = (html: string) => {
+      const buttons = html.match(/<button\b[^>]*>/g) ?? [];
+      assert.equal(buttons.length, 2, `expected exactly 2 action buttons, got: ${html}`);
+      const pin = buttons.find((tag) => /\baria-pressed=/.test(tag));
+      const menu = buttons.find((tag) => /\baria-haspopup="menu"/.test(tag));
+      assert.ok(pin, `missing aria-pressed button in: ${html}`);
+      assert.ok(menu, `missing menu button in: ${html}`);
+      assert.notEqual(pin, menu, "pin and menu must be distinct buttons");
+      return { pin, menu };
+    };
+    const idle = pinButton(renderActions(false, null));
+    assert.match(idle.pin, /\baria-pressed="false"/);
+    assert.match(idle.pin, /\baria-label="[^"]+"/);
+    assert.match(idle.menu, /\baria-expanded="false"/);
+    assert.match(idle.menu, /\baria-label="[^"]+"/);
+
+    const pinned = pinButton(renderActions(true, "t-actions"));
+    assert.match(pinned.pin, /\baria-pressed="true"/);
+    assert.match(pinned.menu, /\baria-expanded="true"/);
+
+    const openOther = pinButton(renderActions(false, "t-other"));
+    assert.match(openOther.menu, /\baria-expanded="false"/);
   } finally {
     await vite.close();
   }

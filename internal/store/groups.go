@@ -151,6 +151,26 @@ func (s *Store) UpdateCatGroupSyncSeq(ctx context.Context, groupID string, seq i
 	return err
 }
 
+// UpdateCatGroupTopicID rebinds a cat group to topicID when its stored topic_id differs.
+// Returns updated=true when an existing cat_groups row was updated.
+func (s *Store) UpdateCatGroupTopicID(ctx context.Context, groupID, topicID string) (bool, error) {
+	groupID = strings.TrimSpace(groupID)
+	topicID = strings.TrimSpace(topicID)
+	if groupID == "" || topicID == "" {
+		return false, nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE cat_groups
+		SET topic_id = ?, updated_at = ?
+		WHERE id = ? AND topic_id != ?
+	`, topicID, formatSortableTimestamp(time.Now().UTC()), groupID, topicID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // DeleteCatGroup removes a local cat group record and cascades to its members.
 func (s *Store) DeleteCatGroup(ctx context.Context, groupID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM cat_groups WHERE id = ?`, strings.TrimSpace(groupID))
@@ -178,6 +198,10 @@ func (s *Store) UpsertCatGroupMember(ctx context.Context, m CatGroupMember) erro
 	if m.ReplaceAvatar {
 		replaceAvatarInt = 1
 	}
+	replaceCatsInt := 0
+	if m.ReplaceCats {
+		replaceCatsInt = 1
+	}
 	cleanAvatar := SanitizeUserAvatarLenient(m.Avatar)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, avatar, cats_json, online, joined_at)
@@ -186,10 +210,10 @@ func (s *Store) UpsertCatGroupMember(ctx context.Context, m CatGroupMember) erro
 			sign_pub = CASE WHEN excluded.sign_pub != '' THEN excluded.sign_pub ELSE cat_group_members.sign_pub END,
 			display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE cat_group_members.display_name END,
 			avatar = CASE WHEN ? = 1 OR excluded.avatar != '' THEN excluded.avatar ELSE cat_group_members.avatar END,
-			cats_json = CASE WHEN excluded.cats_json != '[]' THEN excluded.cats_json ELSE cat_group_members.cats_json END,
+			cats_json = CASE WHEN ? = 1 OR excluded.cats_json != '[]' THEN excluded.cats_json ELSE cat_group_members.cats_json END,
 			online = excluded.online
 	`, m.GroupID, m.DeviceID, strings.TrimSpace(m.SignPub), strings.TrimSpace(m.DisplayName),
-		cleanAvatar, marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt), replaceAvatarInt)
+		cleanAvatar, marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt), replaceAvatarInt, replaceCatsInt)
 	return err
 }
 
@@ -227,7 +251,7 @@ func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, rost
 			avatar = prev.Avatar
 		}
 		cats := item.Cats
-		if len(cats) == 0 && len(prev.Cats) > 0 {
+		if !item.ReplaceCats && len(cats) == 0 && len(prev.Cats) > 0 {
 			cats = prev.Cats
 		}
 		if cats == nil {

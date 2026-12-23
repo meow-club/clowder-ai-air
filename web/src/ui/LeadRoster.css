@@ -231,6 +231,33 @@
   flex-shrink: 0;
 }
 
+.lead-quota-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--amber);
+  flex-shrink: 0;
+}
+
+.lead-pill.is-quota-exhausted .lead-pill-av,
+.lead-av-btn.is-quota-exhausted,
+.lead-pop-member-row.is-quota-exhausted .lead-pop-member-left > :first-child {
+  opacity: 0.56;
+}
+
+.lead-quota-tag {
+  margin-left: 5px;
+  font-size: 0.71429rem;
+  font-weight: 500;
+  line-height: 15px;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  color: var(--amber);
+  background: var(--amber-tint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .lead-endless-label {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

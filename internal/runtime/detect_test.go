@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -433,6 +434,53 @@ func TestFilterACPErrorStderrStripsMCPStartupNoise(t *testing.T) {
 	mixed := noisy + "\nfatal: actual crash line"
 	if got := filterACPErrorStderr(mixed); got != "fatal: actual crash line" {
 		t.Fatalf("expected real error line to be preserved, got %q", got)
+	}
+
+	nodeNoise := strings.Join([]string{
+		"[ACP] Server started: http://127.0.0.1:59683",
+		"(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.",
+		"(Use `node --trace-warnings ...` to show where the warning was created)",
+		"error: EPIPE: broken pipe, write",
+	}, "\n")
+	if got := filterACPErrorStderr(nodeNoise); got != "error: EPIPE: broken pipe, write" {
+		t.Fatalf("expected Node TLS warning and ACP startup line to be stripped, got %q", got)
+	}
+}
+
+func TestACPIsAuthErrorWordBoundary(t *testing.T) {
+	if acpIsAuthError(errors.New("Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0'")) {
+		t.Fatalf("NODE_TLS_REJECT_UNAUTHORIZED must not be classified as auth error")
+	}
+	if acpIsAuthError(errors.New("tls rejectUnauthorized=false: EPIPE")) {
+		t.Fatalf("camelCase rejectUnauthorized must not be classified as auth error")
+	}
+	for _, msg := range []string{
+		"HTTP 401 Unauthorized",
+		`{"error":"unauthorized"}`,
+		"rpc error: code = Unauthenticated",
+		"Authentication required",
+		"Not signed in",
+	} {
+		if !acpIsAuthError(errors.New(msg)) {
+			t.Fatalf("expected %q to be classified as auth error", msg)
+		}
+	}
+}
+
+func TestFormatACPTurnErrorReplacesClosedSentinel(t *testing.T) {
+	stderr := strings.Join([]string{
+		"[ACP] Server started: http://127.0.0.1:59683",
+		"(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.",
+		"error: EPIPE: broken pipe, write",
+	}, "\n")
+	got := formatACPTurnError(ErrSteerClosed, stderr)
+	if got != "error: EPIPE: broken pipe, write" {
+		t.Fatalf("formatACPTurnError(ErrSteerClosed, stderr) = %q, want %q", got, "error: EPIPE: broken pipe, write")
+	}
+
+	emptyGot := formatACPTurnError(ErrSteerClosed, "[ACP] Server started: http://127.0.0.1:59683")
+	if strings.Contains(emptyGot, ErrSteerClosed.Error()) || !strings.Contains(emptyGot, "stream closed") {
+		t.Fatalf("formatACPTurnError(ErrSteerClosed, noisyOnly) = %q, want stream closed message without steer sentinel", emptyGot)
 	}
 }
 

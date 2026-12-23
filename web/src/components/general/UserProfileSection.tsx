@@ -80,6 +80,7 @@ export function UserProfileSection() {
           size={AVATAR_SIZE.hero}
           disabled={saving}
           onChangeAvatar={handleAvatarChange}
+          onError={setErrorText}
         />
 
         <div className="general-profile-fields">

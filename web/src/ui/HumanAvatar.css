@@ -1,4 +1,4 @@
-/* HumanAvatar & HumanAvatarPicker — soft pastel tones, crisp initial/emoji/photo rendering */
+/* HumanAvatar & HumanAvatarPicker — theme-tinted default initial & direct image upload */
 
 .human-avatar-wrap {
   position: relative;
@@ -30,7 +30,28 @@
   display: block;
 }
 
-/* 8 calm Morandi pastel tones (light mode default) */
+/* Default theme-tinted monogram surface (adapts to Cat Cafe / Minimal & Light / Dark) */
+.human-avatar[data-tone="theme"] {
+  background: color-mix(in srgb, var(--blue) 13%, var(--paper));
+  color: color-mix(in srgb, var(--blue) 82%, var(--ink-strong));
+}
+
+:root[data-ui-style="catcafe"] .human-avatar[data-tone="theme"] {
+  background: #f8eedc;
+  color: #8b5b1d;
+}
+
+:root[data-theme="dark"] .human-avatar[data-tone="theme"] {
+  background: color-mix(in srgb, var(--blue) 19%, var(--card));
+  color: color-mix(in srgb, var(--blue) 86%, #ffffff);
+}
+
+:root[data-theme="dark"][data-ui-style="catcafe"] .human-avatar[data-tone="theme"] {
+  background: #352b1d;
+  color: #e2be82;
+}
+
+/* Backward-compatible pastel tones for remote peers or legacy saved avatars */
 .human-avatar[data-tone="blue"] {
   background: #e6effa;
   color: #295994;
@@ -71,7 +92,6 @@
   color: #3f4a59;
 }
 
-/* Dark theme harmonization */
 :root[data-theme="dark"] .human-avatar[data-tone="blue"] {
   background: #1f2e40;
   color: #96c0f5;
@@ -112,212 +132,78 @@
   color: #b7c0cc;
 }
 
-/* Human avatar interactive picker button */
+/* Direct-upload avatar trigger */
+.human-avatar-picker {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
 .human-avatar-trigger {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 13px;
+  overflow: hidden;
   cursor: pointer;
   flex-shrink: 0;
-  transition: transform 120ms ease;
 }
 
-.human-avatar-trigger:hover .human-avatar-edit-badge,
-.human-avatar-trigger:focus-visible .human-avatar-edit-badge {
+.human-avatar-trigger.is-busy {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.human-avatar-hover {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(23, 23, 21, 0.42);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+}
+
+.human-avatar-trigger:hover:not(:disabled) .human-avatar-hover,
+.human-avatar-trigger:focus-visible:not(:disabled) .human-avatar-hover {
   opacity: 1;
 }
 
-.human-avatar-edit-badge {
+/* Quiet hover-only clear button when a custom avatar is set */
+.human-avatar-clear {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 20px;
-  height: 20px;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
-  background: var(--paper);
+  background: var(--elevated);
   color: var(--ink-2);
-  border: 1px solid var(--hairline-strong);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 3px rgba(15, 15, 15, 0.16), 0 0 0 1px var(--hairline-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.92;
+  opacity: 0;
   transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
 
-.human-avatar-trigger:hover .human-avatar-edit-badge {
+.human-avatar-picker:hover .human-avatar-clear,
+.human-avatar-picker:focus-within .human-avatar-clear {
+  opacity: 1;
+}
+
+.human-avatar-clear:hover:not(:disabled) {
   color: var(--ink-strong);
-  background: var(--hover);
+  background: var(--card);
 }
 
-/* Popover card */
-.human-avatar-pop-anchor {
-  position: relative;
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.human-avatar-pop {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: 60;
-  width: 268px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--paper);
-  border: 1px solid var(--hairline-strong);
-  box-shadow: var(--shadow-lg, 0 12px 32px rgba(15, 23, 42, 0.14));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.human-avatar-pop.is-right {
-  left: auto;
-  right: 0;
-}
-
-.human-avatar-pop-sec {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.human-avatar-pop-label {
-  font-size: 0.78571rem;
-  font-weight: 600;
-  color: var(--ink-3);
-  padding: 0 2px;
-}
-
-.human-avatar-tone-row {
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 5px;
-}
-
-.human-avatar-tone-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  border-radius: 8px;
-  transition: background 110ms ease, transform 110ms ease;
-}
-
-.human-avatar-tone-btn:hover {
-  background: var(--hover);
-}
-
-.human-avatar-tone-btn.is-active {
-  box-shadow: 0 0 0 1.5px var(--blue);
-  background: var(--blue-tint);
-}
-
-.human-avatar-emoji-grid {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 4px;
-}
-
-.human-avatar-emoji-btn {
-  height: 32px;
-  border-radius: 7px;
-  font-size: 1.07143rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 110ms ease, transform 110ms ease;
-}
-
-.human-avatar-emoji-btn:hover {
-  background: var(--hover);
-  transform: scale(1.06);
-}
-
-.human-avatar-emoji-btn.is-active {
-  background: var(--blue-tint);
-  box-shadow: inset 0 0 0 1.5px var(--blue);
-}
-
-.human-avatar-custom-emoji {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.human-avatar-custom-emoji input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--hairline-strong);
-  background: var(--paper-2);
-  color: var(--ink-strong);
-  font-size: 0.85714rem;
-}
-
-.human-avatar-custom-emoji input:focus {
-  outline: none;
-  border-color: var(--blue);
-}
-
-.human-avatar-custom-emoji button {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--subtle);
-  color: var(--ink-strong);
-  font-size: 0.82143rem;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-
-.human-avatar-custom-emoji button:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.human-avatar-custom-emoji button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.human-avatar-pop-div {
-  height: 1px;
-  background: var(--hairline);
-  margin: 1px 0;
-}
-
-.human-avatar-pop-action {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border-radius: 7px;
-  font-size: 0.85714rem;
-  color: var(--ink-strong);
-  text-align: left;
-  transition: background 110ms ease;
-}
-
-.human-avatar-pop-action:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.human-avatar-pop-action:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.human-avatar-pop-err {
-  font-size: 0.78571rem;
-  color: var(--danger);
-  padding: 0 4px;
-  line-height: 1.4;
+@media (hover: none) {
+  .human-avatar-clear {
+    opacity: 0.92;
+  }
 }

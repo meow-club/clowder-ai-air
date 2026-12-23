@@ -290,3 +290,38 @@ test("computeTopicRoutingPreview: mirrors backend steer and fallback priority sy
   assert.equal(sameRoutingDecision(steer, { ...steer, targetAgentIds: ["codex"] }), true);
   assert.equal(sameRoutingDecision(steer, explicitSteer), false);
 });
+
+test("computeTopicRoutingPreview: skips quota-exhausted agents on fallback while allowing explicit @mentions", () => {
+  const withExhausted: Agent[] = AGENTS.map((a) =>
+    a.id === "claude"
+      ? { ...a, quotaExhausted: true, quotaExhaustedReason: "额度已耗尽（预计 14:30 恢复）" }
+      : a,
+  );
+
+  // Fallback skips exhausted lead and selects next healthy agent.
+  const fb = computeTopicRoutingPreview({
+    text: "帮我继续推进",
+    agents: withExhausted,
+    leadAgentId: "claude",
+  });
+  assert.equal(fb.layer, "fallback");
+  assert.deepEqual(fb.targetAgentIds, ["codex"]);
+
+  // Explicit @mention still routes to exhausted agent.
+  const ex = computeTopicRoutingPreview({
+    text: "@林深 试试恢复了没",
+    agents: withExhausted,
+    leadAgentId: "claude",
+  });
+  assert.equal(ex.explicit, true);
+  assert.deepEqual(ex.targetAgentIds, ["claude"]);
+
+  // All exhausted still falls back to lead rather than returning empty targets.
+  const allExhausted: Agent[] = AGENTS.map((a) => ({ ...a, quotaExhausted: true }));
+  const fbAll = computeTopicRoutingPreview({
+    text: "继续",
+    agents: allExhausted,
+    leadAgentId: "claude",
+  });
+  assert.deepEqual(fbAll.targetAgentIds, ["claude"]);
+});

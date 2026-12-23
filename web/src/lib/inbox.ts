@@ -1,4 +1,5 @@
 import type { Approval, Message, Topic } from "./api";
+import { isGroupTopic } from "./api/groups.ts";
 import { tr } from "./i18n.ts";
 import { getTopicDisplayTitle } from "./topicTitle.ts";
 
@@ -17,7 +18,10 @@ export interface InboxPendingEntry {
 }
 
 /**
- * Merges pending structured approvals with non-archived `needs_reply` / `error` topics.
+ * Merges pending structured approvals with non-archived, non-group `needs_reply` / `error` topics.
+ * Cat-group attention (`@me` pings / errors) stays in the sidebar Cat Groups section rather than
+ * cluttering Inbox, while structured `approve` / `ask` cards raised inside a group still surface
+ * via `pendingApprovals`.
  * Topics that already have a pending approval are not duplicated as generic `ping` rows,
  * while explicit `error` topics always remain surfaced.
  */
@@ -48,7 +52,7 @@ export function buildInboxPendingEntries(
   }
 
   for (const tp of topics) {
-    if (tp.archived) continue;
+    if (tp.archived || isGroupTopic(tp)) continue;
     if (tp.status === "error") {
       entries.push({
         key: `err:${tp.id}`,
@@ -183,7 +187,10 @@ export function countUnreadBadgeTopics(
   const activeViewed = opts?.activeViewedTopicId ?? null;
   for (const tp of topics) {
     if (tp.archived) continue;
-    if ((tp.unreadCount ?? 0) <= 0) continue;
+    const hasUnread = (tp.unreadCount ?? 0) > 0;
+    const hasGroupAttention =
+      isGroupTopic(tp) && (tp.status === "needs_reply" || tp.status === "error");
+    if (!hasUnread && !hasGroupAttention) continue;
     if (activeViewed && tp.id === activeViewed) continue;
     keys.add(tp.id);
   }

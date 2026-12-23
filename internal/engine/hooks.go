@@ -21,17 +21,19 @@ type promptHooks struct {
 // turnHooks groups optional runtime, account-binding, and turn-lifecycle observers
 // registered by the composition root.
 type turnHooks struct {
-	beforeRun        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
-	onQuotaExhausted func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
-	defaultEffort    func(ctx context.Context, adapter, model string) string
-	effortLevels     func(agent store.Agent) []string
-	agentReadiness   func(ctx context.Context, agents []store.Agent) []store.Agent
-	onAuthFailure    func(agent store.Agent, reason string)
-	onTurnSuccess    func(agent store.Agent)
-	publicCompleted  func(string)
-	turnRecorder     func(TurnRecord)
-	groupTurnState   func(topicID string, agent store.Agent, working bool)
-	groupReply       func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message)
+	beforeRun         func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
+	onQuotaExhausted  func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
+	defaultEffort     func(ctx context.Context, adapter, model string) string
+	effortLevels      func(agent store.Agent) []string
+	agentReadiness    func(ctx context.Context, agents []store.Agent) []store.Agent
+	onAuthFailure     func(agent store.Agent, reason string)
+	onQuotaFailure    func(agent store.Agent, reason string)
+	onTurnSuccess     func(agent store.Agent)
+	publicCompleted   func(string)
+	turnRecorder      func(TurnRecord)
+	groupTurnState    func(topicID string, agent store.Agent, working bool)
+	groupReply        func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message)
+	groupTopicRebound func(ctx context.Context, groupID, topicID string)
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
@@ -136,6 +138,23 @@ func (e *Engine) notifyGroupReply(ctx context.Context, topicID string, agent sto
 	}
 }
 
+// SetGroupTopicReboundHook registers a callback invoked when EnsureGroupTopic self-heals
+// a stale cat_groups.topic_id binding so observers can broadcast groups_updated.
+func (e *Engine) SetGroupTopicReboundHook(fn func(ctx context.Context, groupID, topicID string)) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.groupTopicRebound = fn
+	e.hooks.mu.Unlock()
+}
+
+func (e *Engine) notifyGroupTopicRebound(ctx context.Context, groupID, topicID string) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.groupTopicRebound
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		fn(ctx, groupID, topicID)
+	}
+}
+
 // SetFriendShareNoteResolver registers an optional callback returning the owner's
 // sharing-scope note for a friend device ID (injected outside <friend_message>).
 func (e *Engine) SetFriendShareNoteResolver(fn func(deviceID string) string) {
@@ -158,6 +177,14 @@ func (e *Engine) friendShareNoteFor(deviceID string) string {
 func (e *Engine) SetAuthFailureObserver(fn func(agent store.Agent, reason string)) {
 	e.hooks.mu.Lock()
 	e.hooks.turns.onAuthFailure = fn
+	e.hooks.mu.Unlock()
+}
+
+// SetQuotaExhaustedObserver registers an optional callback notified when a turn ends with
+// ErrorKindQuotaExhausted after any eligible auto-switch failover has been exhausted.
+func (e *Engine) SetQuotaExhaustedObserver(fn func(agent store.Agent, reason string)) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.onQuotaFailure = fn
 	e.hooks.mu.Unlock()
 }
 
@@ -248,6 +275,15 @@ func (e *Engine) ReportTurnSuccess(agent store.Agent) {
 func (e *Engine) notifyAuthFailure(agent store.Agent, reason string) {
 	e.hooks.mu.RLock()
 	fn := e.hooks.turns.onAuthFailure
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		fn(agent, reason)
+	}
+}
+
+func (e *Engine) notifyQuotaExhausted(agent store.Agent, reason string) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.onQuotaFailure
 	e.hooks.mu.RUnlock()
 	if fn != nil {
 		fn(agent, reason)

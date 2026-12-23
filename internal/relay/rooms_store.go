@@ -352,12 +352,8 @@ func (rs *RoomStore) AddMember(ctx context.Context, roomID, inviterDeviceID, tar
 		added = true
 	} else if err != nil {
 		return nil, false, err
-	} else if strings.TrimSpace(sealedInvite) != "" {
-		_, _ = tx.ExecContext(ctx,
-			`UPDATE room_members SET sealed_invite = ? WHERE room_id = ? AND device_id = ?`,
-			strings.TrimSpace(sealedInvite), roomID, targetDeviceID,
-		)
 	}
+	// Existing members already joined (or already hold their initial invite); never overwrite their sealed_invite.
 	_, _ = tx.ExecContext(ctx, `UPDATE rooms SET updated_at = ? WHERE room_id = ?`, now, roomID)
 
 	members, err := rs.listMembersTx(ctx, tx, roomID)

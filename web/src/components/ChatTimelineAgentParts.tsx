@@ -11,7 +11,6 @@ import {
 import type {
   Agent,
   Approval,
-  CatGroupMember,
   Message,
   Topic,
   Work,
@@ -23,7 +22,6 @@ import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import { splitLeadingProcessBlocks, type MessageTimelineBlock } from "../lib/messageTimeline";
 import { AgentRuntimeBadges, getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
-import { GroupMessageRow } from "./GroupMessageRow";
 import {
   formatTime,
   SpawnedTopicLinks,
@@ -439,7 +437,6 @@ export function EventMessageRow({
   m,
   topicId,
   agents,
-  groupMembers,
   works,
   isHighlighted,
   onOpenFile,
@@ -449,7 +446,6 @@ export function EventMessageRow({
   m: Message;
   topicId: string;
   agents: Agent[];
-  groupMembers?: readonly CatGroupMember[];
   works?: readonly Work[];
   isHighlighted: boolean;
   onOpenFile: (fileRef: string) => void;
@@ -458,21 +454,6 @@ export function EventMessageRow({
 }) {
   const { L } = useI18n();
   const fileActions = useFileActions();
-  if (m.eventMeta?.eventType === "group_message") {
-    return (
-      <GroupMessageRow
-        m={m}
-        topicId={topicId}
-        agents={agents}
-        groupMembers={groupMembers}
-        works={works}
-        isHighlighted={isHighlighted}
-        onOpenFile={onOpenFile}
-        onOpenWork={onOpenWork}
-        onOpenLightbox={onOpenLightbox}
-      />
-    );
-  }
   const isFriendMsg = m.eventMeta?.eventType === "friend_message";
   const friendKey = isFriendMsg ? parseFriendEventTopicKey(m.eventMeta?.topicKey) : null;
   const isFriendHumanDirect = Boolean(friendKey && friendKey.src === "human");

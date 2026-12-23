@@ -41,8 +41,8 @@
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in srgb, var(--paper) 78%, transparent) 55%,
-    var(--paper) 100%
+    color-mix(in srgb, var(--reply-fold-bg, var(--paper)) 78%, transparent) 55%,
+    var(--reply-fold-bg, var(--paper)) 100%
   );
   cursor: pointer;
   z-index: 4;

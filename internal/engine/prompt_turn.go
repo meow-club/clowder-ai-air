@@ -10,6 +10,59 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+// ExhaustedPeerHint describes a callable teammate whose quota is currently known to be exhausted.
+type ExhaustedPeerHint struct {
+	AgentID     string
+	DisplayName string
+	Reason      string
+}
+
+// CollectExhaustedPeerHints returns currently quota-exhausted callable teammates (excluding self).
+func CollectExhaustedPeerHints(selfID string, allAgents []store.Agent, loc i18n.Locale) []ExhaustedPeerHint {
+	c := turnCopyForLocale(loc)
+	var out []ExhaustedPeerHint
+	for _, a := range allAgents {
+		if a.ID == selfID || !a.IsCallable() || !a.QuotaExhausted {
+			continue
+		}
+		name := strings.TrimSpace(a.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(a.Name)
+		}
+		if name == "" {
+			name = a.ID
+		}
+		reason := strings.TrimSpace(a.QuotaExhaustedReason)
+		if reason == "" {
+			reason = c.exhaustedDefaultReason
+		}
+		out = append(out, ExhaustedPeerHint{
+			AgentID:     a.ID,
+			DisplayName: name,
+			Reason:      reason,
+		})
+	}
+	return out
+}
+
+// FormatExhaustedPeersNotice renders the live turn-top teammate quota notice (empty when none exhausted).
+func FormatExhaustedPeersNotice(peers []ExhaustedPeerHint, loc i18n.Locale) string {
+	if len(peers) == 0 {
+		return ""
+	}
+	c := turnCopyForLocale(loc)
+	var b strings.Builder
+	b.WriteString(c.exhaustedPeersHead)
+	for _, p := range peers {
+		reason := strings.TrimSpace(p.Reason)
+		if reason == "" {
+			reason = c.exhaustedDefaultReason
+		}
+		fmt.Fprintf(&b, c.exhaustedPeerLineFmt, p.DisplayName, p.AgentID, reason)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 // TurnPromptResult captures the rendered turn prompt along with exact delivery
 // metadata so the engine only marks messages that were actually observed.
 type TurnPromptResult struct {

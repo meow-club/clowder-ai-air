@@ -154,6 +154,7 @@ func runGroupCLI(args []string, defaultDB string, out io.Writer) error {
 			"text":      text,
 			"filePaths": absFiles,
 			"agentId":   strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")),
+			"topicId":   strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")),
 		}, &res); err != nil {
 			return err
 		}

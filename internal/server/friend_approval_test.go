@@ -149,3 +149,142 @@ func TestFriendSendApproval(t *testing.T) {
 		t.Fatalf("removed recipient: %v", err)
 	}
 }
+
+func TestFriendSendApprovalFreezesThreadAtSubmission(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hs := httptest.NewServer(hub.Handler())
+	defer hs.Close()
+
+	srvA, stA, rmA, fmA := setupFriendsTestServer(t, hs.URL, "政东")
+	srvB, stB, rmB, fmB := setupFriendsTestServer(t, hs.URL, "泽丰")
+	for deadline := time.Now().Add(5 * time.Second); (!rmA.Status().Connected || !rmB.Status().Connected) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmA.AddByInput(ctx, cardB.FriendID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// A sends automatically; B requires ask_before_send approval before replying to A.
+	autoPolicy := friends.ReplyPolicyAuto
+	askPolicy := friends.ReplyPolicyAskBeforeSend
+	if _, err := fmA.UpdateFriendFields(ctx, rmB.Identity().DeviceID(), nil, nil, &autoPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.UpdateFriendFields(ctx, rmA.Identity().DeviceID(), nil, nil, &askPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	postJSON := func(srv *Server, path string, body any, wantStatus int) []byte {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest("POST", "/api/v1/"+path, bytes.NewReader(raw)))
+		if rr.Code != wantStatus {
+			t.Fatalf("%s: got %d want %d body=%s", path, rr.Code, wantStatus, rr.Body.String())
+		}
+		return rr.Body.Bytes()
+	}
+
+	// 1) A sends from workA -> creates ft_AAA on both sides.
+	workA, err := stA.CreateTopic(ctx, store.Topic{Title: "审批会话A"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workB, err := stA.CreateTopic(ctx, store.Topic{Title: "审批会话B"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resA friends.SendResult
+	if err := json.Unmarshal(postJSON(srvA, "friends/send", map[string]any{
+		"friend":  rmB.Identity().DeviceID(),
+		"text":    "会话A请求审批回复",
+		"topicId": workA.ID,
+		"agentId": "banban",
+	}, 200), &resA); err != nil || resA.ThreadID == "" {
+		t.Fatalf("send workA: %+v err=%v", resA, err)
+	}
+
+	friendTopicB, err := stB.GetTopicByExternalKey(ctx, store.FriendTopicExternalKey(rmA.Identity().DeviceID()))
+	if err != nil {
+		t.Fatalf("missing B friend topic: %v", err)
+	}
+
+	// 2) B proposes reply WITHOUT explicit threadId (and without boundThreadId) while ft_AAA is current.
+	//    Approval creation must freeze ft_AAA immediately into PayloadJSON.
+	var pending struct {
+		Status     string `json:"status"`
+		ApprovalID string `json:"approvalId"`
+	}
+	if err := json.Unmarshal(postJSON(srvB, "friends/send", map[string]any{
+		"friend":  rmA.Identity().DeviceID(),
+		"text":    "延迟批准但必须回会话A",
+		"topicId": friendTopicB.ID,
+		"agentId": "banban",
+	}, 202), &pending); err != nil || pending.Status != "pending_approval" {
+		t.Fatalf("pending response: %+v err=%v", pending, err)
+	}
+	appr, err := stB.GetApproval(ctx, pending.ApprovalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedPayload friendSendPayload
+	if err := json.Unmarshal([]byte(appr.PayloadJSON), &savedPayload); err != nil {
+		t.Fatalf("unmarshal approval payload: %v", err)
+	}
+	if savedPayload.ThreadID != resA.ThreadID {
+		t.Fatalf("approval payload must freeze threadId %q at submission, got %q", resA.ThreadID, savedPayload.ThreadID)
+	}
+
+	// 3) Before B's owner approves, A sends a new message from workB -> overwrites B's latest thread to ft_BBB.
+	var resB friends.SendResult
+	if err := json.Unmarshal(postJSON(srvA, "friends/send", map[string]any{
+		"friend":  rmB.Identity().DeviceID(),
+		"text":    "并发窗口期间会话B新来信",
+		"topicId": workB.ID,
+		"agentId": "banban",
+	}, 200), &resB); err != nil || resB.ThreadID == "" || resB.ThreadID == resA.ThreadID {
+		t.Fatalf("send workB: %+v err=%v", resB, err)
+	}
+
+	// 4) B's owner approves the pending card -> reply must land strictly in workA, never cross-talking into workB.
+	resolved, err := srvB.engine.ResolveApproval(ctx, engine.ResolveApprovalInput{
+		ApprovalID: appr.ID,
+		Decision:   "approve",
+	})
+	if err != nil || resolved.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("resolve approval: err=%v status=%s execErr=%s", err, resolved.ExecStatus, resolved.ExecError)
+	}
+
+	msgsA, err := stA.ListMessages(ctx, workA.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundInA := false
+	for _, m := range msgsA {
+		if m.PeerDirection == store.PeerDirIn && strings.Contains(m.Content, "延迟批准但必须回会话A") {
+			foundInA = true
+		}
+	}
+	if !foundInA {
+		t.Fatalf("approved reply did not land in workA: %+v", msgsA)
+	}
+
+	msgsB, err := stA.ListMessages(ctx, workB.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgsB {
+		if m.PeerDirection == store.PeerDirIn && strings.Contains(m.Content, "延迟批准但必须回会话A") {
+			t.Fatalf("approved reply cross-talked into workB: %+v", m)
+		}
+	}
+}

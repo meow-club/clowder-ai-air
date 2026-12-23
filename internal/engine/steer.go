@@ -45,6 +45,10 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, s
 }
 
 func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
+	return e.trySteerLocalWithGuard(topicID, agentID, steerText, seenMsgID, steerMeta, nil, attachments...)
+}
+
+func (e *Engine) trySteerLocalWithGuard(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, allowLocked func(*agentSlot) bool, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	expired := e.expirePlannedRestartLocked(time.Now().UTC())
@@ -60,6 +64,13 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 	var seg *runSegment
 	var readyCh <-chan struct{}
 	if s != nil && s.busy {
+		if allowLocked != nil && !allowLocked(s) {
+			e.mu.Unlock()
+			if expired {
+				e.deleteExpiredPlannedRestartSetting()
+			}
+			return false, nil
+		}
 		h = s.handle
 		seg = s.activeSeg
 		readyCh = s.handleReady
@@ -76,8 +87,10 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 			waitTimer.Stop()
 			e.mu.Lock()
 			if s := e.slots[key]; s != nil && s.busy {
-				h = s.handle
-				seg = s.activeSeg
+				if allowLocked == nil || allowLocked(s) {
+					h = s.handle
+					seg = s.activeSeg
+				}
 			}
 			e.mu.Unlock()
 		case <-waitTimer.C:

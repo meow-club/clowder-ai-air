@@ -15,8 +15,17 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
+// ErrRoomFileDigestMismatch is returned when an uploaded encrypted blob does not match its signed SHA-256 digest.
+var ErrRoomFileDigestMismatch = errors.New("uploaded digest mismatch")
+
 // PutFile streams an opaque encrypted file blob to disk under per-file and per-room LRU quotas.
 func (rs *RoomStore) PutFile(ctx context.Context, roomID, uploaderDeviceID string, body io.Reader) (RoomFileMeta, error) {
+	return rs.PutFileWithDigest(ctx, roomID, uploaderDeviceID, body, "")
+}
+
+// PutFileWithDigest streams an opaque encrypted file blob to disk and verifies expectedSHA256 (when non-empty)
+// before committing the file or inserting metadata, leaving zero orphaned blobs or DB rows on mismatch.
+func (rs *RoomStore) PutFileWithDigest(ctx context.Context, roomID, uploaderDeviceID string, body io.Reader, expectedSHA256 string) (RoomFileMeta, error) {
 	if err := validateRoomID(roomID); err != nil {
 		return RoomFileMeta{}, err
 	}
@@ -60,6 +69,11 @@ func (rs *RoomStore) PutFile(ctx context.Context, roomID, uploaderDeviceID strin
 		_ = procutil.Remove(tmpPath)
 		return RoomFileMeta{}, ErrRoomFileTooLarge
 	}
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if exp := strings.TrimSpace(expectedSHA256); exp != "" && !strings.EqualFold(exp, actualHash) {
+		_ = procutil.Remove(tmpPath)
+		return RoomFileMeta{}, ErrRoomFileDigestMismatch
+	}
 	if err := procutil.RenameWithRetry(tmpPath, finalPath); err != nil {
 		_ = procutil.Remove(tmpPath)
 		return RoomFileMeta{}, err
@@ -71,7 +85,7 @@ func (rs *RoomStore) PutFile(ctx context.Context, roomID, uploaderDeviceID strin
 		RoomID:           roomID,
 		UploaderDeviceID: uploaderDeviceID,
 		SizeBytes:        written,
-		SHA256:           hex.EncodeToString(hasher.Sum(nil)),
+		SHA256:           actualHash,
 		CreatedAt:        now.Format(time.RFC3339),
 		ExpiresAt:        now.Add(rs.opts.FileTTL).Format(time.RFC3339),
 	}

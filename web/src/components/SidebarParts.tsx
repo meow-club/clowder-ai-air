@@ -1,5 +1,5 @@
 import { Plus, SlidersHorizontal } from "lucide-react";
-import type { ComponentProps, RefObject } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import type { Agent, Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { canDragUnitInZone } from "../lib/sidebarView";
@@ -274,6 +274,7 @@ export function SidebarMainSection({
 }
 
 export function SidebarTopicListArea({
+  catGroupsSection,
   state,
   topicsCount,
   archivedTopicsCount,
@@ -290,6 +291,7 @@ export function SidebarTopicListArea({
   manual,
   rowCtx,
 }: {
+  catGroupsSection?: ReactNode;
   state: SidebarStateResult;
   topicsCount: number;
   archivedTopicsCount: number;
@@ -322,11 +324,6 @@ export function SidebarTopicListArea({
       {manual.overlay}
       {manual.batchList || (
         <div className="topic-list" ref={listRef}>
-          {!hasAnyTopicsInWorkspace && !state.filterActive && (
-            <div className="sb-empty">
-              {state.query.trim() ? L("没有匹配的话题", "No matching topics") : emptyTopicsLabel}
-            </div>
-          )}
           {!state.filterActive && !state.archivedOnly && showPinnedSection && (
             <SidebarPinnedSection
               pinnedItems={state.pinnedItems}
@@ -335,6 +332,12 @@ export function SidebarTopicListArea({
               sectionRef={pinnedSectionRef}
               rowCtx={rowCtx}
             />
+          )}
+          {catGroupsSection}
+          {!hasAnyTopicsInWorkspace && !state.filterActive && (
+            <div className="sb-empty">
+              {state.query.trim() ? L("没有匹配的话题", "No matching topics") : emptyTopicsLabel}
+            </div>
           )}
           {showMainSection && (
             <SidebarMainSection

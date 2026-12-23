@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiError } from "../src/lib/api.ts";
 import {
-  agentName, buildMemoryProjectMap, errorText, findMemoryAgent, formatMemoryDateTime, isEnglishMemoryText, isMemoryConfigDirty,
+  agentName, buildMemoryProjectMap, errorText, findMemoryAgent, formatMemoryDateTime, isMemoryConfigDirty,
   isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryDreamActionLabel, memoryDreamErrorText,
   memoryDreamReasonLabel, memoryKindLabel, memoryProjectAlias,
-  memoryScopeLabel, memorySummary, memoryTranslateErrorText, parsePositiveMinutes, readyMemoryAgents,
+  memoryScopeLabel, memorySummary, parsePositiveMinutes, readyMemoryAgents,
   findReadyMemoryAgent, toMemoryConfigDraft, withEditingMemoryItem,
 } from "../src/lib/memoryViewUtils.ts";
 test("memory keeps the seven kinds and three scopes", () => {
@@ -123,33 +123,4 @@ test("memoryDreamReasonLabel and memoryDreamActionLabel follow locale", (t) => {
   assert.equal(memoryDreamReasonLabel("idle"), "Idle organize");
   assert.equal(memoryDreamActionLabel("superseded"), "Superseded by newer memory");
   assert.equal(memoryDreamActionLabel("duplicate"), "Duplicate of kept memory");
-});
-
-test("isEnglishMemoryText stays conservative across English, mixed, and path-only strings", () => {
-  assert.equal(isEnglishMemoryText("Always run unit tests before merging any pull request into main."), true);
-  assert.equal(isEnglishMemoryText("Prefer reusing shared helper modules over duplicating retry wrappers."), true);
-  assert.equal(isEnglishMemoryText("提交 PR 前先运行 go test 和 health check 门禁"), false);
-  assert.equal(isEnglishMemoryText("Prefer using Go netproxy 统一代理底座"), false);
-  assert.equal(isEnglishMemoryText("E:\\clowder-ai-air\\internal\\memory\\service.go"), false);
-  assert.equal(isEnglishMemoryText("/api/v1/memory/items/translate --flag"), false);
-  assert.equal(isEnglishMemoryText("`git fetch origin main` https://github.com/meow-club/clowder-ai-air"), false);
-  assert.equal(isEnglishMemoryText("go test ./internal/memory"), false);
-  assert.equal(isEnglishMemoryText('git config --global user.name "Felix Chen"'), false);
-  assert.equal(isEnglishMemoryText("C:\\Program Files (x86)\\Microsoft Edge\\Application\\msedge.exe"), false);
-  assert.equal(isEnglishMemoryText("Always run `go test ./internal/memory` before merging pull requests."), true);
-  assert.equal(isEnglishMemoryText("Go tests must pass before merging any pull request."), true);
-  assert.equal(isEnglishMemoryText("Set the default language to Simplified Chinese."), true);
-  assert.equal(isEnglishMemoryText("Clowder stores long-term memories in a local SQLite database."), true);
-});
-
-test("memoryTranslateErrorText maps timeout, cancel, and 404 clearly", (t) => {
-  const previous = getActiveLocale();
-  t.after(() => setActiveLocale(previous));
-  setActiveLocale("zh-CN");
-  assert.match(memoryTranslateErrorText(new ApiError(504, "memory operation timed out", "memory_timeout")), /翻译超时/);
-  assert.match(memoryTranslateErrorText(new ApiError(499, "request canceled", "request_canceled")), /已取消/);
-  assert.match(memoryTranslateErrorText(new ApiError(404, "not found")), /不存在或已遗忘/);
-  setActiveLocale("en");
-  assert.match(memoryTranslateErrorText(new ApiError(504, "memory operation timed out", "memory_timeout")), /timed out/i);
-  assert.match(memoryTranslateErrorText(new ApiError(404, "not found")), /unavailable or forgotten/i);
 });

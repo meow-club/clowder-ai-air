@@ -20,7 +20,7 @@ import (
 
 const memoryCompleterTimeout = memory.DefaultExtractTimeout
 
-var memoryStripEnv = []string{"CLOWDER_TOPIC_ID", "CLOWDER_MESSAGE_ID", "CLOWDER_AGENT_ID", "CLOWDER_VISUAL_DIR", "ORCA_CHAT_SCRATCH_DIR", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_BIN"}
+var memoryStripEnv = []string{"CLOWDER_TOPIC_ID", "CLOWDER_MESSAGE_ID", "CLOWDER_AGENT_ID", "CLOWDER_FRIEND_THREAD_ID", "CLOWDER_FRIEND_DEVICE_ID", "CLOWDER_VISUAL_DIR", "ORCA_CHAT_SCRATCH_DIR", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_BIN"}
 
 // SetMemoryDir overrides the directory used for the independent memory.db.
 func (s *Server) SetMemoryDir(dir string) {
@@ -339,8 +339,7 @@ func (s *Server) registerMemoryRoutes() {
 		"GET /api/v1/memory/status": s.memStatus, "PUT /api/v1/memory/config": s.memConfig,
 		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
 		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
-		"POST /api/v1/memory/items/{id}/translate": s.memTranslate,
-		"GET /api/v1/memory/dreams":                s.memDreams, "GET /api/v1/memory/dreams/{id}": s.memDreamDetail,
+		"GET /api/v1/memory/dreams": s.memDreams, "GET /api/v1/memory/dreams/{id}": s.memDreamDetail,
 		"POST /api/v1/memory/dreams":               s.memDreamCreate,
 		"POST /api/v1/memory/dreams/{id}/rollback": s.memRollback,
 		"PUT /api/v1/memory/mcp":                   s.memSetMCP,
@@ -466,17 +465,6 @@ func (s *Server) memDelete(r *http.Request, svc *memory.Service) (any, error) {
 		return nil, memory.ErrInvalid
 	}
 	return nil, svc.DeleteItem(r.Context(), id)
-}
-func (s *Server) memTranslate(r *http.Request, svc *memory.Service) (any, error) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		return nil, memory.ErrInvalid
-	}
-	actor := s.memoryActor(r)
-	if strings.TrimSpace(r.Header.Get("X-Clowder-CLI")) == "1" || actor.Agent != "" || actor.Project != "" {
-		return svc.TranslateVisibleItem(r.Context(), id, actor)
-	}
-	return svc.TranslateItem(r.Context(), id)
 }
 func (s *Server) memDreams(r *http.Request, svc *memory.Service) (any, error) {
 	runs, err := svc.ListDreams(r.Context())

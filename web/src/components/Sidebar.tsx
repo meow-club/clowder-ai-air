@@ -614,17 +614,20 @@ export function Sidebar(props: SidebarProps) {
         t={t}
         L={L}
       />
-      {props.onOpenCreateGroup && (
-        <SidebarCatGroupsSection
-          groups={catGroups}
-          topicsById={topicsById}
-          activeTopicId={props.activeTopicId}
-          isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
-          onSelectTopic={props.onSelectTopic}
-          onOpenCreateGroup={props.onOpenCreateGroup}
-        />
-      )}
       <SidebarTopicListArea
+        catGroupsSection={
+          props.onOpenCreateGroup ? (
+            <SidebarCatGroupsSection
+              groups={catGroups}
+              topicsById={topicsById}
+              topicPendingCounts={props.topicPendingCounts}
+              activeTopicId={props.activeTopicId}
+              isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
+              onSelectTopic={props.onSelectTopic}
+              onOpenCreateGroup={props.onOpenCreateGroup}
+            />
+          ) : null
+        }
         state={ctrl.state}
         topicsCount={props.topics.length}
         archivedTopicsCount={props.archivedTopicsCount ?? archivedTopics.length}

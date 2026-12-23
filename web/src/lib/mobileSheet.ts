@@ -96,6 +96,11 @@ export function isRelayTunneledMediaPath(url: string | undefined | null): boolea
   return trimmed.startsWith("/api/v1/");
 }
 
+// GET /api/v1/groups/{id}/files/{fileId} is local-only in the relay route policy.
+export function isLocalGroupFile(src?: string): boolean {
+  return src?.startsWith("/api/v1/groups/") ?? false;
+}
+
 /**
  * Appends download=1 safely without corrupting blob: or data: URLs.
  */

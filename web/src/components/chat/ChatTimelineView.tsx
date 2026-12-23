@@ -1,5 +1,5 @@
 import { ArrowDown } from "lucide-react";
-import { lazy, Suspense, type RefObject } from "react";
+import { lazy, Suspense, useMemo, type RefObject } from "react";
 import {
   isAgentReady,
   type ActiveAgentState,
@@ -18,19 +18,21 @@ import {
 } from "../../lib/friendDm";
 import { useI18n } from "../../lib/i18n";
 import { isFirstUnreadView, type ReplyFoldMode } from "../../lib/messageFold";
-import type { EffortTier } from "../../lib/topicEffort";
-import type { LightboxOpenRequest } from "../../lib/topicImages";
 import { getStyleCopy, useUIStyle } from "../../lib/uiStyle";
 import {
   TimelineDmGroupRow,
   TimelineMessageRow,
   type TimelineItem,
 } from "../ChatTimelineRow";
-import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 const LegacyMigration = lazy(() =>
   import("../../ui/LegacyMigration").then((m) => ({ default: m.LegacyMigration })),
 );
-import type { OpenWork } from "../../ui/MessageWorkCard";
+import {
+  ChatTimelineProvider,
+  type AgentRuntimeMeta,
+  type TimelineActionsInput,
+  type TimelineEnv,
+} from "../ChatTimelineContext";
 import { ChatTurnRail } from "./ChatTurnRail";
 import "./ChatTimelineTransition.css";
 import {
@@ -39,13 +41,7 @@ import {
   useTopicSwitchTransition,
 } from "./useTopicSwitchTransition";
 
-export interface AgentRuntimeMeta {
-  line: string;
-  modelBadge: string;
-  effortBadge: string;
-  effortTier: EffortTier | null;
-  effortOverridden: boolean;
-}
+export type { AgentRuntimeMeta };
 
 interface ChatTimelineViewProps {
   topic: Topic;
@@ -56,7 +52,7 @@ interface ChatTimelineViewProps {
   agentRuntimeMetaById: Map<string, AgentRuntimeMeta>;
   harnesses: DetectedHarness[];
   activeAgentStates?: Record<string, ActiveAgentState>;
-  works: Work[];
+  works: readonly Work[];
   worksById: Map<string, Work>;
   messageById: Map<string, Message>;
   approvalsById?: Map<string, Approval>;
@@ -67,8 +63,6 @@ interface ChatTimelineViewProps {
   friendHostCatName?: string;
   friendTargets?: readonly FriendDirectTarget[];
   orderedMessages?: readonly Message[];
-  onContinueDirect?: (target: FriendDirectTarget) => void;
-  onRelayViaLocalCat?: (text: string) => void;
   replyFoldMode: ReplyFoldMode;
   searchId: string | null;
   humanIndex: number;
@@ -90,27 +84,7 @@ interface ChatTimelineViewProps {
   onUserScrollIntent: () => void;
   onLoadEarlier: () => void;
   onJumpToBottom: () => void;
-  onReleaseBottomPin: () => void;
-  onOpenFile: (ref: string) => void;
-  onFillComposer: (text: string) => void;
-  onSendFromVisual: (text: string) => void;
-  onCopyContent: (msgId: string, text: string) => void;
-  onCopyUserMessage: (m: Message) => void;
-  onReuseUserMessage: (m: Message) => void;
-  onJumpToMessage: (
-    targetId: string,
-    behavior?: ScrollBehavior,
-    block?: ScrollLogicalPosition,
-  ) => void;
-  onResolveApproval?: (
-    approvalId: string,
-    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
-  ) => Promise<void>;
-  onOpenWork: OpenWork;
-  onOpenLightbox: (req: LightboxOpenRequest) => void;
-  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
-  onSpawnFromMessage?: (msg: Message) => void;
-  onSelectTopic?: (topicId: string) => void;
+  timelineActions: TimelineActionsInput;
   onMigrationStarted?: (topic: Topic) => void;
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
 }
@@ -129,7 +103,6 @@ function TimelineEmptyState({
   harnesses: DetectedHarness[];
   isCompanionTopic: boolean;
   isFriendTopic: boolean;
-  groupMembers?: readonly CatGroupMember[];
   friendHostCatName?: string;
   friendTargets?: readonly FriendDirectTarget[];
   onMigrationStarted?: (topic: Topic) => void;
@@ -220,15 +193,7 @@ function TimelineItemEntry({
       <TimelineDmGroupRow
         groupId={item.id}
         messages={item.messages}
-        topicId={viewProps.topic.id}
-        agents={viewProps.agents}
-        agentMap={viewProps.agentMap}
-        works={viewProps.works}
         highlightedDmId={highlightedDmId}
-        onOpenFile={viewProps.onOpenFile}
-        onOpenWork={viewProps.onOpenWork}
-        onFillComposer={viewProps.onFillComposer}
-        onSelectTopic={viewProps.onSelectTopic}
       />
     );
   }
@@ -254,7 +219,6 @@ function TimelineItemEntry({
     currentTurn: isCurrentTurn,
     hasInteractiveCard: Boolean(msgApproval || m.approvalId),
   });
-  const meta = m.agentId ? viewProps.agentRuntimeMetaById.get(m.agentId) : undefined;
   const directInfo = m.senderType === "user" ? resolveHumanDirectOutboundInfo(m) : null;
   const humanDirectAlreadyResent = Boolean(
     directInfo &&
@@ -265,52 +229,23 @@ function TimelineItemEntry({
 
   return (
     <TimelineMessageRow
-      replyFoldMode={viewProps.replyFoldMode}
-      searchHit={viewProps.searchId === m.id || viewProps.highlightedMsgId === m.id}
-      currentTurn={isCurrentTurn}
-      firstUnreadView={firstUnreadView}
-      onToggleBody={viewProps.onReleaseBottomPin}
       message={m}
-      topicId={viewProps.topic.id}
-      topicExternalKey={viewProps.topic.externalKey}
-      agents={viewProps.agents}
-      agentMap={viewProps.agentMap}
-      runtimeModelLine={meta?.line}
-      runtimeModelBadge={meta?.modelBadge}
-      runtimeEffortBadge={meta?.effortBadge}
-      runtimeEffortTier={meta?.effortTier ?? null}
-      runtimeEffortOverridden={meta?.effortOverridden ?? false}
-      agentRuntimeState={m.agentId ? viewProps.activeAgentStates?.[m.agentId] : undefined}
       workRefs={item.workRefs}
-      works={viewProps.works}
-      worksById={item.workRefs ? viewProps.worksById : undefined}
+      runtimeMeta={m.agentId ? viewProps.agentRuntimeMetaById.get(m.agentId) : undefined}
+      agentRuntimeState={
+        m.status === "streaming" && m.agentId ? viewProps.activeAgentStates?.[m.agentId] : undefined
+      }
       triggerMsg={triggerMsg}
       directlyFollowsTrigger={directlyFollowsTrigger}
       isLead={isLead}
       isHighlighted={viewProps.highlightedMsgId === m.id}
       isCopied={viewProps.copiedMsgId === m.id}
-      canRequestLogin={Boolean(viewProps.onRequestHarnessLogin)}
-      onOpenFile={viewProps.onOpenFile}
-      onFillComposer={viewProps.onFillComposer}
-      onSendFromVisual={viewProps.onSendFromVisual}
-      onCopyContent={viewProps.onCopyContent}
-      onCopyUserMessage={viewProps.onCopyUserMessage}
-      onReuseUserMessage={viewProps.onReuseUserMessage}
-      onJumpToMessage={viewProps.onJumpToMessage}
+      searchHit={viewProps.searchId === m.id || viewProps.highlightedMsgId === m.id}
+      currentTurn={isCurrentTurn}
+      firstUnreadView={firstUnreadView}
       approval={msgApproval}
-      onResolveApproval={viewProps.onResolveApproval}
-      onOpenWork={viewProps.onOpenWork}
-      onOpenLightbox={viewProps.onOpenLightbox}
-      onRequestHarnessLogin={viewProps.onRequestHarnessLogin}
       spawnedTopics={viewProps.spawnedByMessage.get(m.id)}
-      onSpawnFromMessage={viewProps.onSpawnFromMessage}
-      onSelectTopic={viewProps.onSelectTopic}
-      friendTargets={viewProps.friendTargets}
-      groupMembers={viewProps.groupMembers}
-      friendHostCatName={viewProps.friendHostCatName}
       humanDirectAlreadyResent={humanDirectAlreadyResent}
-      onContinueDirect={viewProps.onContinueDirect}
-      onRelayViaLocalCat={viewProps.onRelayViaLocalCat}
     />
   );
 }
@@ -328,6 +263,52 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
     transition.phase,
     transition.direction,
     transition.enterSeq,
+  );
+
+  const canResolveApproval = Boolean(viewProps.timelineActions.onResolveApproval);
+  const canRequestLogin = Boolean(viewProps.timelineActions.onRequestHarnessLogin);
+  const canSpawnFromMessage = Boolean(viewProps.timelineActions.onSpawnFromMessage);
+  const canSelectTopic = Boolean(viewProps.timelineActions.onSelectTopic);
+  const canContinueDirect = Boolean(viewProps.timelineActions.onContinueDirect);
+  const canRelayViaLocalCat = Boolean(viewProps.timelineActions.onRelayViaLocalCat);
+
+  const timelineEnv = useMemo<TimelineEnv>(
+    () => ({
+      topicId: viewProps.topic.id,
+      topicExternalKey: viewProps.topic.externalKey,
+      replyFoldMode: viewProps.replyFoldMode,
+      agents: viewProps.agents,
+      agentMap: viewProps.agentMap,
+      works: viewProps.works,
+      worksById: viewProps.worksById,
+      groupMembers: viewProps.groupMembers,
+      friendTargets: viewProps.friendTargets,
+      friendHostCatName: viewProps.friendHostCatName,
+      canResolveApproval,
+      canRequestLogin,
+      canSpawnFromMessage,
+      canSelectTopic,
+      canContinueDirect,
+      canRelayViaLocalCat,
+    }),
+    [
+      viewProps.topic.id,
+      viewProps.topic.externalKey,
+      viewProps.replyFoldMode,
+      viewProps.agents,
+      viewProps.agentMap,
+      viewProps.works,
+      viewProps.worksById,
+      viewProps.groupMembers,
+      viewProps.friendTargets,
+      viewProps.friendHostCatName,
+      canResolveApproval,
+      canRequestLogin,
+      canSpawnFromMessage,
+      canSelectTopic,
+      canContinueDirect,
+      canRelayViaLocalCat,
+    ],
   );
 
   return (
@@ -388,14 +369,16 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
             </div>
           )}
 
-          {viewProps.visibleItems.map((item, itemIdx) => (
-            <TimelineItemEntry
-              key={item.kind === "dm_group" ? item.id : item.message.id}
-              item={item}
-              absIdx={viewProps.visibleStartIndex + itemIdx}
-              viewProps={viewProps}
-            />
-          ))}
+          <ChatTimelineProvider actions={props.timelineActions} env={timelineEnv}>
+            {viewProps.visibleItems.map((item, itemIdx) => (
+              <TimelineItemEntry
+                key={item.kind === "dm_group" ? item.id : item.message.id}
+                item={item}
+                absIdx={viewProps.visibleStartIndex + itemIdx}
+                viewProps={viewProps}
+              />
+            ))}
+          </ChatTimelineProvider>
         </div>
       </div>
 
@@ -408,7 +391,7 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
         hasMoreOnServer={viewProps.hasMoreOnServer}
         loadingOlderMessages={viewProps.loadingOlderMessages}
         onLoadEarlier={props.onLoadEarlier}
-        onJumpToMessage={props.onJumpToMessage}
+        onJumpToMessage={props.timelineActions.onJumpToMessage}
         onJumpToBottom={props.onJumpToBottom}
       />
 

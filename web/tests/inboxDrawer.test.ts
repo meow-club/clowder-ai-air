@@ -6,6 +6,7 @@ import type { Approval, Message, Topic } from "../src/lib/api.ts";
 import {
   buildInboxPendingEntries,
   computeInboxPopoverPosition,
+  countUnreadBadgeTopics,
   resolveTopicAttentionTargets,
   resolveTopicPrimaryAttentionMessageId,
 } from "../src/lib/inbox.ts";
@@ -205,14 +206,80 @@ test("resolveTopicAttentionTargets prioritizes newest pending approvals, attenti
 });
 
 test("desktop topbar, notifications, and mobile inbox wire focusMessageId cleanly", () => {
-  const topbarSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatTopbar.tsx"), "utf8");
+  const attentionTagSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/TopbarAttentionTag.tsx"), "utf8");
   const globalEvSrc = fs.readFileSync(path.join(SRC_DIR, "hooks/useGlobalEventStream.ts"), "utf8");
   const mobileInboxSrc = fs.readFileSync(path.join(SRC_DIR, "components/mobile/MobileInboxSheet.tsx"), "utf8");
   const scrollSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/useChatTimelineScroll.ts"), "utf8");
 
-  assert.match(topbarSrc, /status-tag-jump/, "ChatTopbar must allow clicking status pill body to jump to attention message");
-  assert.match(topbarSrc, /status-tag-dismiss-btn/, "ChatTopbar must isolate dismiss action on the X button");
+  assert.match(attentionTagSrc, /status-tag-jump/, "TopbarAttentionTag must allow clicking status pill body to jump to attention message");
+  assert.match(attentionTagSrc, /status-tag-dismiss-btn/, "TopbarAttentionTag must isolate dismiss action on the X button");
   assert.match(globalEvSrc, /resolveTopicPrimaryAttentionMessageId/, "Notification click must resolve attention message ID");
   assert.match(mobileInboxSrc, /onSelectTopic\(entry\.topicId, entry\.hostId, entry\.focusMessageId\)/, "Mobile inbox must pass focusMessageId");
-  assert.match(scrollSrc, /pendingAnchorRef\.current\s*=\s*\{/, "executeDomJump must stabilize jumped target anchor against post-render layout shifts");
+  assert.match(
+    scrollSrc,
+    /transitionAnchor\(\s*rt\.machine,\s*\{[\s\S]*?anchorId[\s\S]*?anchorOffset[\s\S]*?settleUntil/,
+    "executeDomJump must enter explicit anchored state with settleUntil to stabilize jumped target against post-render layout shifts",
+  );
+});
+
+test("cat-group ping/error stay out of Inbox while structured group approvals remain and sidebar/topbar handle group attention", () => {
+  const groupPing = makeTopic({
+    id: "t-grp-ping",
+    title: "猫猫观察局",
+    externalKey: "clowder:group:rg_1",
+    status: "needs_reply",
+    needsReplyNote: "斑斑 @了你：请确认",
+    unreadCount: 0,
+    updatedAt: "2026-12-23T02:00:00Z",
+  });
+  const groupErr = makeTopic({
+    id: "t-grp-err",
+    title: "报错群",
+    externalKey: "clowder:group:rg_2",
+    status: "error",
+    statusNote: "执行失败",
+    unreadCount: 0,
+    updatedAt: "2026-12-23T02:01:00Z",
+  });
+  const regularPing = makeTopic({
+    id: "t-regular",
+    title: "普通话题",
+    status: "needs_reply",
+    needsReplyNote: "砚砚 @了你",
+    unreadCount: 1,
+    updatedAt: "2026-12-23T01:59:00Z",
+  });
+  const groupApproval = makeApproval({
+    id: "apr-grp",
+    topicId: groupPing.id,
+    topicTitle: groupPing.title,
+    kind: "decision",
+    title: "是否允许发群",
+    createdAt: "2026-12-23T02:02:00Z",
+  });
+
+  // Inbox excludes cat-group ping/error, but preserves structured approvals from cat groups.
+  const entries = buildInboxPendingEntries([groupApproval], [groupPing, groupErr, regularPing]);
+  assert.deepEqual(
+    entries.map((e) => e.key),
+    ["apr:apr-grp", "ping:t-regular"],
+  );
+
+  // App unread badge still counts non-viewed cat-group attention even when unreadCount === 0,
+  // and drops it when the user is actively viewing that group topic.
+  assert.equal(countUnreadBadgeTopics([], [groupPing, groupErr]), 2);
+  assert.equal(
+    countUnreadBadgeTopics([], [groupPing, groupErr], { activeViewedTopicId: groupPing.id }),
+    1,
+  );
+
+  // Structural guards: sidebar cat-group attention badges, group topbar dismiss fallback, and read-sync on view.
+  const catGroupsSrc = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarCatGroups.tsx"), "utf8");
+  const topbarSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatTopbar.tsx"), "utf8");
+  const streamSrc = fs.readFileSync(path.join(SRC_DIR, "hooks/useTopicStream.ts"), "utf8");
+
+  assert.match(catGroupsSrc, /sb-group-unread is-attention/);
+  assert.match(catGroupsSrc, /sb-group-unread is-error/);
+  assert.match(topbarSrc, /groupCtx \? \(\s*<>\s*<TopbarAttentionTag/);
+  assert.match(streamSrc, /isGroupTopic\(tp\)/);
 });

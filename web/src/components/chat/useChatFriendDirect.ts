@@ -19,6 +19,8 @@ import { clearMentionsInDraft } from "../../lib/mentionDraft";
 import { useUIStyle } from "../../lib/uiStyle";
 import type { ComposerHandle } from "../Composer";
 
+const EMPTY_FRIEND_TARGETS: readonly FriendDirectTarget[] = [];
+
 export function useChatFriendDirect({
   topic,
   isFriendTopicView,
@@ -37,13 +39,13 @@ export function useChatFriendDirect({
   const { presets } = useUIStyle();
   const [topicDraft] = useTopicDraft(topic.id);
 
+  const friendDeviceId = isFriendTopicView ? extractFriendDeviceIdFromTopic(topic) : "";
   const friendTargets = useMemo(() => {
-    if (!isFriendTopicView || !friendsSnapshot) return [];
-    const deviceId = extractFriendDeviceIdFromTopic(topic);
-    if (!deviceId) return [];
-    const activeFriend = friendsSnapshot.friends.find((f) => f.deviceId === deviceId) ?? null;
-    return buildFriendDirectTargets(activeFriend);
-  }, [isFriendTopicView, friendsSnapshot, topic]);
+    if (!friendDeviceId || !friendsSnapshot) return EMPTY_FRIEND_TARGETS;
+    const activeFriend = friendsSnapshot.friends.find((f) => f.deviceId === friendDeviceId) ?? null;
+    const built = buildFriendDirectTargets(activeFriend);
+    return built.length > 0 ? built : EMPTY_FRIEND_TARGETS;
+  }, [friendDeviceId, friendsSnapshot]);
 
   const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
 

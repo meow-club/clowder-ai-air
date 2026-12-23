@@ -1,12 +1,11 @@
 import { tr } from "./i18n.ts";
 
 /**
- * Human avatar palette, parsing, and lightweight client-side image compression.
+ * Human avatar parsing and lightweight client-side image compression.
  * Mirrors backend `store.SanitizeUserAvatar` formats:
- *   - "" (deterministic pastel tone + initial)
- *   - "mono:<tone>" (explicit pastel tone + initial)
- *   - "emoji:<emoji>"
+ *   - "" (default theme-tinted initial)
  *   - "data:image/(webp|jpeg|png);base64,..." (<= 24 KiB target, <= 32 KiB server cap)
+ *   - Legacy / remote-peer compat: "mono:<tone>" and "emoji:<emoji>"
  */
 
 export const HUMAN_AVATAR_TONES = [
@@ -22,47 +21,7 @@ export const HUMAN_AVATAR_TONES = [
 
 export type HumanAvatarTone = (typeof HUMAN_AVATAR_TONES)[number];
 
-export function formatHumanAvatarToneLabel(tone: HumanAvatarTone): string {
-  switch (tone) {
-    case "blue":
-      return tr("晴蓝", "Sky");
-    case "sage":
-      return tr("青苔", "Sage");
-    case "amber":
-      return tr("暖杏", "Apricot");
-    case "rose":
-      return tr("绯樱", "Rose");
-    case "violet":
-      return tr("丁香", "Lilac");
-    case "teal":
-      return tr("海青", "Teal");
-    case "terracotta":
-      return tr("陶土", "Terracotta");
-    case "slate":
-      return tr("石青", "Slate");
-  }
-}
-
-export const HUMAN_AVATAR_EMOJI_PRESETS: readonly string[] = [
-  "🧑‍💻", "👩‍💻", "🧑‍🎨", "🧑‍🚀", "🧙", "🕵️",
-  "😎", "🙂", "🤓", "🥳", "😴", "🤔",
-  "🐱", "🐶", "🦊", "🐼", "🦉", "🐙",
-  "☕", "🍵", "🌿", "🌙", "⚡", "✨",
-];
-
 const TONE_SET = new Set<string>(HUMAN_AVATAR_TONES);
-
-/** Deterministic hash mapping a stable seed (deviceId or name) to one of the 8 pastel tones. */
-export function pickHumanAvatarTone(seed: string): HumanAvatarTone {
-  const s = seed.trim().toLowerCase();
-  if (!s) return "blue";
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return HUMAN_AVATAR_TONES[(h >>> 0) % HUMAN_AVATAR_TONES.length];
-}
 
 /** Extracts a crisp single-grapheme initial from a display name. */
 export function extractHumanInitial(name?: string, fallback?: string): string {
@@ -76,12 +35,12 @@ export function extractHumanInitial(name?: string, fallback?: string): string {
 export type ParsedHumanAvatar =
   | { kind: "image"; src: string }
   | { kind: "emoji"; emoji: string }
-  | { kind: "mono"; initial: string; tone: HumanAvatarTone; explicitTone: boolean };
+  | { kind: "mono"; initial: string; tone: HumanAvatarTone | "theme" };
 
 export function parseHumanAvatar(
   avatar?: string,
   name?: string,
-  seed?: string,
+  _seed?: string,
   fallbackInitial?: string,
 ): ParsedHumanAvatar {
   const raw = (avatar ?? "").trim();
@@ -100,14 +59,13 @@ export function parseHumanAvatar(
   if (raw.startsWith("mono:")) {
     const tone = raw.slice(5).trim().toLowerCase();
     if (TONE_SET.has(tone)) {
-      return { kind: "mono", initial, tone: tone as HumanAvatarTone, explicitTone: true };
+      return { kind: "mono", initial, tone: tone as HumanAvatarTone };
     }
   }
   return {
     kind: "mono",
     initial,
-    tone: pickHumanAvatarTone(seed?.trim() || name?.trim() || "me"),
-    explicitTone: false,
+    tone: "theme",
   };
 }
 

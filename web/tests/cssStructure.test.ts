@@ -1074,3 +1074,34 @@ test("chat timeline and composer isolate stacking contexts so composer popovers 
     "PluginViewFrame.css should not need a one-off :has(.plugin-popover) z-index override once .composer-box avoids trapping popovers",
   );
 });
+
+test("user message bubble caps width on .msg-user-main rather than using percentage max-width inside a shrink-to-fit flex container", () => {
+  const rowCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/ChatTimelineRow.css"), "utf8"),
+  );
+
+  const mainRule = rowCss.match(/(?:^|\n)\.msg-user-main\s*\{([\s\S]*?)\}/);
+  assert.ok(mainRule, "ChatTimelineRow.css must define .msg-user-main");
+  assert.match(
+    mainRule[1],
+    /\bmax-width\s*:\s*min\(/,
+    ".msg-user-main must own the desktop max-width constraint relative to .msg-user-row",
+  );
+
+  const bubbleRule = rowCss.match(/(?:^|\n)\.msg-user-main\s*>\s*\.msg-user\s*\{([\s\S]*?)\}/);
+  assert.ok(bubbleRule, "ChatTimelineRow.css must define .msg-user-main > .msg-user");
+  assert.match(
+    bubbleRule[1],
+    /\bmax-width\s*:\s*none\b/,
+    ".msg-user-main > .msg-user must reset max-width to none so ChatPane.css percentage max-width cannot shrink short bubbles",
+  );
+
+  const allBubbleRules = [...rowCss.matchAll(/\.msg-user-main\s*>\s*\.msg-user\s*\{([\s\S]*?)\}/g)];
+  for (const [, body] of allBubbleRules) {
+    assert.doesNotMatch(
+      body,
+      /\bmax-width\s*:[^;]*%/,
+      ".msg-user-main > .msg-user must never use percentage max-width inside shrink-to-fit .msg-user-main",
+    );
+  }
+});

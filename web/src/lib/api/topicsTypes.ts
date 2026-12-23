@@ -87,6 +87,9 @@ export interface Agent {
   available: boolean;
   runtimeUnavailable?: boolean;
   runtimeUnavailableReason?: string;
+  quotaExhausted?: boolean;
+  quotaResetAt?: string;
+  quotaExhaustedReason?: string;
   sortOrder?: number;
   createdAt: string;
   updatedAt: string;

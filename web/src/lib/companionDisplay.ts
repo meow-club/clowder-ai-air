@@ -1,3 +1,5 @@
+import { isAuthErrorText } from "./authError.ts";
+
 function normalizeInlineLabel(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
@@ -88,14 +90,7 @@ export function formatCompanionOrganizeError(
       diagnostic,
     };
   }
-  if (
-    lower.includes("unauthorized") ||
-    lower.includes("unauthenticated") ||
-    lower.includes("http 401") ||
-    lower.includes("http 403") ||
-    lower.includes("not logged in") ||
-    lower.includes("not signed in")
-  ) {
+  if (isAuthErrorText(cleanErr) || /\bhttp 403\b/i.test(cleanErr)) {
     return {
       message: isEn
         ? "Main Cat sign-in or authentication expired. Sign in again in Settings → Members or switch to a ready Main Cat."

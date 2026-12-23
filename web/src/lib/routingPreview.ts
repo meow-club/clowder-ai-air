@@ -106,7 +106,8 @@ function resolveFallbackRoutingTarget(params: {
     const m = messages[i];
     if (m.channel === "dm" || m.senderType !== "user") continue;
     const prev = parseExplicitMentions(m.content, table, availSet, availOrder, participants).matched;
-    if (prev.length > 0) return { targetAgentIds: [prev[0]], reason: "沿用上次 @ 的首位成员" };
+    const hit = prev.find((id) => availSet.has(id));
+    if (hit) return { targetAgentIds: [hit], reason: "沿用上次 @ 的首位成员" };
   }
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
@@ -147,6 +148,8 @@ export function computeTopicRoutingPreview(
   const availAgents = agents.filter((a) => isAgentReady(a));
   const availOrder = availAgents.map((a) => a.id);
   const availSet = new Set(availOrder);
+  const healthyOrder = availAgents.filter((a) => !a.quotaExhausted).map((a) => a.id);
+  const healthySet = new Set(healthyOrder);
   const table = buildMentionAliasTable(availAgents, presets);
 
   const validPreferred: string[] = [];
@@ -157,6 +160,7 @@ export function computeTopicRoutingPreview(
       validPreferred.push(id);
     }
   }
+  const healthyPreferred = validPreferred.filter((id) => healthySet.has(id));
 
   const participants: string[] = [];
   const partSet = new Set<string>();
@@ -201,9 +205,17 @@ export function computeTopicRoutingPreview(
       reason = "将实时插话给正在干活的成员";
     } else {
       layer = "fallback";
+      const useHealthy = healthySet.size > 0;
       const fb = resolveFallbackRoutingTarget({
-        ideateTag, leadAgentId, validPreferred, participantAgentIds,
-        messages, table, availSet, availOrder, participants,
+        ideateTag,
+        leadAgentId,
+        validPreferred: useHealthy ? healthyPreferred : validPreferred,
+        participantAgentIds,
+        messages,
+        table,
+        availSet: useHealthy ? healthySet : availSet,
+        availOrder: useHealthy ? healthyOrder : availOrder,
+        participants,
       });
       targetAgentIds = fb.targetAgentIds;
       reason = fb.reason;

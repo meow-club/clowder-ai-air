@@ -44,6 +44,12 @@ var (
 	geminiModelNotFoundRe = regexp.MustCompile(
 		`(?i)\bmodels/[a-z0-9._-]+\s+(?:is\s+)?not\s+found\b`,
 	)
+	authWordRe = regexp.MustCompile(
+		`(?i)\b(?:unauthorized|unauthenticated)\b`,
+	)
+	diagnosticServerStartedRe = regexp.MustCompile(
+		`(?i)^\[acp\]\s+server started:\s+\S+$`,
+	)
 
 	permissionErrorPatterns = []string{
 		"not found in path",
@@ -87,8 +93,6 @@ var (
 		"signed out",
 		"sign-in has expired",
 		"sign-in expired",
-		"unauthorized",
-		"unauthenticated",
 		"invalid api key",
 		"invalid_api_key",
 		"invalid token",
@@ -252,10 +256,15 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 	if raw == "" && err != nil {
 		raw = strings.TrimSpace(err.Error())
 	}
-	lower := strings.ToLower(raw)
-	if lower == "" {
+	if raw == "" {
 		return ClassifiedError{Kind: ErrorKindUnknown}
 	}
+	// Strip known harmless runtime diagnostic warnings (e.g. Node TLS warning lines)
+	// before classification so stderr banners never distort error categorization.
+	if cleaned := stripDiagnosticNoiseLines(raw); cleaned != "" {
+		raw = cleaned
+	}
+	lower := strings.ToLower(raw)
 
 	if isSessionResumeError(raw) {
 		return ClassifiedError{
@@ -305,7 +314,7 @@ func classifyFatalRuntimeError(raw, lower string, isModelCatalogFetchFailure boo
 	}
 
 	// Fatal: authentication / missing API key / login or subscription expired.
-	if containsAny(lower, authErrorPatterns...) {
+	if containsAny(lower, authErrorPatterns...) || authWordRe.MatchString(raw) {
 		summary := "登录或鉴权失效"
 		hint := "请重新登录对应 CLI 或检查凭证"
 		if containsAny(lower, missingAPIKeyPatterns...) {
@@ -417,6 +426,28 @@ func containsAny(s string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+func stripDiagnosticNoiseLines(raw string) string {
+	lines := strings.Split(raw, "\n")
+	if len(lines) <= 1 {
+		return raw
+	}
+	var kept []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if diagnosticServerStartedRe.MatchString(trimmed) ||
+			strings.Contains(lower, "setting the node_tls_reject_unauthorized environment variable") ||
+			(strings.Contains(lower, "--trace-warnings") && strings.Contains(lower, "to show where the warning was created")) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 func singleLineErr(raw string) string {

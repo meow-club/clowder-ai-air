@@ -82,29 +82,31 @@ func formatParallelSummary(targets []string, statuses []store.MessageStatus) str
 }
 
 type agentSlot struct {
-	queue            []queuedTask
-	active           context.CancelFunc
-	handle           runtime.RunHandle
-	handleReady      chan struct{}
-	activeChannel    store.MessageChannel
-	activeMsgID      string
-	activeSeg        *runSegment
-	activeParallel   *parallelGroup
-	activeReturnTo   string
-	dmSentTargets    map[slotKey]bool
-	pingReason       string
-	pendingAction    *store.ActionIntent
-	proposedApproval bool
-	cancelReason     string
-	cancelTopicNote  string
-	startedAt        time.Time
-	lastEventAt      time.Time
-	lastActivity     string
-	recentTools      []string
-	recentPaths      []string
-	liveTail         string
-	hopDepth         int
-	busy             bool
+	queue                []queuedTask
+	active               context.CancelFunc
+	handle               runtime.RunHandle
+	handleReady          chan struct{}
+	activeChannel        store.MessageChannel
+	activeMsgID          string
+	activeSeg            *runSegment
+	activeParallel       *parallelGroup
+	activeReturnTo       string
+	activeFriendDeviceID string
+	activeFriendThreadID string
+	dmSentTargets        map[slotKey]bool
+	pingReason           string
+	pendingAction        *store.ActionIntent
+	proposedApproval     bool
+	cancelReason         string
+	cancelTopicNote      string
+	startedAt            time.Time
+	lastEventAt          time.Time
+	lastActivity         string
+	recentTools          []string
+	recentPaths          []string
+	liveTail             string
+	hopDepth             int
+	busy                 bool
 }
 
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
@@ -492,6 +494,8 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 		s.activeMsgID = ""
 		s.activeSeg = nil
 		s.activeReturnTo = ""
+		s.activeFriendDeviceID = ""
+		s.activeFriendThreadID = ""
 		onDrained := e.handover.onSlotDrained
 		delete(e.slots, key)
 		stillBusy := e.topicHasBusyLocked(key.topicID, "")
@@ -520,6 +524,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.activeSeg = nil
 	s.activeParallel = task.parallel
 	s.activeReturnTo = task.returnToAgentID
+	s.activeFriendDeviceID, s.activeFriendThreadID = extractFriendTriggerContext(task.trigger)
 	s.dmSentTargets = map[slotKey]bool{}
 	s.pingReason = ""
 	s.pendingAction = nil
@@ -567,6 +572,8 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	s.activeParallel = nil
 	s.handle = nil
 	s.activeReturnTo = ""
+	s.activeFriendDeviceID = ""
+	s.activeFriendThreadID = ""
 	s.dmSentTargets = nil
 	s.pingReason = ""
 	s.pendingAction = nil

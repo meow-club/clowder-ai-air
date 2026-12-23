@@ -48,73 +48,80 @@ func readJSONMCPServersParsed(raw []byte, format mcpFormat) []parsedMCPServer {
 	}
 	var out []parsedMCPServer
 	for name, val := range servers {
-		mp, ok := val.(map[string]any)
-		if !ok {
-			continue
-		}
-		item := parsedMCPServer{Server: MCPServer{Name: name}}
-		srv := &item.Server
-		if u := firstString(mp, "serverUrl", "httpUrl", "url"); u != "" {
-			srv.URL = u
-			t := strings.ToLower(firstString(mp, "type", "transport"))
-			if t == "sse" || (format == fmtGemini && mp["httpUrl"] == nil && mp["url"] != nil && t != "http") {
-				srv.Transport = "sse"
-			} else {
-				srv.Transport = "http"
-			}
-			if rawHdr, exists := mp["headers"]; exists {
-				hdr, inc := toStringMapChecked(rawHdr)
-				srv.Headers = hdr
-				if inc {
-					item.ParseIncomplete = true
-				}
-			}
-		} else {
-			srv.Transport = "stdio"
-			if cmdList, ok := mp["command"].([]any); ok && len(cmdList) > 0 {
-				if c, ok := cmdList[0].(string); ok {
-					srv.Command = c
-				} else {
-					item.ParseIncomplete = true
-				}
-				for _, a := range cmdList[1:] {
-					if as, ok := a.(string); ok {
-						srv.Args = append(srv.Args, as)
-					} else {
-						item.ParseIncomplete = true
-					}
-				}
-			} else {
-				srv.Command = firstString(mp, "command")
-				if rawArgs, exists := mp["args"]; exists {
-					args, inc := toStringSliceChecked(rawArgs)
-					srv.Args = args
-					if inc {
-						item.ParseIncomplete = true
-					}
-				}
-			}
-			envKey := "env"
-			if _, ok := mp["env"]; !ok {
-				if _, ok2 := mp["environment"]; ok2 {
-					envKey = "environment"
-				}
-			}
-			if rawEnv, exists := mp[envKey]; exists {
-				env, inc := toStringMapChecked(rawEnv)
-				if len(env) > 0 {
-					srv.Env = env
-				}
-				if inc {
-					item.ParseIncomplete = true
-				}
-			}
-		}
-		if srv.Command != "" || srv.URL != "" {
+		if item, ok := parseJSONMCPServerEntry(name, val, format); ok {
 			out = append(out, item)
 		}
 	}
 	return out
+}
+
+func parseJSONMCPServerEntry(name string, val any, format mcpFormat) (parsedMCPServer, bool) {
+	mp, ok := val.(map[string]any)
+	if !ok {
+		return parsedMCPServer{}, false
+	}
+	item := parsedMCPServer{Server: MCPServer{Name: name}}
+	srv := &item.Server
+	if u := firstString(mp, "serverUrl", "httpUrl", "url"); u != "" {
+		srv.URL = u
+		t := strings.ToLower(firstString(mp, "type", "transport"))
+		if t == "sse" || (format == fmtGemini && mp["httpUrl"] == nil && mp["url"] != nil && t != "http") {
+			srv.Transport = "sse"
+		} else {
+			srv.Transport = "http"
+		}
+		if rawHdr, exists := mp["headers"]; exists {
+			hdr, inc := toStringMapChecked(rawHdr)
+			srv.Headers = hdr
+			if inc {
+				item.ParseIncomplete = true
+			}
+		}
+	} else {
+		srv.Transport = "stdio"
+		if cmdList, ok := mp["command"].([]any); ok && len(cmdList) > 0 {
+			if c, ok := cmdList[0].(string); ok {
+				srv.Command = c
+			} else {
+				item.ParseIncomplete = true
+			}
+			for _, a := range cmdList[1:] {
+				if as, ok := a.(string); ok {
+					srv.Args = append(srv.Args, as)
+				} else {
+					item.ParseIncomplete = true
+				}
+			}
+		} else {
+			srv.Command = firstString(mp, "command")
+			if rawArgs, exists := mp["args"]; exists {
+				args, inc := toStringSliceChecked(rawArgs)
+				srv.Args = args
+				if inc {
+					item.ParseIncomplete = true
+				}
+			}
+		}
+		envKey := "env"
+		if _, ok := mp["env"]; !ok {
+			if _, ok2 := mp["environment"]; ok2 {
+				envKey = "environment"
+			}
+		}
+		if rawEnv, exists := mp[envKey]; exists {
+			env, inc := toStringMapChecked(rawEnv)
+			if len(env) > 0 {
+				srv.Env = env
+			}
+			if inc {
+				item.ParseIncomplete = true
+			}
+		}
+	}
+	if srv.Command == "" && srv.URL == "" {
+		return parsedMCPServer{}, false
+	}
+	return item, true
 }
 
 func toStringSliceChecked(v any) ([]string, bool) {

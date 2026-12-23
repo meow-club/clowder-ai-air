@@ -105,6 +105,22 @@ func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status To
 	return s.GetTopic(ctx, topicID)
 }
 
+// ClearTopicAttentionQuiet resets a topic's attention status (`needs_reply` / `error`)
+// and clears `needs_reply_note` / `status_note` without bumping `updated_at` or `last_activity_at`
+// (used when viewing a cat-group topic auto-acknowledges its group alert on read).
+func (s *Store) ClearTopicAttentionQuiet(ctx context.Context, topicID string, nextStatus TopicStatus) (Topic, error) {
+	if err := ValidateTopicStatus(nextStatus); err != nil {
+		return Topic{}, err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = '', needs_reply_note = '' WHERE id = ?`,
+		string(nextStatus), topicID,
+	); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
 // UpdateTopicStatusIfEndless atomically updates status only if endless_mode is still active and non-archived.
 func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
 	if err := ValidateTopicStatus(status); err != nil {
@@ -127,7 +143,7 @@ func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, 
 
 // ListActiveEndlessTopics returns all non-archived topics with endless_mode enabled and a coordinator assigned.
 func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`, TopicListOptions{})
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`, TopicListOptions{}, topicAttentionPrefetchCap)
 }
 
 // TouchTopicActivity bumps a topic's last_activity_at (and updated_at) on real human/public

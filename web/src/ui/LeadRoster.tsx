@@ -83,12 +83,15 @@ function LeadOverflowMenu({
         >
           {overflowOthers.map((a) => {
             const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
+            const quotaHint = a.quotaExhausted
+              ? a.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+              : "";
             return (
               <button
                 key={a.id}
                 type="button"
-                className="proj-pop-item lead-pop-member-row"
-                title={spec.fullText}
+                className={`proj-pop-item lead-pop-member-row${quotaHint ? " is-quota-exhausted" : ""}`}
+                title={quotaHint ? `${spec.fullText} · ${quotaHint}` : spec.fullText}
                 onClick={() => {
                   setMoreOpen(false);
                   onPick(a.id);
@@ -97,7 +100,12 @@ function LeadOverflowMenu({
                 <span className="lead-pop-member-left">
                   <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
                   <span className="lead-pop-member-stack">
-                    <span className="lead-pop-member-name">{a.displayName}</span>
+                    <span className="lead-pop-member-name">
+                      {a.displayName}
+                      {quotaHint && (
+                        <span className="lead-quota-tag">{L("额度耗尽", "Quota out")}</span>
+                      )}
+                    </span>
                     <span className="lead-pop-member-model">{spec.shortModelPart}</span>
                   </span>
                 </span>
@@ -221,13 +229,17 @@ function LeadSelectedPill({
   onClearLead,
 }: LeadSelectedPillProps) {
   const { L } = useI18n();
+  const quotaHint = leadAgent.quotaExhausted
+    ? leadAgent.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+    : "";
+  const baseTitle = L(
+    `${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`,
+    `${leadAgent.displayName} is the Topic Lead (coordinates tasks and drives closure)`,
+  );
   return (
     <div
-      className={`lead-pill${endlessMode ? " is-endless" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}
-      title={L(
-        `${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`,
-        `${leadAgent.displayName} is the Topic Lead (coordinates tasks and drives closure)`,
-      )}
+      className={`lead-pill${endlessMode ? " is-endless" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}${quotaHint ? " is-quota-exhausted" : ""}`}
+      title={quotaHint ? `${baseTitle} · ${quotaHint}` : baseTitle}
     >
       <span
         className={`lead-pill-av${endlessMode ? " is-endless-ring" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}
@@ -235,6 +247,9 @@ function LeadSelectedPill({
         <AgentAvatar agent={leadAgent} size={AVATAR_SIZE.compact} />
       </span>
       <span className="lead-pill-name">{leadAgent.displayName}</span>
+      {quotaHint && (
+        <span className="lead-quota-dot" title={quotaHint} aria-label={quotaHint} />
+      )}
       <span className="lead-icon-mark" aria-label={L("统筹", "Lead")}>
         <Compass size={13} />
       </span>
@@ -290,19 +305,25 @@ function LeadOtherAvatars({
   if (visibleOthers.length === 0) return null;
   return (
     <div className={isTopbar ? "lead-avatar-stack" : "lead-avatar-row"}>
-      {visibleOthers.map((a) => (
-        <button
-          key={a.id}
-          type="button"
-          disabled={busy}
-          className={`lead-av-btn${hasLead ? " is-dim" : ""}`}
-          title={L(`设 ${a.displayName} 为本话题统筹`, `Set ${a.displayName} as Topic Lead`)}
-          aria-label={L(`设 ${a.displayName} 为本话题统筹`, `Set ${a.displayName} as Topic Lead`)}
-          onClick={() => onPick(a.id)}
-        >
-          <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
-        </button>
-      ))}
+      {visibleOthers.map((a) => {
+        const quotaHint = a.quotaExhausted
+          ? a.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+          : "";
+        const baseTitle = L(`设 ${a.displayName} 为本话题统筹`, `Set ${a.displayName} as Topic Lead`);
+        return (
+          <button
+            key={a.id}
+            type="button"
+            disabled={busy}
+            className={`lead-av-btn${hasLead ? " is-dim" : ""}${quotaHint ? " is-quota-exhausted" : ""}`}
+            title={quotaHint ? `${baseTitle} · ${quotaHint}` : baseTitle}
+            aria-label={quotaHint ? `${baseTitle} (${quotaHint})` : baseTitle}
+            onClick={() => onPick(a.id)}
+          >
+            <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
+          </button>
+        );
+      })}
       {overflowOthers.length > 0 && (
         <LeadOverflowMenu
           overflowOthers={overflowOthers}

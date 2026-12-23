@@ -299,11 +299,11 @@ func TestDefaultDirPrefersClowderHostHome(t *testing.T) {
 
 func TestDesktopAndExtension(t *testing.T) {
 	r := NewRelay()
-	defer r.Close()
+	t.Cleanup(r.Close)
 	srv := httptest.NewServer(http.HandlerFunc(r.ServeWS))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	dial := func(h http.Header, want bool) *websocket.Conn {
 		c, res, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{HTTPHeader: h})
 		if want {
@@ -316,14 +316,6 @@ func TestDesktopAndExtension(t *testing.T) {
 		}
 		return c
 	}
-	const header = "X-Clowder-Desktop-Token"
-	auth := http.Header{header: {"test"}}
-	dial(auth, false)
-	r.SetDesktopToken("test")
-	dial(http.Header{header: {"wrong"}}, false)
-	dial(http.Header{header: {"test"}, "Origin": {ExtensionOrigin}}, false)
-	desktop := dial(auth, true)
-	ext := dial(http.Header{"Origin": {ExtensionOrigin}}, true)
 	wait := func(check func() bool) {
 		for !check() {
 			select {
@@ -333,6 +325,20 @@ func TestDesktopAndExtension(t *testing.T) {
 			}
 		}
 	}
+	const header = "X-Clowder-Desktop-Token"
+	auth := http.Header{header: {"test"}}
+	dial(auth, false)
+	r.SetDesktopToken("test")
+	dial(http.Header{header: {"wrong"}}, false)
+	dial(http.Header{header: {"test"}, "Origin": {ExtensionOrigin}}, false)
+	desktop := dial(auth, true)
+	// Registration order is nondeterministic: wait until the desktop socket is
+	// actually registered before dialing the extension so the table is stable.
+	wait(func() bool {
+		b := r.Status().Browsers
+		return len(b) == 1 && b[0].Kind == "embedded"
+	})
+	ext := dial(http.Header{"Origin": {ExtensionOrigin}}, true)
 	wait(func() bool { return len(r.Status().Browsers) == 2 })
 	if b := r.Status().Browsers; b[0].Kind != "embedded" || b[1].ID != "b1" {
 		t.Fatal(b)

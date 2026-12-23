@@ -112,8 +112,8 @@ function DesktopBadgeRow({
 }: DesktopBadgeRowProps) {
   const { L } = useI18n();
   const badgeHint = L(
-    "同时控制托盘或菜单栏未读数，不影响应用内未读",
-    "Also controls tray or menu bar counts. In-app counts stay visible.",
+    "按未读消息或待办话题合并计数（每话题只计一次），同步控制托盘/菜单栏角标，不影响应用内提醒",
+    "Counts topics with unread messages or pending items once; also controls tray/menu bar badge without affecting in-app alerts.",
   );
   return (
     <>
@@ -122,8 +122,8 @@ function DesktopBadgeRow({
           <div className="general-row-inline">
             <span className="general-row-title">
               {badgePlatform === "windows"
-                ? L("任务栏未读角标", "Taskbar unread badge")
-                : L("应用图标未读数", "App icon unread count")}
+                ? L("任务栏提醒角标", "Taskbar alert badge")
+                : L("应用图标提醒数", "App icon alert count")}
             </span>
             <span className="general-row-hint">{badgeHint}</span>
           </div>

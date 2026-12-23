@@ -580,11 +580,15 @@ func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
 		for _, n := range p.WroteMCP[rel] {
 			owned[n] = true
 		}
-		written, changed, err := m.syncMCPFile(abs, ft.format, ft.desired, owned, false)
+		fileRes, err := m.syncMCPFile(abs, ft.format, ft.desired, owned, false)
 		if err != nil {
 			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: rel, Error: err.Error()})
 			continue
 		}
+		for _, c := range fileRes.conflicts {
+			res.Problems = append(res.Problems, newUnmanagedMCPProblem(p.Dir, "project", nil, c))
+		}
+		written, changed := fileRes.written, fileRes.changed
 		if changed {
 			res.Changed++
 		}

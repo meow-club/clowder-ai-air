@@ -73,3 +73,13 @@
   flex-shrink: 0;
 }
 
+.sb-group-unread.is-attention {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.sb-group-unread.is-error {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+

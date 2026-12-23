@@ -175,6 +175,22 @@
   flex-shrink: 0;
 }
 
+.member-pop-quota-tag {
+  font-size: 0.71429rem;
+  font-weight: 500;
+  line-height: 15px;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  color: var(--amber);
+  background: var(--amber-tint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.member-pop-row.is-quota-exhausted .member-pop-left > :first-child {
+  opacity: 0.62;
+}
+
 .member-pop {
   position: absolute;
   left: 0;

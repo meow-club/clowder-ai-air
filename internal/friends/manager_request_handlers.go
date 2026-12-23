@@ -323,3 +323,34 @@ func (m *Manager) handleFriendReject(id *relay.IdentityKey, fromDeviceID string,
 	}
 	return SealPacket(id, fromDeviceID, expectedPub, KindReply, ackBytes)
 }
+
+func (m *Manager) handleFriendCancel(id *relay.IdentityKey, fromDeviceID string, raw []byte) ([]byte, error) {
+	inReq, hasIn := m.store.getIncomingRequest(fromDeviceID)
+	if !hasIn {
+		return nil, ErrUnauthorizedPeer
+	}
+	expectedPub, err := relay.DecodeB64U(inReq.SignPub)
+	if err != nil {
+		return nil, ErrUnauthorizedPeer
+	}
+	opened, err := OpenPacket(id, raw, expectedPub)
+	if err != nil {
+		return nil, err
+	}
+	var payload friendCancelPayload
+	if err := json.Unmarshal(opened.Plaintext, &payload); err != nil {
+		return nil, errors.New("invalid friend cancel payload")
+	}
+	_, _, _ = m.store.removeIncomingRequest(inReq.DeviceID)
+	m.reconcileRelayDemand()
+	m.notifyUpdated()
+
+	ackBytes, err := json.Marshal(friendAcceptAckPayload{
+		ReqID:    payload.ReqID,
+		Accepted: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return SealPacket(id, fromDeviceID, expectedPub, KindReply, ackBytes)
+}

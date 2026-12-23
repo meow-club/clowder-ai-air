@@ -13,7 +13,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 	e.handlePostCompletionWithReturn(topicID, speaker, reply, agents, "", false)
 }
 
-func (e *Engine) resolveSingleHandoffReturnTarget(topicID, speakerID string, reply store.Message, explicit string, agents []store.Agent) string {
+func (e *Engine) resolveSingleHandoffReturnTarget(topicID, speakerID string, reply store.Message, explicit string, agents []store.Agent) (string, *store.Agent) {
 	candidate := strings.TrimSpace(explicit)
 	if candidate == "" && strings.TrimSpace(reply.TriggerMessageID) != "" {
 		if parent, err := e.store.GetMessage(context.Background(), reply.TriggerMessageID); err == nil && parent.Action != nil {
@@ -23,22 +23,37 @@ func (e *Engine) resolveSingleHandoffReturnTarget(topicID, speakerID string, rep
 		}
 	}
 	if candidate == "" || strings.EqualFold(candidate, "human") || candidate == speakerID {
-		return ""
+		return "", nil
 	}
 	for _, a := range agents {
 		if a.ID == candidate && a.IsCallable() {
-			return a.ID
+			cp := a
+			if a.QuotaExhausted {
+				return "", &cp
+			}
+			return a.ID, &cp
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func (e *Engine) maybeReturnSingleHandoff(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent, explicitReturn string, suppressReturn bool) bool {
 	if suppressReturn || strings.TrimSpace(reply.PingReason) != "" {
 		return false
 	}
-	returnTo := e.resolveSingleHandoffReturnTarget(topicID, speaker.ID, reply, explicitReturn, agents)
+	liveAgents := agents
+	if fresh, err := e.listResolvedAgents(context.Background()); err == nil && len(fresh) > 0 {
+		liveAgents = fresh
+	}
+	returnTo, matched := e.resolveSingleHandoffReturnTarget(topicID, speaker.ID, reply, explicitReturn, liveAgents)
 	if returnTo == "" {
+		if matched != nil && matched.QuotaExhausted {
+			reason := strings.TrimSpace(matched.QuotaExhaustedReason)
+			if reason == "" {
+				reason = "额度已耗尽"
+			}
+			e.publishSystemNotice(topicID, fmt.Sprintf("@%s 当前%s，已跳过自动回传", matched.DisplayName, reason))
+		}
 		return false
 	}
 	if e.isDraining() {

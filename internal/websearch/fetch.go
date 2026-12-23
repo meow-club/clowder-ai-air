@@ -279,7 +279,10 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) (FetchResponse, e
 		offset = 0
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	fetchCtx, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return FetchResponse{}, err
 	}
@@ -306,11 +309,17 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) (FetchResponse, e
 	if err != nil {
 		return FetchResponse{}, err
 	}
+	if err := fetchCtx.Err(); err != nil {
+		return FetchResponse{}, err
+	}
 
 	var full string
 	switch {
 	case mediaType == "text/html" || mediaType == "application/xhtml+xml":
-		full = htmlToMarkdown(body, resp.Request.URL)
+		full, err = htmlToMarkdown(fetchCtx, body, resp.Request.URL)
+		if err != nil {
+			return FetchResponse{}, err
+		}
 	case strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" || mediaType == "application/xml":
 		if !utf8.Valid(body) {
 			return FetchResponse{}, errors.New("binary or non-UTF-8 response")
@@ -348,47 +357,106 @@ func (s *Service) Fetch(ctx context.Context, req FetchRequest) (FetchResponse, e
 	}, nil
 }
 
-func htmlToMarkdown(raw []byte, baseURL *url.URL) string {
-	doc, err := html.Parse(bytes.NewReader(raw))
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr *ctxReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return cr.r.Read(p)
+}
+
+type htmlMarkdownWalker struct {
+	ctx     context.Context
+	baseURL *url.URL
+	steps   int
+	err     error
+}
+
+func (w *htmlMarkdownWalker) checkCtx() bool {
+	if w.err != nil {
+		return false
+	}
+	if w.steps&0xff == 0 {
+		if err := w.ctx.Err(); err != nil {
+			w.err = err
+			return false
+		}
+	}
+	w.steps++
+	return true
+}
+
+func htmlToMarkdown(ctx context.Context, raw []byte, baseURL *url.URL) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	doc, err := html.Parse(&ctxReader{ctx: ctx, r: bytes.NewReader(raw)})
 	if err != nil {
-		return cleanPlain(string(raw))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return cleanPlain(string(raw)), nil
 	}
 
+	w := &htmlMarkdownWalker{
+		ctx:     ctx,
+		baseURL: baseURL,
+	}
 	var sb strings.Builder
-	if title := extractHTMLTitle(doc); title != "" {
+	if title := w.extractTitle(doc); title != "" {
 		sb.WriteString("# ")
 		sb.WriteString(title)
 		sb.WriteString("\n\n")
 	}
-	walkHTMLMarkdown(&sb, doc, baseURL, false)
-	return collapseMarkdownBlanks(sb.String())
+	if w.err != nil {
+		return "", w.err
+	}
+	w.walk(&sb, doc, false)
+	if w.err != nil {
+		return "", w.err
+	}
+	return collapseMarkdownBlanks(ctx, sb.String())
 }
 
-func extractHTMLTitle(n *html.Node) string {
+func (w *htmlMarkdownWalker) extractTitle(n *html.Node) string {
+	if !w.checkCtx() {
+		return ""
+	}
 	if n.Type == html.ElementNode && n.Data == "title" && n.FirstChild != nil {
 		return cleanPlain(n.FirstChild.Data)
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if t := extractHTMLTitle(c); t != "" {
+		if t := w.extractTitle(c); t != "" {
 			return t
+		}
+		if w.err != nil {
+			return ""
 		}
 	}
 	return ""
 }
 
-func walkHTMLMarkdown(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) {
+func (w *htmlMarkdownWalker) walk(sb *strings.Builder, n *html.Node, inPre bool) {
+	if !w.checkCtx() {
+		return
+	}
 	switch n.Type {
 	case html.TextNode:
 		appendMarkdownText(sb, n.Data, inPre)
 		return
 	case html.ElementNode:
-		if walkHTMLElement(sb, n, baseURL, inPre) {
+		if w.walkElement(sb, n, inPre) {
 			return
 		}
 	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		walkHTMLMarkdown(sb, c, baseURL, inPre)
-	}
+	w.walkChildren(sb, n, inPre)
 }
 
 func appendMarkdownText(sb *strings.Builder, data string, inPre bool) {
@@ -409,7 +477,7 @@ func appendMarkdownText(sb *strings.Builder, data string, inPre bool) {
 	sb.WriteString(txt)
 }
 
-func walkHTMLElement(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) bool {
+func (w *htmlMarkdownWalker) walkElement(sb *strings.Builder, n *html.Node, inPre bool) bool {
 	tag := strings.ToLower(n.Data)
 	switch tag {
 	case "script", "style", "noscript", "svg", "iframe", "template", "head":
@@ -418,12 +486,12 @@ func walkHTMLElement(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre 
 		sb.WriteString("\n\n")
 		sb.WriteString(strings.Repeat("#", int(tag[1]-'0')))
 		sb.WriteByte(' ')
-		walkHTMLChildren(sb, n, baseURL, false)
+		w.walkChildren(sb, n, false)
 		sb.WriteString("\n\n")
 		return true
 	case "p", "div", "section", "article", "blockquote", "tr":
 		sb.WriteString("\n")
-		walkHTMLChildren(sb, n, baseURL, inPre)
+		w.walkChildren(sb, n, inPre)
 		sb.WriteString("\n")
 		return true
 	case "br":
@@ -431,37 +499,40 @@ func walkHTMLElement(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre 
 		return true
 	case "li":
 		sb.WriteString("\n- ")
-		walkHTMLChildren(sb, n, baseURL, false)
+		w.walkChildren(sb, n, false)
 		return true
 	case "pre":
 		sb.WriteString("\n```\n")
-		walkHTMLChildren(sb, n, baseURL, true)
+		w.walkChildren(sb, n, true)
 		sb.WriteString("\n```\n")
 		return true
 	case "code":
 		if !inPre {
 			sb.WriteByte('`')
 		}
-		walkHTMLChildren(sb, n, baseURL, inPre)
+		w.walkChildren(sb, n, inPre)
 		if !inPre {
 			sb.WriteByte('`')
 		}
 		return true
 	case "a":
-		walkHTMLLink(sb, n, baseURL)
+		w.walkLink(sb, n)
 		return true
 	default:
 		return false
 	}
 }
 
-func walkHTMLChildren(sb *strings.Builder, n *html.Node, baseURL *url.URL, inPre bool) {
+func (w *htmlMarkdownWalker) walkChildren(sb *strings.Builder, n *html.Node, inPre bool) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		walkHTMLMarkdown(sb, c, baseURL, inPre)
+		w.walk(sb, c, inPre)
+		if w.err != nil {
+			return
+		}
 	}
 }
 
-func walkHTMLLink(sb *strings.Builder, n *html.Node, baseURL *url.URL) {
+func (w *htmlMarkdownWalker) walkLink(sb *strings.Builder, n *html.Node) {
 	href := ""
 	for _, a := range n.Attr {
 		if a.Key == "href" {
@@ -469,34 +540,57 @@ func walkHTMLLink(sb *strings.Builder, n *html.Node, baseURL *url.URL) {
 			break
 		}
 	}
-	if baseURL != nil && href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
-		if resolved, err := baseURL.Parse(href); err == nil {
+	if w.baseURL != nil && href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
+		if resolved, err := w.baseURL.Parse(href); err == nil {
 			href = resolved.String()
 		}
 	}
-	oldLen := sb.Len()
-	walkHTMLChildren(sb, n, baseURL, false)
-	label := strings.TrimSpace(sb.String()[oldLen:])
-	if href != "" && label != "" && label != href {
-		prefix := sb.String()[:oldLen]
-		sb.Reset()
-		sb.WriteString(prefix)
-		if len(prefix) > 0 && prefix[len(prefix)-1] != '\n' && prefix[len(prefix)-1] != ' ' {
-			sb.WriteByte(' ')
+	if href == "" {
+		w.walkChildren(sb, n, false)
+		return
+	}
+	var linkBuf strings.Builder
+	w.walkChildren(&linkBuf, n, false)
+	if w.err != nil {
+		return
+	}
+	label := strings.TrimSpace(linkBuf.String())
+	if label != "" && label != href {
+		if sb.Len() > 0 {
+			last := sb.String()[sb.Len()-1]
+			if last != '\n' && last != ' ' {
+				sb.WriteByte(' ')
+			}
 		}
-		sb.WriteString("[")
+		sb.WriteByte('[')
 		sb.WriteString(label)
 		sb.WriteString("](")
 		sb.WriteString(href)
-		sb.WriteString(")")
+		sb.WriteByte(')')
+		return
+	}
+	raw := linkBuf.String()
+	if raw != "" {
+		if sb.Len() > 0 && raw[0] != '\n' && raw[0] != ' ' {
+			last := sb.String()[sb.Len()-1]
+			if last != '\n' && last != ' ' && last != '(' && last != '[' {
+				sb.WriteByte(' ')
+			}
+		}
+		sb.WriteString(raw)
 	}
 }
 
-func collapseMarkdownBlanks(s string) string {
+func collapseMarkdownBlanks(ctx context.Context, s string) (string, error) {
 	lines := strings.Split(s, "\n")
-	var out []string
+	out := make([]string, 0, len(lines))
 	blankCount := 0
-	for _, line := range lines {
+	for i, line := range lines {
+		if i&0xfff == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
 		t := strings.TrimRight(line, " \t")
 		if t == "" {
 			blankCount++
@@ -508,5 +602,5 @@ func collapseMarkdownBlanks(s string) string {
 		blankCount = 0
 		out = append(out, t)
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	return strings.TrimSpace(strings.Join(out, "\n")), nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -194,16 +195,20 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 	}
 
 	// Mutual add shortcut: if this peer already sent us an incoming request, accept it immediately.
+	// If the peer had already withdrawn that request while offline, AcceptRequest cleans up the stale
+	// incoming record and returns ErrRequestCancelled, so fall through to send a fresh request.
 	if _, hasIncoming := m.store.getIncomingRequest(card.DeviceID); hasIncoming {
 		fv, _, aerr := m.AcceptRequest(ctx, card.DeviceID, alias)
-		if aerr != nil {
+		if aerr == nil {
+			via := fv.Status
+			if via == "" || via == ViaOffline {
+				via = ViaRelay
+			}
+			return AddFriendResult{Status: "accepted", Friend: &fv, Via: via}, nil
+		}
+		if !errors.Is(aerr, ErrRequestCancelled) {
 			return AddFriendResult{}, aerr
 		}
-		via := fv.Status
-		if via == "" || via == ViaOffline {
-			via = ViaRelay
-		}
-		return AddFriendResult{Status: "accepted", Friend: &fv, Via: via}, nil
 	}
 
 	peerPubRaw, err := relay.DecodeB64U(card.SignPub)
@@ -222,9 +227,18 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 	}
 
 	if resp.Status == "accepted" {
+		existing, wasFriend := m.store.getFriend(card.DeviceID)
 		friend := buildFriendFromCardResp(card, resp, cleanAlias, m.relayMgr.EffectiveRelayURL())
 		if err := m.store.upsertFriend(friend); err != nil {
 			return AddFriendResult{}, err
+		}
+		if wasFriend && cleanAlias != "" && cleanAlias != existing.Name {
+			if _, _, err := m.store.updateFriendMeta(card.DeviceID, &cleanAlias, nil, nil, nil, nil, nil); err != nil {
+				return AddFriendResult{}, err
+			}
+			friend.Name = cleanAlias
+		} else if wasFriend && strings.TrimSpace(existing.Name) != "" {
+			friend.Name = existing.Name
 		}
 		_, _, _ = m.store.removeOutgoingRequest(card.DeviceID)
 		_, _, _ = m.store.removeIncomingRequest(card.DeviceID)
@@ -355,16 +369,33 @@ func buildFriendFromCardResp(card CardPayload, resp friendRequestRespPayload, al
 	}
 }
 
+func isPeerRejectedAccept(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnauthorizedPeer) {
+		return true
+	}
+	var httpErr *lanHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.isClowder && httpErr.status == http.StatusForbidden &&
+			strings.EqualFold(strings.TrimSpace(httpErr.msg), ErrUnauthorizedPeer.Error())
+	}
+	return strings.EqualFold(strings.TrimSpace(err.Error()), ErrUnauthorizedPeer.Error())
+}
+
 // AcceptRequest approves a pending incoming friend request, promotes the peer to Friends,
-// and pushes a signed E2EE acceptance notification (best-effort; offline peers auto-sync when online).
+// and pushes a signed E2EE acceptance notification. If the peer is online and explicitly
+// rejects the accept packet (e.g. because they already cancelled the request), no one-way
+// friend record is created and the stale incoming request is removed.
 func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (FriendView, bool, error) {
 	id, err := m.identity()
 	if err != nil {
 		return FriendView{}, false, err
 	}
-	req, ok := m.store.findIncomingRequest(query)
-	if !ok {
-		return FriendView{}, false, ErrRequestNotFound
+	req, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return FriendView{}, false, err
 	}
 	peerPubRaw, err := relay.DecodeB64U(req.SignPub)
 	if err != nil {
@@ -394,20 +425,17 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 		Cats:       sanitizeFriendCats(req.Cats),
 		AddedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := m.store.upsertFriend(friend); err != nil {
-		return FriendView{}, false, err
-	}
-	_, _, _ = m.store.removeIncomingRequest(req.DeviceID)
-	_, _, _ = m.store.removeOutgoingRequest(req.DeviceID)
-	m.reconcileRelayDemand()
 
-	// Best-effort notify peer so their pending outgoing request promotes immediately if online.
+	// Notify the requester before persisting locally so an online rejection (cancelled request)
+	// prevents creating an unwanted one-way friend, while offline peers still allow offline accept.
 	synced := false
-	reqID, rerr := newReqID("fa_")
-	if rerr == nil {
+	var syncVia TransportVia
+	var syncLatency time.Duration
+	var syncAddr string
+	if reqID, rerr := newReqID("fa_"); rerr == nil {
 		st := m.store.snapshot()
 		myCats, _ := m.LocalExposedCats(ctx)
-		body, merr := json.Marshal(friendAcceptPayload{
+		if body, merr := json.Marshal(friendAcceptPayload{
 			ReqID:      reqID,
 			Name:       st.Profile.DisplayName,
 			Avatar:     st.Profile.Avatar,
@@ -415,8 +443,7 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 			RelayURL:   m.relayMgr.EffectiveRelayURL(),
 			LANAddrs:   m.localLANAddrs(),
 			Cats:       myCats,
-		})
-		if merr == nil {
+		}); merr == nil {
 			if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendAccept, body); serr == nil {
 				verifyAck := func(respRaw []byte) error {
 					opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
@@ -429,12 +456,50 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 					}
 					return nil
 				}
-				if _, via, latency, activeAddr, derr := m.dispatchPacket(ctx, req.DeviceID, req.LANAddrs, packet, false, verifyAck); derr == nil {
+				_, via, latency, activeAddr, derr := m.dispatchPacket(ctx, req.DeviceID, req.LANAddrs, packet, false, verifyAck)
+				if derr == nil {
 					synced = true
-					m.recordLiveState(req.DeviceID, via, latency, activeAddr, via == ViaRelay)
+					syncVia = via
+					syncLatency = latency
+					syncAddr = activeAddr
+				} else if isPeerRejectedAccept(derr) {
+					_, _, _ = m.store.removeIncomingRequest(req.DeviceID)
+					m.reconcileRelayDemand()
+					m.notifyUpdated()
+					return FriendView{}, false, ErrRequestCancelled
 				}
 			}
 		}
+	}
+
+	// Guard against a concurrent KindFriendCancel arriving while our accept packet was in flight
+	// and the peer appeared offline.
+	if !synced {
+		_, stillPending := m.store.getIncomingRequest(req.DeviceID)
+		_, alreadyFriend := m.store.getFriend(req.DeviceID)
+		if !stillPending && !alreadyFriend {
+			return FriendView{}, false, ErrRequestCancelled
+		}
+	}
+
+	existing, wasFriend := m.store.getFriend(req.DeviceID)
+	cleanAlias := sanitizeDisplayLabel(alias, 48)
+	if err := m.store.upsertFriend(friend); err != nil {
+		return FriendView{}, false, err
+	}
+	if wasFriend && cleanAlias != "" && cleanAlias != existing.Name {
+		if _, _, err := m.store.updateFriendMeta(req.DeviceID, &cleanAlias, nil, nil, nil, nil, nil); err != nil {
+			return FriendView{}, false, err
+		}
+		friend.Name = cleanAlias
+	} else if wasFriend && strings.TrimSpace(existing.Name) != "" {
+		friend.Name = existing.Name
+	}
+	_, _, _ = m.store.removeIncomingRequest(req.DeviceID)
+	_, _, _ = m.store.removeOutgoingRequest(req.DeviceID)
+	m.reconcileRelayDemand()
+	if synced {
+		m.recordLiveState(req.DeviceID, syncVia, syncLatency, syncAddr, syncVia == ViaRelay)
 	}
 
 	m.notifyUpdated()
@@ -449,9 +514,9 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 
 // RejectRequest declines and removes a pending incoming friend request and best-effort notifies the requester.
 func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView, error) {
-	req, ok := m.store.findIncomingRequest(query)
-	if !ok {
-		return SnapshotView{}, ErrRequestNotFound
+	req, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return SnapshotView{}, err
 	}
 	if _, _, err := m.store.removeIncomingRequest(req.DeviceID); err != nil {
 		return SnapshotView{}, err
@@ -480,21 +545,49 @@ func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView
 	return snap, nil
 }
 
-// CancelRequest withdraws a pending outgoing request (or removes a matching incoming request).
+// CancelRequest withdraws a pending outgoing request (and best-effort notifies the peer),
+// or declines a matching incoming request.
 func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView, error) {
-	if req, ok := m.store.findOutgoingRequest(query); ok {
+	req, err := m.store.findOutgoingRequest(query)
+	if err == nil {
 		if _, _, err := m.store.removeOutgoingRequest(req.DeviceID); err != nil {
 			return SnapshotView{}, err
 		}
-		m.reconcileRelayDemand()
+		// Best-effort notify peer asynchronously so their pending incoming request clears if online.
+		dispatched := false
+		if id, err := m.identity(); err == nil {
+			if peerPubRaw, perr := relay.DecodeB64U(req.SignPub); perr == nil {
+				if reqID, rerr := newReqID("fc_"); rerr == nil {
+					if body, merr := json.Marshal(friendCancelPayload{ReqID: reqID}); merr == nil {
+						if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendCancel, body); serr == nil {
+							dispatched = true
+							go func(targetID string, pkt []byte, lanAddrs []string) {
+								defer m.reconcileRelayDemand()
+								nctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+								defer cancel()
+								_, _, _, _, _ = m.dispatchPacket(nctx, targetID, lanAddrs, pkt, false, nil)
+							}(req.DeviceID, packet, req.LANAddrs)
+						}
+					}
+				}
+			}
+		}
+		if !dispatched {
+			m.reconcileRelayDemand()
+		}
+
 		snap := m.Snapshot(ctx)
 		m.notifyUpdated()
 		return snap, nil
 	}
-	if req, ok := m.store.findIncomingRequest(query); ok {
-		return m.RejectRequest(ctx, req.DeviceID)
+	if !errors.Is(err, ErrRequestNotFound) {
+		return SnapshotView{}, err
 	}
-	return SnapshotView{}, ErrRequestNotFound
+	inReq, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return SnapshotView{}, err
+	}
+	return m.RejectRequest(ctx, inReq.DeviceID)
 }
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
@@ -594,9 +687,9 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 	if err != nil {
 		return FriendView{}, err
 	}
-	f, ok := m.store.findFriend(query)
-	if !ok {
-		return FriendView{}, ErrFriendNotFound
+	f, err := m.store.findFriendErr(query)
+	if err != nil {
+		return FriendView{}, err
 	}
 	peerPubRaw, err := relay.DecodeB64U(f.SignPub)
 	if err != nil {

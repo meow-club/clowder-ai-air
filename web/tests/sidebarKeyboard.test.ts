@@ -150,15 +150,6 @@ test("sidebar topic rows stay visually clean by default while remaining keyboard
   assert.match(unitsListTsx, /tabIndex=\{isRenaming \? -1 : 0\}/);
   assert.match(unitsListTsx, /handleTopicRowKeyDown/);
 
-  // Hover row actions stay minimal: keep pin + more actions, fold subtopic spawn and archive into TopicContextMenu.
-  const actionsBlock = topicRowsTsx.match(
-    /export function CompactTopicRowActions\([\s\S]*?\n\}\n/,
-  )?.[0];
-  assert.ok(actionsBlock, "SidebarTopicRows.tsx must export CompactTopicRowActions");
-  assert.match(actionsBlock, /L\("置顶", "Pin"\)/);
-  assert.match(actionsBlock, /L\("更多操作", "More actions"\)/);
-  assert.doesNotMatch(actionsBlock, /在此下新建子话题|onSpawnSubtopic/);
-  assert.doesNotMatch(actionsBlock, /归档话题|onArchiveTopic/);
 });
 
 test("TopicContextMenu allows permanent deletion for active topics with confirmation, workspace-safe notice, companion guard, and keyboard loop", () => {

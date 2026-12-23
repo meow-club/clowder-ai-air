@@ -13,20 +13,27 @@ import (
 
 var (
 	ErrFriendNotFound      = errors.New("friend not found")
+	ErrAmbiguousFriend     = errors.New("ambiguous friend query")
 	ErrFriendOffline       = errors.New("friend is offline")
 	ErrHopLimitReached     = errors.New("friend conversation hop limit reached")
 	ErrSelfFriend          = errors.New("cannot add this device as a friend")
 	ErrRelayNotReady       = errors.New("relay manager unavailable")
 	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")
 	ErrRequestNotFound     = errors.New("friend request not found")
+	ErrAmbiguousRequest    = errors.New("ambiguous friend request query")
+	ErrRequestCancelled    = errors.New("对方已撤回该好友申请")
 	ErrRequestsDisabled    = errors.New("对方暂未开启接收好友申请")
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
+	ErrRateLimited         = errors.New("friend message rate limit exceeded")
 )
 
 const (
 	dedupCacheTTL                = 10 * time.Minute
 	dedupCacheMaxItems           = 512
+	defaultFriendMsgRateLimit    = 60
+	defaultFriendMsgRateWindow   = time.Minute
+	maxTrackedRatePeers          = 1024
 	lanRebindWindow              = 2500 * time.Millisecond
 	lanRebindInterval            = 40 * time.Millisecond
 	relayConnectWaitTimeout      = 3 * time.Second
@@ -212,6 +219,10 @@ type friendAcceptAckPayload struct {
 }
 
 type friendRejectPayload struct {
+	ReqID string `json:"reqId"`
+}
+
+type friendCancelPayload struct {
 	ReqID string `json:"reqId"`
 }
 

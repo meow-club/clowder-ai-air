@@ -300,12 +300,20 @@ func ResolveExplicitOrFallback(
 	critiqueTag := hasTag(content, "critique")
 
 	availSet := map[string]bool{}
+	healthyAvailSet := map[string]bool{}
 	var firstAvail string
+	var firstHealthyAvail string
 	for _, a := range agents {
 		if a.IsCallable() {
 			availSet[a.ID] = true
 			if firstAvail == "" {
 				firstAvail = a.ID
+			}
+			if !a.QuotaExhausted {
+				healthyAvailSet[a.ID] = true
+				if firstHealthyAvail == "" {
+					firstHealthyAvail = a.ID
+				}
 			}
 		}
 	}
@@ -334,7 +342,11 @@ func ResolveExplicitOrFallback(
 
 	if !explicit && allowFallback {
 		layer = "fallback"
-		targets, reason = resolveFallbackTargets(topic, agents, history, participants, availSet, firstAvail, ideateTag)
+		if len(healthyAvailSet) > 0 {
+			targets, reason = resolveFallbackTargets(topic, agents, history, participants, healthyAvailSet, firstHealthyAvail, ideateTag)
+		} else {
+			targets, reason = resolveFallbackTargets(topic, agents, history, participants, availSet, firstAvail, ideateTag)
+		}
 	}
 
 	mode := ModeExecute
@@ -389,8 +401,10 @@ func resolveFallbackTargets(
 		}
 		if history[i].SenderType == store.SenderUser {
 			prev := ParseUserMentions(history[i].Content, agents, participants)
-			if len(prev) > 0 {
-				return []string{prev[0]}, "沿用上次 @ 的首位成员"
+			for _, id := range prev {
+				if availSet[id] {
+					return []string{id}, "沿用上次 @ 的首位成员"
+				}
 			}
 		}
 	}

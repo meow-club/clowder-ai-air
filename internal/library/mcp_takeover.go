@@ -275,12 +275,12 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID str
 						res.BackupPaths = append(res.BackupPaths, bpath)
 					}
 				}
-				_, changed, serr := m.syncMCPFile(p, t.MCPFormat, map[string]MCPServer{name: srv}, nil, t.ID == "claude")
+				fileRes, serr := m.syncMCPFile(p, t.MCPFormat, map[string]MCPServer{name: srv}, nil, t.ID == "claude", mcpSyncOpts{allowOverwriteUnmanaged: true})
 				if serr != nil {
 					grpErr = serr
 					break
 				}
-				if changed {
+				if fileRes.changed {
 					res.Sync.Changed++
 				}
 				m.invalidateMCPFileCache(p, t.MCPFormat)

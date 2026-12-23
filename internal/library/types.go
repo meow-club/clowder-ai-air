@@ -16,6 +16,7 @@ const (
 	RouteModeDirect = "direct"
 
 	ProblemCodeSkillUnmanaged = "skill_unmanaged"
+	ProblemCodeMCPUnmanaged   = "mcp_unmanaged"
 	ErrCodeSkillExists        = "skill_exists"
 
 	SkillResolveActionTakeover = "takeover"
@@ -214,6 +215,15 @@ type unmanagedSkillError struct {
 
 func (e *unmanagedSkillError) Error() string {
 	return "existing unmanaged skill at " + e.Path + " (left untouched)"
+}
+
+type unmanagedMCPError struct {
+	Name string
+	Path string
+}
+
+func (e *unmanagedMCPError) Error() string {
+	return `existing unmanaged MCP server "` + e.Name + `" in ` + e.Path + " (left untouched; use Takeover from Discovered MCP to manage it)"
 }
 
 // SyncResult summarizes one sync pass.

@@ -470,6 +470,7 @@ body.is-reordering-members * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.member-row-unready.is-quota-out { color: var(--amber); }
 
 .member-unready-banner {
   display: flex;

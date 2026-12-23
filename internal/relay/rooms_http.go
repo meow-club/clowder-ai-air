@@ -15,13 +15,15 @@ import (
 )
 
 const (
-	roomAuthClockSkew   = 5 * time.Minute
-	roomJSONBodyLimit   = 256 << 10 // 256 KiB
-	HeaderRoomDeviceID  = "X-Clowder-Device"
-	HeaderRoomSignPub   = "X-Clowder-Pub"
-	HeaderRoomTimestamp = "X-Clowder-Ts"
-	HeaderRoomBodyHash  = "X-Clowder-Body-Sha256"
-	HeaderRoomSignature = "X-Clowder-Sig"
+	roomAuthClockSkew    = 5 * time.Minute
+	roomReplayTTL        = roomAuthClockSkew * 2
+	roomReplayMaxEntries = 8192
+	roomJSONBodyLimit    = 256 << 10 // 256 KiB
+	HeaderRoomDeviceID   = "X-Clowder-Device"
+	HeaderRoomSignPub    = "X-Clowder-Pub"
+	HeaderRoomTimestamp  = "X-Clowder-Ts"
+	HeaderRoomBodyHash   = "X-Clowder-Body-Sha256"
+	HeaderRoomSignature  = "X-Clowder-Sig"
 )
 
 // BuildRoomAuthTranscript returns the canonical bytes signed by a device for /relay/rooms HTTP APIs.
@@ -89,7 +91,63 @@ func (h *Hub) authenticateRoomRequest(r *http.Request, bodySHA256 string) (devic
 	if !VerifyRawSignature(pubRaw, transcript, sigRaw) {
 		return "", "", false, http.StatusUnauthorized, "invalid signature"
 	}
+	if !h.recordRoomReplay(devID, sigB64, time.Now()) {
+		return "", "", false, http.StatusUnauthorized, "replayed request signature"
+	}
 	return devID, pubB64, true, http.StatusOK, ""
+}
+
+// recordRoomReplay tracks (deviceID, signature) pairs over a bounded TTL window to reject replayed requests.
+func (h *Hub) recordRoomReplay(deviceID, sig string, now time.Time) bool {
+	key := deviceID + "|" + sig
+	h.roomReplayMu.Lock()
+	defer h.roomReplayMu.Unlock()
+	if h.roomReplays == nil {
+		h.roomReplays = make(map[string]time.Time)
+	}
+	if exp, ok := h.roomReplays[key]; ok {
+		if now.Before(exp) {
+			return false
+		}
+		delete(h.roomReplays, key)
+	}
+	if len(h.roomReplays) >= roomReplayMaxEntries {
+		for k, exp := range h.roomReplays {
+			if !now.Before(exp) {
+				delete(h.roomReplays, k)
+			}
+		}
+		for len(h.roomReplays) >= roomReplayMaxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, exp := range h.roomReplays {
+				if oldestKey == "" || exp.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = exp
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(h.roomReplays, oldestKey)
+		}
+	}
+	h.roomReplays[key] = now.Add(roomReplayTTL)
+	return true
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Hub) readSignedJSONBody(w http.ResponseWriter, r *http.Request) (deviceID, signPub string, body []byte, ok bool) {
@@ -281,21 +339,23 @@ func (h *Hub) handleRoomAddMember(w http.ResponseWriter, r *http.Request) {
 		writeRoomError(w, err)
 		return
 	}
-	// Notify the newly invited device immediately if online, and broadcast membership update to peers.
-	if added || strings.TrimSpace(req.SealedInvite) != "" {
-		h.pushRoomEvent([]string{req.DeviceID}, "", "room_invite", map[string]any{
-			"roomId":       roomID,
-			"fromDeviceId": devID,
-			"sealedInvite": strings.TrimSpace(req.SealedInvite),
+	// Notify only genuinely newly added members so existing members cannot receive overwritten/replayed invites.
+	if added {
+		if strings.TrimSpace(req.SealedInvite) != "" {
+			h.pushRoomEvent([]string{req.DeviceID}, "", "room_invite", map[string]any{
+				"roomId":       roomID,
+				"fromDeviceId": devID,
+				"sealedInvite": strings.TrimSpace(req.SealedInvite),
+			})
+		}
+		h.pushRoomEvent(memberDeviceIDs(members), devID, "room_member", map[string]any{
+			"roomId":  roomID,
+			"action":  "joined",
+			"actorId": devID,
+			"target":  req.DeviceID,
+			"members": members,
 		})
 	}
-	h.pushRoomEvent(memberDeviceIDs(members), devID, "room_member", map[string]any{
-		"roomId":  roomID,
-		"action":  "joined",
-		"actorId": devID,
-		"target":  req.DeviceID,
-		"members": members,
-	})
 	writeRoomJSON(w, http.StatusOK, map[string]any{"roomId": roomID, "added": added, "members": members})
 }
 
@@ -438,21 +498,21 @@ func (h *Hub) handleRoomUploadFile(w http.ResponseWriter, r *http.Request) {
 	if rs == nil {
 		return
 	}
-	// Streaming blob upload signs HeaderRoomBodyHash (optional) or empty hash with method+path+ts.
+	// Streaming blob upload must sign a valid hex SHA-256 digest header so integrity is verified before commit.
 	bodyHash := strings.TrimSpace(r.Header.Get(HeaderRoomBodyHash))
+	if !isValidSHA256Hex(bodyHash) {
+		http.Error(w, "missing or invalid X-Clowder-Body-Sha256 header", http.StatusBadRequest)
+		return
+	}
 	devID, _, ok, st, msg := h.authenticateRoomRequest(r, bodyHash)
 	if !ok {
 		http.Error(w, msg, st)
 		return
 	}
 	roomID := strings.TrimSpace(r.PathValue("id"))
-	meta, err := rs.PutFile(r.Context(), roomID, devID, r.Body)
+	meta, err := rs.PutFileWithDigest(r.Context(), roomID, devID, r.Body, bodyHash)
 	if err != nil {
 		writeRoomError(w, err)
-		return
-	}
-	if bodyHash != "" && !strings.EqualFold(bodyHash, meta.SHA256) {
-		http.Error(w, "uploaded digest mismatch", http.StatusBadRequest)
 		return
 	}
 	writeRoomJSON(w, http.StatusCreated, meta)

@@ -3,21 +3,22 @@ import { FriendGlassBoxRow } from "./FriendTimelineRows";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import {
   type ActiveAgentState,
-  type Agent,
   type Approval,
-  type CatGroupMember,
   type Message,
   type Topic,
-  type Work,
   type WorkCardRef,
 } from "../lib/api";
-import { isFlatFriendTopicMessage } from "../lib/friendPrivacy";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
-import type { FriendDirectTarget } from "../lib/friendDirect";
+import { isAuthErrorText } from "../lib/authError";
 import { useI18n } from "../lib/i18n";
-import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
+import { isSettled } from "../lib/messageFold";
+import {
+  classifyTimelineMessage,
+  formatGroupCatByline,
+  type NormalizedGroupMessage,
+  type TimelineItem,
+} from "../lib/messagePresentation";
 import { buildMessageTimeline } from "../lib/messageTimeline";
-import type { EffortTier } from "../lib/topicEffort";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import {
   AVATAR_SIZE,
@@ -25,6 +26,14 @@ import {
   resolveFormattedAgentRuntime,
   resolveMessageRuntime,
 } from "../ui/AgentAvatar";
+import { HumanAvatar } from "../ui/HumanAvatar";
+import {
+  useTimelineActions,
+  useTimelineEnv,
+  type AgentRuntimeMeta,
+  type TimelineActions,
+  type TimelineEnv,
+} from "./ChatTimelineContext";
 import {
   AgentMessageAttachmentsAndErrors,
   AgentMessageHeader,
@@ -35,30 +44,19 @@ import {
   SystemMessageRow,
 } from "./ChatTimelineAgentParts";
 import "./ChatTimelineRow.css";
-import { resolveReplyRefInfo, UserMessageRow } from "./ChatTimelineRowParts";
-import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
-import type { OpenWork } from "../ui/MessageWorkCard";
+import {
+  formatTime,
+  MessageAttachmentsStrip,
+  resolveReplyRefInfo,
+  SpawnedTopicLinks,
+  UserMessageRow,
+} from "./ChatTimelineRowParts";
+import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
+import { MarkdownContent } from "./markdown/MarkdownContent";
 import { WaitingDots } from "../ui/WorkingIndicator";
 
 export { TimelineDmGroupRow } from "./ChatTimelineDmGroup";
-
-export type TimelineItem =
-  | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
-  | { kind: "dm_group"; id: string; messages: Message[] };
-
-function isAuthErrorText(text: string): boolean {
-  const lower = text.toLowerCase();
-  return (
-    text.includes("登录或鉴权失效") ||
-    lower.includes("not signed in") ||
-    lower.includes("not logged in") ||
-    lower.includes("not authenticated") ||
-    lower.includes("authentication required") ||
-    lower.includes("authentication failed") ||
-    lower.includes("auth token is invalid") ||
-    lower.includes("unauthorized")
-  );
-}
+export type { TimelineItem };
 
 function MessageInfo({ className, children }: { className: string; children: React.ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -192,64 +190,31 @@ function AgentMessageFooter({
   );
 }
 
-interface TimelineMessageRowProps {
-  replyFoldMode?: ReplyFoldMode;
-  searchHit: boolean;
-  currentTurn: boolean;
-  firstUnreadView?: boolean;
-  onToggleBody: () => void;
+export interface TimelineMessageRowProps {
   message: Message;
   workRefs?: WorkCardRef[];
-  topicId: string;
-  topicExternalKey?: string;
-  agents: Agent[];
-  agentMap: Map<string, Agent>;
-  runtimeModelLine?: string;
-  runtimeModelBadge?: string;
-  runtimeEffortBadge?: string;
-  runtimeEffortTier?: EffortTier | null;
-  runtimeEffortOverridden?: boolean;
+  runtimeMeta?: AgentRuntimeMeta;
   agentRuntimeState?: ActiveAgentState;
-  works?: readonly Work[];
-  worksById?: Map<string, Work>;
   triggerMsg?: Message;
   directlyFollowsTrigger: boolean;
   isLead: boolean;
   isHighlighted: boolean;
   isCopied: boolean;
-  canRequestLogin: boolean;
-  onOpenFile: (fileRef: string) => void;
-  onFillComposer: (text: string) => void;
-  onSendFromVisual: (text: string) => void;
-  onCopyContent: (msgId: string, text: string) => void;
-  onCopyUserMessage?: (message: Message) => void;
-  onReuseUserMessage?: (message: Message) => void;
-  onJumpToMessage: (targetId: string) => void;
+  searchHit: boolean;
+  currentTurn: boolean;
+  firstUnreadView?: boolean;
   approval?: Approval;
-  onResolveApproval?: (
-    approvalId: string,
-    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
-  ) => Promise<void>;
-  onOpenWork: OpenWork;
-  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
-  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   spawnedTopics?: Topic[];
-  onSpawnFromMessage?: (message: Message) => void;
-  onSelectTopic?: (topicId: string) => void;
-  groupMembers?: readonly CatGroupMember[];
-  friendTargets?: readonly FriendDirectTarget[];
-  friendHostCatName?: string;
   humanDirectAlreadyResent?: boolean;
-  onContinueDirect?: (target: FriendDirectTarget) => void;
-  onRelayViaLocalCat?: (text: string) => void;
 }
 
 function resolveAgentMessageDisplay(
   props: TimelineMessageRowProps,
+  env: TimelineEnv,
   L: (zh: string, en: string) => string,
 ) {
   const m = props.message;
-  const ag = m.agentId ? props.agentMap.get(m.agentId) : undefined;
+  const ag = m.agentId ? env.agentMap.get(m.agentId) : undefined;
   const timelineBlocks = buildMessageTimeline(m);
   const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
   const trailingBlock = timelineBlocks.length > 0 ? timelineBlocks[timelineBlocks.length - 1] : null;
@@ -260,13 +225,14 @@ function resolveAgentMessageDisplay(
   const outTok = m.usage?.outputTokens ?? 0;
   const hasUsage = Boolean(m.usage && (inTok || outTok));
   const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
+  const meta = props.runtimeMeta;
   const msgRuntime = resolveMessageRuntime(m.usage, ag, undefined, {
-    line: props.runtimeModelLine ?? fallbackRuntime?.fullText ?? "",
-    modelBadge: props.runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
-    effortBadge: props.runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "",
+    line: meta?.line ?? fallbackRuntime?.fullText ?? "",
+    modelBadge: meta?.modelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
+    effortBadge: meta?.effortBadge ?? fallbackRuntime?.effortPart ?? "",
     effortTier:
-      props.runtimeEffortTier !== undefined ? props.runtimeEffortTier : (fallbackRuntime?.effortTier ?? null),
-    effortOverridden: Boolean(props.runtimeEffortOverridden),
+      meta?.effortTier !== undefined ? meta.effortTier : (fallbackRuntime?.effortTier ?? null),
+    effortOverridden: Boolean(meta?.effortOverridden),
   });
   const drawerModelLine = msgRuntime.isRerouted
     ? L(
@@ -278,7 +244,7 @@ function resolveAgentMessageDisplay(
     m,
     props.triggerMsg,
     props.directlyFollowsTrigger,
-    props.agentMap,
+    env.agentMap,
     L,
   );
   return {
@@ -308,10 +274,14 @@ function buildFallbackAgentAvatar(m: Message) {
 
 function AgentMessageTail({
   props,
+  env,
+  actions,
   view,
   silentHint,
 }: {
   props: TimelineMessageRowProps;
+  env: TimelineEnv;
+  actions: TimelineActions;
   view: ReturnType<typeof resolveAgentMessageDisplay>;
   silentHint?: string;
 }) {
@@ -327,8 +297,8 @@ function AgentMessageTail({
         hasUsage={view.hasUsage}
         inTok={view.inTok}
         outTok={view.outTok}
-        onCopyContent={props.onCopyContent}
-        onSpawnFromMessage={props.onSpawnFromMessage}
+        onCopyContent={actions.onCopyContent}
+        onSpawnFromMessage={env.canSpawnFromMessage ? actions.onSpawnFromMessage : undefined}
       />
       {view.isWaitingFirstToken && (
         <WaitingDots label={L("正在生成回复", "Generating reply")}>
@@ -339,24 +309,24 @@ function AgentMessageTail({
         m={m}
         ag={view.ag}
         workRefs={props.workRefs ?? []}
-        topicId={props.topicId}
-        agents={props.agents}
-        agentMap={props.agentMap}
-        works={props.works}
-        worksById={props.worksById}
+        topicId={env.topicId}
+        agents={env.agents}
+        agentMap={env.agentMap}
+        works={env.works}
+        worksById={props.workRefs ? env.worksById : undefined}
         approval={props.approval}
-        canRequestLogin={props.canRequestLogin}
+        canRequestLogin={env.canRequestLogin}
         isAuthError={Boolean(m.errorText && isAuthErrorText(m.errorText))}
         spawnedTopics={props.spawnedTopics}
-        onOpenFile={props.onOpenFile}
-        onOpenWork={props.onOpenWork}
-        onFillComposer={props.onFillComposer}
-        onSendFromVisual={props.onSendFromVisual}
-        onOpenLightbox={props.onOpenLightbox}
-        onToggleBody={props.onToggleBody}
-        onResolveApproval={props.onResolveApproval}
-        onRequestHarnessLogin={props.onRequestHarnessLogin}
-        onSelectTopic={props.onSelectTopic}
+        onOpenFile={actions.onOpenFile}
+        onOpenWork={actions.onOpenWork}
+        onFillComposer={actions.onFillComposer}
+        onSendFromVisual={actions.onSendFromVisual}
+        onOpenLightbox={actions.onOpenLightbox}
+        onToggleBody={actions.onToggleBody}
+        onResolveApproval={env.canResolveApproval ? actions.onResolveApproval : undefined}
+        onRequestHarnessLogin={env.canRequestLogin ? actions.onRequestHarnessLogin : undefined}
+        onSelectTopic={env.canSelectTopic ? actions.onSelectTopic : undefined}
       />
     </>
   );
@@ -364,14 +334,18 @@ function AgentMessageTail({
 
 function AgentMessageRow({
   props,
+  env,
+  actions,
   silentHint,
 }: {
   props: TimelineMessageRowProps;
+  env: TimelineEnv;
+  actions: TimelineActions;
   silentHint?: string;
 }) {
   const { L } = useI18n();
   const m = props.message;
-  const view = resolveAgentMessageDisplay(props, L);
+  const view = resolveAgentMessageDisplay(props, env, L);
 
   return (
     <article
@@ -399,132 +373,251 @@ function AgentMessageRow({
           showReplyRef={view.showReplyRef}
           triggerMsg={props.triggerMsg}
           replyRefLabel={view.replyRefLabel}
-          onJumpToMessage={props.onJumpToMessage}
+          onJumpToMessage={actions.onJumpToMessage}
         />
         <AgentTimelineBlocks
           m={m}
           timelineBlocks={view.timelineBlocks}
-          topicId={props.topicId}
-          agents={props.agents}
-          works={props.works}
+          topicId={env.topicId}
+          agents={env.agents}
+          works={env.works}
           drawerModelLine={view.drawerModelLine}
           silentHint={silentHint}
-          replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
+          replyFoldMode={env.replyFoldMode}
           currentTurn={props.currentTurn}
           firstUnreadView={Boolean(props.firstUnreadView)}
           searchHit={props.searchHit}
-          onToggleBody={props.onToggleBody}
-          onOpenFile={props.onOpenFile}
-          onOpenWork={props.onOpenWork}
-          onFillComposer={props.onFillComposer}
-          onSendFromVisual={props.onSendFromVisual}
-          onOpenLightbox={props.onOpenLightbox}
-          onJumpToMessage={props.onJumpToMessage}
+          onToggleBody={actions.onToggleBody}
+          onOpenFile={actions.onOpenFile}
+          onOpenWork={actions.onOpenWork}
+          onFillComposer={actions.onFillComposer}
+          onSendFromVisual={actions.onSendFromVisual}
+          onOpenLightbox={actions.onOpenLightbox}
+          onJumpToMessage={actions.onJumpToMessage}
         />
-        <AgentMessageTail props={props} view={view} silentHint={silentHint} />
+        <AgentMessageTail
+          props={props}
+          env={env}
+          actions={actions}
+          view={view}
+          silentHint={silentHint}
+        />
+      </div>
+    </article>
+  );
+}
+
+const EMPTY_MODEL_DETAILS: string[] = [];
+
+function GroupSpeakerRow({
+  props,
+  env,
+  actions,
+  group,
+}: {
+  props: TimelineMessageRowProps;
+  env: TimelineEnv;
+  actions: TimelineActions;
+  group: NormalizedGroupMessage;
+}) {
+  const { resolvedLocale } = useI18n();
+  const m = props.message;
+  const atts = m.attachments ?? [];
+  const isCat = group.kind === "cat";
+  const senderLabel = isCat ? group.catName : group.ownerName;
+  const metaText = isCat
+    ? `${formatGroupCatByline(group, resolvedLocale)} · ${formatTime(m.createdAt)}`
+    : formatTime(m.createdAt);
+
+  const mdContent = m.content ? (
+    <MarkdownContent
+      content={m.content}
+      topicId={env.topicId}
+      agents={env.agents}
+      works={env.works}
+      compact={!isCat}
+      onOpenFile={actions.onOpenFile}
+      onOpenWork={actions.onOpenWork}
+      onOpenLightbox={actions.onOpenLightbox}
+    />
+  ) : null;
+
+  const bodyEl = mdContent ? (
+    <CollapsibleMessageBody
+      blockKey={m.id}
+      foldMode={env.replyFoldMode}
+      settled={isSettled(m.status)}
+      streaming={false}
+      currentTurn={props.currentTurn}
+      firstView={Boolean(props.firstUnreadView)}
+      searchHit={props.searchHit}
+      onToggle={actions.onToggleBody}
+    >
+      {isCat ? <div className="msg-body">{mdContent}</div> : mdContent}
+    </CollapsibleMessageBody>
+  ) : null;
+
+  return (
+    <article
+      className={`msg-agent-row${props.isHighlighted ? " is-jump-highlight" : ""}`}
+      id={`msg-${m.id}`}
+      data-scroll-anchor={m.id}
+    >
+      {isCat ? (
+        <AgentAvatar agent={group.catAgent} size={AVATAR_SIZE.message} showHarnessCorner />
+      ) : (
+        <HumanAvatar
+          name={group.ownerName}
+          avatar={group.ownerAvatar}
+          seed={group.ownerSeed}
+          size={AVATAR_SIZE.message}
+          className="msg-peer-avatar"
+          title={group.ownerName}
+        />
+      )}
+      <div className="msg-agent-col">
+        <div className="msg-agent-head">
+          <div className="msg-agent-head-left">
+            <span className="msg-sender">{senderLabel}</span>
+            <span className="msg-meta">{metaText}</span>
+          </div>
+        </div>
+        {bodyEl && (isCat ? bodyEl : <div className="msg-peer-bubble">{bodyEl}</div>)}
+        {atts.length > 0 && (
+          <MessageAttachmentsStrip
+            attachments={atts}
+            onOpenFile={actions.onOpenFile}
+            onOpenLightbox={actions.onOpenLightbox}
+            className="msg-peer-atts"
+          />
+        )}
+        <AgentMessageFooter
+          m={m}
+          isCopied={props.isCopied}
+          hasMetaInfo={false}
+          modelDetails={EMPTY_MODEL_DETAILS}
+          hasUsage={false}
+          inTok={0}
+          outTok={0}
+          onCopyContent={actions.onCopyContent}
+          onSpawnFromMessage={env.canSpawnFromMessage ? actions.onSpawnFromMessage : undefined}
+        />
+        <SpawnedTopicLinks
+          topics={props.spawnedTopics}
+          onSelectTopic={env.canSelectTopic ? actions.onSelectTopic : undefined}
+        />
       </div>
     </article>
   );
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
+  const { resolvedLocale } = useI18n();
+  const env = useTimelineEnv();
+  const actions = useTimelineActions();
   const m = props.message;
-  const isFlatFriend = isFlatFriendTopicMessage(m, props.topicExternalKey);
-  const isAgentStreaming = !isFlatFriend && m.senderType === "agent" && m.status === "streaming";
+  const classified = classifyTimelineMessage(m, {
+    topicExternalKey: env.topicExternalKey,
+    groupMembers: env.groupMembers,
+    locale: resolvedLocale,
+  });
+  const isAgentStreaming = classified.kind === "agent" && m.status === "streaming";
   const agentLastEventMs = isAgentStreaming
     ? resolveAgentLastEventMs(props.agentRuntimeState, m)
     : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
 
-  if (isFlatFriend) {
+  if (classified.kind === "friend_glass") {
     return (
       <FriendGlassBoxRow
         m={m}
-        topicId={props.topicId}
-        agents={props.agents}
-        agentMap={props.agentMap}
+        topicId={env.topicId}
+        agents={env.agents}
+        agentMap={env.agentMap}
         isHighlighted={props.isHighlighted}
-        onOpenFile={props.onOpenFile}
-        onOpenWork={props.onOpenWork}
-        onFillComposer={props.onFillComposer}
+        onOpenFile={actions.onOpenFile}
+        onOpenWork={actions.onOpenWork}
+        onFillComposer={actions.onFillComposer}
       />
     );
   }
 
-  if (m.senderType === "user") {
+  if (classified.kind === "user") {
     return (
       <UserMessageRow
         m={m}
-        topicId={props.topicId}
-        agents={props.agents}
-        works={props.works}
+        topicId={env.topicId}
+        agents={env.agents}
+        works={env.works}
         isHighlighted={props.isHighlighted}
         isCopied={props.isCopied}
-        onOpenFile={props.onOpenFile}
-        onOpenWork={props.onOpenWork}
-        onOpenLightbox={props.onOpenLightbox}
-        onCopyContent={props.onCopyContent}
-        onCopyUserMessage={props.onCopyUserMessage}
-        onReuseUserMessage={props.onReuseUserMessage}
+        onOpenFile={actions.onOpenFile}
+        onOpenWork={actions.onOpenWork}
+        onOpenLightbox={actions.onOpenLightbox}
+        onCopyContent={actions.onCopyContent}
+        onCopyUserMessage={actions.onCopyUserMessage}
+        onReuseUserMessage={actions.onReuseUserMessage}
         spawnedTopics={props.spawnedTopics}
-        onSpawnFromMessage={props.onSpawnFromMessage}
-        onSelectTopic={props.onSelectTopic}
-        friendTargets={props.friendTargets}
-        friendHostCatName={props.friendHostCatName}
+        onSpawnFromMessage={env.canSpawnFromMessage ? actions.onSpawnFromMessage : undefined}
+        onSelectTopic={env.canSelectTopic ? actions.onSelectTopic : undefined}
+        friendTargets={env.friendTargets}
+        friendHostCatName={env.friendHostCatName}
         humanDirectAlreadyResent={props.humanDirectAlreadyResent}
-        onContinueDirect={props.onContinueDirect}
-        onRelayViaLocalCat={props.onRelayViaLocalCat}
+        onContinueDirect={env.canContinueDirect ? actions.onContinueDirect : undefined}
+        onRelayViaLocalCat={env.canRelayViaLocalCat ? actions.onRelayViaLocalCat : undefined}
       />
     );
   }
-  if (m.senderType === "event") {
+  if (classified.kind === "group_cat" || classified.kind === "group_human") {
+    return <GroupSpeakerRow props={props} env={env} actions={actions} group={classified.group} />;
+  }
+  if (classified.kind === "event") {
     return (
       <EventMessageRow
         m={m}
-        topicId={props.topicId}
-        agents={props.agents}
-        groupMembers={props.groupMembers}
-        works={props.works}
+        topicId={env.topicId}
+        agents={env.agents}
+        works={env.works}
         isHighlighted={props.isHighlighted}
-        onOpenFile={props.onOpenFile}
-        onOpenWork={props.onOpenWork}
-        onOpenLightbox={props.onOpenLightbox}
+        onOpenFile={actions.onOpenFile}
+        onOpenWork={actions.onOpenWork}
+        onOpenLightbox={actions.onOpenLightbox}
       />
     );
   }
-  if (m.senderType === "schedule") {
+  if (classified.kind === "schedule") {
     return (
       <ScheduleMessageRow
         m={m}
-        topicId={props.topicId}
-        agents={props.agents}
-        works={props.works}
+        topicId={env.topicId}
+        agents={env.agents}
+        works={env.works}
         isHighlighted={props.isHighlighted}
-        onOpenFile={props.onOpenFile}
-        onOpenWork={props.onOpenWork}
-        onOpenLightbox={props.onOpenLightbox}
+        onOpenFile={actions.onOpenFile}
+        onOpenWork={actions.onOpenWork}
+        onOpenLightbox={actions.onOpenLightbox}
       />
     );
   }
-  if (m.senderType === "system") {
+  if (classified.kind === "system") {
     return (
       <SystemMessageRow
         m={m}
         workRefs={props.workRefs ?? []}
-        topicId={props.topicId}
-        agents={props.agents}
-        agentMap={props.agentMap}
-        works={props.works}
-        worksById={props.worksById}
+        topicId={env.topicId}
+        agents={env.agents}
+        agentMap={env.agentMap}
+        works={env.works}
+        worksById={props.workRefs ? env.worksById : undefined}
         isHighlighted={props.isHighlighted}
-        onOpenFile={props.onOpenFile}
-        onFillComposer={props.onFillComposer}
-        onOpenWork={props.onOpenWork}
-        onOpenLightbox={props.onOpenLightbox}
+        onOpenFile={actions.onOpenFile}
+        onFillComposer={actions.onFillComposer}
+        onOpenWork={actions.onOpenWork}
+        onOpenLightbox={actions.onOpenLightbox}
         approval={props.approval}
-        onResolveApproval={props.onResolveApproval}
+        onResolveApproval={env.canResolveApproval ? actions.onResolveApproval : undefined}
       />
     );
   }
-  return <AgentMessageRow props={props} silentHint={silentHint} />;
+  return <AgentMessageRow props={props} env={env} actions={actions} silentHint={silentHint} />;
 });

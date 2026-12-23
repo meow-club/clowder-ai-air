@@ -33,7 +33,8 @@ type GroupIncomingDelivery struct {
 	IsRenameOrSystem  bool
 }
 
-// EnsureGroupTopic lazily creates (or unarchives) the dedicated conversation topic for a cat group.
+// EnsureGroupTopic lazily creates (or unarchives) the dedicated conversation topic for a cat group,
+// and self-heals cat_groups.topic_id if it drifted from the resolved topic.
 func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string) (store.Topic, error) {
 	key := store.GroupTopicExternalKey(groupID)
 	if existing, err := e.store.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
@@ -45,6 +46,7 @@ func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string
 				e.broker.Publish(GlobalTopicKey, SSEEvent{Type: "topic_updated", Data: existing})
 			}
 		}
+		e.reconcileGroupTopicBinding(ctx, groupID, existing.ID)
 		return existing, nil
 	}
 	title := strings.TrimSpace(groupName)
@@ -59,12 +61,41 @@ func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string
 	}, nil)
 	if err != nil {
 		if existing, gerr := e.store.GetTopicByExternalKey(ctx, key); gerr == nil && existing.ID != "" {
+			e.reconcileGroupTopicBinding(ctx, groupID, existing.ID)
 			return existing, nil
 		}
 		return store.Topic{}, err
 	}
+	e.reconcileGroupTopicBinding(ctx, groupID, created.ID)
 	e.broker.Publish(GlobalTopicKey, SSEEvent{Type: "topic_created", Data: created})
 	return created, nil
+}
+
+func (e *Engine) reconcileGroupTopicBinding(ctx context.Context, groupID, topicID string) {
+	if updated, err := e.store.UpdateCatGroupTopicID(ctx, groupID, topicID); err == nil && updated {
+		e.notifyGroupTopicRebound(ctx, groupID, topicID)
+	}
+}
+
+// clearGroupAttentionOnRead auto-clears `needs_reply` / `error` state when the user has
+// read a cat-group topic up to its latest message, matching group-chat "read to clear @me"
+// semantics without reordering the sidebar. Pending structured approvals remain in Inbox.
+func (e *Engine) clearGroupAttentionOnRead(ctx context.Context, tp store.Topic) store.Topic {
+	if !store.IsGroupTopicExternalKey(tp.ExternalKey) || tp.UnreadCount > 0 {
+		return tp
+	}
+	if tp.Status != store.TopicNeedsReply && tp.Status != store.TopicError && strings.TrimSpace(tp.NeedsReplyNote) == "" {
+		return tp
+	}
+	nextStatus := store.TopicIdle
+	if len(e.ActiveAgents(tp.ID)) > 0 {
+		nextStatus = store.TopicWorking
+	}
+	cleared, err := e.store.ClearTopicAttentionQuiet(ctx, tp.ID, nextStatus)
+	if err != nil {
+		return tp
+	}
+	return cleared
 }
 
 // PostGroupHumanMessage persists a locally sent human group message (already accepted by the hub with seq)
@@ -242,11 +273,15 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 		}
 	}
 
+	fromLabel := sanitizeFriendPromptLabel(sourceMsg.SenderName, 48)
+	if fromLabel == "" {
+		fromLabel = "群友"
+	}
 	promptText := fmt.Sprintf(
 		"<group_message group=%q from=%q>\n%s\n</group_message>\n\n（群内有人 @ 了你，请直接给出简洁有用的答复；你在本机调用工具的过程仅本机可见，不会上传群服；如果你做完需要群里另一只猫继续接力，直接在回复里写 @对方主人名/猫名 即可。）",
 		sanitizeFriendPromptLabel(groupName, 48),
-		sourceMsg.SenderName,
-		strings.TrimSpace(sourceMsg.Content),
+		fromLabel,
+		escapeExternalEventBody(strings.TrimSpace(sourceMsg.Content)),
 	)
 	trigger := sourceMsg
 	trigger.Content = promptText
@@ -255,7 +290,7 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 		if !ok {
 			continue
 		}
-		e.steerOrEnqueueFriendMessage(topicID, ag.ID, trigger, 0, promptText)
+		e.steerOrEnqueueFriendMessage(topicID, ag.ID, false, trigger, 0, promptText)
 	}
 }
 

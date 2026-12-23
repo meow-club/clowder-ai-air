@@ -979,6 +979,22 @@
   flex-shrink: 0;
 }
 
+.mention-quota-tag {
+  font-size: 0.71429rem;
+  font-weight: 500;
+  line-height: 15px;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  color: var(--amber);
+  background: var(--amber-tint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mention-item.is-quota-exhausted .mention-member-left > :first-child {
+  opacity: 0.62;
+}
+
 .mention-friend-ico {
   color: var(--blue);
   opacity: 0.78;

@@ -24,22 +24,30 @@ const fileTransferTimeout = 60 * time.Second
 // UploadGroupFile streams a local file through AES-256-GCM encryption and uploads the opaque
 // ciphertext blob to the group's relay hub, returning the E2EE reference for message embedding.
 func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, displayName, mimeType string) (GroupFileRef, error) {
+	if !IsSafeGroupIdentifier(groupID) {
+		return GroupFileRef{}, ErrInvalidGroupIdentifier
+	}
 	g, err := m.store.GetCatGroup(ctx, groupID)
 	if err != nil {
 		return GroupFileRef{}, err
 	}
+	if !IsSafeGroupIdentifier(g.ID) {
+		return GroupFileRef{}, ErrInvalidGroupIdentifier
+	}
 	if m.relayMgr == nil || m.relayMgr.Identity() == nil {
 		return GroupFileRef{}, errors.New("relay identity unavailable")
 	}
-	base := strings.TrimRight(strings.TrimSpace(g.HubURL), "/")
-	if base == "" {
-		base = m.defaultHubURL()
-	}
-	if base == "" {
-		return GroupFileRef{}, errors.New("未配置群服中继地址")
+	base, err := m.validateHubURL(g.HubURL)
+	if err != nil {
+		return GroupFileRef{}, err
 	}
 
-	src, err := os.Open(localPath)
+	realPath, err := m.ValidateUploadPath(localPath)
+	if err != nil {
+		return GroupFileRef{}, err
+	}
+
+	src, err := os.Open(realPath)
 	if err != nil {
 		return GroupFileRef{}, err
 	}
@@ -69,21 +77,19 @@ func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, 
 
 	uploadCtx, cancel := context.WithTimeout(ctx, fileTransferTimeout)
 	defer cancel()
-	reqPath := "/relay/rooms/" + g.ID + "/files"
+	reqPath := "/relay/rooms/" + url.PathEscape(g.ID) + "/files"
 	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, base+reqPath, tmpEnc)
 	if err != nil {
 		return GroupFileRef{}, err
 	}
 	req.ContentLength = encRes.CipherSize
 	req.Header.Set("Content-Type", "application/octet-stream")
-	if tok := m.relayMgr.RelayAuthToken(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
+	m.attachHubAuth(req, base)
 	if err := relay.SignRoomRequest(req, m.relayMgr.Identity(), encRes.CipherHash); err != nil {
 		return GroupFileRef{}, err
 	}
 
-	client := &http.Client{Timeout: fileTransferTimeout}
+	client := m.hubHTTPClient(base, fileTransferTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return GroupFileRef{}, err
@@ -97,10 +103,13 @@ func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, 
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		return GroupFileRef{}, err
 	}
+	if !IsSafeGroupIdentifier(meta.FileID) {
+		return GroupFileRef{}, ErrInvalidGroupIdentifier
+	}
 
 	safeName := SanitizeFileName(displayName)
 	if displayName == "" {
-		safeName = SanitizeFileName(filepath.Base(localPath))
+		safeName = SanitizeFileName(filepath.Base(realPath))
 	}
 	if strings.TrimSpace(mimeType) == "" {
 		mimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(safeName)))
@@ -108,13 +117,13 @@ func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, 
 			mimeType = "application/octet-stream"
 		}
 	}
-	isImage := strings.HasPrefix(strings.ToLower(mimeType), "image/")
+	isImage := IsSafeGroupImageMIME(mimeType)
 	isText := strings.HasPrefix(strings.ToLower(mimeType), "text/") ||
 		strings.Contains(strings.ToLower(mimeType), "json") ||
 		strings.Contains(strings.ToLower(mimeType), "xml")
 
 	ref := GroupFileRef{
-		FileID:     meta.FileID,
+		FileID:     strings.TrimSpace(meta.FileID),
 		Name:       safeName,
 		MimeType:   mimeType,
 		Size:       encRes.PlainSize,
@@ -123,7 +132,7 @@ func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, 
 		NonceB64:   encRes.NonceB64,
 		IsImage:    isImage,
 		IsText:     isText,
-		LocalPath:  localPath,
+		LocalPath:  realPath,
 	}
 	if g.TopicID != "" {
 		m.saveFileRefs(g.TopicID, []GroupFileRef{ref})
@@ -134,9 +143,15 @@ func (m *GroupManager) UploadGroupFile(ctx context.Context, groupID, localPath, 
 // DownloadGroupFile lazily downloads and decrypts a group file into the group's sandboxed
 // attachment directory, returning a ready-to-use store.Attachment with local path and preview URL.
 func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID string) (store.Attachment, error) {
+	if !IsSafeGroupIdentifier(groupID) || !IsSafeGroupIdentifier(fileID) {
+		return store.Attachment{}, ErrInvalidGroupIdentifier
+	}
 	g, err := m.store.GetCatGroup(ctx, groupID)
 	if err != nil {
 		return store.Attachment{}, err
+	}
+	if !IsSafeGroupIdentifier(g.ID) {
+		return store.Attachment{}, ErrInvalidGroupIdentifier
 	}
 	if g.TopicID == "" {
 		return store.Attachment{}, errors.New("group topic missing")
@@ -145,8 +160,12 @@ func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID st
 	if !ok {
 		return store.Attachment{}, errors.New("未找到该群文件的密钥记录")
 	}
-	destPath := m.localFilePath(g.TopicID, ref.FileID, ref.Name)
+	destPath, err := m.localFilePath(g.TopicID, ref.FileID, ref.Name)
+	if err != nil {
+		return store.Attachment{}, err
+	}
 	attURL := fmt.Sprintf("/api/v1/groups/%s/files/%s", url.PathEscape(g.ID), url.PathEscape(ref.FileID))
+	safeIsImage := ref.IsImage && IsSafeGroupImageMIME(ref.MimeType)
 
 	// Cache hit: already downloaded & verified on disk.
 	if info, serr := os.Stat(destPath); serr == nil && info.Size() >= 0 {
@@ -156,7 +175,7 @@ func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID st
 			MimeType: ref.MimeType,
 			Size:     info.Size(),
 			Path:     destPath,
-			IsImage:  ref.IsImage,
+			IsImage:  safeIsImage,
 			IsText:   ref.IsText,
 			Lines:    ref.Lines,
 			URL:      attURL,
@@ -166,29 +185,24 @@ func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID st
 	if m.relayMgr == nil || m.relayMgr.Identity() == nil {
 		return store.Attachment{}, errors.New("relay identity unavailable")
 	}
-	base := strings.TrimRight(strings.TrimSpace(g.HubURL), "/")
-	if base == "" {
-		base = m.defaultHubURL()
-	}
-	if base == "" {
-		return store.Attachment{}, errors.New("未配置群服中继地址")
+	base, err := m.validateHubURL(g.HubURL)
+	if err != nil {
+		return store.Attachment{}, err
 	}
 
 	dlCtx, cancel := context.WithTimeout(ctx, fileTransferTimeout)
 	defer cancel()
-	reqPath := "/relay/rooms/" + g.ID + "/files/" + ref.FileID
+	reqPath := "/relay/rooms/" + url.PathEscape(g.ID) + "/files/" + url.PathEscape(ref.FileID)
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, base+reqPath, nil)
 	if err != nil {
 		return store.Attachment{}, err
 	}
-	if tok := m.relayMgr.RelayAuthToken(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
+	m.attachHubAuth(req, base)
 	if err := relay.SignRoomRequest(req, m.relayMgr.Identity(), ""); err != nil {
 		return store.Attachment{}, err
 	}
 
-	client := &http.Client{Timeout: fileTransferTimeout}
+	client := m.hubHTTPClient(base, fileTransferTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return store.Attachment{}, err
@@ -230,7 +244,7 @@ func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID st
 		MimeType: ref.MimeType,
 		Size:     plainBytes,
 		Path:     destPath,
-		IsImage:  ref.IsImage,
+		IsImage:  safeIsImage,
 		IsText:   ref.IsText,
 		Lines:    ref.Lines,
 		URL:      attURL,
@@ -241,11 +255,11 @@ func (m *GroupManager) DownloadGroupFile(ctx context.Context, groupID, fileID st
 // Images auto-fetch and decrypt via GET /api/v1/groups/{id}/files/{fileId}; non-images download on demand.
 func BuildLazyAttachment(groupID string, ref GroupFileRef) store.Attachment {
 	return store.Attachment{
-		ID:       ref.FileID,
+		ID:       strings.TrimSpace(ref.FileID),
 		Name:     SanitizeFileName(ref.Name),
 		MimeType: ref.MimeType,
 		Size:     ref.Size,
-		IsImage:  ref.IsImage,
+		IsImage:  ref.IsImage && IsSafeGroupImageMIME(ref.MimeType),
 		IsText:   ref.IsText,
 		Lines:    ref.Lines,
 		URL:      fmt.Sprintf("/api/v1/groups/%s/files/%s", url.PathEscape(strings.TrimSpace(groupID)), url.PathEscape(strings.TrimSpace(ref.FileID))),

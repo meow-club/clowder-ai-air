@@ -246,7 +246,9 @@ func (h *acpRunHandle) startInitialPrompt(fullPrompt []map[string]any) {
 func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func(), seq uint64) {
 	res := <-ch
 	var callErr error
-	if res.Err != "" {
+	if res.closed {
+		callErr = ErrSteerClosed
+	} else if res.Err != "" {
 		callErr = fmt.Errorf("%s", res.Err)
 	}
 

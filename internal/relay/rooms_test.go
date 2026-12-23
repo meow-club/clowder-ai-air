@@ -227,3 +227,154 @@ func TestRelayRoomsOwnerlessLifecycleAndFiles(t *testing.T) {
 		t.Fatalf("expected room blob dir removed on dissolve, err=%v", err)
 	}
 }
+
+func TestRelayRoomsSecurityHardening(t *testing.T) {
+	t.Parallel()
+
+	roomsDir := t.TempDir()
+	hub := NewHub("", nil, "test-rooms-security")
+	if err := hub.EnableRooms(roomsDir); err != nil {
+		t.Fatalf("enable rooms: %v", err)
+	}
+	defer hub.Close()
+
+	srv := httptest.NewServer(hub.Handler())
+	defer srv.Close()
+
+	idA, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create room as A.
+	resp := doSignedRoomReq(t, srv.URL, idA, http.MethodPost, "/relay/rooms", []byte(`{}`))
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create room status = %d", resp.StatusCode)
+	}
+	var created RoomSummary
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// P2-1: Exact signature replay must be rejected (401) on both write and read endpoints.
+	msgBytes := []byte(`{"msgId":"gm_replay_1","epoch":1,"ct":"YWJj"}`)
+	msgSum := sha256.Sum256(msgBytes)
+	msgHash := hex.EncodeToString(msgSum[:])
+	req1, _ := http.NewRequest(http.MethodPost, srv.URL+"/relay/rooms/"+created.RoomID+"/messages", bytes.NewReader(msgBytes))
+	if err := SignRoomRequest(req1, idA, msgHash); err != nil {
+		t.Fatal(err)
+	}
+	replayHeaders := req1.Header.Clone()
+	r1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("first signed request status = %d, want 200", r1.StatusCode)
+	}
+
+	req2, _ := http.NewRequest(http.MethodPost, srv.URL+"/relay/rooms/"+created.RoomID+"/messages", bytes.NewReader(msgBytes))
+	req2.Header = replayHeaders.Clone()
+	r2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed signed request status = %d, want 401", r2.StatusCode)
+	}
+
+	// P2-2: File upload requires valid X-Clowder-Body-Sha256 and leaves ZERO orphaned files or DB rows on mismatch.
+	noHashReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/relay/rooms/"+created.RoomID+"/files", bytes.NewReader([]byte("payload")))
+	if err := SignRoomRequest(noHashReq, idA, ""); err != nil {
+		t.Fatal(err)
+	}
+	rNoHash, err := http.DefaultClient.Do(noHashReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rNoHash.Body.Close()
+	if rNoHash.StatusCode != http.StatusBadRequest {
+		t.Fatalf("upload without body hash status = %d, want 400", rNoHash.StatusCode)
+	}
+
+	wrongHash := hex.EncodeToString(make([]byte, 32))
+	badHashReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/relay/rooms/"+created.RoomID+"/files", bytes.NewReader([]byte("actual-body-bytes")))
+	if err := SignRoomRequest(badHashReq, idA, wrongHash); err != nil {
+		t.Fatal(err)
+	}
+	rBadHash, err := http.DefaultClient.Do(badHashReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rBadHash.Body.Close()
+	if rBadHash.StatusCode != http.StatusBadRequest {
+		t.Fatalf("upload with mismatched hash status = %d, want 400", rBadHash.StatusCode)
+	}
+	// Verify zero orphaned DB rows and zero orphaned blob files on disk.
+	var dbFileCount int
+	if err := hub.rooms.db.QueryRow(`SELECT COUNT(*) FROM room_files WHERE room_id = ?`, created.RoomID).Scan(&dbFileCount); err != nil {
+		t.Fatal(err)
+	}
+	if dbFileCount != 0 {
+		t.Fatalf("orphaned room_files rows = %d, want 0", dbFileCount)
+	}
+	if entries, err := os.ReadDir(filepath.Join(roomsDir, "blobs", created.RoomID)); err == nil && len(entries) != 0 {
+		t.Fatalf("orphaned blob files on disk = %d, want 0", len(entries))
+	}
+
+	// P2-3: RoomStore.AddMember must NOT overwrite an existing member's sealed_invite.
+	addB, _ := json.Marshal(map[string]string{
+		"deviceId":     idB.DeviceID(),
+		"signPub":      B64U(idB.PublicBytes()),
+		"sealedInvite": "initial-invite-for-b",
+	})
+	resp = doSignedRoomReq(t, srv.URL, idA, http.MethodPost, "/relay/rooms/"+created.RoomID+"/members", addB)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("add B status = %d", resp.StatusCode)
+	}
+	// B tries to overwrite existing member A's sealed_invite (which is empty because A created the room).
+	overwriteA, _ := json.Marshal(map[string]string{
+		"deviceId":     idA.DeviceID(),
+		"signPub":      B64U(idA.PublicBytes()),
+		"sealedInvite": "OVERWRITTEN_BY_B",
+	})
+	resp = doSignedRoomReq(t, srv.URL, idB, http.MethodPost, "/relay/rooms/"+created.RoomID+"/members", overwriteA)
+	var ovRes struct {
+		Added bool `json:"added"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&ovRes)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || ovRes.Added {
+		t.Fatalf("overwrite existing member status=%d added=%v, want 200/false", resp.StatusCode, ovRes.Added)
+	}
+	var aInvite string
+	if err := hub.rooms.db.QueryRow(`SELECT sealed_invite FROM room_members WHERE room_id = ? AND device_id = ?`, created.RoomID, idA.DeviceID()).Scan(&aInvite); err != nil {
+		t.Fatal(err)
+	}
+	if aInvite != "" {
+		t.Fatalf("member A sealed_invite was overwritten to %q, want empty", aInvite)
+	}
+	// B also cannot overwrite its own or another existing member's sealed_invite.
+	overwriteB, _ := json.Marshal(map[string]string{
+		"deviceId":     idB.DeviceID(),
+		"signPub":      B64U(idB.PublicBytes()),
+		"sealedInvite": "OVERWRITTEN_B",
+	})
+	resp = doSignedRoomReq(t, srv.URL, idA, http.MethodPost, "/relay/rooms/"+created.RoomID+"/members", overwriteB)
+	resp.Body.Close()
+	var bInvite string
+	if err := hub.rooms.db.QueryRow(`SELECT sealed_invite FROM room_members WHERE room_id = ? AND device_id = ?`, created.RoomID, idB.DeviceID()).Scan(&bInvite); err != nil {
+		t.Fatal(err)
+	}
+	if bInvite != "initial-invite-for-b" {
+		t.Fatalf("member B sealed_invite was overwritten to %q, want initial-invite-for-b", bInvite)
+	}
+}

@@ -15,6 +15,7 @@ import type { Agent, Approval, Attachment, Message, Work } from "../../lib/api";
 import { formatLocaleTag, useI18n } from "../../lib/i18n";
 import { humanizeCron } from "../../lib/scheduleCron";
 import { getUserPrimaryCopyMode } from "../../lib/messageCopy";
+import { isLocalGroupFile } from "../../lib/mobileSheet";
 import { buildMessageTimeline } from "../../lib/messageTimeline";
 import type { EffortTier } from "../../lib/topicEffort";
 import { collectMessageWorkRefs } from "../../lib/works";
@@ -77,20 +78,24 @@ export interface MobileUserMessageProps {
   onCopyUserMsg: (atts: Attachment[]) => void;
 }
 
-function MobileUserAttachments({
-  imageAtts,
-  fileAtts,
+export function MobileMessageAttachments({
+  attachments,
   onOpenLightbox,
   onOpenFile,
   onCopyText,
 }: {
-  imageAtts: Attachment[];
-  fileAtts: Attachment[];
+  attachments: readonly Attachment[];
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onOpenFile: (path: string) => void;
   onCopyText: (text: string) => void;
 }) {
   const { L } = useI18n();
+  const imageAtts: Attachment[] = [];
+  const fileAtts: Attachment[] = [];
+  for (const att of attachments) {
+    if (att.isImage && att.url && !isLocalGroupFile(att.url)) imageAtts.push(att);
+    else fileAtts.push(att);
+  }
   return (
     <>
       {imageAtts.length > 0 && (
@@ -113,13 +118,16 @@ function MobileUserAttachments({
             <button
               key={a.id}
               type="button"
+              disabled={isLocalGroupFile(a.url) && !a.path}
               className="m-user-att-chip"
               onClick={() => (a.path ? onOpenFile(a.path) : onCopyText(a.name))}
             >
               <FileText size={12.5} />
               <span className="m-user-att-chip-name">{a.name}</span>
               <span className="m-user-att-chip-meta">
-                {a.lines && a.lines > 0
+                {isLocalGroupFile(a.url) && !a.path
+                  ? L("请在电脑端查看", "View on desktop")
+                  : a.lines && a.lines > 0
                   ? L(`${a.lines} 行`, `${a.lines} ${a.lines === 1 ? "line" : "lines"}`)
                   : formatAttSize(a.size)}
               </span>
@@ -147,16 +155,13 @@ export function MobileUserMessage({
 }: MobileUserMessageProps) {
   const { L } = useI18n();
   const atts: Attachment[] = msg.attachments ?? [];
-  const imageAtts = atts.filter((a) => a.isImage && a.url);
-  const fileAtts = atts.filter((a) => !a.isImage || !a.url);
   const canCopyUserMessage = getUserPrimaryCopyMode(msg.content, atts) !== "none";
 
   return (
     <div className="m-msg-user-wrap" id={`msg-${msg.id}`}>
       <div className="m-msg-user">
-        <MobileUserAttachments
-          imageAtts={imageAtts}
-          fileAtts={fileAtts}
+        <MobileMessageAttachments
+          attachments={atts}
           onOpenLightbox={onOpenLightbox}
           onOpenFile={onOpenFile}
           onCopyText={onCopyText}

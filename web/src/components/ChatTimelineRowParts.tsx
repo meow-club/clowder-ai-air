@@ -34,7 +34,6 @@ import {
   rememberCopiedUserMessage,
   writeTextToClipboard,
 } from "../lib/messageCopy";
-import { openWebLink } from "../lib/openRouter";
 import { useUserProfile } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { HumanAvatar } from "../ui/HumanAvatar";
@@ -344,6 +343,15 @@ function UserAttachmentFiles({
           : a.path
             ? L("复制文件路径", "Copy file path")
             : L("复制文件名", "Copy file name");
+        const chipInner = (
+          <>
+            <FileText size={13} className="msg-att-chip-ico" />
+            <span className="msg-att-chip-name">{a.name}</span>
+            <span className="msg-att-chip-meta">
+              {a.lines && a.lines > 0 ? L(`${a.lines} 行`, `${a.lines} lines`) : formatAttSize(a.size)}
+            </span>
+          </>
+        );
         return (
           <div
             key={a.id}
@@ -357,28 +365,32 @@ function UserAttachmentFiles({
               });
             }}
           >
-            <button
-              type="button"
-              className="msg-att-chip-main"
-              title={
-                canOpenInViewer
-                  ? L(`点击打开 ${a.name}（右键更多操作）`, `Open ${a.name} (right-click for more)`)
-                  : `${a.name} (${formatAttSize(a.size)})`
-              }
-              onClick={() => {
-                if (canOpenInViewer && a.path) {
-                  onOpenFile(a.path);
-                } else if (a.url) {
-                  void openWebLink(a.url, { allowLocalPath: true });
-                }
-              }}
-            >
-              <FileText size={13} className="msg-att-chip-ico" />
-              <span className="msg-att-chip-name">{a.name}</span>
-              <span className="msg-att-chip-meta">
-                {a.lines && a.lines > 0 ? L(`${a.lines} 行`, `${a.lines} lines`) : formatAttSize(a.size)}
+            {canOpenInViewer && a.path ? (
+              <button
+                type="button"
+                className="msg-att-chip-main"
+                title={L(
+                  `点击打开 ${a.name}（右键更多操作）`,
+                  `Open ${a.name} (right-click for more)`,
+                )}
+                onClick={() => onOpenFile(a.path!)}
+              >
+                {chipInner}
+              </button>
+            ) : downloadHref ? (
+              <a
+                href={downloadHref}
+                download={a.name}
+                className="msg-att-chip-main"
+                title={L(`点击下载 ${a.name}`, `Download ${a.name}`)}
+              >
+                {chipInner}
+              </a>
+            ) : (
+              <span className="msg-att-chip-main" title={`${a.name} (${formatAttSize(a.size)})`}>
+                {chipInner}
               </span>
-            </button>
+            )}
             <button
               type="button"
               className={`msg-att-chip-copy${isAttCopied ? " is-copied" : ""}`}
@@ -403,6 +415,41 @@ function UserAttachmentFiles({
       })}
     </div>
   );
+}
+
+export function MessageAttachmentsStrip({
+  attachments,
+  onOpenFile,
+  onOpenLightbox,
+  className,
+}: {
+  attachments: Attachment[];
+  onOpenFile: (fileRef: string) => void;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
+  className?: string;
+}) {
+  const { copiedAttId, handleCopyImageAttachment, handleCopyFileAttachment } =
+    useAttachmentCopyFeedback();
+  if (attachments.length === 0) return null;
+  const imgAtts = attachments.filter((a) => a.isImage && a.url);
+  const fileAtts = attachments.filter((a) => !a.isImage || !a.url);
+  const content = (
+    <>
+      <UserAttachmentImages
+        imgAtts={imgAtts}
+        copiedAttId={copiedAttId}
+        onOpenLightbox={onOpenLightbox}
+        onCopyImage={handleCopyImageAttachment}
+      />
+      <UserAttachmentFiles
+        fileAtts={fileAtts}
+        copiedAttId={copiedAttId}
+        onOpenFile={onOpenFile}
+        onCopyFile={handleCopyFileAttachment}
+      />
+    </>
+  );
+  return className ? <div className={className}>{content}</div> : content;
 }
 
 function UserMessageActions({
@@ -623,11 +670,7 @@ export function UserMessageRow(props: UserMessageRowProps) {
   const { m, topicId, agents, works, isHighlighted, isCopied } = props;
   const { L } = useI18n();
   const { userProfile } = useUserProfile();
-  const { copiedAttId, handleCopyImageAttachment, handleCopyFileAttachment } =
-    useAttachmentCopyFeedback();
   const atts: Attachment[] = m.attachments ?? [];
-  const imgAtts = atts.filter((a) => a.isImage && a.url);
-  const fileAtts = atts.filter((a) => !a.isImage || !a.url);
   const copyMode = getUserPrimaryCopyMode(m.content, atts);
   const primaryCopyTitle =
     copyMode === "single-image"
@@ -680,17 +723,10 @@ export function UserMessageRow(props: UserMessageRowProps) {
         />
         <div className="msg-user-main">
           <div className={bubbleClass}>
-            <UserAttachmentImages
-              imgAtts={imgAtts}
-              copiedAttId={copiedAttId}
-              onOpenLightbox={props.onOpenLightbox}
-              onCopyImage={handleCopyImageAttachment}
-            />
-            <UserAttachmentFiles
-              fileAtts={fileAtts}
-              copiedAttId={copiedAttId}
+            <MessageAttachmentsStrip
+              attachments={atts}
               onOpenFile={props.onOpenFile}
-              onCopyFile={handleCopyFileAttachment}
+              onOpenLightbox={props.onOpenLightbox}
             />
             {m.content && (
               <MarkdownContent

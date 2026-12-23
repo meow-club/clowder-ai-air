@@ -30,10 +30,25 @@ var (
 	reCardExtract = regexp.MustCompile(`(?i)clowder-card://([A-Za-z0-9_-]+)`)
 	// Grouped 4x4 hex ID, optionally prefixed with CAT- or separated by -, ·, spaces, etc.
 	reGroupedFriendID = regexp.MustCompile(`(?i)(?:^|[^0-9A-F])(?:CAT[\s\-·–—]?)?([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})(?:$|[^0-9A-F])`)
+	// Standalone grouped 4x4 hex ID (exact input, used to detect strict ID-only lookup queries).
+	reGroupedFriendIDExact = regexp.MustCompile(`(?i)^(?:CAT[\s\-·–—]?)?[0-9A-F]{4}[\s\-·–—]+[0-9A-F]{4}[\s\-·–—]+[0-9A-F]{4}[\s\-·–—]+[0-9A-F]{4}$`)
 	// Standalone 16-hex device ID (exact input or after explicit label/prefix).
 	reRawFriendIDExact = regexp.MustCompile(`(?i)^(?:(?:clowder-id:|cat-))?([0-9A-F]{16})$`)
 	reRawFriendIDLabel = regexp.MustCompile(`(?i)(?:clowder-id:|猫咖号\s*[:：]\s*|friend\s*id\s*[:：]\s*)([0-9A-F]{16})(?:$|[^0-9A-F])`)
+	// Exact formatted fingerprint (e.g. "AB12 CD34 EF56 7890" or "AB12:CD34:EF56:7890").
+	reFingerprintExact = regexp.MustCompile(`(?i)^[0-9A-F]{4}(?::[0-9A-F]{4}){3}$`)
 )
+
+// IsExactFriendIDSyntax reports whether raw is strictly a device ID, formatted Friend ID,
+// or fingerprint literal (without surrounding prose), so lookups never fall back to matching
+// another peer's self-reported display name spoofed as a device ID.
+func IsExactFriendIDSyntax(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	return reRawFriendIDExact.MatchString(s) || reGroupedFriendIDExact.MatchString(s) || reFingerprintExact.MatchString(s)
+}
 
 // CardPayload represents a permanent self-contained friend card (no expiry, no one-time secret).
 type CardPayload struct {

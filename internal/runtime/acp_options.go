@@ -10,9 +10,11 @@ import (
 )
 
 var (
-	acpStatusCodeErrorRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d{3}\):\s*\S`)
-	acpHTTPStatusErrorRe = regexp.MustCompile(`(?i)^HTTP\s+(?:401|402|403|404|429|500|502|503|504)(?:\s*[:\-]|\s+[A-Za-z])`)
-	acpWarnErrorPrefixes = []string{
+	acpStatusCodeErrorRe   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d{3}\):\s*\S`)
+	acpHTTPStatusErrorRe   = regexp.MustCompile(`(?i)^HTTP\s+(?:401|402|403|404|429|500|502|503|504)(?:\s*[:\-]|\s+[A-Za-z])`)
+	acpAuthWordRe          = regexp.MustCompile(`(?i)\b(?:unauthorized|unauthenticated)\b`)
+	acpServerStartedLineRe = regexp.MustCompile(`(?i)^\[acp\]\s+server started:\s+\S+$`)
+	acpWarnErrorPrefixes   = []string{
 		"transport error (",
 		"individual quota reached",
 		"third-party quota reached",
@@ -67,11 +69,12 @@ func acpIsAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
-	low := strings.ToLower(err.Error())
+	raw := err.Error()
+	low := strings.ToLower(raw)
 	return strings.Contains(low, "authentication required") ||
 		strings.Contains(low, "not logged in") ||
 		strings.Contains(low, "not signed in") ||
-		strings.Contains(low, "unauthorized")
+		acpAuthWordRe.MatchString(raw)
 }
 
 func acpStopReason(result json.RawMessage) string {
@@ -511,8 +514,15 @@ func filterACPErrorStderr(tail string) string {
 }
 
 func isNoisyACPStderrLine(line string) bool {
-	lower := strings.ToLower(strings.TrimSpace(line))
+	trimmed := strings.TrimSpace(line)
+	lower := strings.ToLower(trimmed)
 	if lower == "" {
+		return true
+	}
+	if acpServerStartedLineRe.MatchString(trimmed) {
+		return true
+	}
+	if strings.Contains(lower, "--trace-warnings") && strings.Contains(lower, "to show where the warning was created") {
 		return true
 	}
 	noiseFragments := []string{
@@ -522,6 +532,7 @@ func isNoisyACPStderrLine(line string) bool {
 		"performance tools may send trace urls to the google crux api",
 		"[chrome-devtools-mcp] the connecting client did not negotiate the mcp roots capability",
 		"model listing from ",
+		"setting the node_tls_reject_unauthorized environment variable",
 	}
 	for _, frag := range noiseFragments {
 		if strings.Contains(lower, frag) {

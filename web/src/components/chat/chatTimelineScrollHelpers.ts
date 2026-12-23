@@ -1,69 +1,50 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Message } from "../../lib/api.ts";
-import { isFlatFriendTopicMessage } from "../../lib/friendPrivacy.ts";
+import { groupTimelineItems as groupTimelineItemsCore } from "../../lib/messagePresentation.ts";
 import type { TopicScrollSnapshot } from "../../lib/scrollMemory.ts";
-import { collectTimelineWorkRefs } from "../../lib/works.ts";
-import type { TimelineItem } from "../ChatTimelineRow.tsx";
-
-export const BOTTOM_PIN_THRESHOLD = 48;
-export const JUMP_BTN_THRESHOLD = 160;
-export const ANCHOR_SETTLE_MS = 800;
-
-export interface TimelineScrollRefs {
-  highlightTimerRef: MutableRefObject<number | null>;
-  timelineRef: MutableRefObject<HTMLDivElement | null>;
-  timelineInnerRef: MutableRefObject<HTMLDivElement | null>;
-  historyGateRef: MutableRefObject<HTMLDivElement | null>;
-  restoredTopicIdRef: MutableRefObject<string | null>;
-  isPinnedBottomRef: MutableRefObject<boolean>;
-  pendingAnchorRef: MutableRefObject<{
-    topicId: string;
-    anchorId: string;
-    anchorOffset: number;
-    until: number;
-  } | null>;
-  pendingPrependRef: MutableRefObject<{
-    topicId: string;
-    prevScrollHeight: number;
-    prevScrollTop: number;
-  } | null>;
-  pendingJumpRef: MutableRefObject<{
-    topicId: string;
-    targetId: string;
-    behavior: ScrollBehavior;
-    block: ScrollLogicalPosition;
-  } | null>;
-  ignoreScrollUntilRef: MutableRefObject<number>;
-  smoothToBottomUntilRef: MutableRefObject<number>;
-  persistScrollTimerRef: MutableRefObject<number | null>;
-  prevMessageCountRef: MutableRefObject<number>;
-  prevTimelineInfoRef: MutableRefObject<{ topicId: string; len: number }>;
-  timelineItemsRef: MutableRefObject<TimelineItem[]>;
-  activeWindowCountRef: MutableRefObject<number>;
-}
+import { BOTTOM_PIN_THRESHOLD } from "../../lib/timelineScrollState.ts";
 
 export function groupTimelineItems(messages: Message[], topicExternalKey?: string) {
-  const items: TimelineItem[] = [];
-  const { byMessage, redirects } = collectTimelineWorkRefs(messages);
-  for (const m of messages) {
-    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
-      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
-    } else if (m.channel === "dm") {
-      const prev = items[items.length - 1];
-      if (prev && prev.kind === "dm_group") {
-        prev.messages.push(m);
-      } else {
-        items.push({ kind: "dm_group", id: `dm-${m.id}`, messages: [m] });
-      }
-    } else if (!redirects.has(m.id)) {
-      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
-    }
-  }
-  return { items, redirects };
+  return groupTimelineItemsCore(messages, { topicExternalKey, withWorkRedirects: true });
 }
 
 export function distanceFromBottom(el: HTMLElement): number {
   return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+}
+
+/**
+ * Reads any active CSS translateY (e.g. topic-switch glide animation on `.timeline-inner`)
+ * so layout-relative anchor measurements stay immune to transient visual transforms.
+ */
+export function readElementTranslateY(el: HTMLElement | null): number {
+  if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return 0;
+  }
+  const transform = window.getComputedStyle(el).transform;
+  if (!transform || transform === "none") return 0;
+  const match = transform.match(/^matrix\(([^)]+)\)$/);
+  if (!match) return 0;
+  const ty = Number(match[1].split(",")[5]);
+  return Number.isFinite(ty) ? ty : 0;
+}
+
+export function measureAnchorOffset(
+  scroller: HTMLElement,
+  inner: HTMLElement | null,
+  anchorEl: HTMLElement,
+): number {
+  const translateY = readElementTranslateY(inner);
+  return Math.round(anchorEl.getBoundingClientRect().top - translateY - scroller.getBoundingClientRect().top);
+}
+
+/**
+ * Synchronously writes `el.scrollTop` and returns the effective `scrollTop` only when the
+ * browser actually changed scroll position (meaning an async `scroll` event will follow).
+ */
+export function writeProgrammaticScrollTop(el: HTMLElement, nextTop: number): number | null {
+  const before = el.scrollTop;
+  el.scrollTop = nextTop;
+  const after = el.scrollTop;
+  return Math.abs(after - before) >= 0.5 ? after : null;
 }
 
 export function captureTimelineSnapshot(
@@ -72,14 +53,14 @@ export function captureTimelineSnapshot(
 ): Omit<TopicScrollSnapshot, "updatedAt"> {
   const atBottom = distanceFromBottom(el) <= BOTTOM_PIN_THRESHOLD;
   const scrollTop = Math.max(0, Math.round(el.scrollTop));
-  if (atBottom) {
-    return { atBottom: true, scrollTop };
-  }
+  if (atBottom) return { atBottom: true, scrollTop };
+
   let anchorId: string | undefined;
   let anchorOffset: number | undefined;
   if (inner && inner.children.length > 0) {
+    const translateY = readElementTranslateY(inner);
     const containerTop = el.getBoundingClientRect().top;
-    const threshold = containerTop + 4;
+    const threshold = containerTop + 4 + translateY;
     const children = inner.children;
     let lo = 0;
     let hi = children.length;
@@ -102,13 +83,13 @@ export function captureTimelineSnapshot(
       if (!id) continue;
       if (i === matchedIdx) {
         anchorId = id;
-        anchorOffset = Math.round(matchedTop - containerTop);
+        anchorOffset = Math.round(matchedTop - translateY - containerTop);
         break;
       }
       const rect = child.getBoundingClientRect();
       if (rect.bottom > threshold) {
         anchorId = id;
-        anchorOffset = Math.round(rect.top - containerTop);
+        anchorOffset = Math.round(rect.top - translateY - containerTop);
         break;
       }
     }
@@ -121,79 +102,70 @@ export function applyTimelineAnchor(
   inner: HTMLElement | null,
   anchorId: string,
   anchorOffset: number,
-): boolean {
-  if (!inner) return false;
-  let target: HTMLElement | null = null;
+): { found: boolean; appliedScrollTop: number | null } {
+  if (!inner) return { found: false, appliedScrollTop: null };
+  const translateY = readElementTranslateY(inner);
   for (let i = 0; i < inner.children.length; i += 1) {
     const child = inner.children[i] as HTMLElement;
-    if (child.dataset.scrollAnchor === anchorId) {
-      target = child;
-      break;
-    }
+    if (child.dataset.scrollAnchor !== anchorId) continue;
+    const delta =
+      child.getBoundingClientRect().top - translateY - el.getBoundingClientRect().top - anchorOffset;
+    return {
+      found: true,
+      appliedScrollTop:
+        Math.abs(delta) >= 1 ? writeProgrammaticScrollTop(el, Math.max(0, el.scrollTop + delta)) : null,
+    };
   }
-  if (!target) return false;
-  const containerTop = el.getBoundingClientRect().top;
-  const delta = target.getBoundingClientRect().top - containerTop - anchorOffset;
-  if (Math.abs(delta) >= 1) {
-    el.scrollTop = Math.max(0, el.scrollTop + delta);
-  }
-  return true;
+  return { found: false, appliedScrollTop: null };
 }
 
-export function applyRestoredScrollSnapshot({
-  el,
-  inner,
-  topicId,
-  saved,
-  refs,
-  pinToBottomInstant,
-  setShowJumpToBottom,
-  setHasUnreadBelow,
-}: {
-  el: HTMLElement;
-  inner: HTMLElement | null;
-  topicId: string;
-  saved: TopicScrollSnapshot | null | undefined;
-  refs: TimelineScrollRefs;
-  pinToBottomInstant: () => void;
-  setShowJumpToBottom: Dispatch<SetStateAction<boolean>>;
-  setHasUnreadBelow: Dispatch<SetStateAction<boolean>>;
-}) {
+export function applyRestoredDomScroll(
+  el: HTMLElement,
+  inner: HTMLElement | null,
+  saved: TopicScrollSnapshot | null | undefined,
+): { anchored: boolean; appliedScrollTop: number | null } {
   if (!saved || saved.atBottom) {
-    refs.isPinnedBottomRef.current = true;
-    refs.pendingAnchorRef.current = null;
-    pinToBottomInstant();
-    setShowJumpToBottom(false);
-    setHasUnreadBelow(false);
-    return;
+    return { anchored: false, appliedScrollTop: writeProgrammaticScrollTop(el, el.scrollHeight) };
   }
-
-  refs.isPinnedBottomRef.current = false;
-  refs.ignoreScrollUntilRef.current = performance.now() + 100;
-  let anchored = false;
   if (saved.anchorId !== undefined && saved.anchorOffset !== undefined) {
-    anchored = applyTimelineAnchor(el, inner, saved.anchorId, saved.anchorOffset);
-    if (anchored) {
-      refs.pendingAnchorRef.current = {
-        topicId,
-        anchorId: saved.anchorId,
-        anchorOffset: saved.anchorOffset,
-        until: performance.now() + ANCHOR_SETTLE_MS,
-      };
-    }
+    const res = applyTimelineAnchor(el, inner, saved.anchorId, saved.anchorOffset);
+    if (res.found) return { anchored: true, appliedScrollTop: res.appliedScrollTop };
   }
-  if (!anchored) {
-    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    el.scrollTop = Math.min(saved.scrollTop, maxTop);
-    refs.pendingAnchorRef.current = null;
-  }
+  const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+  return { anchored: false, appliedScrollTop: writeProgrammaticScrollTop(el, Math.min(saved.scrollTop, maxTop)) };
+}
 
-  const dist = distanceFromBottom(el);
-  if (dist <= BOTTOM_PIN_THRESHOLD) {
-    refs.isPinnedBottomRef.current = true;
-    setShowJumpToBottom(false);
-  } else {
-    setShowJumpToBottom(dist > JUMP_BTN_THRESHOLD);
-  }
-  setHasUnreadBelow(false);
+/**
+ * Waits for a browser smooth scrollIntoView animation to finish (via `scrollend` with
+ * an idle/max-timeout fallback) and runs `onSettle` unless canceled earlier.
+ */
+export function watchSmoothJumpSettlement(
+  scroller: HTMLElement,
+  onSettle: () => void,
+): () => void {
+  let done = false;
+  let idleTimer: number | null = null;
+  let maxTimer: number | null = null;
+  const cancel = () => {
+    if (done) return;
+    done = true;
+    scroller.removeEventListener("scrollend", finish);
+    scroller.removeEventListener("scroll", onTick);
+    if (idleTimer !== null) window.clearTimeout(idleTimer);
+    if (maxTimer !== null) window.clearTimeout(maxTimer);
+  };
+  const finish = () => {
+    if (done) return;
+    cancel();
+    onSettle();
+  };
+  const onTick = () => {
+    if (idleTimer !== null) window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(finish, 140);
+  };
+  scroller.addEventListener("scrollend", finish, { once: true });
+  scroller.addEventListener("scroll", onTick, { passive: true });
+  idleTimer = window.setTimeout(finish, 140);
+  maxTimer = window.setTimeout(finish, 900);
+  return cancel;
 }

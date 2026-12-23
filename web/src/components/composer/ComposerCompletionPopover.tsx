@@ -72,11 +72,17 @@ function MentionCandidateRow({
       </button>
     );
   }
+  const quotaHint = item.agent?.quotaExhausted
+    ? item.agent.quotaExhaustedReason || L("额度已耗尽", "Quota exhausted")
+    : "";
+  const itemTitle = quotaHint
+    ? [item.sub, quotaHint].filter(Boolean).join(" · ")
+    : item.sub || undefined;
   return (
     <button
       type="button"
-      className={`mention-item${item.agent ? " is-member" : ""}${selected ? " is-selected" : ""}`}
-      title={item.sub || undefined}
+      className={`mention-item${item.agent ? " is-member" : ""}${selected ? " is-selected" : ""}${quotaHint ? " is-quota-exhausted" : ""}`}
+      title={itemTitle}
       onMouseEnter={onHover}
       onMouseDown={(e) => {
         e.preventDefault();
@@ -92,6 +98,11 @@ function MentionCandidateRow({
                 <strong className="mention-item-handle">@{item.handle}</strong>
                 {item.label !== item.handle && (
                   <span className="mention-item-label">{item.label}</span>
+                )}
+                {quotaHint && (
+                  <span className="mention-quota-tag" title={quotaHint}>
+                    {L("额度耗尽", "Quota out")}
+                  </span>
                 )}
               </span>
               {item.subModel && <span className="mention-member-model">{item.subModel}</span>}

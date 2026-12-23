@@ -31,6 +31,7 @@ const (
 	KindFriendRequest = "friend_request"
 	KindFriendAccept  = "friend_accept"
 	KindFriendReject  = "friend_reject"
+	KindFriendCancel  = "friend_cancel"
 	KindMessage       = "message"
 	KindPing          = "ping"
 	KindReply         = "reply"

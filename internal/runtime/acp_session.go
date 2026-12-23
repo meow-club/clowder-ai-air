@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -386,11 +387,7 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 			s.toolObserver.Finish(false, s.emitFinal)
 		}
 		if promptErr != nil && !s.sawError.Load() {
-			msg := promptErr.Error()
-			if tail := filterACPErrorStderr(conn.StderrTail()); tail != "" && !strings.Contains(msg, tail) {
-				msg = fmt.Sprintf("%s: %s", msg, tail)
-			}
-			s.emitFinal(Event{Kind: EventError, Err: msg})
+			s.emitFinal(Event{Kind: EventError, Err: formatACPTurnError(promptErr, conn.StderrTail())})
 		}
 		s.syncObservedModel(s.emitFinal)
 		s.emitTurnUsage(sessionID)
@@ -425,4 +422,19 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 		s.emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 		s.emitFinal(Event{Kind: EventDone})
 	}
+}
+
+func formatACPTurnError(promptErr error, stderrTail string) string {
+	msg := promptErr.Error()
+	tail := filterACPErrorStderr(stderrTail)
+	if errors.Is(promptErr, ErrSteerClosed) {
+		if tail != "" {
+			return tail
+		}
+		return "ACP 子进程未返回回合结束信号即提前退出 (stream closed)"
+	}
+	if tail != "" && !strings.Contains(msg, tail) {
+		return fmt.Sprintf("%s: %s", msg, tail)
+	}
+	return msg
 }

@@ -32,6 +32,7 @@ type turnRunner struct {
 	turnLocale      i18n.Locale
 	sysPrompt       string
 	concurrentPeers []ConcurrentPeerHint
+	exhaustedPeers  []ExhaustedPeerHint
 	snapshot        contextSnapshot
 	spec            runtime.AdapterSpec
 
@@ -222,6 +223,7 @@ func (tr *turnRunner) prepare() bool {
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
+	exhaustedPeers := CollectExhaustedPeerHints(agent.ID, allAgents, turnLocale)
 
 	spec, _ := runtime.FindSpec(agent.Adapter)
 
@@ -236,6 +238,7 @@ func (tr *turnRunner) prepare() bool {
 	tr.turnLocale = turnLocale
 	tr.sysPrompt = sysPrompt
 	tr.concurrentPeers = concurrentPeers
+	tr.exhaustedPeers = exhaustedPeers
 	tr.snapshot = BuildDynamicContextSnapshot(agent, tp, allAgents, compCtx, fallbackInstr)
 	tr.spec = spec
 	tr.requestedSessID = sess.CLISessionID
@@ -316,6 +319,20 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 	task := tr.task
 
 	allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
+	if store.IsFriendTopicExternalKey(tr.tp.ExternalKey) {
+		if trigFriendID, trigThreadID := extractFriendTriggerContext(task.trigger); trigThreadID != "" {
+			filteredMsgs := make([]store.Message, 0, len(allMsgs))
+			for _, m := range allMsgs {
+				if m.Seq > task.trigger.Seq {
+					if mFriendID, mThreadID := extractFriendTriggerContext(m); mThreadID != "" && (mThreadID != trigThreadID || mFriendID != trigFriendID) {
+						continue
+					}
+				}
+				filteredMsgs = append(filteredMsgs, m)
+			}
+			allMsgs = filteredMsgs
+		}
+	}
 	var seenIDs map[string]bool
 	if cliSessID != "" {
 		seenIDs, _ = e.store.ListSeenMessageIDs(ctx, task.topicID, tr.agent.ID)
@@ -341,6 +358,13 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 	latestTP := tr.tp
 	if fresh, gErr := e.store.GetTopic(ctx, task.topicID); gErr == nil {
 		latestTP = fresh
+	}
+	if quotaNotice := FormatExhaustedPeersNotice(tr.exhaustedPeers, tr.turnLocale); quotaNotice != "" {
+		if strings.TrimSpace(res.Prompt) != "" {
+			res.Prompt = quotaNotice + "\n\n" + res.Prompt
+		} else {
+			res.Prompt = quotaNotice
+		}
 	}
 	if goalPrefix := formatEndlessGoalPrefixForLocale(latestTP, tr.agent, task.trigger, tr.turnLocale); goalPrefix != "" {
 		if strings.TrimSpace(res.Prompt) != "" {
@@ -440,6 +464,13 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 			"CLOWDER_DATA_PATH":  dataPath,
 			"CLOWDER_LOCALE":     string(tr.turnLocale),
 		}
+	}
+	if friendDeviceID, friendThreadID := extractFriendTriggerContext(task.trigger); friendDeviceID != "" && friendThreadID != "" {
+		if tr.runEnv == nil {
+			tr.runEnv = map[string]string{}
+		}
+		tr.runEnv[FriendDeviceIDEnv] = friendDeviceID
+		tr.runEnv[FriendThreadIDEnv] = friendThreadID
 	}
 	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {
 		if mkErr := os.MkdirAll(visualDir, 0700); mkErr == nil {
@@ -581,6 +612,10 @@ func (tr *turnRunner) runAttempts() {
 		)
 		tr.publishLiveUsage(nil)
 
+		runStripEnv := tr.stripEnv
+		if tr.runEnv[FriendThreadIDEnv] == "" {
+			runStripEnv = append(append([]string(nil), tr.stripEnv...), FriendThreadIDEnv, FriendDeviceIDEnv)
+		}
 		handle, runErr := tr.runner.Run(tr.ctx, runtime.RunRequest{
 			AgentID:          tr.agent.ID,
 			Model:            tr.agent.Model,
@@ -593,7 +628,7 @@ func (tr *turnRunner) runAttempts() {
 			Prompt:           tr.currentPrompt,
 			Attachments:      tr.currentAttachments,
 			Env:              tr.runEnv,
-			StripEnv:         tr.stripEnv,
+			StripEnv:         runStripEnv,
 		})
 		if runErr != nil {
 			if tr.handleStartError(runReqSessID, runErr) {

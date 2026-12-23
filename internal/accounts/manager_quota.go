@@ -360,17 +360,137 @@ func (m *Manager) MaybeAutoSwitchForModel(ctx context.Context, adapter, modelHin
 	return nil, false
 }
 
+// AgentQuotaStatus summarizes cached quota exhaustion for one agent without performing network I/O.
+type AgentQuotaStatus struct {
+	Exhausted bool
+	ResetAt   *time.Time
+	ReadAt    *time.Time
+}
+
+// CheckAgentQuotaStatus evaluates cached account quota for an agent (bound or active default)
+// scoped to the agent's model group. It never performs network or live-credential disk probes.
+func (m *Manager) CheckAgentQuotaStatus(adapter, accountID, model string, now time.Time) AgentQuotaStatus {
+	if m == nil {
+		return AgentQuotaStatus{}
+	}
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	accID := strings.TrimSpace(accountID)
+	if adp == "" {
+		return AgentQuotaStatus{}
+	}
+	if accID != "" {
+		if _, _, isProv := parseProviderBindingID(accID); isProv {
+			return AgentQuotaStatus{}
+		}
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return AgentQuotaStatus{}
+	}
+	v := m.readVaultLocked()
+	autoSwitch := v.AutoSwitch[adp]
+	liveID := m.cachedLiveIDs[adp]
+	var matching []Account
+	for _, acc := range v.Accounts {
+		if acc.Adapter != adp || isStaleDSHYAMLAccount(acc) {
+			continue
+		}
+		matching = append(matching, acc)
+	}
+	quotas := make(map[string]AccountQuota, len(matching))
+	for _, acc := range matching {
+		if q, ok := m.quotas[acc.ID]; ok {
+			quotas[acc.ID] = q
+		} else if acc.LastQuota != nil {
+			quotas[acc.ID] = *acc.LastQuota
+		}
+	}
+	m.mu.Unlock()
+
+	if len(matching) == 0 {
+		return AgentQuotaStatus{}
+	}
+
+	if accID != "" {
+		q, ok := quotas[accID]
+		if !ok {
+			return AgentQuotaStatus{}
+		}
+		exhausted, resetAt := quotaExhaustionForModel(q, now, model)
+		return AgentQuotaStatus{Exhausted: exhausted, ResetAt: resetAt, ReadAt: q.ReadAt}
+	}
+
+	activeID := liveID
+	if activeID == "" {
+		var nonLapsed []Account
+		for _, acc := range matching {
+			if strings.TrimSpace(acc.Lapsed) == "" {
+				nonLapsed = append(nonLapsed, acc)
+			}
+		}
+		if len(nonLapsed) == 1 {
+			activeID = nonLapsed[0].ID
+		}
+	}
+	if activeID == "" {
+		return AgentQuotaStatus{}
+	}
+	activeQ, ok := quotas[activeID]
+	if !ok {
+		return AgentQuotaStatus{}
+	}
+	exhausted, resetAt := quotaExhaustionForModel(activeQ, now, model)
+	if !exhausted {
+		return AgentQuotaStatus{ReadAt: activeQ.ReadAt}
+	}
+	// If auto-switch is enabled and another healthy in-pool account has headroom (or unknown quota),
+	// the agent will automatically rotate before running and should not be flagged exhausted.
+	if autoSwitch {
+		for _, cand := range matching {
+			if cand.ID == activeID || !cand.InPool || strings.TrimSpace(cand.Lapsed) != "" {
+				continue
+			}
+			candQ, hasQ := quotas[cand.ID]
+			if !hasQ {
+				return AgentQuotaStatus{}
+			}
+			candEx, _ := quotaExhaustionForModel(candQ, now, model)
+			if !candEx && candQ.Error == "" {
+				return AgentQuotaStatus{}
+			}
+		}
+	}
+	return AgentQuotaStatus{Exhausted: true, ResetAt: resetAt, ReadAt: activeQ.ReadAt}
+}
+
+// QuotaModelGroupKey normalizes a model string into its shared quota bucket key when an adapter
+// partitions subscription quotas across model families (e.g. Antigravity Gemini vs Claude/GPT).
+func QuotaModelGroupKey(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return ""
+	}
+	if strings.Contains(m, "gemini") {
+		return "gemini"
+	}
+	if strings.Contains(m, "claude") || strings.Contains(m, "opus") || strings.Contains(m, "sonnet") || strings.Contains(m, "gpt") {
+		return "claude_gpt"
+	}
+	return ""
+}
+
 func isQuotaExhausted(q AccountQuota, now time.Time) bool {
 	return isQuotaExhaustedForModel(q, now, "")
 }
 
 func isQuotaExhaustedForModel(q AccountQuota, now time.Time, modelHint string) bool {
-	if q.Held {
-		return true
-	}
-	if len(q.Windows) == 0 {
-		return false
-	}
+	exhausted, _ := quotaExhaustionForModel(q, now, modelHint)
+	return exhausted
+}
+
+func quotaExhaustionForModel(q AccountQuota, now time.Time, modelHint string) (bool, *time.Time) {
 	hint := strings.ToLower(strings.TrimSpace(modelHint))
 	matchedAnyGroup := false
 	if hint != "" {
@@ -381,6 +501,8 @@ func isQuotaExhaustedForModel(q AccountQuota, now time.Time, modelHint string) b
 			}
 		}
 	}
+	exhausted := q.Held
+	var latestReset *time.Time
 	for _, w := range q.Windows {
 		if matchedAnyGroup && !quotaWindowMatchesModelGroup(w.Group, hint) {
 			continue
@@ -392,10 +514,16 @@ func isQuotaExhaustedForModel(q AccountQuota, now time.Time, modelHint string) b
 			continue
 		}
 		if w.UsedPercent >= 99.5 {
-			return true
+			exhausted = true
+			if w.ResetsAt != nil {
+				cp := w.ResetsAt.UTC()
+				if latestReset == nil || cp.After(*latestReset) {
+					latestReset = &cp
+				}
+			}
 		}
 	}
-	return false
+	return exhausted, latestReset
 }
 
 func quotaWindowMatchesModelGroup(group, modelLower string) bool {
