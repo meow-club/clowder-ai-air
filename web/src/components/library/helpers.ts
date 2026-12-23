@@ -146,28 +146,6 @@ export function detectClientBrowserHint(): string | undefined {
   return undefined;
 }
 
-export function parseKVLines(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const norm = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  for (const line of norm.split("\n")) {
-    if (line === "" || line.trimStart().startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const k = line.slice(0, eq).trim();
-    const v = line.slice(eq + 1);
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
-export function formatKVLines(map?: Record<string, string>): string {
-  if (!map) return "";
-  return Object.entries(map)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
-}
-
 export function tildePath(p?: string): string {
   if (!p) return "";
   return p.replace(/^\/Users\/[^/]+(?=\/|$)/, "~").replace(/^\/home\/[^/]+(?=\/|$)/, "~");

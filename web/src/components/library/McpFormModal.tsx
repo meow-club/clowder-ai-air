@@ -15,10 +15,10 @@ import {
 } from "./helpers";
 import {
   buildMcpFormState,
-  buildMcpServerPayload,
   EMPTY_MCP_FORM,
   hasMultilineArgs,
-  hasMultilineKV,
+  hasNonLosslessKV,
+  resolveMcpServerPayload,
   type McpDirtyFields,
   type McpEditableField,
   type McpFormState,
@@ -46,11 +46,11 @@ interface McpTransportFieldsProps {
 function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsProps) {
   const { L } = useI18n();
   const multilineArgs = hasMultilineArgs(existing?.args);
-  const multilineEnv = hasMultilineKV(existing?.env);
-  const multilineHeaders = hasMultilineKV(existing?.headers);
-  const multilineHint = L(
-    "含多行原始值，行格式无法无损编辑，已设为只读；如需修改请直接编辑原始配置文件。",
-    "Contains multiline raw values that cannot be edited losslessly in line format, so this field is read-only; edit the raw config file directly to change it.",
+  const nonLosslessEnv = hasNonLosslessKV(existing?.env);
+  const nonLosslessHeaders = hasNonLosslessKV(existing?.headers);
+  const readOnlyHint = L(
+    "含多行或特殊原始键值，行格式无法无损编辑，已设为只读；如需修改请直接编辑原始配置文件。",
+    "Contains multiline or special raw values that cannot be edited losslessly in line format, so this field is read-only; edit the raw config file directly to change it.",
   );
 
   if (form.transport === "stdio") {
@@ -77,7 +77,7 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             }}
             placeholder={"-y\nchrome-devtools-mcp@latest"}
           />
-          {multilineArgs && <div className="lib-field-hint is-warn">{multilineHint}</div>}
+          {multilineArgs && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
         </div>
         <div className="lib-field">
           <label>{L("环境变量（每行 KEY=VALUE）", "Environment (KEY=VALUE per line)")}</label>
@@ -85,13 +85,13 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             className="lib-textarea"
             style={{ minHeight: 84 }}
             value={form.envText}
-            readOnly={multilineEnv}
+            readOnly={nonLosslessEnv}
             onChange={(e) => {
-              if (!multilineEnv) patchForm({ envText: e.target.value }, "env");
+              if (!nonLosslessEnv) patchForm({ envText: e.target.value }, "env");
             }}
             placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
           />
-          {multilineEnv && <div className="lib-field-hint is-warn">{multilineHint}</div>}
+          {nonLosslessEnv && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
         </div>
       </>
     );
@@ -113,13 +113,13 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
           className="lib-textarea"
           style={{ minHeight: 72 }}
           value={form.headersText}
-          readOnly={multilineHeaders}
+          readOnly={nonLosslessHeaders}
           onChange={(e) => {
-            if (!multilineHeaders) patchForm({ headersText: e.target.value }, "headers");
+            if (!nonLosslessHeaders) patchForm({ headersText: e.target.value }, "headers");
           }}
           placeholder="Authorization=Bearer ${TOKEN}"
         />
-        {multilineHeaders && <div className="lib-field-hint is-warn">{multilineHint}</div>}
+        {nonLosslessHeaders && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
       </div>
     </>
   );
@@ -256,7 +256,12 @@ export function McpFormModal({
     if (loadingDetail || detailLoadFailed) return;
     setFormError("");
     const existing = loadedServer ?? data.mcp.find((m) => m.name === form.editingName);
-    const srv = buildMcpServerPayload(form, existing, dirty);
+    const resolved = resolveMcpServerPayload(form, existing, dirty);
+    if (!resolved.ok) {
+      setFormError(resolved.error);
+      return;
+    }
+    const srv = resolved.payload;
     const res = await runMutation(
       () => api.upsertLibraryMCP(srv),
       L(`已保存 MCP「${srv.name}」并同步`, `Saved and synced MCP "${srv.name}"`),

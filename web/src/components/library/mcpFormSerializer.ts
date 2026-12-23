@@ -1,6 +1,5 @@
 import type { LibraryMCPServer } from "../../lib/api";
 import { editLibraryScope } from "../../lib/librarySelection.ts";
-import { formatKVLines } from "./helpers.ts";
 
 export type McpEditableField =
   | "name"
@@ -30,6 +29,14 @@ export interface McpFormState {
   scope: { agents: string[]; allAgents: boolean };
 }
 
+export type ParseKVResult =
+  | { ok: true; value: Record<string, string> }
+  | { ok: false; line: number; error: string };
+
+export type ResolveMcpPayloadResult =
+  | { ok: true; payload: LibraryMCPServer }
+  | { ok: false; field: "env" | "headers"; line: number; error: string };
+
 export const EMPTY_MCP_FORM: McpFormState = {
   editingName: null,
   name: "",
@@ -44,13 +51,52 @@ export const EMPTY_MCP_FORM: McpFormState = {
   scope: { agents: [], allAgents: false },
 };
 
+function defineOwnKV(target: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function cloneMapExact(map?: Record<string, string>): Record<string, string> | undefined {
+  if (!map) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map)) {
+    defineOwnKV(out, k, v);
+  }
+  return out;
+}
+
+export function formatKVLines(map?: Record<string, string>): string {
+  if (!map) return "";
+  return Object.entries(map)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
 export function hasMultilineValue(s?: string): boolean {
   return Boolean(s && (s.includes("\n") || s.includes("\r")));
 }
 
-export function hasMultilineKV(map?: Record<string, string>): boolean {
+/**
+ * Returns true when a KV map contains entries that cannot round-trip losslessly
+ * through the line editor (multiline keys/values, empty keys, keys with leading/
+ * trailing whitespace, keys containing "=", or keys starting with "#").
+ */
+export function hasNonLosslessKV(map?: Record<string, string>): boolean {
   if (!map) return false;
-  return Object.entries(map).some(([k, v]) => hasMultilineValue(k) || hasMultilineValue(v));
+  return Object.entries(map).some(
+    ([k, v]) =>
+      hasMultilineValue(k) ||
+      hasMultilineValue(v) ||
+      k === "" ||
+      k.trim() !== k ||
+      k.trimStart().startsWith("#") ||
+      k.includes("="),
+  );
 }
 
 export function hasMultilineArgs(args?: string[]): boolean {
@@ -69,20 +115,65 @@ export function parseArgsLines(raw: string): string[] {
 }
 
 /**
- * Parse KEY=VALUE lines while keeping value whitespace verbatim after the first "=".
+ * Single strict, lossless KEY=VALUE parser shared by create and edit flows.
+ * - Blank lines and pure "# comment" lines (without "=") are ignored.
+ * - Lines missing "=", ambiguous "#...=..." lines, empty keys, keys with
+ *   leading/trailing whitespace, and duplicate keys fail with a 1-based line number.
+ * - Values preserve leading/trailing whitespace, internal "=", and empty values.
+ * - Special keys like "__proto__" and "constructor" are stored as own properties.
  */
-export function parseKVLinesExact(raw: string): Record<string, string> {
+export function parseKVLinesStrict(raw: string, fieldLabel = "KV"): ParseKVResult {
   const out: Record<string, string> = {};
   const norm = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  for (const line of norm.split("\n")) {
-    if (line === "" || line.trimStart().startsWith("#")) continue;
+  const lines = norm.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    const line = lines[i];
+    if (line.trim() === "") continue;
+    const trimmedStart = line.trimStart();
+    if (trimmedStart.startsWith("#")) {
+      if (line.includes("=")) {
+        return {
+          ok: false,
+          line: lineNo,
+          error: `${fieldLabel} 第 ${lineNo} 行歧义：以 # 开头但包含 "="，无法判断是注释还是键值对。`,
+        };
+      }
+      continue;
+    }
     const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const k = line.slice(0, eq).trim();
-    const v = line.slice(eq + 1);
-    if (k) out[k] = v;
+    if (eq < 0) {
+      return {
+        ok: false,
+        line: lineNo,
+        error: `${fieldLabel} 第 ${lineNo} 行缺少 "="（暂不支持多行值，请使用单行 KEY=VALUE）。`,
+      };
+    }
+    const key = line.slice(0, eq);
+    if (key.trim() === "") {
+      return {
+        ok: false,
+        line: lineNo,
+        error: `${fieldLabel} 第 ${lineNo} 行键名不能为空。`,
+      };
+    }
+    if (key !== key.trim()) {
+      return {
+        ok: false,
+        line: lineNo,
+        error: `${fieldLabel} 第 ${lineNo} 行键名首尾包含空白字符，请去掉空白后重试。`,
+      };
+    }
+    if (Object.prototype.hasOwnProperty.call(out, key)) {
+      return {
+        ok: false,
+        line: lineNo,
+        error: `${fieldLabel} 第 ${lineNo} 行存在重复键名 "${key}"。`,
+      };
+    }
+    defineOwnKV(out, key, line.slice(eq + 1));
   }
-  return out;
+  return { ok: true, value: out };
 }
 
 export function buildMcpFormState(
@@ -111,40 +202,69 @@ function normalizeTransport(raw?: string): "stdio" | "http" | "sse" {
   return raw === "http" || raw === "sse" ? raw : "stdio";
 }
 
-function cloneMap(map?: Record<string, string>): Record<string, string> | undefined {
-  if (!map) return undefined;
-  return { ...map };
-}
-
 /**
- * Build the API payload for create or edit.
+ * Strictly validate and build the API payload for create or edit.
  * In edit mode, untouched fields are copied verbatim from the GET baseline so
- * unrelated edits (e.g. changing note) never truncate multiline values, trim
- * leading/trailing whitespace, or drop empty arguments.
+ * unrelated edits (e.g. changing note) never truncate multiline values, drop
+ * special keys like "#X-Key" / "__proto__", trim whitespace, or drop empty args.
  */
-export function buildMcpServerPayload(
+export function resolveMcpServerPayload(
   form: McpFormState,
   existing?: LibraryMCPServer,
   dirty: McpDirtyFields = {},
-): LibraryMCPServer {
+): ResolveMcpPayloadResult {
   if (!form.editingName || !existing) {
+    if (form.transport === "stdio") {
+      const envRes = parseKVLinesStrict(form.envText, "环境变量");
+      if (!envRes.ok) {
+        return { ok: false, field: "env", line: envRes.line, error: envRes.error };
+      }
+      return {
+        ok: true,
+        payload: {
+          name: form.name.trim(),
+          pluginId: existing?.pluginId,
+          transport: form.transport,
+          command: form.command.trim(),
+          args: parseArgsLines(form.argsText),
+          env: envRes.value,
+          url: undefined,
+          headers: undefined,
+          ...form.scope,
+          startupTimeout: existing?.startupTimeout,
+          callTimeout: existing?.callTimeout,
+          disabled: existing?.disabled,
+          pausedAgents: existing?.pausedAgents ? [...existing.pausedAgents] : undefined,
+          routeMode: existing?.routeMode,
+          note: form.note.trim() || undefined,
+          local: form.local,
+        },
+      };
+    }
+    const hdrRes = parseKVLinesStrict(form.headersText, "请求头");
+    if (!hdrRes.ok) {
+      return { ok: false, field: "headers", line: hdrRes.line, error: hdrRes.error };
+    }
     return {
-      name: form.name.trim(),
-      pluginId: existing?.pluginId,
-      transport: form.transport,
-      command: form.transport === "stdio" ? form.command.trim() : undefined,
-      args: form.transport === "stdio" ? parseArgsLines(form.argsText) : undefined,
-      env: form.transport === "stdio" ? parseKVLinesExact(form.envText) : undefined,
-      url: form.transport !== "stdio" ? form.url.trim() : undefined,
-      headers: form.transport !== "stdio" ? parseKVLinesExact(form.headersText) : undefined,
-      ...form.scope,
-      startupTimeout: existing?.startupTimeout,
-      callTimeout: existing?.callTimeout,
-      disabled: existing?.disabled,
-      pausedAgents: existing?.pausedAgents ? [...existing.pausedAgents] : undefined,
-      routeMode: existing?.routeMode,
-      note: form.note.trim() || undefined,
-      local: form.local,
+      ok: true,
+      payload: {
+        name: form.name.trim(),
+        pluginId: existing?.pluginId,
+        transport: form.transport,
+        command: undefined,
+        args: undefined,
+        env: undefined,
+        url: form.url.trim(),
+        headers: hdrRes.value,
+        ...form.scope,
+        startupTimeout: existing?.startupTimeout,
+        callTimeout: existing?.callTimeout,
+        disabled: existing?.disabled,
+        pausedAgents: existing?.pausedAgents ? [...existing.pausedAgents] : undefined,
+        routeMode: existing?.routeMode,
+        note: form.note.trim() || undefined,
+        local: form.local,
+      },
     };
   }
 
@@ -165,18 +285,20 @@ export function buildMcpServerPayload(
 
   if (nextTransport === "stdio") {
     payload.command = dirty.command || switchedFamily ? form.command.trim() : existing.command;
-    payload.args = dirty.args
+    payload.args = dirty.args || switchedFamily
       ? parseArgsLines(form.argsText)
-      : switchedFamily
-        ? parseArgsLines(form.argsText)
-        : existing.args
-          ? [...existing.args]
-          : undefined;
-    payload.env = dirty.env
-      ? parseKVLinesExact(form.envText)
-      : switchedFamily
-        ? parseKVLinesExact(form.envText)
-        : cloneMap(existing.env);
+      : existing.args
+        ? [...existing.args]
+        : undefined;
+    if (dirty.env || switchedFamily) {
+      const envRes = parseKVLinesStrict(form.envText, "环境变量");
+      if (!envRes.ok) {
+        return { ok: false, field: "env", line: envRes.line, error: envRes.error };
+      }
+      payload.env = envRes.value;
+    } else {
+      payload.env = cloneMapExact(existing.env);
+    }
     if (switchedFamily) {
       payload.url = undefined;
       payload.headers = undefined;
@@ -188,12 +310,16 @@ export function buildMcpServerPayload(
       payload.env = undefined;
     }
     payload.url = dirty.url || switchedFamily ? form.url.trim() : existing.url;
-    payload.headers = dirty.headers
-      ? parseKVLinesExact(form.headersText)
-      : switchedFamily
-        ? parseKVLinesExact(form.headersText)
-        : cloneMap(existing.headers);
+    if (dirty.headers || switchedFamily) {
+      const hdrRes = parseKVLinesStrict(form.headersText, "请求头");
+      if (!hdrRes.ok) {
+        return { ok: false, field: "headers", line: hdrRes.line, error: hdrRes.error };
+      }
+      payload.headers = hdrRes.value;
+    } else {
+      payload.headers = cloneMapExact(existing.headers);
+    }
   }
 
-  return payload;
+  return { ok: true, payload };
 }
