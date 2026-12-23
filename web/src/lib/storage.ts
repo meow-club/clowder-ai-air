@@ -158,3 +158,13 @@ export function storageErrorKey(snapshot?: StorageSnapshot): string {
 export function isStorageErrorVisible(hasSummary: boolean, snapshot: StorageSnapshot | undefined, dismissedError: string): boolean {
   return Boolean(hasSummary && snapshot?.status === "error" && storageErrorKey(snapshot) !== dismissedError);
 }
+
+export function worktreeLabel(e: StorageEntry, fallback: string, L: (zh: string, en: string) => string) {
+  if (e.prNumber) return L("已合入 #", "Merged #") + e.prNumber;
+  const pr = e.pr;
+  if (!pr) return fallback;
+  const state = { OPEN: L("进行中", "Open"), MERGED: L("已合入", "Merged"), CLOSED: L("已关闭", "Closed") }[pr.state];
+  const detail = pr.different ? L("当前提交不同", "Different HEAD") :
+    pr.state === "MERGED" && e.lifecycle === "unmerged" ? L("当前主线未核实", "Unverified on main") : "";
+  return [e.lifecycle === "dirty" && fallback, state + " #" + pr.number, detail].filter(Boolean).join(" · ");
+}

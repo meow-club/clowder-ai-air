@@ -117,26 +117,28 @@ const (
 )
 
 type Entry struct {
-	PathExists    *bool    `json:"pathExists,omitempty"`
-	PRKey         PRKey    `json:"-"`
-	PRNumber      int      `json:"prNumber,omitempty"`
-	MergeOID      string   `json:"-"`
-	Orphan        bool     `json:"orphan,omitempty"`
-	Cached        bool     `json:"cached,omitempty"`
-	RepoName      string   `json:"repoName,omitempty"`
-	RepoPath      string   `json:"repoPath,omitempty"`
-	SizeState     string   `json:"sizeState"`
-	Group         string   `json:"group"`
-	Category      string   `json:"category"`
-	Name          string   `json:"name"`
-	Path          string   `json:"path"`
-	TopChildren   []Child  `json:"topChildren"`
-	CleanKind     string   `json:"cleanKind"`
-	CleanTargetID string   `json:"cleanTargetId"`
-	ProjectID     string   `json:"projectId"`
-	Lifecycle     string   `json:"lifecycle"`
-	TopicID       string   `json:"topicId"`
-	AgentIDs      []string `json:"agentIds"`
+	Status        *WorktreeStatus `json:"worktreeStatus,omitempty"`
+	PR            *PRFact         `json:"pr,omitempty"`
+	PathExists    *bool           `json:"pathExists,omitempty"`
+	PRKey         PRKey           `json:"-"`
+	PRNumber      int             `json:"prNumber,omitempty"`
+	MergeOID      string          `json:"-"`
+	Orphan        bool            `json:"orphan,omitempty"`
+	Cached        bool            `json:"cached,omitempty"`
+	RepoName      string          `json:"repoName,omitempty"`
+	RepoPath      string          `json:"repoPath,omitempty"`
+	SizeState     string          `json:"sizeState"`
+	Group         string          `json:"group"`
+	Category      string          `json:"category"`
+	Name          string          `json:"name"`
+	Path          string          `json:"path"`
+	TopChildren   []Child         `json:"topChildren"`
+	CleanKind     string          `json:"cleanKind"`
+	CleanTargetID string          `json:"cleanTargetId"`
+	ProjectID     string          `json:"projectId"`
+	Lifecycle     string          `json:"lifecycle"`
+	TopicID       string          `json:"topicId"`
+	AgentIDs      []string        `json:"agentIds"`
 	Counts
 	original os.FileInfo
 }
@@ -147,7 +149,25 @@ type Target struct {
 	ProjectID string `json:"projectId"`
 }
 
-type PRKey struct{ Repo, Owner, Base, Head string }
+type WorktreeStatus struct {
+	Changes []Change `json:"changes,omitempty"`
+	Count   int      `json:"count"`
+	Ignored []string `json:"ignored,omitempty"`
+	NoDiff  bool     `json:"noDiff,omitempty"`
+}
+type Change struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+type PRFact struct {
+	Number    int    `json:"number"`
+	State     string `json:"state"`
+	Different bool   `json:"different,omitempty"`
+}
+type PRKey struct {
+	Repo, Owner, Base, Head, Branch string
+	Dirty                           bool
+}
 type Proof struct {
 	Number   int
 	MergeOID string
@@ -158,6 +178,7 @@ type PRHint struct {
 }
 type Verification struct {
 	PRHint
+	Facts  map[PRKey]*PRFact
 	Proofs map[PRKey]Proof
 }
 type BranchResult struct {

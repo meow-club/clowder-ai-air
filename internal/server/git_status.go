@@ -21,6 +21,8 @@ type gitRunnerFunc func(ctx context.Context, dir string, args ...string) ([]byte
 type gitNumstatPair struct{ add, del int }
 
 type parsedGitStatus struct {
+	ignored         []string
+	invalid         bool
 	branch          string
 	upstream        string
 	ahead           int
@@ -171,14 +173,27 @@ func parseGitPorcelainV2Z(repoPath string, raw []byte) parsedGitStatus {
 	var branchOID, branchHead string
 
 	tokens := bytes.Split(raw, []byte{0})
+	out.invalid = len(tokens[len(tokens)-1]) != 0
 	for i := 0; i < len(tokens); i++ {
 		if len(tokens[i]) == 0 {
+			if i != len(tokens)-1 {
+				out.invalid = true
+			}
 			continue
 		}
 		rec := string(tokens[i])
+		if len(rec) < 3 || rec[1] != ' ' {
+			out.invalid = true
+			continue
+		}
+		before := len(out.files)
 		switch rec[0] {
 		case '#':
 			parseGitBranchHeader(rec, &branchOID, &branchHead, &out)
+			continue
+		case '!':
+			out.ignored = append(out.ignored, rec[2:])
+			continue
 		case '1':
 			if f, ok := parseGitOrdinaryEntry(repoPath, rec); ok {
 				out.files = append(out.files, f)
@@ -190,6 +205,9 @@ func parseGitPorcelainV2Z(repoPath string, raw []byte) parsedGitStatus {
 			if i+1 < len(tokens) {
 				origPath = filepath.ToSlash(string(tokens[i+1]))
 				i++
+			}
+			if origPath == "" {
+				out.invalid = true
 			}
 			if f, ok := parseGitRenameCopyEntry(repoPath, rec, origPath); ok {
 				out.files = append(out.files, f)
@@ -214,6 +232,9 @@ func parseGitPorcelainV2Z(repoPath string, raw []byte) parsedGitStatus {
 					})
 				}
 			}
+		}
+		if len(out.files) == before {
+			out.invalid = true
 		}
 	}
 

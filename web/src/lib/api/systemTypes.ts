@@ -520,6 +520,8 @@ export interface StorageGroupMeta {
 export interface StorageEntry {
   pathExists?: boolean;
   prNumber?: number;
+  pr?: { number: number; state: "OPEN" | "MERGED" | "CLOSED"; different?: boolean };
+  worktreeStatus?: { count: number; changes?: { path: string; kind: string }[]; ignored?: string[]; noDiff?: boolean };
   sizeState?: StorageSizeState;
   orphan?: boolean;
   cached?: boolean;

@@ -5,7 +5,7 @@ import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lu
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type StorageScanScope, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { toast } from "../lib/toast";
-import { activeCleanableStorageCount, applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
+import { worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, cleanupReason, cleanableStorageCount, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
 import { SearchField } from "../ui/SearchField";
@@ -286,7 +286,7 @@ function StorageCleanupDialog({
         <b>{L("清理后无法撤销", "Cleanup cannot be undone")}</b>
         <div className="storage-line">
           <button className="btn" onClick={() => dialog.current?.close()}>{L("取消", "Cancel")}</button>
-          <button className="btn" disabled={busy} onClick={onConfirm}>{action}</button>
+          <button className="btn storage-clean" disabled={busy} onClick={onConfirm}>{action}</button>
         </div>
       </>}
     </dialog>
@@ -416,6 +416,14 @@ function StorageSummaryCard({
   </>;
 }
 
+function changeLabel(kind: string, L: BilingualFn) {
+  const labels: Record<string, string> = {
+    conflict: L("未解决冲突", "Conflict"), U: L("未跟踪", "Untracked"), M: L("修改", "Modified"),
+    D: L("删除", "Deleted"), A: L("新增", "Added"), R: L("重命名", "Renamed"), C: L("复制", "Copied"),
+  };
+  return labels[kind] ?? kind;
+}
+
 function StorageEntryRow({
   entry: e, open, agents, scanning, cached, busy, reveal, reasons, labels, L, onToggle, onReveal, onPrioritize, onClean, onTopic, onWorks, onPlugins,
 }: {
@@ -448,6 +456,7 @@ function StorageEntryRow({
   const showLockedClean = Boolean(e.cleanKind) && !e.cleanTargetId && cached;
   const isShell = e.cleanKind === "untracked_shell";
   const cleanLabel = isShell ? L("移除空壳", "Remove shell") : L("清理", "Clean");
+  const status = e.worktreeStatus;
   const untrackedTag = e.group === "untracked" ? labels[e.category] || labels.untracked : "";
   return (
     <div className="storage-item" data-storage-path={e.path}>
@@ -457,10 +466,11 @@ function StorageEntryRow({
           <span>
             <b className={e.prNumber ? "storage-pr" : untrackedTag ? "storage-untracked-title" : undefined}>
               {e.prNumber || untrackedTag ? <strong title={e.name}>{e.name}</strong> : e.name}
-              {!failure && e.lifecycle && <span className={"is-" + e.lifecycle}> · {e.prNumber ? L("已合入 #", "Merged #") + e.prNumber : reasons[e.lifecycle]}</span>}
+              {!failure && (!e.pr || e.prNumber) && e.lifecycle && <span className={"is-" + e.lifecycle}> · {worktreeLabel(e, reasons[e.lifecycle], L)}</span>}
               {untrackedTag && <span className={isShell ? "is-shell-tag" : "is-untracked-tag"}> · {untrackedTag}</span>}
             </b>
             <small title={e.path}>{e.path}</small>
+            {e.pr && !e.prNumber && <small className="storage-fact">{worktreeLabel(e, reasons[e.lifecycle], L)}</small>}
           </span>
           <b>{e.sizeState === "unmeasured" ? scanning ? "…" : L("未统计", "Unknown") : (e.sizeState === "partial" ? "≥ " : "") + size(e.bytes)}</b>
         </button>
@@ -473,6 +483,16 @@ function StorageEntryRow({
       {failure && <CleanupFailure failure={failure} entry={e} reasons={reasons} agents={agents} busy={busy || scanning} onTopic={onTopic} onReveal={onReveal} />}
       {!!e.unreadableCount && <small>{L("无权限或无法读取", "Access denied or unreadable")} · {e.unreadableCount}</small>}
       {open && <div className="storage-detail">
+        {!!status?.count && <div className="storage-paths">
+          {L("未提交改动", "Changes")} · {status.count} {L("项", "items")}
+          {status.noDiff && L(" · 未发现内容差异", " · No content differences found")}
+          {status.changes?.map(c => <div key={c.path}>{changeLabel(c.kind, L)} · {c.path}</div>)}
+          {status.count > 8 && L("仅展示前 8 项", "Showing the first 8 items")}
+        </div>}
+        {!!status?.ignored?.length && <details className="storage-paths">
+          <summary>{L("Git 忽略项", "Ignored by Git")} · {status.ignored.length} {L("项", "items")}</summary>
+          {status.ignored.map(path => <div key={path}>{path}</div>)}
+        </details>}
         {(active.length > 0 || e.topicId) && <div className="storage-line">
           {active.map(a => <AgentAvatar key={a.id} agent={a} size={AVATAR_SIZE.compact} />)}
           {e.topicId && <button className="storage-link" onClick={() => onTopic(e.topicId)}>{L("前往话题", "Open topic")}</button>}

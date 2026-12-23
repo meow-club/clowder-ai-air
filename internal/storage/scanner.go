@@ -447,6 +447,7 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 	if verification != nil {
 		for i := range w.result.Entries {
 			e := &w.result.Entries[i]
+			e.PR = verification.Facts[e.PRKey]
 			if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" && e.Lifecycle == "unmerged" {
 				e.Lifecycle = "merged"
 				e.PRNumber = proof.Number

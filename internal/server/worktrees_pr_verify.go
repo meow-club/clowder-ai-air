@@ -33,82 +33,121 @@ func githubOrigin(ctx context.Context, path string) string {
 }
 
 func (v projectWorktreesView) prKey(w worktreeEntryView) storage.PRKey {
-	if w.Lifecycle != "unmerged" || v.owner == "" || w.IsMain || w.Prunable || !gitOID.MatchString(w.Head) {
+	if (w.Lifecycle != "unmerged" && (w.Lifecycle != "dirty" || w.status == nil)) || v.owner == "" || w.IsMain || w.Prunable || !gitOID.MatchString(w.Head) {
 		return storage.PRKey{}
 	}
-	return storage.PRKey{Repo: v.RepoPath, Owner: v.owner, Base: v.MainBranch, Head: w.Head}
+	return storage.PRKey{Repo: v.RepoPath, Owner: v.owner, Base: v.MainBranch, Head: w.Head, Branch: w.Branch, Dirty: w.Lifecycle == "dirty"}
 }
 
 func ancestor(ctx context.Context, k storage.PRKey, oid string) bool {
 	if !gitOID.MatchString(oid) || k.Base == "" {
 		return false
 	}
-	_, err := runGit(ctx, k.Repo, "merge-base", "--is-ancestor", oid, "refs/heads/"+k.Base)
-	return err == nil
+	return mainAncestor(ctx, k.Repo, oid, "refs/heads/"+k.Base, k.Base) == nil
 }
 
-type githubCommit struct {
-	OID                    string
-	AssociatedPullRequests struct {
-		Nodes []struct {
-			Number                  int
-			Merged                  bool
-			BaseRepository          struct{ NameWithOwner string }
-			BaseRefName, HeadRefOid string
-			MergeCommit             struct{ OID string }
+func mainAncestor(ctx context.Context, repo, oid, local, base string) error {
+	_, err := runGit(ctx, repo, "merge-base", "--is-ancestor", oid, local)
+	if err != nil && base != "" && local != "HEAD" {
+		if _, remoteErr := runGit(ctx, repo, "merge-base", "--is-ancestor", oid, "refs/remotes/origin/"+base); remoteErr == nil {
+			return nil
 		}
 	}
+	return err
 }
 
-func decodeProofs(ctx context.Context, raw []byte, keys []storage.PRKey) (map[storage.PRKey]storage.Proof, error) {
+type githubPR struct {
+	Number                                      int
+	Merged                                      bool
+	State, BaseRefName, HeadRefName, HeadRefOid string
+	BaseRepository, HeadRepository              struct{ NameWithOwner string }
+	MergeCommit                                 struct{ OID string }
+}
+type githubNodes struct{ Nodes []githubPR }
+type githubCommit struct {
+	OID                    string
+	AssociatedPullRequests githubNodes
+	githubNodes
+}
+
+func decodeProofs(ctx context.Context, raw []byte, keys []storage.PRKey) (storage.Verification, error) {
 	var response struct {
 		Data   struct{ Repository map[string]*githubCommit }
 		Errors []json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &response); err != nil {
-		return nil, err
+		return storage.Verification{}, err
 	}
-	if len(response.Errors) > 0 || len(response.Data.Repository) != len(keys) {
-		return nil, errors.New("incomplete GitHub response")
+	if len(response.Errors) > 0 {
+		return storage.Verification{}, errors.New("incomplete GitHub response")
 	}
-	proofs := map[storage.PRKey]storage.Proof{}
+	v := storage.Verification{Proofs: map[storage.PRKey]storage.Proof{}, Facts: map[storage.PRKey]*storage.PRFact{}}
 	for i, k := range keys {
 		commit, present := response.Data.Repository[fmt.Sprintf("c%d", i)]
-		// GitHub returns an explicit null for a commit that was never pushed.
-		if present && commit == nil {
-			continue
+		if !present || commit != nil && commit.OID != k.Head {
+			return storage.Verification{}, errors.New("missing commit")
 		}
-		if !present || commit.OID != k.Head {
-			return nil, errors.New("missing commit")
+		var prs []githubPR
+		if commit != nil {
+			prs = commit.AssociatedPullRequests.Nodes
 		}
-		for _, pr := range commit.AssociatedPullRequests.Nodes {
-			if pr.Number > 0 && pr.Merged && strings.EqualFold(pr.BaseRepository.NameWithOwner, k.Owner) && pr.BaseRefName == k.Base && pr.HeadRefOid == k.Head && ancestor(ctx, k, pr.MergeCommit.OID) {
-				proofs[k] = storage.Proof{Number: pr.Number, MergeOID: pr.MergeCommit.OID}
+		if k.Branch != "" {
+			branch := response.Data.Repository[fmt.Sprintf("b%d", i)]
+			if branch == nil {
+				return storage.Verification{}, errors.New("missing branch query")
+			}
+			for _, pr := range branch.Nodes {
+				if pr.HeadRefName == k.Branch && strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner) {
+					prs = append(prs, pr)
+				}
+			}
+		}
+		for _, pr := range prs {
+			if pr.Number <= 0 || !strings.EqualFold(pr.BaseRepository.NameWithOwner, k.Owner) || pr.BaseRefName != k.Base || !gitOID.MatchString(pr.HeadRefOid) {
+				continue
+			}
+			different := pr.HeadRefOid != k.Head
+			if different && (pr.HeadRefName != k.Branch || !strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner)) {
+				continue
+			}
+			old := v.Facts[k]
+			if old != nil && old.Number == pr.Number {
+				continue
+			}
+			if old == nil || old.Different && !different || old.Different == different && old.Number < pr.Number {
+				v.Facts[k] = &storage.PRFact{Number: pr.Number, State: pr.State, Different: different}
+			}
+			if !different && !k.Dirty && strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner) && pr.Merged && pr.State == "MERGED" && ancestor(ctx, k, pr.MergeCommit.OID) {
+				v.Proofs[k] = storage.Proof{Number: pr.Number, MergeOID: pr.MergeCommit.OID}
 				break
 			}
 		}
 	}
-	return proofs, nil
+	return v, nil
 }
 
-func queryPRs(ctx context.Context, bin string, keys []storage.PRKey) (map[storage.PRKey]storage.Proof, error) {
+func queryPRs(ctx context.Context, bin string, keys []storage.PRKey) (storage.Verification, error) {
 	owner, name, _ := strings.Cut(keys[0].Owner, "/")
 	var q strings.Builder
 	fmt.Fprintf(&q, "{repository(owner:%q,name:%q){", owner, name)
+	const fields = "nodes{number state merged baseRepository{nameWithOwner} headRepository{nameWithOwner} baseRefName headRefName headRefOid mergeCommit{oid}}"
 	for i, k := range keys {
-		fmt.Fprintf(&q, "c%d:object(oid:%q){... on Commit{oid associatedPullRequests(first:20){nodes{number merged baseRepository{nameWithOwner} baseRefName headRefOid mergeCommit{oid}}}}}", i, k.Head)
+		fmt.Fprintf(&q, "c%d:object(oid:%q){... on Commit{oid associatedPullRequests(first:20){%s}}}", i, k.Head, fields)
+		if k.Branch != "" {
+			fmt.Fprintf(&q, "b%d:pullRequests(headRefName:%q,baseRefName:%q,last:20,states:[OPEN,MERGED,CLOSED]){%s}", i, k.Branch, k.Base, fields)
+		}
 	}
 	q.WriteString("}}")
 	body, err := json.Marshal(map[string]string{"query": q.String()})
 	if err != nil {
-		return nil, err
+		return storage.Verification{}, err
 	}
 	cmd := procutil.CommandContext(ctx, bin, "api", "graphql", "--input", "-")
 	cmd.Env = feedbackGHCommandEnv()
 	cmd.Stdin = bytes.NewReader(body)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		return storage.Verification{}, err
 	}
 	return decodeProofs(ctx, out, keys)
 }
@@ -125,7 +164,7 @@ func isGHAuthError(err error) bool {
 func verifyPRs(ctx context.Context, keys []storage.PRKey) storage.Verification {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	v := storage.Verification{Proofs: map[storage.PRKey]storage.Proof{}}
+	v := storage.Verification{Facts: map[storage.PRKey]*storage.PRFact{}, Proofs: map[storage.PRKey]storage.Proof{}}
 	groups := map[string][]storage.PRKey{}
 	counts := map[storage.PRKey]int{}
 	for _, k := range keys {
@@ -160,7 +199,10 @@ func verifyPRs(ctx context.Context, keys []storage.PRKey) storage.Verification {
 				}
 				break
 			}
-			for k, p := range proofs {
+			for k, f := range proofs.Facts {
+				v.Facts[k] = f
+			}
+			for k, p := range proofs.Proofs {
 				v.Proofs[k] = p
 			}
 			group = group[n:]
@@ -170,12 +212,13 @@ func verifyPRs(ctx context.Context, keys []storage.PRKey) storage.Verification {
 }
 
 func applyProof(ctx context.Context, v projectWorktreesView, w *worktreeEntryView, k storage.PRKey, p storage.Proof) bool {
-	if p.Number <= 0 || k.Owner == "" || w.Head != k.Head || v.RepoPath != k.Repo || v.MainBranch != k.Base || w.IsMain || w.Prunable {
+	if w.Lifecycle != "unmerged" || k.Dirty || p.Number <= 0 || k.Owner == "" || w.Head != k.Head || v.RepoPath != k.Repo || v.MainBranch != k.Base || w.IsMain || w.Prunable {
 		return false
 	}
 	if v.prKey(*w) != k || !ancestor(ctx, k, p.MergeOID) {
 		return false
 	}
+	w.mergeOID = p.MergeOID
 	w.PRNumber = p.Number
 	w.Lifecycle = "merged"
 	w.Removable = true

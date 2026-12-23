@@ -231,7 +231,9 @@
 .storage-row > svg, .storage-row > b { flex-shrink: 0; }
 .storage-row[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .storage-detail { display: grid; gap: 7px; color: var(--ink-2); padding: 0 6px 12px 21px; }
-.storage-clean, .storage-body [role="alert"] { color: var(--danger); }
+.storage-paths, .storage-row small.storage-fact { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.storage-paths summary { cursor: pointer; }
+.storage-line button.storage-clean, .storage-body [role="alert"] { color: var(--danger); }
 .storage-body [role="alert"] {
   background: var(--card);
   box-shadow: var(--card-shadow);

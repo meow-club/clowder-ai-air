@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -265,4 +265,11 @@ test("dismissed storage error stays hidden until reset and reappears if the same
   // Non-error or missing summary never shows the error banner.
   assert.equal(isStorageErrorVisible(true, { status: "done", error: "scan failed" } as StorageSnapshot, ""), false);
   assert.equal(isStorageErrorVisible(false, errSnap, ""), false);
+});
+
+test("historical PR facts preserve dirty state and confer no cleanup permission", () => {
+  const entry = { group: "worktrees", lifecycle: "dirty", pr: { state: "MERGED", number: 15, different: true } } as StorageEntry;
+  const label = worktreeLabel(entry, "dirty", (_, en) => en);
+  assert.match(label, /dirty.*#15/);
+  assert.deepEqual(mergedWorktrees([entry]), []);
 });

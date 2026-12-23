@@ -28,6 +28,8 @@ type worktreeAgentView struct {
 }
 
 type worktreeEntryView struct {
+	mergeOID       string
+	status         *storage.WorktreeStatus
 	Detached       bool                `json:"-"`
 	PRNumber       int                 `json:"prNumber,omitempty"`
 	Browsable      bool                `json:"browsable"`
@@ -344,7 +346,7 @@ func buildWorktreeEntryView(
 	w parsedWorktree,
 	mainWT parsedWorktree,
 	b worktreeAttrBucket,
-	signalErr error,
+	signalErr error, storageScan bool,
 ) worktreeEntryView {
 	agents := b.agents
 	if agents == nil {
@@ -372,7 +374,11 @@ func buildWorktreeEntryView(
 		activity = fmt.Sprintf("%s 正在并行处理", strings.Join(names, " · "))
 	}
 
-	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, hasWorking, signalErr)
+	var status *storage.WorktreeStatus
+	if storageScan {
+		status = &storage.WorktreeStatus{}
+	}
+	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, hasWorking, signalErr, status)
 	return worktreeEntryView{
 		Path:    w.Path,
 		DirName: filepath.Base(w.Path),
@@ -380,6 +386,7 @@ func buildWorktreeEntryView(
 		Head:    w.Head, Detached: w.Detached,
 		IsMain:         w.IsMain,
 		Lifecycle:      lifecycle,
+		status:         status,
 		Removable:      removable,
 		Prunable:       w.Prunable,
 		TopicID:        b.topicID,
@@ -395,7 +402,7 @@ func classifyWorktreeLifecycle(
 	w parsedWorktree,
 	mainWT parsedWorktree,
 	hasWorking bool,
-	signalErr error,
+	signalErr error, status *storage.WorktreeStatus,
 ) (string, bool) {
 	if w.IsMain {
 		return "main", false
@@ -409,17 +416,31 @@ func classifyWorktreeLifecycle(
 	if w.Prunable {
 		return "merged", !hasWorking
 	}
-	statusOut, stErr := runGit(ctx, w.Path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
-	if stErr != nil {
-		return "check_failed", false
-	}
 	if hasWorking {
 		return "working", false
 	}
-	if strings.TrimSpace(string(statusOut)) != "" {
-		return "dirty", false
+	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=normal"}
+	if status != nil {
+		args = append(args, "--ignored=matching")
 	}
-	_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
+	raw, err := runGit(ctx, w.Path, args...)
+	if err != nil {
+		return "check_failed", false
+	}
+	if status == nil {
+		if len(raw) > 0 {
+			return "dirty", false
+		}
+	} else {
+		if state := summarizeWorktreeStatus(ctx, w.Path, raw, status); state != "" {
+			return state, false
+		}
+	}
+	base := mainWT.Branch
+	if mainWT.Detached {
+		base = ""
+	}
+	mergeErr := mainAncestor(ctx, mainWT.Path, w.Head, mainWT.Head, base)
 	var exitErr *exec.ExitError
 	if mergeErr == nil {
 		return "merged", true
@@ -722,9 +743,13 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 	}
 	ref := "refs/heads/" + wt.Branch
 	if wt.PRNumber > 0 {
+		if !ancestor(ctx, storage.PRKey{Repo: mainPath, Base: mainBranch}, wt.mergeOID) {
+			branch.BranchReason = "changed_or_failed"
+			return
+		}
 		_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
 	} else {
-		// Align deletion with the local-main ancestry check used for removability.
+		// Align deletion with the local or origin ancestry check used for removability.
 		// `git branch -d` consults the branch upstream and wrongly refuses branches
 		// already merged into local main but not yet pushed to their remote.
 		// A detached main worktree has its MainBranch filled with a short SHA by
@@ -741,7 +766,7 @@ func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeE
 		if mainBranch != "" && !mainDetached {
 			mainTarget = "refs/heads/" + mainBranch
 		}
-		_, err = runGit(ctx, mainPath, "merge-base", "--is-ancestor", wt.Head, mainTarget)
+		err = mainAncestor(ctx, mainPath, wt.Head, mainTarget, mainBranch)
 		if err == nil {
 			_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
 		}

@@ -52,9 +52,10 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 	}
 	var entries []storage.Entry
 	inspection, err := s.prepareRepos(ctx, projects, "")
+	inspection.storageScan = true
 	for _, view := range inspection.views(ctx, "", nil) {
 		for _, wt := range view.Worktrees {
-			e := storage.Entry{PRKey: view.prKey(wt), Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
+			e := storage.Entry{Status: wt.status, PRKey: view.prKey(wt), Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
 				if ag.Working {
 					e.AgentIDs = append(e.AgentIDs, ag.AgentID)
@@ -268,4 +269,37 @@ func storageConflict(w http.ResponseWriter, err error) {
 		code, msg = "scanning_busy", "正在扫描，请稍后再试"
 	}
 	writeJSON(w, 409, map[string]string{"code": code, "error": msg})
+}
+
+func summarizeWorktreeStatus(ctx context.Context, path string, raw []byte, status *storage.WorktreeStatus) string {
+	parsed := parseGitPorcelainV2Z(path, raw)
+	if parsed.invalid || len(raw) > 0 && len(parsed.files)+len(parsed.ignored) == 0 {
+		return "check_failed"
+	}
+	status.Ignored = parsed.ignored
+	status.Count = len(parsed.files)
+	if status.Count > 0 {
+		onlyModified := true
+		for _, conflict := range []bool{true, false} {
+			for _, f := range parsed.files {
+				if f.Conflicted != conflict {
+					continue
+				}
+				onlyModified = onlyModified && !f.Staged && f.Unstaged && f.Status == "M" && !conflict
+				if len(status.Changes) < 8 {
+					kind := f.Status
+					if conflict {
+						kind = "conflict"
+					}
+					status.Changes = append(status.Changes, storage.Change{Path: f.RelPath, Kind: kind})
+				}
+			}
+		}
+		if onlyModified {
+			_, err := runGit(ctx, path, "--no-optional-locks", "diff", "--quiet", "--no-ext-diff")
+			status.NoDiff = err == nil
+		}
+		return "dirty"
+	}
+	return ""
 }

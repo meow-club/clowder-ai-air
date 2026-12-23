@@ -98,10 +98,11 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 }
 
 type repoInspection struct {
-	repos      []discoveredRepo
-	authorized []string
-	signals    func() ([]engine.WorktreeAgentSignal, error)
-	signalErr  error
+	storageScan bool
+	repos       []discoveredRepo
+	authorized  []string
+	signals     func() ([]engine.WorktreeAgentSignal, error)
+	signalErr   error
 }
 
 func (s *Server) prepareRepos(ctx context.Context, projects []store.Project, currentTopicID string) (repoInspection, error) {
@@ -172,7 +173,7 @@ func (inspection repoInspection) views(ctx context.Context, currentTopicID strin
 			slots <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-slots }()
-				e := buildWorktreeEntryView(ctx, w, mainWT, buckets[i], signalErr)
+				e := buildWorktreeEntryView(ctx, w, mainWT, buckets[i], signalErr, inspection.storageScan)
 				if currentTopicID != "" && !w.Prunable {
 					e.Browsable = r.exact
 					for _, root := range inspection.authorized {
@@ -196,7 +197,7 @@ func (inspection repoInspection) views(ctx context.Context, currentTopicID strin
 		sortWorktreeEntries(entries)
 		res.Worktrees = entries
 		for _, wt := range entries {
-			if wt.Lifecycle == "unmerged" && res.MainBranch != "" && !mainWT.Detached {
+			if (wt.Lifecycle == "unmerged" || inspection.storageScan && wt.Lifecycle == "dirty") && res.MainBranch != "" && !mainWT.Detached {
 				res.owner = githubOrigin(ctx, r.path)
 				res.GitHub = res.owner != ""
 				break
