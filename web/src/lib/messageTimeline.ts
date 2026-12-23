@@ -256,6 +256,153 @@ export function splitLeadingProcessBlocks(blocks: readonly MessageTimelineBlock[
   };
 }
 
+export type AgentProcessSegment =
+  | {
+      kind: "fold";
+      id: string;
+      blocks: MessageTimelineBlock[];
+      stepCount: number;
+      toolCallCount: number;
+      elapsedMs?: number;
+      earlierStreaming: boolean;
+    }
+  | {
+      kind: "block";
+      block: MessageTimelineBlock;
+      originalIndex: number;
+    };
+
+export interface PartitionAgentProcessOptions {
+  streaming?: boolean;
+  interrupted?: boolean;
+  hasError?: boolean;
+}
+
+function summarizeFoldSlice(blocks: readonly MessageTimelineBlock[]): {
+  stepCount: number;
+  toolCallCount: number;
+  elapsedMs?: number;
+} {
+  let stepCount = 0;
+  let toolCallCount = 0;
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+
+  for (const b of blocks) {
+    if (b.kind !== "steps") continue;
+    stepCount++;
+    for (const ev of b.events) {
+      if (ev.type === "tool_use") toolCallCount++;
+      const ts = parseTimestampMs(ev.timestamp);
+      if (ts === null) continue;
+      const dur =
+        typeof ev.durationMs === "number" && Number.isFinite(ev.durationMs) && ev.durationMs > 0
+          ? ev.durationMs
+          : 0;
+      const evStart = ev.type === "tool_result" ? ts - dur : ts;
+      const evEnd = ev.type === "tool_result" ? ts : ts + dur;
+      if (minStart === null || evStart < minStart) minStart = evStart;
+      if (maxEnd === null || evEnd > maxEnd) maxEnd = evEnd;
+    }
+  }
+
+  const elapsedMs =
+    minStart !== null && maxEnd !== null && maxEnd > minStart
+      ? Math.round(maxEnd - minStart)
+      : undefined;
+
+  return { stepCount, toolCallCount, elapsedMs };
+}
+
+/**
+ * Single-pass O(N) partition of an agent message timeline into collapsible
+ * multi-step process segments and always-visible blocks.
+ * Never swallows steer dividers, pending/active tools, the final answer, or
+ * (when there is no final prose / interrupted / errored) the latest readable
+ * narration and trailing step. Single-group and legacy messages stay untouched.
+ */
+export function partitionAgentProcessBlocks(
+  blocks: readonly MessageTimelineBlock[],
+  opts: PartitionAgentProcessOptions = {},
+): AgentProcessSegment[] {
+  let totalSteps = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].kind === "steps") totalSteps++;
+  }
+  if (totalSteps < 2) {
+    return blocks.map((block, originalIndex) => ({ kind: "block", block, originalIndex }));
+  }
+
+  const isStreaming = Boolean(opts.streaming);
+  const preserveLastStep = Boolean(opts.interrupted || opts.hasError);
+  const out: AgentProcessSegment[] = [];
+
+  const emitRun = (start: number, end: number, barrier: "steer" | "pending" | "none") => {
+    if (start >= end) return;
+    let keepFrom = end;
+
+    if (barrier === "pending") {
+      if (blocks[end - 1].kind === "text") {
+        keepFrom = end - 1;
+      }
+    } else if (barrier === "none") {
+      if (blocks[end - 1].kind === "text" && !preserveLastStep) {
+        keepFrom = end - 1;
+      } else {
+        let lastStepIdx = -1;
+        for (let i = end - 1; i >= start; i--) {
+          if (blocks[i].kind === "steps") {
+            lastStepIdx = i;
+            break;
+          }
+        }
+        if (lastStepIdx >= 0) {
+          keepFrom = lastStepIdx;
+          if (keepFrom > start && blocks[keepFrom - 1].kind === "text") {
+            keepFrom -= 1;
+          }
+        }
+      }
+    }
+
+    if (keepFrom > start) {
+      const slice = blocks.slice(start, keepFrom);
+      const stats = summarizeFoldSlice(slice);
+      if (stats.stepCount >= 2) {
+        out.push({
+          kind: "fold",
+          id: `process-fold-${start}`,
+          blocks: slice,
+          stepCount: stats.stepCount,
+          toolCallCount: stats.toolCallCount,
+          elapsedMs: stats.elapsedMs,
+          earlierStreaming: isStreaming,
+        });
+      } else {
+        for (let i = start; i < keepFrom; i++) {
+          out.push({ kind: "block", block: blocks[i], originalIndex: i });
+        }
+      }
+    }
+
+    for (let i = keepFrom; i < end; i++) {
+      out.push({ kind: "block", block: blocks[i], originalIndex: i });
+    }
+  };
+
+  let runStart = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.kind === "steer" || (b.kind === "steps" && b.hasPendingTools)) {
+      emitRun(runStart, i, b.kind === "steer" ? "steer" : "pending");
+      out.push({ kind: "block", block: b, originalIndex: i });
+      runStart = i + 1;
+    }
+  }
+  emitRun(runStart, blocks.length, "none");
+  return out;
+}
+
 function stepsBlockHasPendingTools(events: ToolEvent[]): boolean {
   const pending: Array<{ id: string; toolName: string }> = [];
   for (const ev of events) {

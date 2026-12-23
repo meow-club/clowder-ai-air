@@ -83,6 +83,44 @@
   transform: rotate(90deg);
 }
 
+.ps-chev.is-collapse {
+  transform: rotate(-90deg);
+}
+
+/* Message-level collapsible process region (reuses .ps-summary tokens and axis) */
+.msg-process-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.msg-process-expanded {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 4px 12px;
+  margin: 2px 0 6px 3px;
+  border-left: 1.5px solid var(--hairline-strong);
+  min-width: 0;
+}
+
+.msg-process-expanded .msg-body {
+  font-size: max(12px, var(--font-size-content) - 1.5px);
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.msg-process-tail-collapse {
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
+.msg-process-tail-collapse:hover {
+  color: var(--ink-strong);
+}
+
 /* Timeline container */
 .ps-list {
   display: flex;

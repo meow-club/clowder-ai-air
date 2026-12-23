@@ -4,6 +4,7 @@ import type { Message } from "../src/lib/api.ts";
 import {
   buildMessageTimeline,
   formatStepDuration,
+  partitionAgentProcessBlocks,
   splitLeadingProcessBlocks,
 } from "../src/lib/messageTimeline.ts";
 
@@ -378,4 +379,204 @@ test("splitLeadingProcessBlocks keeps pre-prose steps outside and groups interle
   const splitProseFirst = splitLeadingProcessBlocks(proseFirst);
   assert.equal(splitProseFirst.leading.length, 0);
   assert.deepEqual(splitProseFirst.body.map((b) => b.kind), ["text", "steer", "steps", "text"]);
+});
+
+/**
+ * Builds a synthetic message matching real sample 45b635c3 structure:
+ * 48 interleaved tool groups, 49 prose segments, 152 tool calls total.
+ * First 12 groups match exact call counts (2/4/2/6/2/2/2/4/2/17/6/2).
+ */
+function buildSample45b635c3Message(
+  status: Message["status"] = "complete",
+  includeTimestamps = true,
+): Message {
+  const prefixCalls = [2, 4, 2, 6, 2, 2, 2, 4, 2, 17, 6, 2]; // sum = 51
+  const groupCalls = [...prefixCalls];
+  let sum = 51;
+  for (let i = 13; i <= 48; i++) {
+    const left = 48 - i + 1;
+    const c = i === 48 ? 152 - sum : Math.max(1, Math.min(i % 4 === 0 ? 4 : i % 3 === 0 ? 3 : 2, 152 - sum - (left - 1)));
+    groupCalls.push(c);
+    sum += c;
+  }
+
+  let content = "";
+  const toolEvents: NonNullable<Message["toolEvents"]> = [];
+  const baseMs = Date.parse("2026-12-23T04:57:00.000Z");
+  let callSeq = 0;
+
+  for (let g = 0; g < 48; g++) {
+    const prose = g === 37 ? "找到 P1 候选：usePointerReorder 未释放 capture。" : `过程旁白 #${g + 1}`;
+    content += (content ? "\n\n" : "") + prose;
+    const offset = content.length;
+    const nCalls = groupCalls[g];
+    for (let k = 0; k < nCalls; k++) {
+      callSeq++;
+      const id = `c-${callSeq}`;
+      const tsStart = includeTimestamps ? new Date(baseMs + callSeq * 1000).toISOString() : "";
+      const tsEnd = includeTimestamps ? new Date(baseMs + callSeq * 1000 + 400).toISOString() : "";
+      toolEvents.push({ id, type: "tool_use", toolName: "Bash", input: "git show", status: "pending", textOffset: offset, timestamp: tsStart });
+      toolEvents.push({ id, type: "tool_result", toolName: "Bash", output: "ok", status: "ok", durationMs: 400, textOffset: offset, timestamp: tsEnd });
+    }
+  }
+  content += "\n\n丰哥，红队二路全部审完，已交接给 PM 宪宪。";
+
+  return makeMsg({ id: "45b635c3", status, content, toolEvents });
+}
+
+test("partitionAgentProcessBlocks folds sample 45b635c3 (48 steps / 49 prose / 152 calls) keeping exact order and final answer", () => {
+  const blocks = buildMessageTimeline(buildSample45b635c3Message("complete", true));
+  assert.equal(blocks.length, 97);
+  assert.equal(blocks.filter((b) => b.kind === "steps").length, 48);
+  assert.equal(blocks.filter((b) => b.kind === "text").length, 49);
+
+  const segs = partitionAgentProcessBlocks(blocks);
+  assert.equal(segs.length, 2);
+  assert.equal(segs[0].kind, "fold");
+  assert.equal(segs[1].kind, "block");
+  if (segs[0].kind === "fold") {
+    assert.equal(segs[0].stepCount, 48);
+    assert.equal(segs[0].toolCallCount, 152);
+    assert.equal(segs[0].blocks.length, 96);
+    assert.equal(segs[0].earlierStreaming, false);
+    assert.ok(typeof segs[0].elapsedMs === "number" && segs[0].elapsedMs > 0);
+    // Preserves substantive mid-process discovery (#38 / index 74) without regex filtering.
+    assert.ok(segs[0].blocks.some((b) => b.kind === "text" && b.text.includes("P1 候选")));
+  }
+  if (segs[1].kind === "block" && segs[1].block.kind === "text") {
+    assert.equal(segs[1].block.text, "丰哥，红队二路全部审完，已交接给 PM 宪宪。");
+  }
+
+  // Without timestamps, elapsedMs stays undefined (never fabricates duration).
+  const noTsBlocks = buildMessageTimeline(buildSample45b635c3Message("complete", false));
+  const noTsSegs = partitionAgentProcessBlocks(noTsBlocks);
+  assert.equal(noTsSegs[0].kind === "fold" && noTsSegs[0].elapsedMs, undefined);
+});
+
+test("partitionAgentProcessBlocks keeps latest prose and pending tool visible while streaming", () => {
+  const segs = [];
+  for (let i = 1; i <= 12; i++) {
+    segs.push(`旁白 ${i}`);
+  }
+  const content = segs.join("\n\n");
+  const events: NonNullable<Message["toolEvents"]> = [];
+  let cursor = 0;
+  for (let i = 0; i < 12; i++) {
+    cursor += segs[i].length + (i > 0 ? 2 : 0);
+    const id = `t-${i + 1}`;
+    events.push({ id, type: "tool_use", toolName: "Read", input: `f${i}.ts`, status: "pending", textOffset: cursor, timestamp: "" });
+    if (i < 11) {
+      events.push({ id, type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: cursor, timestamp: "" });
+    }
+  }
+  const blocks = buildMessageTimeline(makeMsg({ status: "streaming", content, toolEvents: events }));
+  const partitioned = partitionAgentProcessBlocks(blocks, { streaming: true });
+
+  assert.equal(partitioned.length, 3);
+  assert.equal(partitioned[0].kind, "fold");
+  if (partitioned[0].kind === "fold") {
+    assert.equal(partitioned[0].stepCount, 11);
+    assert.equal(partitioned[0].toolCallCount, 11);
+    assert.equal(partitioned[0].earlierStreaming, true);
+  }
+  assert.equal(partitioned[1].kind === "block" && partitioned[1].block.kind === "text" && partitioned[1].block.text, "旁白 12");
+  assert.equal(partitioned[2].kind === "block" && partitioned[2].block.kind === "steps" && partitioned[2].block.hasPendingTools, true);
+});
+
+test("partitionAgentProcessBlocks preserves steer dividers, no-final-text narration, and error/interrupted last step", () => {
+  const segsText = ["p1", "p2", "p3", "after-steer"];
+  const content = segsText.join("\n\n");
+  const o1 = segsText[0].length;
+  const o2 = o1 + 2 + segsText[1].length;
+  const o3 = o2 + 2 + segsText[2].length;
+  const o4 = content.length;
+
+  const steerBlocks = buildMessageTimeline(
+    makeMsg({
+      content,
+      toolEvents: [
+        { id: "a", type: "tool_use", toolName: "Bash", input: "1", status: "pending", textOffset: o1, timestamp: "" },
+        { id: "a", type: "tool_result", toolName: "Bash", output: "ok", status: "ok", textOffset: o1, timestamp: "" },
+        { id: "b", type: "tool_use", toolName: "Bash", input: "2", status: "pending", textOffset: o2, timestamp: "" },
+        { id: "b", type: "tool_result", toolName: "Bash", output: "ok", status: "ok", textOffset: o2, timestamp: "" },
+        { id: "s1", type: "steer", toolName: "Steer", input: "丰哥", output: "先查 #288", textOffset: o3, timestamp: "" },
+        { id: "c", type: "tool_use", toolName: "Read", input: "x", status: "pending", textOffset: o4, timestamp: "" },
+        { id: "c", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: o4, timestamp: "" },
+      ],
+    }),
+  );
+  const steerPart = partitionAgentProcessBlocks(steerBlocks, { hasError: true });
+  assert.equal(steerPart[0].kind === "fold" && steerPart[0].stepCount, 2);
+  assert.equal(steerPart[1].kind === "block" && steerPart[1].block.kind, "steer");
+  assert.equal(steerPart[2].kind === "block" && steerPart[2].block.kind, "text");
+  assert.equal(steerPart[3].kind === "block" && steerPart[3].block.kind, "steps");
+
+  // No trailing prose -> keeps latest narration + trailing step outside the fold.
+  const noTailBlocks = buildMessageTimeline(
+    makeMsg({
+      content: "s1\n\ns2\n\ns3",
+      toolEvents: [
+        { id: "n1", type: "tool_use", toolName: "Read", input: "1", status: "pending", textOffset: 2, timestamp: "" },
+        { id: "n1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 2, timestamp: "" },
+        { id: "n2", type: "tool_use", toolName: "Read", input: "2", status: "pending", textOffset: 6, timestamp: "" },
+        { id: "n2", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 6, timestamp: "" },
+        { id: "n3", type: "tool_use", toolName: "Read", input: "3", status: "pending", textOffset: 10, timestamp: "" },
+        { id: "n3", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 10, timestamp: "" },
+      ],
+    }),
+  );
+  const noTailPart = partitionAgentProcessBlocks(noTailBlocks);
+  assert.equal(noTailPart.length, 3);
+  assert.equal(noTailPart[0].kind === "fold" && noTailPart[0].stepCount, 2);
+  assert.equal(noTailPart[1].kind === "block" && noTailPart[1].block.kind === "text" && noTailPart[1].block.text, "s3");
+  assert.equal(noTailPart[2].kind === "block" && noTailPart[2].block.kind, "steps");
+
+  // Interrupted with trailing text still keeps the last step visible.
+  const interruptedPart = partitionAgentProcessBlocks(
+    buildMessageTimeline(
+      makeMsg({
+        status: "interrupted",
+        content: "s1\n\ns2\n\ns3\n\ntail",
+        toolEvents: [
+          { id: "i1", type: "tool_use", toolName: "Read", input: "1", status: "pending", textOffset: 2, timestamp: "" },
+          { id: "i1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 2, timestamp: "" },
+          { id: "i2", type: "tool_use", toolName: "Read", input: "2", status: "pending", textOffset: 6, timestamp: "" },
+          { id: "i2", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 6, timestamp: "" },
+          { id: "i3", type: "tool_use", toolName: "Read", input: "3", status: "pending", textOffset: 10, timestamp: "" },
+          { id: "i3", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 10, timestamp: "" },
+        ],
+      }),
+    ),
+    { interrupted: true },
+  );
+  assert.equal(interruptedPart[0].kind === "fold" && interruptedPart[0].stepCount, 2);
+  assert.ok(interruptedPart.slice(1).some((s) => s.kind === "block" && s.block.kind === "steps"));
+});
+
+test("partitionAgentProcessBlocks leaves single-group, legacy, and prose-only messages untouched", () => {
+  const legacy = buildMessageTimeline(
+    makeMsg({
+      thinking: "旧版思考",
+      toolEvents: [
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", timestamp: "" },
+        { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", timestamp: "" },
+      ],
+      content: "最终回答",
+    }),
+  );
+  assert.equal(partitionAgentProcessBlocks(legacy).every((s) => s.kind === "block"), true);
+
+  const proseOnly = buildMessageTimeline(makeMsg({ content: "普通消息" }));
+  assert.equal(partitionAgentProcessBlocks(proseOnly).every((s) => s.kind === "block"), true);
+
+  const singleInterleaved = buildMessageTimeline(
+    makeMsg({
+      content: "先看\n\n完成",
+      toolEvents: [
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", textOffset: 2, timestamp: "" },
+        { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 2, timestamp: "" },
+      ],
+    }),
+  );
+  assert.equal(partitionAgentProcessBlocks(singleInterleaved).every((s) => s.kind === "block"), true);
 });

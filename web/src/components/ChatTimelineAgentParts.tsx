@@ -1,5 +1,7 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import { dshAuthHint } from "../lib/dshAuth";
 import {
+  ChevronRight,
   Clock,
   Compass,
   CornerDownRight,
@@ -20,7 +22,13 @@ import { useI18n } from "../lib/i18n";
 import { parseFriendEventTopicKey } from "../lib/friendDm";
 import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
-import { splitLeadingProcessBlocks, type MessageTimelineBlock } from "../lib/messageTimeline";
+import {
+  formatStepDuration,
+  partitionAgentProcessBlocks,
+  splitLeadingProcessBlocks,
+  type AgentProcessSegment,
+  type MessageTimelineBlock,
+} from "../lib/messageTimeline";
 import { AgentRuntimeBadges, getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
 import {
   formatTime,
@@ -207,51 +215,133 @@ function AgentTimelineBlockItem({
   );
 }
 
+function AgentProcessFoldRegion({
+  segment,
+  searchHit,
+  props,
+}: {
+  segment: Extract<AgentProcessSegment, { kind: "fold" }>;
+  searchHit: boolean;
+  props: AgentTimelineBlocksProps;
+}) {
+  const { L } = useI18n();
+  const [open, setOpen] = useState(searchHit);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (searchHit) setOpen(true);
+  }, [searchHit]);
+
+  const durationText = formatStepDuration(segment.elapsedMs);
+  const tools = segment.toolCallCount > 0 ? L(` · ${segment.toolCallCount} 次工具调用`, ` · ${segment.toolCallCount} tool call${segment.toolCallCount === 1 ? "" : "s"}`) : "";
+  const summaryText = open
+    ? `${L(`收起过程 · ${segment.stepCount} 步`, `Hide process · ${segment.stepCount} steps`)}${tools}`
+    : segment.earlierStreaming
+      ? `${L(`已折叠前序 ${segment.stepCount} 步过程`, `Collapsed ${segment.stepCount} earlier steps`)}${tools}`
+      : `${L(`已折叠 ${segment.stepCount} 步过程`, `Collapsed ${segment.stepCount} steps`)}${tools}`;
+
+  return (
+    <div className="msg-process-fold">
+      <button
+        ref={anchorRef}
+        type="button"
+        className="ps-summary"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <ChevronRight size={13} className={`ps-chev${open ? " is-open" : ""}`} />
+        <span className="ps-summary-text">{summaryText}</span>
+        {durationText && !segment.earlierStreaming && <span className="ps-summary-meta">{durationText}</span>}
+      </button>
+      {open && (
+        <div className="msg-process-expanded">
+          {segment.blocks.map((block) => (
+            <AgentTimelineBlockItem key={block.id} block={block} isTrailingBlock={false} props={props} />
+          ))}
+          <button
+            type="button"
+            className="ps-summary msg-process-tail-collapse"
+            onClick={() => {
+              setOpen(false);
+              anchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }}
+          >
+            <ChevronRight size={13} className="ps-chev is-collapse" />
+            <span className="ps-summary-text">
+              {L(`收起过程（共 ${segment.stepCount} 步，回到摘要）`, `Hide process (${segment.stepCount} steps, back to summary)`)}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AgentTimelineBlocks(props: AgentTimelineBlocksProps) {
   const { m, timelineBlocks } = props;
-  const { leading, body } = splitLeadingProcessBlocks(timelineBlocks);
   const lastBlockIdx = timelineBlocks.length - 1;
-  const bodyContent =
-    body.length > 0 ? (
-      <>
-        {body.map((block, idx) => (
-          <AgentTimelineBlockItem
-            key={block.id}
-            block={block}
-            isTrailingBlock={leading.length + idx === lastBlockIdx}
-            props={props}
-          />
-        ))}
-      </>
-    ) : null;
+  const segments = useMemo(
+    () =>
+      partitionAgentProcessBlocks(timelineBlocks, {
+        streaming: m.status === "streaming",
+        interrupted: m.status === "interrupted",
+        hasError: Boolean(m.errorText),
+      }),
+    [timelineBlocks, m.status, m.errorText],
+  );
+  const hasFold = segments.some((s) => s.kind === "fold");
+  const wrapBody = (node: React.ReactNode) =>
+    m.senderType === "agent" ? (
+      <CollapsibleMessageBody
+        blockKey={m.id}
+        foldMode={props.replyFoldMode}
+        settled={isSettled(m.status)}
+        streaming={m.status === "streaming"}
+        currentTurn={props.currentTurn}
+        firstView={props.firstUnreadView}
+        searchHit={props.searchHit}
+        onToggle={props.onToggleBody}
+      >
+        {node}
+      </CollapsibleMessageBody>
+    ) : (
+      node
+    );
 
+  if (hasFold) {
+    const lastSeg = segments[segments.length - 1];
+    const hasTailText = m.senderType === "agent" && segments.length > 1 && lastSeg?.kind === "block" && lastSeg.block.kind === "text";
+    const headSegments = hasTailText ? segments.slice(0, -1) : segments;
+    const tailTextBlock = hasTailText && lastSeg?.kind === "block" ? lastSeg.block : null;
+
+    return (
+      <>
+        {headSegments.map((seg) =>
+          seg.kind === "fold" ? (
+            <AgentProcessFoldRegion key={seg.id} segment={seg} searchHit={props.searchHit} props={props} />
+          ) : (
+            <AgentTimelineBlockItem key={seg.block.id} block={seg.block} isTrailingBlock={seg.originalIndex === lastBlockIdx} props={props} />
+          ),
+        )}
+        {tailTextBlock && wrapBody(<AgentTimelineBlockItem block={tailTextBlock} isTrailingBlock props={props} />)}
+      </>
+    );
+  }
+
+  const { leading, body } = splitLeadingProcessBlocks(timelineBlocks);
   return (
     <>
       {leading.map((block, idx) => (
-        <AgentTimelineBlockItem
-          key={block.id}
-          block={block}
-          isTrailingBlock={idx === lastBlockIdx}
-          props={props}
-        />
+        <AgentTimelineBlockItem key={block.id} block={block} isTrailingBlock={idx === lastBlockIdx} props={props} />
       ))}
-      {bodyContent &&
-        (m.senderType === "agent" ? (
-          <CollapsibleMessageBody
-            blockKey={m.id}
-            foldMode={props.replyFoldMode}
-            settled={isSettled(m.status)}
-            streaming={m.status === "streaming"}
-            currentTurn={props.currentTurn}
-            firstView={props.firstUnreadView}
-            searchHit={props.searchHit}
-            onToggle={props.onToggleBody}
-          >
-            {bodyContent}
-          </CollapsibleMessageBody>
-        ) : (
-          bodyContent
-        ))}
+      {body.length > 0 &&
+        wrapBody(
+          <>
+            {body.map((block, idx) => (
+              <AgentTimelineBlockItem key={block.id} block={block} isTrailingBlock={leading.length + idx === lastBlockIdx} props={props} />
+            ))}
+          </>,
+        )}
     </>
   );
 }
