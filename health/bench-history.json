@@ -12233,6 +12233,151 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "36329334",
+      "fullHash": "36329334e0221d8cef366f85b8b47a596639d4c7",
+      "tag": "",
+      "ts": 1798015562,
+      "msg": "fix(desktop,updater): 清除 Windows 显式完整性标签并在托盘不可用时禁止隐身关窗 (#274)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 17531725,
+          "bytes": 5166786,
+          "allocs": 5799,
+          "mbps": 159.25
+        },
+        "ClaudeParserLongReply": {
+          "ns": 9499895,
+          "bytes": 4850636,
+          "allocs": 5781,
+          "mbps": 270.17
+        },
+        "CodexParserLongReply": {
+          "ns": 13625758,
+          "bytes": 3359956,
+          "allocs": 4071,
+          "mbps": 187.8
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1724036,
+          "bytes": 2501628,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 696919,
+          "bytes": 368668,
+          "allocs": 4019
+        },
+        "BuildSystemPrompt": {
+          "ns": 59694,
+          "bytes": 114624,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 172128,
+          "bytes": 282684,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 5438982,
+          "bytes": 1322134,
+          "allocs": 13688
+        },
+        "ListAttentionTopics300": {
+          "ns": 331483,
+          "bytes": 25615,
+          "allocs": 394
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 8865374,
+          "bytes": 11077804,
+          "allocs": 1768
+        },
+        "SearchFTS3000Messages": {
+          "ns": 4163428,
+          "bytes": 190761,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 102419,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 241124,
+          "bytes": 282404,
+          "allocs": 17
+        },
+        "ListWorks200": {
+          "ns": 677332,
+          "bytes": 373135,
+          "allocs": 7672
+        },
+        "BuildSummary3000Calls": {
+          "ns": 28262091,
+          "bytes": 9172968,
+          "allocs": 73476
+        },
+        "HTTPListTopics300": {
+          "ns": 4521318,
+          "bytes": 2038999,
+          "allocs": 13759
+        },
+        "HTTPInbox300": {
+          "ns": 476713,
+          "bytes": 43244,
+          "allocs": 569
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 9805021,
+          "bytes": 14673007,
+          "allocs": 954
+        },
+        "SSEStream200Deltas": {
+          "ns": 577344,
+          "bytes": 269288,
+          "allocs": 3876
+        }
+      },
+      "web": {
+        "bootInteractiveMs": 758.7,
+        "bootDomNodes": 4577,
+        "bootHeapMB": 13.22,
+        "topicSwitchMedianMs": 107.6,
+        "topicSwitchTbtMs": 20,
+        "topicSwitchLayouts": 4,
+        "topicSwitchStyles": 6,
+        "scrollFps": 47.5,
+        "scrollFrameP95Ms": 100,
+        "scrollTbtMs": 46,
+        "streamDeltas": 640,
+        "streamTtftMs": 55.8,
+        "streamFps": 57.9,
+        "streamFrameP95Ms": 16.8,
+        "streamFrameMaxMs": 66.7,
+        "streamLongTasks": 2,
+        "streamTbtMs": 35,
+        "streamScriptMs": 2051.3,
+        "streamLayouts": 159,
+        "streamHeapPeakMB": 64.73,
+        "streamHeapAfterGcMB": 19.8,
+        "streamHeapRetainedMB": 4.41,
+        "idleScriptMs": 0.2,
+        "idleLayouts": 0,
+        "idleLongTasks": 0,
+        "idleCpuPct": 13.594890442942097,
+        "idleRssMB": 596.763671875,
+        "idleThreads": 165,
+        "sampleMs": 70.42565800000011,
+        "worksFrameP95Ms": 16.8,
+        "worksFrameMaxMs": 16.8,
+        "worksTbtMs": 0,
+        "worksIframePeak": 24,
+        "worksIframeSteady": 16
+      },
+      "webAttempted": true
     }
   ]
 }
