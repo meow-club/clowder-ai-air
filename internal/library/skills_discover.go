@@ -60,11 +60,6 @@ type discoveredSkillEntry struct {
 	digest       skillDigestResult
 }
 
-func shouldSkipSkillWalkDir(name string) bool { return name == ".git" || name == "node_modules" }
-func shouldSkipSkillMarker(name string) bool {
-	return name == skillCopyMarker || name == legacyMagpieCopyMark
-}
-
 func resolveSkillDirPath(path string) string {
 	cur := filepath.Clean(path)
 	for i := 0; i < 8; i++ {
@@ -105,49 +100,54 @@ func isSkillFileContained(rootDir, filePath string) bool {
 }
 
 // computeSkillTreeStamp walks only directory metadata (no file reads) so changes to
-// helper scripts like run.js invalidate the cached content digest immediately.
+// helper scripts like run.js invalidate the cached content digest immediately. It covers
+// every entry (including symlinks and oversized trees) without truncating: whether the
+// content digest itself is complete is tracked separately by skillDigestResult.incomplete.
 func computeSkillTreeStamp(root string) skillTreeStamp {
 	h := sha256.New()
-	count := 0
 	incomplete := false
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			incomplete = true
 			return nil
 		}
-		if p == root {
-			return nil
-		}
 		base := d.Name()
-		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if shouldSkipSkillMarker(base) {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			incomplete = true
-			return nil
-		}
-		count++
-		if count > maxSkillDigestFiles {
-			incomplete = true
-			return fs.SkipAll
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			incomplete = true
-			return nil
-		}
 		rel, rerr := filepath.Rel(root, p)
 		if rerr != nil {
 			incomplete = true
 			return nil
 		}
-		_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\n", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano())
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if p != root && shouldSkipSkillEntry(base, true) {
+				return filepath.SkipDir
+			}
+			info, ierr := d.Info()
+			if ierr != nil {
+				incomplete = true
+				return nil
+			}
+			_, _ = fmt.Fprintf(h, "d\x00%s\x00%o\n", relSlash, info.Mode().Perm())
+			return nil
+		}
+		if shouldSkipSkillEntry(base, false) {
+			return nil
+		}
+		info, ierr := d.Info() // Lstat: symlink's own metadata
+		if ierr != nil {
+			incomplete = true
+			return nil
+		}
+		_, _ = fmt.Fprintf(h, "f\x00%s\x00%o\x00%d\x00%d\n", relSlash, info.Mode(), info.Size(), info.ModTime().UnixNano())
+		if d.Type()&os.ModeSymlink != 0 {
+			// Follow the link so edits to an internal symlink target invalidate the cache.
+			if link, isLink := procutil.ReadLink(p); isLink {
+				_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
+			}
+			if target, terr := os.Stat(p); terr == nil {
+				_, _ = fmt.Fprintf(h, "t\x00%s\x00%o\x00%d\x00%d\n", relSlash, target.Mode(), target.Size(), target.ModTime().UnixNano())
+			}
+		}
 		return nil
 	})
 	return skillTreeStamp{
@@ -163,13 +163,11 @@ func (m *Manager) skillDirDigestCached(dir string) skillDigestResult {
 	}
 	stamp := computeSkillTreeStamp(resolved)
 	key := procutil.PathKey(resolved)
-	if !stamp.incomplete {
-		m.skillDigestCache.mu.RLock()
-		ent, ok := m.skillDigestCache.entries[key]
-		m.skillDigestCache.mu.RUnlock()
-		if ok && ent.stamp == stamp {
-			return ent.digest
-		}
+	m.skillDigestCache.mu.RLock()
+	ent, ok := m.skillDigestCache.entries[key]
+	m.skillDigestCache.mu.RUnlock()
+	if ok && ent.stamp == stamp {
+		return ent.digest
 	}
 	d := computeSkillDirDigest(resolved)
 	m.skillDigestCache.mu.Lock()
@@ -197,12 +195,12 @@ func computeSkillDirDigest(root string) skillDigestResult {
 		}
 		base := d.Name()
 		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
+			if shouldSkipSkillEntry(base, true) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if shouldSkipSkillMarker(base) {
+		if shouldSkipSkillEntry(base, false) {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
@@ -548,12 +546,12 @@ func listSkillPreviewFiles(root string) []string {
 		}
 		base := d.Name()
 		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
+			if shouldSkipSkillEntry(base, true) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if shouldSkipSkillMarker(base) {
+		if shouldSkipSkillEntry(base, false) {
 			return nil
 		}
 		if len(files) >= maxSkillPreviewFiles {
@@ -696,9 +694,32 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 		}
 		return res, fmt.Errorf("save library failed (rolled back): %w", err)
 	}
-	m.problems = res.Sync.Problems
+	m.mergeSkillTakeoverProblems(name, targetGroups, res.Sync.Problems)
 	m.writeSeq++
 	return res, nil
+}
+
+// mergeSkillTakeoverProblems replaces only the scoped skill alerts for the taken-over
+// skill and its target agents, keeping unrelated global/library alerts intact.
+func (m *Manager) mergeSkillTakeoverProblems(name string, groups []*skillDirGroup, fresh []Problem) {
+	scope := map[string]bool{}
+	for _, g := range groups {
+		scope[g.primary.ID] = true
+		for _, id := range g.memberIDs() {
+			if id != "" {
+				scope[id] = true
+			}
+		}
+	}
+	merged := make([]Problem, 0, len(m.problems)+len(fresh))
+	for _, p := range m.problems {
+		if p.Kind == "skill" && p.Item == name && scope[p.Scope] {
+			continue
+		}
+		merged = append(merged, p)
+	}
+	merged = append(merged, fresh...)
+	m.problems = merged
 }
 
 func validateDiscoveredSkillTargets(entries []discoveredSkillEntry, name string, selected []string) ([]*skillDirGroup, error) {

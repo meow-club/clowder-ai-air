@@ -415,6 +415,19 @@ func ensureWritableSkillsDir(dir string) error {
 	return os.MkdirAll(dir, 0o755)
 }
 
+// shouldSkipSkillEntry is the single ignore list shared by skill discovery, tree
+// stamping, digesting, preview listing and copy/hash paths so they agree on what
+// belongs to a skill's content.
+func shouldSkipSkillEntry(name string, isDir bool) bool {
+	switch name {
+	case ".git", "node_modules":
+		return isDir
+	case ".DS_Store", skillCopyMarker, legacyMagpieCopyMark:
+		return true
+	}
+	return false
+}
+
 func hashDir(root string) (string, error) {
 	h := sha256.New()
 	var files []string
@@ -422,7 +435,7 @@ func hashDir(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if d.Name() == ".DS_Store" || d.Name() == skillCopyMarker || d.Name() == legacyMagpieCopyMark || d.Name() == ".git" {
+		if shouldSkipSkillEntry(d.Name(), d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -457,7 +470,7 @@ func copyDirContents(src, dst string) error {
 			return err
 		}
 		name := d.Name()
-		if name == ".DS_Store" || name == ".git" || name == skillCopyMarker || name == legacyMagpieCopyMark {
+		if shouldSkipSkillEntry(name, d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
