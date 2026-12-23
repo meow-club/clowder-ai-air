@@ -721,6 +721,7 @@
   },
   "7f66e57bf8bec73813861400b89e0812d27c2290": {
     "runId": 51250232914,
+    "runAttempt": 2,
     "conclusion": "success",
     "goSec": 183,
     "webSec": 90,
@@ -1037,15 +1038,12 @@
   },
   "8691f08c55e76f5e87f4aaa28fcbd59292104c2f": {
     "runId": 51265289425,
-    "conclusion": "failure",
-    "failedJobs": [
-      "go-test (ubuntu-latest)",
-      "go-test (windows-latest)"
-    ],
-    "goSec": 209,
+    "runAttempt": 2,
+    "conclusion": "success",
+    "goSec": 178,
     "webSec": 77,
-    "totalSec": 286,
-    "at": "2026-12-23T06:38:48Z"
+    "totalSec": 255,
+    "at": "2026-12-23T06:50:47Z"
   },
   "17a24a7138d2b4538cc0a3547d05403d74a0382d": {
     "runId": 51269958337,
@@ -1070,5 +1068,14 @@
     "webSec": 71,
     "totalSec": 255,
     "at": "2026-12-23T08:17:13Z"
+  },
+  "d1716d1504cad048fb97a31ffeb52b5cd05d9524": {
+    "runId": 51287705420,
+    "runAttempt": 1,
+    "conclusion": "success",
+    "goSec": 350,
+    "webSec": 76,
+    "totalSec": 426,
+    "at": "2026-12-23T08:40:06Z"
   }
 }
