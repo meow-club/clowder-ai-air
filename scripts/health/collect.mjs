@@ -72,20 +72,26 @@ function parseArgs(argv) {
   return args;
 }
 
-const CORE_BENCH_CPU_KEYS = [
+export const CORE_BENCH_CPU_KEYS = [
   "BuildSummary3000Calls",
   "ACPParserLongReply",
   "HTTPListMessagesPageHeavyTools",
   "ListTopics300",
   "SearchFTS3000Messages",
 ];
-const CORE_BENCH_MEM_KEYS = [
+export const CORE_BENCH_MEM_KEYS = [
   "BuildSummary3000Calls",
   "ACPParserLongReply",
   "HTTPListMessagesPageHeavyTools",
+  "ListTopics300",
+  "ListAttentionTopics300",
+  "HTTPListTopics300",
+  "HTTPInbox300",
+  "SearchFTS3000Messages",
 ];
+export const BENCH_MEM_REGRESSION_THRESHOLD = 1.1;
 
-function loadNormalizedBenchHistory(filePath) {
+export function loadNormalizedBenchHistory(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return [];
   let raw;
   try {
@@ -96,9 +102,14 @@ function loadNormalizedBenchHistory(filePath) {
   const list = Array.isArray(raw?.records) ? raw.records : [];
   if (list.length === 0) return [];
 
-  // Anchor geometric-mean index at the earliest snapshot carrying core Go/Web benchmarks (= 1.00x).
-  const baseGo = list.find((r) => r?.go && CORE_BENCH_CPU_KEYS.some((k) => r.go[k]?.ns > 0))?.go || null;
-  const baseWeb = list.find((r) => r?.web && (r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0))?.web || null;
+  // Anchor ratios at the earliest snapshot carrying core Go/Web benchmarks (= 1.00x).
+  const baseGo = list.find((r) => r?.go && (
+    CORE_BENCH_CPU_KEYS.some((k) => r.go[k]?.ns > 0) ||
+    CORE_BENCH_MEM_KEYS.some((k) => r.go[k]?.bytes > 0)
+  ))?.go || null;
+  const baseWeb = list.find((r) => r?.web && (
+    r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0 || r.web.streamHeapPeakMB > 0
+  ))?.web || null;
 
   // Carry forward the latest measured Go/Web domain when computing composite indices so alternating
   // Go-only and Web-only commits reflect the true combined system state without artificial jumps.
@@ -108,8 +119,12 @@ function loadNormalizedBenchHistory(filePath) {
   return list.map((rec) => {
     const go = rec.go && typeof rec.go === "object" ? rec.go : {};
     const web = rec.web && typeof rec.web === "object" ? rec.web : {};
-    if (CORE_BENCH_CPU_KEYS.some((k) => go[k]?.ns > 0)) carriedGo = go;
-    if (web.streamScriptMs > 0 || web.bootDomNodes > 0) carriedWeb = web;
+    if (CORE_BENCH_CPU_KEYS.some((k) => go[k]?.ns > 0) || CORE_BENCH_MEM_KEYS.some((k) => go[k]?.bytes > 0)) {
+      carriedGo = go;
+    }
+    if (web.streamScriptMs > 0 || web.bootDomNodes > 0 || web.streamHeapPeakMB > 0) {
+      carriedWeb = web;
+    }
     const effGo = carriedGo || go;
     const effWeb = carriedWeb || web;
 
@@ -127,18 +142,55 @@ function loadNormalizedBenchHistory(filePath) {
       ? Number(Math.pow(perfRatios.reduce((a, b) => a * b, 1), 1 / perfRatios.length).toFixed(2))
       : null;
 
-    const memRatios = [];
+    const memEntries = [];
     if (baseGo) {
       for (const k of CORE_BENCH_MEM_KEYS) {
-        if (effGo[k]?.bytes > 0 && baseGo[k]?.bytes > 0) memRatios.push(effGo[k].bytes / baseGo[k].bytes);
+        if (effGo[k]?.bytes > 0 && baseGo[k]?.bytes > 0) {
+          const baseBytes = baseGo[k].bytes;
+          const curBytes = effGo[k].bytes;
+          memEntries.push({
+            key: k,
+            ratio: curBytes / baseBytes,
+            baseBytes,
+            curBytes,
+            deltaBytes: curBytes - baseBytes,
+          });
+        }
       }
     }
     if (baseWeb && effWeb.streamHeapPeakMB > 0 && baseWeb.streamHeapPeakMB > 0) {
-      memRatios.push(effWeb.streamHeapPeakMB / baseWeb.streamHeapPeakMB);
+      const baseBytes = Math.round(baseWeb.streamHeapPeakMB * 1048576);
+      const curBytes = Math.round(effWeb.streamHeapPeakMB * 1048576);
+      memEntries.push({
+        key: "web:streamHeapPeakMB",
+        ratio: effWeb.streamHeapPeakMB / baseWeb.streamHeapPeakMB,
+        baseBytes,
+        curBytes,
+        deltaBytes: curBytes - baseBytes,
+      });
     }
-    const memIdx = memRatios.length > 0
-      ? Number(Math.pow(memRatios.reduce((a, b) => a * b, 1), 1 / memRatios.length).toFixed(2))
+    const memIdx = memEntries.length > 0
+      ? Number(Math.pow(memEntries.reduce((a, e) => a * e.ratio, 1), 1 / memEntries.length).toFixed(2))
       : null;
+
+    let worstMem = null;
+    for (const e of memEntries) {
+      if (!worstMem || e.ratio > worstMem.ratio) worstMem = e;
+    }
+    const memWorstRatio = worstMem ? Number(worstMem.ratio.toFixed(2)) : null;
+    const memWorstKey = worstMem ? worstMem.key : null;
+    const memWorstDeltaPct = worstMem ? Number(((worstMem.ratio - 1) * 100).toFixed(1)) : null;
+    const memRegressions = memEntries
+      .filter((e) => e.ratio > BENCH_MEM_REGRESSION_THRESHOLD)
+      .sort((a, b) => b.ratio - a.ratio || a.key.localeCompare(b.key))
+      .map((e) => ({
+        key: e.key,
+        ratio: Number(e.ratio.toFixed(2)),
+        deltaPct: Number(((e.ratio - 1) * 100).toFixed(1)),
+        baseBytes: e.baseBytes,
+        curBytes: e.curBytes,
+        deltaBytes: e.deltaBytes,
+      }));
 
     return {
       hash: rec.hash || "",
@@ -149,6 +201,10 @@ function loadNormalizedBenchHistory(filePath) {
       env: rec.env || "",
       perfIdx,
       memIdx,
+      memWorstRatio,
+      memWorstKey,
+      memWorstDeltaPct,
+      memRegressions,
       go,
       web,
     };
@@ -277,16 +333,6 @@ function countWebDeps(hash) {
   }
 }
 
-function countSqliteTables(hash) {
-  const out = tryExecText("git", ["grep", "-i", "CREATE TABLE", hash, "--", "internal/store/"]);
-  const names = new Set();
-  for (const ln of out.split("\n")) {
-    const m = ln.match(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([a-zA-Z_][a-zA-Z0-9_]*)/i);
-    if (m) names.add(m[1].toLowerCase());
-  }
-  return names.size;
-}
-
 function sumGrepCounts(out, filterFn = null) {
   let sum = 0;
   for (const ln of out.split("\n")) {
@@ -345,12 +391,136 @@ function countSnapshotDebtViaAnalyzer(hash, fileAnalysis) {
   return { codeDebt, testSkips, debt: codeDebt + testSkips };
 }
 
-function normalizeCacheEntry(entry) {
+export function normalizeCacheEntry(entry) {
   if (!entry || typeof entry !== "object") return entry;
   const goSec = typeof entry.goSec === "number" && entry.goSec > 0 ? entry.goSec : null;
   const webSec = typeof entry.webSec === "number" && entry.webSec > 0 ? entry.webSec : null;
   const totalSec = goSec !== null && webSec !== null ? goSec + webSec : null;
-  return { ...entry, goSec, webSec, totalSec };
+  const conclusion = typeof entry.conclusion === "string" && entry.conclusion ? entry.conclusion : "success";
+  const failedJobs = Array.isArray(entry.failedJobs) ? entry.failedJobs.filter(Boolean) : [];
+  return {
+    ...entry,
+    conclusion,
+    ...(failedJobs.length > 0 ? { failedJobs } : {}),
+    goSec,
+    webSec,
+    totalSec,
+  };
+}
+
+const CI_SKIPPED_CONCLUSIONS = new Set(["cancelled", "skipped"]);
+const CI_FAILED_JOB_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
+const GO_STEP_LINUX_RE = /Run Go tests \(Linux/i;
+const GO_STEP_ANY_RE = /Run Go tests/i;
+const WEB_STEP_LINUX_RE = /unit test web|Lint,\s*typecheck,\s*test|test-web|bundle budget/i;
+const WEB_STEP_ANY_RE = /unit test web|Lint,\s*typecheck,\s*test|test-web|bundle budget|Run web tests/i;
+
+function stepDurationSec(step) {
+  if (!step?.started_at || !step?.completed_at) return null;
+  const startMs = Date.parse(step.started_at);
+  const endMs = Date.parse(step.completed_at);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  return Math.max(1, Math.round((endMs - startMs) / 1000));
+}
+
+/**
+ * Extract Go/Web test step durations and failed job names from a GitHub Actions jobs list.
+ * Supports both legacy flat job names (`web-test`) and matrix job names
+ * (`web-test (ubuntu-latest)` / `web-test (windows-latest)`), preferring ubuntu-latest for
+ * apples-to-apples timing trends while falling back to other matrix variants if needed.
+ */
+export function extractCIJobDurations(jobs) {
+  let goSecLinux = null;
+  let goSecFallback = null;
+  let webSecLinux = null;
+  let webSecFallback = null;
+  const failedJobs = [];
+
+  for (const j of Array.isArray(jobs) ? jobs : []) {
+    const name = String(j?.name || "");
+    if (CI_FAILED_JOB_CONCLUSIONS.has(j?.conclusion)) {
+      failedJobs.push(name || "unknown");
+    }
+    if (!Array.isArray(j?.steps)) continue;
+
+    const isLinuxGo = name === "go-test (ubuntu-latest)" || name === "go-test";
+    const isAnyGo = isLinuxGo || /^go-test\s*\(/.test(name);
+    if (isLinuxGo) {
+      const st = j.steps.find((s) => GO_STEP_LINUX_RE.test(s.name || ""));
+      const sec = stepDurationSec(st);
+      if (sec !== null) goSecLinux = sec;
+    } else if (isAnyGo && goSecFallback === null) {
+      const st = j.steps.find((s) => GO_STEP_ANY_RE.test(s.name || ""));
+      const sec = stepDurationSec(st);
+      if (sec !== null) goSecFallback = sec;
+    }
+
+    const isLinuxWeb = name === "web-test (ubuntu-latest)" || name === "web-test";
+    const isAnyWeb = isLinuxWeb || /^web-test\s*\(/.test(name);
+    if (isLinuxWeb) {
+      const st = j.steps.find((s) => WEB_STEP_LINUX_RE.test(s.name || ""));
+      const sec = stepDurationSec(st);
+      if (sec !== null) webSecLinux = sec;
+    } else if (isAnyWeb && webSecFallback === null) {
+      const st = j.steps.find((s) => WEB_STEP_ANY_RE.test(s.name || ""));
+      const sec = stepDurationSec(st);
+      if (sec !== null) webSecFallback = sec;
+    }
+  }
+
+  failedJobs.sort();
+  return {
+    goSec: goSecLinux ?? goSecFallback,
+    webSec: webSecLinux ?? webSecFallback,
+    failedJobs,
+  };
+}
+
+/**
+ * Merge completed CI workflow runs (including failed runs, excluding cancelled/skipped)
+ * into a SHA-keyed cache. Processes newest run per SHA first so a later re-run supersedes
+ * an earlier attempt without losing failure visibility.
+ */
+export async function collectCIDurations(runs, fetchJobsFn, initialCache = {}) {
+  const cache = { ...(initialCache || {}) };
+  const seenShas = new Set();
+  let fetched = 0;
+
+  for (const r of Array.isArray(runs) ? runs : []) {
+    const conclusion = String(r?.conclusion || "");
+    if (!conclusion || CI_SKIPPED_CONCLUSIONS.has(conclusion)) continue;
+    const sha = r?.head_sha;
+    if (!sha || seenShas.has(sha)) continue;
+    seenShas.add(sha);
+
+    const existing = cache[sha];
+    const hasNewerRun = existing && typeof r.id === "number" && r.id > (existing.runId || 0);
+    const needsLegacyRefresh = existing && (
+      !existing.conclusion ||
+      (existing.conclusion === "success" && (existing.webSec === 0 || existing.webSec === null))
+    );
+    if (existing && !hasNewerRun && !needsLegacyRefresh) continue;
+
+    const jobsData = await fetchJobsFn(r.id);
+    const jobs = Array.isArray(jobsData?.jobs) ? jobsData.jobs : null;
+    if (!jobs && conclusion === "success") continue;
+
+    const { goSec, webSec, failedJobs } = extractCIJobDurations(jobs || []);
+    if (goSec !== null || webSec !== null || conclusion !== "success") {
+      cache[sha] = {
+        runId: r.id,
+        conclusion,
+        ...(failedJobs.length > 0 ? { failedJobs } : {}),
+        goSec,
+        webSec,
+        totalSec: goSec !== null && webSec !== null ? goSec + webSec : null,
+        at: r.updated_at || r.created_at,
+      };
+      fetched++;
+    }
+  }
+
+  return { cache, fetched };
 }
 
 async function fetchGithubJSON(urlPath) {
@@ -406,46 +576,14 @@ async function fetchRealCIDurations(repoSlug, cachePath, limit) {
     return applyNormalizedCiMap(cache);
   }
 
-  const runs = runsData.workflow_runs;
-  let fetched = 0;
-  for (const r of runs) {
-    if (r.conclusion !== "success") continue;
-    const sha = r.head_sha;
-    if (!sha) continue;
-    const existing = cache[sha];
-    // Refresh legacy entries that recorded fake zero for webSec due to renamed CI step.
-    if (existing && existing.webSec !== 0) continue;
-    const jobsData = await fetchGithubJSON(`repos/${repoSlug}/actions/runs/${r.id}/jobs`);
-    if (!jobsData || !Array.isArray(jobsData.jobs)) continue;
-    let goSec = null;
-    let webSec = null;
-    for (const j of jobsData.jobs) {
-      if (j.name === "go-test (ubuntu-latest)" && Array.isArray(j.steps)) {
-        const st = j.steps.find((s) => /Run Go tests \(Linux/i.test(s.name || ""));
-        if (st?.started_at && st?.completed_at) {
-          goSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
-        }
-      }
-      if (j.name === "web-test" && Array.isArray(j.steps)) {
-        const st = j.steps.find((s) => /unit test web|Lint,\s*typecheck,\s*test|test-web|bundle budget/i.test(s.name || ""));
-        if (st?.started_at && st?.completed_at) {
-          webSec = Math.max(1, Math.round((Date.parse(st.completed_at) - Date.parse(st.started_at)) / 1000));
-        }
-      }
-    }
-    if (goSec !== null || webSec !== null) {
-      cache[sha] = {
-        runId: r.id,
-        goSec,
-        webSec,
-        totalSec: goSec !== null && webSec !== null ? goSec + webSec : null,
-        at: r.updated_at || r.created_at,
-      };
-      fetched++;
-    }
-  }
+  const { cache: updatedCache, fetched } = await collectCIDurations(
+    runsData.workflow_runs,
+    (runId) => fetchGithubJSON(`repos/${repoSlug}/actions/runs/${runId}/jobs`),
+    cache,
+  );
+  cache = updatedCache;
 
-  // Persist raw cache WITHOUT overwriting unrefreshed legacy webSec: 0 entries,
+  // Persist raw cache WITHOUT overwriting unrefreshed legacy webSec: 0/null entries,
   // so partial API failures keep their retry eligibility on the next run.
   if (fetched > 0) {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
@@ -581,6 +719,7 @@ async function main() {
   const lastTouchIdx = new Map(); // non-test source filePath -> last commit idx
   const subsystemLines = new Map(); // subsystem -> live non-test source LOC
   const serverRoutesByFile = new Map(); // internal/server/*.go -> string[]
+  const sqliteTablesByFile = new Map(); // internal/**/*.go -> string[] ("pkg::table")
   const records = [];
   const churnByFile = new Map(); // path -> { fixCount, totalCount }
   const last100Start = Math.max(0, n - 100);
@@ -598,7 +737,6 @@ async function main() {
     const commitSubDelta = new Map();
     let touchedGoMod = false;
     let touchedPkg = false;
-    let touchedStore = false;
     const touchedBizFiles = new Set();
     const touchedNonTestFiles = new Set();
 
@@ -627,6 +765,7 @@ async function main() {
         fileLines.delete(oldP);
         fileAnalysis.delete(oldP);
         serverRoutesByFile.delete(oldP);
+        sqliteTablesByFile.delete(oldP);
         knownWebFiles.delete(oldP);
         webImportsByFile.delete(oldP);
         dupTracker.updateFile(oldP, null);
@@ -672,6 +811,7 @@ async function main() {
         if (!buf) {
           fileAnalysis.delete(newP);
           serverRoutesByFile.delete(newP);
+          sqliteTablesByFile.delete(newP);
           knownWebFiles.delete(newP);
           webImportsByFile.delete(newP);
           dupTracker.updateFile(newP, null);
@@ -682,6 +822,12 @@ async function main() {
             serverRoutesByFile.set(newP, info.httpRoutes);
           } else {
             serverRoutesByFile.delete(newP);
+          }
+          if (info.sqliteTables && info.sqliteTables.length > 0) {
+            const pkg = topModule(newP);
+            sqliteTablesByFile.set(newP, info.sqliteTables.map((t) => `${pkg}::${t}`));
+          } else {
+            sqliteTablesByFile.delete(newP);
           }
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
@@ -707,15 +853,16 @@ async function main() {
       }
       if (newP === "go.mod") touchedGoMod = true;
       if (newP === "web/package.json") touchedPkg = true;
-      if (newP.startsWith("internal/store/") && newP.endsWith(".go") && !newP.endsWith("_test.go")) {
-        touchedStore = true;
-      }
     }
     for (const f of touchedNonTestFiles) lastTouchIdx.set(f, idx);
 
     if (idx === 0 || touchedGoMod) curGoDeps = countGoDeps(c.hash);
     if (idx === 0 || touchedPkg) curWebDeps = countWebDeps(c.hash);
-    if (idx === 0 || touchedStore) curTables = countSqliteTables(c.hash);
+    const tableSet = new Set();
+    for (const list of sqliteTablesByFile.values()) {
+      for (const t of list) tableSet.add(t);
+    }
+    curTables = tableSet.size;
     if (sampleIndices.has(idx)) {
       const snap = countTests(c.hash);
       const debtSnap = countSnapshotDebtViaAnalyzer(c.hash, fileAnalysis);
@@ -953,11 +1100,13 @@ async function main() {
       churnRate,
       innerFixes,
       ...(modDelta ? { modDelta } : {}),
-      // Real CI timings
+      // Real CI timings & status
       testSec: ci ? ci.totalSec : null,
       goTestSec: ci ? ci.goSec : null,
       webTestSec: ci ? ci.webSec : null,
       ciRunId: ci ? ci.runId : null,
+      ciConclusion: ci ? (ci.conclusion || "success") : null,
+      ...(ci?.failedJobs?.length ? { ciFailedJobs: ci.failedJobs } : {}),
     });
   }
 
@@ -1002,15 +1151,16 @@ async function main() {
         });
       }
     }
-    if ((info.states + info.effects) >= 15) {
+    const totalStates = info.states + (info.refs || 0);
+    if ((totalStates + info.effects) >= 15) {
       webStateHotspots.push({
         kind: "Web 状态",
         path: p,
         line: 1,
         label: p.split("/").pop(),
-        metric: `${info.states} state · ${info.effects} effect`,
-        score: (info.states + info.effects) * 12,
-        severity: info.states >= 30 ? "high" : "med",
+        metric: `${info.states} state · ${info.refs || 0} ref · ${info.effects} effect`,
+        score: (totalStates + info.effects) * 12,
+        severity: totalStates >= 25 ? "high" : "med",
       });
     }
   }
@@ -1049,11 +1199,13 @@ async function main() {
   );
 
   const ciMeasuredCount = records.filter((r) => r.testSec !== null || r.goTestSec !== null || r.webTestSec !== null).length;
+  const ciFailedCount = records.filter((r) => r.ciConclusion && r.ciConclusion !== "success").length;
   const payload = {
     repo: args.repoSlug,
     branch: "main",
     generatedAt: Math.floor(Date.now() / 1000),
     ciMeasuredCount,
+    ciFailedCount,
     benchCount: benchHistory.length,
     benchHistory,
     complexityBaseline: COMPLEXITY_BASE,
@@ -1187,8 +1339,24 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
   const webBenchCoverage = benchTotal > 0 ? Number(((webBenchCount / benchTotal) * 100).toFixed(1)) : 0;
 
   const fixCountMap = new Map(fixHotspots.map((h) => [h.path, h.fixCount]));
+  const latestBench = benchHistory.length > 0 ? benchHistory[benchHistory.length - 1] : null;
+  const benchRegressions = Array.isArray(latestBench?.memRegressions) ? latestBench.memRegressions : [];
   const targets = [];
   const usedPaths = new Set();
+
+  // 0. Worst single-item core benchmark memory regression (not masked by geometric mean)
+  if (benchRegressions.length > 0) {
+    const worst = benchRegressions[0];
+    targets.push({
+      rank: targets.length + 1,
+      kind: "bench_regression",
+      path: worst.key,
+      line: 1,
+      metric: `${worst.ratio.toFixed(2)}x (+${worst.deltaPct.toFixed(1)}%)`,
+      fixCount100: 0,
+      reason: `核心基准 ${worst.key} 单项堆分配相对基线回归 +${worst.deltaPct.toFixed(1)}%（共 ${benchRegressions.length} 项超 +10%）`,
+    });
+  }
 
   // 1. Tightest monolith exemptions
   for (const f of files.slice(0, 2)) {
@@ -1264,6 +1432,7 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
       maxCodeDebtMarkers: typeof lim.maxCodeDebtMarkers === "number" ? lim.maxCodeDebtMarkers : null,
       maxDupLines: typeof lim.maxDupLines === "number" ? lim.maxDupLines : null,
     },
+    benchRegressions,
     targets,
     fixHotspots,
     meta: {
@@ -1276,7 +1445,10 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
   };
 }
 
-main().catch((err) => {
-  console.error("[health] Fatal:", err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error("[health] Fatal:", err);
+    process.exit(1);
+  });
+}

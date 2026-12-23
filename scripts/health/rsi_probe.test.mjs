@@ -77,7 +77,7 @@ test("CLI distinguishes skip, errors, match and optional cooldown", t => {
   const { cwd, commit } = repo(t);
   const dir = path.join(cwd, "scripts/health");
   fs.mkdirSync(dir, { recursive: true });
-  for (const file of ["check.mjs", "review_warn.mjs", "analyzer.mjs", "ts_scan.mjs", "rsi_probe.mjs"]) {
+  for (const file of ["check.mjs", "collect.mjs", "review_warn.mjs", "analyzer.mjs", "ts_scan.mjs", "rsi_probe.mjs"]) {
     fs.copyFileSync(new URL(file, import.meta.url), path.join(dir, file));
   }
   commit("initial");
@@ -118,4 +118,44 @@ test("CLI distinguishes skip, errors, match and optional cooldown", t => {
   assert.equal(run(0, ...args), output);
   run(1, ...args);
   assert.equal(run(0, ...args, "--cooldown-days", "0"), output);
+});
+
+test("failed CI runs do not false-trigger collection-integrity and bench-history alerts on worst single-item memory regression", (t) => {
+  const failedCache = {
+    "deadbeef": { runId: 9001, conclusion: "failure", failedJobs: ["go-test (ubuntu-latest)"], goSec: null, webSec: null, totalSec: null, at: "2026-12-23T01:00:00Z" },
+    "cafebabe": { runId: 9002, conclusion: "success", goSec: 120, webSec: 45, totalSec: 165, at: "2026-12-23T02:00:00Z" },
+  };
+  const noIntegrityReport = evaluateRsiProbe({
+    head: "abc1234",
+    cache: failedCache,
+    files: new Map(),
+    ratchet: { limits: { fileBuffer: 50 }, files: {} },
+    churn: new Map(),
+    result: { violations: [], improvements: [] },
+  });
+  assert.equal(noIntegrityReport, null, "failed CI run with null timings must not be misreported as collection-integrity");
+
+  // Single-item memory regression in ListTopics300 (+30%) alerts even if geometric mean memIdx < 1.0
+  const report = evaluateRsiProbe({
+    head: "abc1234",
+    cache: failedCache,
+    benchHistory: [
+      {
+        hash: "bbb2222",
+        memIdx: 0.88,
+        memWorstRatio: 1.3,
+        memWorstKey: "ListTopics300",
+        memRegressions: [
+          { key: "ListTopics300", ratio: 1.3, deltaPct: 30.0, baseBytes: 1000000, curBytes: 1300000, deltaBytes: 300000 },
+        ],
+      },
+    ],
+    files: new Map(),
+    ratchet: { limits: { fileBuffer: 50 }, files: {} },
+    churn: new Map(),
+    result: { violations: [], improvements: [] },
+  });
+  assert.equal(report.candidate.kind, "bench-mem-regression");
+  assert.match(report.candidate.reason, /ListTopics300/);
+  assert.match(report.candidate.evidence[0], /\+30\.0%/);
 });

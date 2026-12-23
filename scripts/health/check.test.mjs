@@ -24,6 +24,12 @@ import {
   measureEntryBundle,
 } from "./bundle_budget.mjs";
 import {
+  CORE_BENCH_MEM_KEYS,
+  collectCIDurations,
+  extractCIJobDurations,
+  loadNormalizedBenchHistory,
+} from "./collect.mjs";
+import {
   COMPAT_SUNSET_WARN_DAYS,
   DEFAULT_LIMITS,
   SEMANTIC_REVIEW_THRESHOLDS,
@@ -1579,7 +1585,7 @@ test("semantic-review-warn emits non-blocking conserved-quantity warning without
   //    - Moving an existing route to another server file (conserved route set -> 0 added)
   //    - Adding only 1 new route (below threshold of 2)
   //    - Pure rename via git mv + net deletion
-  //    - Adding a virtual table / altering column without creating a new regular table
+  //    - Altering a column without creating a new table
   fs.writeFileSync(
     path.join(repo.dir, "internal/core/big_test.go"),
     "package core\n" + "// test line\n".repeat(1000),
@@ -1598,7 +1604,6 @@ test("semantic-review-warn emits non-blocking conserved-quantity warning without
       "package store",
       "const coreSchemaSQL = `",
       "CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, title TEXT);",
-      "CREATE VIRTUAL TABLE IF NOT EXISTS topics_fts USING fts5(title);",
       "`",
       "",
     ].join("\n"),
@@ -1694,4 +1699,250 @@ test("semantic-review-warn emits non-blocking conserved-quantity warning without
   const summaryMd = fs.readFileSync(summaryFile, "utf8");
   assert.ok(summaryMd.includes("### Warnings (non-blocking)"));
   assert.ok(summaryMd.includes("[semantic-review-warn]"));
+});
+
+test("collect.mjs matches web-test matrix job names and records failed runs without dropping them", async () => {
+  // 1) Matrix job extraction: prefers ubuntu-latest, falls back to windows-latest, collects failedJobs
+  const matrixJobs = [
+    {
+      name: "go-test (ubuntu-latest)",
+      conclusion: "success",
+      steps: [{ name: "Run Go tests (Linux with race detector)", started_at: "2026-12-23T00:00:00Z", completed_at: "2026-12-23T00:02:05Z" }],
+    },
+    {
+      name: "web-test (ubuntu-latest)",
+      conclusion: "success",
+      steps: [{ name: "Lint, typecheck, test, and verify entry bundle budget (Linux)", started_at: "2026-12-23T00:00:10Z", completed_at: "2026-12-23T00:00:55Z" }],
+    },
+    {
+      name: "web-test (windows-latest)",
+      conclusion: "failure",
+      steps: [{ name: "Run web tests (Windows native)", started_at: "2026-12-23T00:00:10Z", completed_at: "2026-12-23T00:01:40Z" }],
+    },
+  ];
+  assert.deepEqual(extractCIJobDurations(matrixJobs), {
+    goSec: 125,
+    webSec: 45,
+    failedJobs: ["web-test (windows-latest)"],
+  });
+
+  // Fallback to web-test (windows-latest) when ubuntu-latest step did not complete
+  const winOnlyJobs = [
+    {
+      name: "web-test (windows-latest)",
+      conclusion: "success",
+      steps: [{ name: "Run web tests (Windows native)", started_at: "2026-12-23T00:00:00Z", completed_at: "2026-12-23T00:01:10Z" }],
+    },
+  ];
+  assert.deepEqual(extractCIJobDurations(winOnlyJobs), {
+    goSec: null,
+    webSec: 70,
+    failedJobs: [],
+  });
+
+  // 2) collectCIDurations records failed runs (even with null timings), skips cancelled, refreshes legacy webSec: null
+  const runs = [
+    { id: 300, head_sha: "sha_fail_fast", conclusion: "failure", updated_at: "2026-12-23T03:00:00Z" },
+    { id: 299, head_sha: "sha_cancelled", conclusion: "cancelled", updated_at: "2026-12-23T02:50:00Z" },
+    { id: 298, head_sha: "sha_rerun", conclusion: "success", updated_at: "2026-12-23T02:40:00Z" },
+    { id: 290, head_sha: "sha_rerun", conclusion: "failure", updated_at: "2026-12-23T02:30:00Z" },
+    { id: 250, head_sha: "sha_legacy", conclusion: "success", updated_at: "2026-12-22T19:00:00Z" },
+  ];
+  const jobsByRunId = {
+    300: { jobs: [{ name: "go-test (ubuntu-latest)", conclusion: "failure", steps: [] }] },
+    298: { jobs: matrixJobs.slice(0, 2) },
+    250: { jobs: matrixJobs.slice(0, 2) },
+  };
+  const fetchedIds = [];
+  const { cache, fetched } = await collectCIDurations(
+    runs,
+    async (id) => {
+      fetchedIds.push(id);
+      return jobsByRunId[id] || null;
+    },
+    { sha_legacy: { runId: 250, goSec: 125, webSec: null, totalSec: null, at: "2026-12-22T19:00:00Z" } },
+  );
+
+  assert.equal(fetched, 3);
+  assert.deepEqual(fetchedIds, [300, 298, 250]);
+  assert.equal(cache.sha_cancelled, undefined);
+  assert.equal(cache.sha_fail_fast.conclusion, "failure");
+  assert.deepEqual(cache.sha_fail_fast.failedJobs, ["go-test (ubuntu-latest)"]);
+  assert.equal(cache.sha_fail_fast.goSec, null);
+  assert.equal(cache.sha_rerun.runId, 298);
+  assert.equal(cache.sha_rerun.conclusion, "success");
+  assert.equal(cache.sha_rerun.webSec, 45);
+  assert.equal(cache.sha_legacy.webSec, 45, "legacy cache entry with webSec: null must be refreshed");
+  assert.equal(cache.sha_legacy.totalSec, 170);
+});
+
+test("CORE_BENCH_MEM_KEYS includes high-frequency queries and alerts on worst single-item regression instead of geometric mean", (t) => {
+  for (const k of ["ListTopics300", "ListAttentionTopics300", "HTTPListTopics300", "HTTPInbox300", "SearchFTS3000Messages"]) {
+    assert.ok(CORE_BENCH_MEM_KEYS.includes(k), `CORE_BENCH_MEM_KEYS must include ${k}`);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bench-worst-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const histPath = path.join(dir, "bench-history.json");
+  fs.writeFileSync(histPath, JSON.stringify({
+    version: 1,
+    records: [
+      {
+        hash: "base111",
+        ts: 1700000000,
+        go: {
+          BuildSummary3000Calls: { ns: 100, bytes: 10000000 },
+          ACPParserLongReply: { ns: 100, bytes: 5000000 },
+          HTTPListMessagesPageHeavyTools: { ns: 100, bytes: 15000000 },
+          ListTopics300: { ns: 100, bytes: 1000000 },
+          ListAttentionTopics300: { ns: 100, bytes: 30000 },
+          HTTPListTopics300: { ns: 100, bytes: 1800000 },
+          HTTPInbox300: { ns: 100, bytes: 45000 },
+          SearchFTS3000Messages: { ns: 100, bytes: 200000 },
+        },
+        web: {},
+      },
+      {
+        hash: "reg222",
+        ts: 1700003600,
+        go: {
+          // Big benchmarks improve 40% so geometric mean drops below 1.0x,
+          // while ListTopics300 (+30%) and HTTPListTopics300 (+18%) regress sharply.
+          BuildSummary3000Calls: { ns: 100, bytes: 6000000 },
+          ACPParserLongReply: { ns: 100, bytes: 3000000 },
+          HTTPListMessagesPageHeavyTools: { ns: 100, bytes: 9000000 },
+          ListTopics300: { ns: 100, bytes: 1300000 },
+          ListAttentionTopics300: { ns: 100, bytes: 30000 },
+          HTTPListTopics300: { ns: 100, bytes: 2124000 },
+          HTTPInbox300: { ns: 100, bytes: 45000 },
+          SearchFTS3000Messages: { ns: 100, bytes: 200000 },
+        },
+        web: {},
+      },
+    ],
+  }), "utf8");
+
+  const norm = loadNormalizedBenchHistory(histPath);
+  assert.equal(norm.length, 2);
+  assert.ok(norm[1].memIdx < 1.0, `geometric mean (${norm[1].memIdx}) masks single-item regression`);
+  assert.equal(norm[1].memWorstRatio, 1.3);
+  assert.equal(norm[1].memWorstKey, "ListTopics300");
+  assert.equal(norm[1].memWorstDeltaPct, 30);
+  assert.deepEqual(norm[1].memRegressions.map((r) => r.key), ["ListTopics300", "HTTPListTopics300"]);
+});
+
+test("CREATE [VIRTUAL] TABLE scanning covers internal/**/*.go (including internal/memory/schema.go) and ignores prompt prose", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/store/store_schema.go": [
+      "package store",
+      "const s = `",
+      "CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY);",
+      "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, val TEXT);",
+      "`",
+    ].join("\n"),
+    "internal/store/search.go": [
+      "package store",
+      "const fts = `CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content);`",
+    ].join("\n"),
+    "internal/companion/prompts.go": [
+      "package companion",
+      'const p = "- create lazily with `CREATE TABLE IF NOT EXISTS lessons (id INT)`"',
+    ].join("\n"),
+  });
+  t.after(repo.cleanup);
+
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgSign=false", ...args,
+  ], { cwd: repo.dir });
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-qm", "init");
+  git("checkout", "-qb", "feat/memory-tables");
+
+  // Add internal/memory/schema.go with both CREATE TABLE (including same-named settings) and CREATE VIRTUAL TABLE
+  fs.mkdirSync(path.join(repo.dir, "internal/memory"), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/memory/schema.go"),
+    [
+      "package memory",
+      "const schemaSQL = `",
+      "CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, text TEXT);",
+      "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, tokenize='unicode61');",
+      "CREATE TABLE IF NOT EXISTS dream_runs (id TEXT PRIMARY KEY);",
+      "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);",
+      "`",
+    ].join("\n"),
+  );
+
+  const scan = scanWorkspace(repo.dir);
+  // store: topics, settings, messages_fts (3) + memory: memories, memories_fts, dream_runs, settings (4) = 7; prompt prose ignored!
+  assert.equal(scan.summary.sqliteTables, 7);
+  // Same-named settings tables across internal/store and internal/memory must stay isolated (not merge columns)
+  const settingsTables = scan.storeTables.filter((tbl) => tbl.table === "settings");
+  assert.equal(settingsTables.length, 2);
+  assert.deepEqual(settingsTables.map((tbl) => tbl.pkg).sort(), ["internal/memory", "internal/store"]);
+  assert.deepEqual(scan.semanticReviewDelta.addedTables, [
+    "dream_runs",
+    "internal/memory/settings",
+    "memories",
+    "memories_fts",
+  ]);
+});
+
+test("web state complexity counts useRef alongside useState (aliases, generics, namespace) and respects ratchet", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/RefHeavy.tsx": [
+      'import React, { useState, useRef as myRef } from "react";',
+      "export function RefHeavy() {",
+      "  const [s, setS] = useState(0);\n".repeat(15),
+      "  const r = myRef<HTMLDivElement | null>(null);\n".repeat(8),
+      "  const n = React.useRef(null);\n".repeat(2),
+      "  return null;",
+      "}",
+    ].join("\n"),
+  });
+  t.after(repo.cleanup);
+
+  const scan = scanWorkspace(repo.dir, { files: repo.files });
+  const comp = scan.webComponents.get("web/src/RefHeavy.tsx");
+  assert.equal(comp.states, 15);
+  assert.equal(comp.refs, 10);
+
+  // New component with 15 useState + 10 useRef = 25 hits newComponentMaxStates (25)
+  const res = evaluateRatchet(scan, {});
+  assert.equal(res.passed, false);
+  assert.equal(res.violations[0].rule, "new-web-state-overload");
+  assert.equal(res.violations[0].actual, 25);
+
+  // Registering existing baseline in ratchet.json passes (within +3 buffer) and blocks growth > 28
+  const ratchet = buildInitialRatchet(scan, DEFAULT_LIMITS);
+  assert.equal(ratchet.webStates["web/src/RefHeavy.tsx"], 25);
+  assert.equal(evaluateRatchet(scan, ratchet).passed, true);
+
+  fs.appendFileSync(path.join(repo.dir, "web/src/RefHeavy.tsx"), "\n// extra\n");
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/RefHeavy.tsx"),
+    [
+      'import React, { useState, useRef } from "react";',
+      "export function RefHeavy() {",
+      "  useState(0);\n".repeat(15),
+      "  useRef(null);\n".repeat(14), // total 29 > 25 + 3
+      "  return null;",
+      "}",
+    ].join("\n"),
+  );
+  const grown = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+  assert.equal(grown.passed, false);
+  assert.equal(grown.violations[0].rule, "legacy-web-state-growth");
+  assert.equal(grown.violations[0].actual, 29);
+
+  // Slimming below 25 graduates the component out of ratchet.json
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/RefHeavy.tsx"),
+    'import { useState, useRef } from "react";\nexport function RefHeavy() { useState(0); useRef(null); return null; }\n',
+  );
+  const { next } = computeRatcheted(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
+  assert.equal(next.webStates["web/src/RefHeavy.tsx"], undefined);
 });

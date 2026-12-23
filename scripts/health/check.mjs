@@ -23,16 +23,22 @@ import {
   analyzeWebCouplingGraph,
   analyzeSourceBuffer,
   analyzeGoSources,
+  applyAlterTableStatements,
   buildWebModuleEdgeSet,
   classifyFile,
   computeComplexityIndex,
   countCodeDebtMarkers,
   countDebtMarkers,
   countTestSkips,
+  extractGoStringLiterals,
+  extractSqliteTableNames,
   findWebFoundationViolations,
   isBizNonCss,
   isDebtTracked,
+  isInternalBizGo,
   isTestFile,
+  parseCreateTableStatements,
+  topModule,
 } from "./analyzer.mjs";
 import {
   SEMANTIC_REVIEW_THRESHOLDS,
@@ -247,269 +253,87 @@ export function scanCompatSunsets(rootDir, files, nowDate = formatLocalISODate()
 }
 
 const STORE_SCHEMA_FILE = "internal/store/store_schema.go";
-const STORE_MIGRATIONS_FILE = "internal/store/store_migrations.go";
-const SQL_CONSTRAINT_PREFIX_RE = /^(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK|CONSTRAINT)\b/i;
-
-function extractGoStringLiterals(src) {
-  const literals = [];
-  let i = 0;
-  const n = src.length;
-  while (i < n) {
-    const ch = src[i];
-    const next = src[i + 1];
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < n && src[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    if (ch === "`") {
-      const start = i + 1;
-      i++;
-      while (i < n && src[i] !== "`") i++;
-      literals.push(src.slice(start, i));
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      i++;
-      let out = "";
-      while (i < n && src[i] !== '"') {
-        if (src[i] === "\\" && i + 1 < n) {
-          out += src[i + 1];
-          i += 2;
-        } else {
-          out += src[i++];
-        }
-      }
-      literals.push(out);
-      i++;
-      continue;
-    }
-    i++;
-  }
-  return literals;
-}
-
-function stripSqlComments(sql) {
-  let out = "";
-  let i = 0;
-  const n = sql.length;
-  while (i < n) {
-    const ch = sql[i];
-    const next = sql[i + 1];
-    if (ch === "'") {
-      out += ch;
-      i++;
-      while (i < n) {
-        out += sql[i];
-        if (sql[i] === "'") {
-          if (sql[i + 1] === "'") {
-            out += sql[i + 1];
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (ch === "-" && next === "-") {
-      i += 2;
-      while (i < n && sql[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
-      i += 2;
-      out += " ";
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
-}
-
-function unquoteSqlIdent(raw) {
-  const s = raw.trim();
-  if (
-    (s.startsWith('"') && s.endsWith('"')) ||
-    (s.startsWith("`") && s.endsWith("`")) ||
-    (s.startsWith("[") && s.endsWith("]"))
-  ) {
-    return s.slice(1, -1).toLowerCase();
-  }
-  return s.toLowerCase();
-}
-
-function splitTopLevelSqlItems(body) {
-  const items = [];
-  let cur = "";
-  let depth = 0;
-  let inSingleQuote = false;
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (inSingleQuote) {
-      cur += ch;
-      if (ch === "'") {
-        if (body[i + 1] === "'") {
-          cur += body[i + 1];
-          i++;
-        } else {
-          inSingleQuote = false;
-        }
-      }
-      continue;
-    }
-    if (ch === "'") {
-      inSingleQuote = true;
-      cur += ch;
-    } else if (ch === "(") {
-      depth++;
-      cur += ch;
-    } else if (ch === ")") {
-      depth = Math.max(0, depth - 1);
-      cur += ch;
-    } else if (ch === "," && depth === 0) {
-      items.push(cur);
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur.trim()) items.push(cur);
-  return items;
-}
-
-function parseCreateTableStatements(sql, tables) {
-  const clean = stripSqlComments(sql);
-  const re = /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s*\(/gi;
-  let m;
-  while ((m = re.exec(clean)) !== null) {
-    const tableName = unquoteSqlIdent(m[1]);
-    let idx = re.lastIndex;
-    let depth = 1;
-    let inSingleQuote = false;
-    while (idx < clean.length && depth > 0) {
-      const ch = clean[idx];
-      if (inSingleQuote) {
-        if (ch === "'") {
-          if (clean[idx + 1] === "'") {
-            idx += 2;
-            continue;
-          }
-          inSingleQuote = false;
-        }
-      } else if (ch === "'") {
-        inSingleQuote = true;
-      } else if (ch === "(") {
-        depth++;
-      } else if (ch === ")") {
-        depth--;
-      }
-      idx++;
-    }
-    const body = clean.slice(re.lastIndex, idx - 1);
-    const cols = tables.get(tableName) || new Set();
-    for (const rawItem of splitTopLevelSqlItems(body)) {
-      const item = rawItem.trim();
-      if (!item || SQL_CONSTRAINT_PREFIX_RE.test(item)) continue;
-      const colMatch = item.match(/^([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)/);
-      if (colMatch) cols.add(unquoteSqlIdent(colMatch[1]));
-    }
-    tables.set(tableName, cols);
-    re.lastIndex = idx;
-  }
-}
-
-function applyAlterTableStatements(sql, tables) {
-  const clean = stripSqlComments(sql);
-  const stmtRe = /\bALTER\s+TABLE\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s+(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)(?:\s+TO\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?))?/gi;
-  let m;
-  while ((m = stmtRe.exec(clean)) !== null) {
-    const tableName = unquoteSqlIdent(m[1]);
-    const op = m[2].toUpperCase();
-    const colA = unquoteSqlIdent(m[3]);
-    const colB = m[4] ? unquoteSqlIdent(m[4]) : "";
-    let cols = tables.get(tableName);
-    if (!cols) {
-      cols = new Set();
-      tables.set(tableName, cols);
-    }
-    if (op === "ADD") {
-      cols.add(colA);
-    } else if (op === "DROP") {
-      cols.delete(colA);
-    } else if (op === "RENAME" && colB) {
-      cols.delete(colA);
-      cols.add(colB);
-    }
-  }
-}
 
 /**
- * Extract CREATE TABLE names from store_schema.go source using the same SQL parser
- * as scanStoreTableColumns (single source of truth).
+ * Extract CREATE [VIRTUAL] TABLE names from Go source using the shared SQL parser
+ * in analyzer.mjs (single source of truth).
  */
-export function parseStoreSchemaTableNames(schemaSrc) {
-  const tables = new Map();
-  if (schemaSrc) {
-    for (const lit of extractGoStringLiterals(schemaSrc)) {
-      parseCreateTableStatements(lit, tables);
-    }
-  }
-  return new Set(tables.keys());
+export function parseStoreSchemaTableNames(schemaSrc, { includeVirtual = true } = {}) {
+  return new Set(extractSqliteTableNames(schemaSrc, { includeVirtual }));
 }
 
 /**
- * Scan effective SQLite table column counts from store_schema.go + store_migrations.go.
- * Returns [{ table, cols, columns }] sorted by cols descending, then table ascending.
+ * Scan effective regular SQLite table column counts across all non-test internal Go files
+ * (CREATE TABLE + ALTER TABLE within each internal/<pkg> scope).
+ * Returns [{ table, pkg, file, cols, columns }] sorted by cols descending, then table ascending.
  */
 export function scanStoreTableColumns(rootDir, files) {
-  const fileSet = new Set((files || []).map((f) => f.replace(/\\/g, "/")));
-  const tables = new Map();
+  const relFiles = (files || [])
+    .map((f) => f.replace(/\\/g, "/"))
+    .filter((f) => isInternalBizGo(f))
+    .sort();
+  if (relFiles.length === 0) return [];
 
-  const readIfTracked = (rel) => {
-    if (fileSet.size > 0 && !fileSet.has(rel)) return null;
+  // Scope table definitions per internal/<pkg> so separate SQLite databases
+  // (e.g. internal/store/settings vs internal/memory/settings) never merge columns.
+  const pkgTables = new Map(); // pkg -> Map<tableName, { file, cols: Set<string> }>
+  const fileContents = [];
+
+  for (const rel of relFiles) {
     const abs = path.join(rootDir, rel);
+    let src;
     try {
-      if (!fs.statSync(abs).isFile()) return null;
-      return fs.readFileSync(abs, "utf8");
+      if (!fs.statSync(abs).isFile()) continue;
+      src = fs.readFileSync(abs, "utf8");
     } catch (err) {
       if (err.code !== "ENOENT") throw err;
-      return null;
+      continue;
     }
-  };
+    const pkg = topModule(rel);
+    fileContents.push({ rel, pkg, src });
 
-  const schemaSrc = readIfTracked(STORE_SCHEMA_FILE);
-  if (schemaSrc) {
-    for (const lit of extractGoStringLiterals(schemaSrc)) {
-      parseCreateTableStatements(lit, tables);
+    const created = new Map();
+    for (const lit of extractGoStringLiterals(src)) {
+      parseCreateTableStatements(lit, created, { includeVirtual: false });
+    }
+    if (created.size > 0) {
+      let tblMap = pkgTables.get(pkg);
+      if (!tblMap) {
+        tblMap = new Map();
+        pkgTables.set(pkg, tblMap);
+      }
+      for (const [tableName, cols] of created.entries()) {
+        const prev = tblMap.get(tableName);
+        if (prev) {
+          for (const c of cols) prev.cols.add(c);
+        } else {
+          tblMap.set(tableName, { file: rel, cols: new Set(cols) });
+        }
+      }
     }
   }
 
-  const migSrc = readIfTracked(STORE_MIGRATIONS_FILE);
-  if (migSrc) {
-    for (const lit of extractGoStringLiterals(migSrc)) {
-      applyAlterTableStatements(lit, tables);
+  for (const { pkg, src } of fileContents) {
+    const tblMap = pkgTables.get(pkg);
+    if (!tblMap) continue;
+    const rawCols = new Map();
+    for (const [t, entry] of tblMap.entries()) rawCols.set(t, entry.cols);
+    for (const lit of extractGoStringLiterals(src)) {
+      applyAlterTableStatements(lit, rawCols);
+    }
+    for (const [t, cols] of rawCols.entries()) {
+      if (!tblMap.has(t)) tblMap.set(t, { file: `${pkg}/`, cols });
     }
   }
 
-  return [...tables.entries()]
-    .map(([table, colSet]) => {
-      const columns = [...colSet].sort();
-      return { table, cols: columns.length, columns };
-    })
-    .sort((a, b) => b.cols - a.cols || a.table.localeCompare(b.table));
+  const out = [];
+  for (const [pkg, tblMap] of pkgTables.entries()) {
+    for (const [table, entry] of tblMap.entries()) {
+      const columns = [...entry.cols].sort();
+      out.push({ table, pkg, file: entry.file, cols: columns.length, columns });
+    }
+  }
+  return out.sort((a, b) => b.cols - a.cols || a.table.localeCompare(b.table) || a.pkg.localeCompare(b.pkg));
 }
 
 export const DEFAULT_LIMITS = {
@@ -541,8 +365,9 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const goFuncs = new Map();  // key -> { key, path, name, displayName, line, endLine, loc, branches }
   const webFuncs = new Map(); // key -> { key, path, name, displayName, line, endLine, loc, branches }
   const goPerfIssues = [];    // { path, rule, line, detail }
-  const webComponents = new Map(); // path -> { path, states, effects, loc }
+  const webComponents = new Map(); // path -> { path, states, refs, effects, loc }
   const webImportsByFile = new Map(); // path -> string[]
+  const sqliteTableKeys = new Set(); // "<pkg>::<table>" across internal/**/*.go (regular + virtual)
   const knownWebFiles = new Set();
   const dupTracker = new DuplicationTracker();
   const edgeSet = new Set();
@@ -630,10 +455,15 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       knownWebFiles.add(rel);
       if (info.webImports.length > 0) webImportsByFile.set(rel, info.webImports);
     }
-    if (info.states > 0 || info.effects > 0) {
+    if (info.sqliteTables && info.sqliteTables.length > 0) {
+      const pkg = topModule(rel);
+      for (const tbl of info.sqliteTables) sqliteTableKeys.add(`${pkg}::${tbl}`);
+    }
+    if (info.states > 0 || (info.refs || 0) > 0 || info.effects > 0) {
       webComponents.set(rel, {
         path: rel,
         states: info.states,
+        refs: info.refs || 0,
         effects: info.effects,
         loc: info.loc,
       });
@@ -757,6 +587,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       maxTableCols: widestTable ? widestTable.cols : 0,
       maxTableName: widestTable ? widestTable.table : "",
       wideTableWarnings,
+      sqliteTables: sqliteTableKeys.size,
       bizFileCount: bizFiles.size,
       bizLoc: locSum,
       dupRate: dupSummary.dupRate,
@@ -807,7 +638,8 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
 
   const webStates = {};
   for (const c of [...scan.webComponents.values()].sort((a, b) => a.path.localeCompare(b.path))) {
-    if (c.states >= limits.newComponentMaxStates) webStates[c.path] = c.states;
+    const total = c.states + (c.refs || 0);
+    if (total >= limits.newComponentMaxStates) webStates[c.path] = total;
   }
 
   return {
@@ -950,32 +782,34 @@ export function evaluateRatchet(scan, ratchet) {
     }
   }
 
-  // 3. Web component useState ratchet
+  // 3. Web component useState + useRef ratchet
   for (const c of scan.webComponents.values()) {
+    const refs = c.refs || 0;
+    const total = c.states + refs;
     if (Object.prototype.hasOwnProperty.call(baseStates, c.path)) {
       const base = baseStates[c.path];
       const maxAllowed = base + lim.stateBuffer;
-      if (c.states > maxAllowed) {
+      if (total > maxAllowed) {
         violations.push({
           rule: "legacy-web-state-growth",
           target: c.path,
-          actual: c.states,
+          actual: total,
           limit: maxAllowed,
           baseline: base,
-          message: `${c.path} 状态数增至 ${c.states} 个 useState，超过水位 ${base}（+${lim.stateBuffer} 缓冲 = ${maxAllowed}）；请抽自定义 hook 或子组件`,
+          message: `${c.path} 状态数增至 ${total} 个（${c.states} useState + ${refs} useRef），超过水位 ${base}（+${lim.stateBuffer} 缓冲 = ${maxAllowed}）；请抽自定义 hook 或子组件`,
         });
-      } else if (c.states < lim.newComponentMaxStates) {
-        improvements.push(`组件 ${c.path} 状态已降至 ${c.states} 个（可移除豁免）`);
-      } else if (c.states <= base - 4) {
-        improvements.push(`组件 ${c.path} 状态已缩减 ${base} -> ${c.states}`);
+      } else if (total < lim.newComponentMaxStates) {
+        improvements.push(`组件 ${c.path} 状态已降至 ${total} 个（${c.states} useState + ${refs} useRef，可移除豁免）`);
+      } else if (total <= base - 4) {
+        improvements.push(`组件 ${c.path} 状态已缩减 ${base} -> ${total}`);
       }
-    } else if (c.states >= lim.newComponentMaxStates) {
+    } else if (total >= lim.newComponentMaxStates) {
       violations.push({
         rule: "new-web-state-overload",
         target: c.path,
-        actual: c.states,
+        actual: total,
         limit: lim.newComponentMaxStates - 1,
-        message: `新增高状态组件 ${c.path} 含 ${c.states} 个 useState（上限 < ${lim.newComponentMaxStates} 个）`,
+        message: `新增高状态组件 ${c.path} 含 ${total} 个状态钩子（${c.states} useState + ${refs} useRef，上限 < ${lim.newComponentMaxStates} 个）`,
       });
     }
   }
@@ -1180,10 +1014,10 @@ export function evaluateRatchet(scan, ratchet) {
     if (tbl.cols >= WIDE_TABLE_WARN_COLS) {
       warnings.push({
         rule: "wide-table-warn",
-        target: `${STORE_SCHEMA_FILE}::${tbl.table}`,
+        target: `${tbl.file || STORE_SCHEMA_FILE}::${tbl.table}`,
         actual: tbl.cols,
         limit: WIDE_TABLE_WARN_COLS,
-        message: `SQLite 表 ${tbl.table} 已达 ${tbl.cols} 列（预警阈值 ≥${WIDE_TABLE_WARN_COLS} 列，非阻塞）；请评估是否清理僵尸列、收拢低频稀疏附挂，或为独立子系统拆分小表`,
+        message: `SQLite 表 ${tbl.table}（${tbl.file || STORE_SCHEMA_FILE}）已达 ${tbl.cols} 列（预警阈值 ≥${WIDE_TABLE_WARN_COLS} 列，非阻塞）；请评估是否清理僵尸列、收拢低频稀疏附挂，或为独立子系统拆分小表`,
       });
     }
   }
@@ -1294,11 +1128,12 @@ export function computeRatcheted(scan, ratchet) {
 
   for (const [p, base] of Object.entries(ratchet.webStates || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
     const cur = scan.webComponents.get(p);
-    if (!cur || cur.states < lim.newComponentMaxStates) {
+    const total = cur ? cur.states + (cur.refs || 0) : 0;
+    if (!cur || total < lim.newComponentMaxStates) {
       tightened++;
       continue;
     }
-    const nv = Math.min(base, cur.states);
+    const nv = Math.min(base, total);
     if (nv < base) tightened++;
     next.webStates[p] = nv;
   }
@@ -1346,7 +1181,9 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
   }
   for (const c of scan.webComponents.values()) {
     if (!matchDir(c.path)) continue;
-    if (c.states + c.effects < 12) continue;
+    const refs = c.refs || 0;
+    const total = c.states + refs;
+    if (total + c.effects < 12) continue;
     hotspots.push({
       kind: "web-state",
       location: `${c.path}:1`,
@@ -1354,10 +1191,12 @@ export function buildHotspotReport(scan, { top = 15, dir = "" } = {}) {
       line: 1,
       symbol: path.basename(c.path),
       states: c.states,
+      refs,
+      totalStates: total,
       effects: c.effects,
       loc: c.loc,
-      metric: `${c.states} state · ${c.effects} effect (${c.loc} 行)`,
-      score: (c.states * 14) + (c.effects * 10),
+      metric: `${c.states} state · ${refs} ref · ${c.effects} effect (${c.loc} 行)`,
+      score: (total * 14) + (c.effects * 10),
     });
   }
   hotspots.sort((a, b) => b.score - a.score);

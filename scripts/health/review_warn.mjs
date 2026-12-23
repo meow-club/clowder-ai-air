@@ -5,11 +5,11 @@ import {
   countLines,
   extractHttpRoutes,
   isAdrOrRulesDoc,
+  isInternalBizGo,
   isNonTestSource,
   subsystemOf,
+  topModule,
 } from "./analyzer.mjs";
-
-const STORE_SCHEMA_FILE = "internal/store/store_schema.go";
 
 /**
  * Fixed conserved-quantity thresholds for advisory semantic review warnings.
@@ -114,6 +114,40 @@ function collectHttpRoutesAtBase(rootDir, baseCommit) {
   return routes;
 }
 
+function collectSqliteTablesAtBase(rootDir, baseCommit, parseStoreTables) {
+  const listed = tryGit(rootDir, ["ls-tree", "-r", "-z", "--name-only", baseCommit, "--", "internal"]);
+  if (!listed) return new Set();
+  const rels = listed.split("\0").filter((p) => p && isInternalBizGo(p));
+  const blobs = readGitBlobsAtCommit(rootDir, baseCommit, rels);
+  const tables = new Set();
+  for (const [rel, txt] of blobs.entries()) {
+    const pkg = topModule(rel);
+    for (const t of parseStoreTables(txt)) tables.add(`${pkg}::${t}`);
+  }
+  return tables;
+}
+
+function collectSqliteTablesInWorkspace(rootDir, workspaceFiles, parseStoreTables) {
+  const rels = workspaceFiles
+    ? workspaceFiles.filter((p) => isInternalBizGo(p.replace(/\\/g, "/")))
+    : (tryGit(rootDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "internal"]) || "")
+        .split("\0")
+        .filter((p) => p && isInternalBizGo(p));
+  const tables = new Set();
+  for (const rel of rels) {
+    const abs = path.join(rootDir, rel);
+    try {
+      if (!fs.statSync(abs).isFile()) continue;
+      const txt = fs.readFileSync(abs, "utf8");
+      const pkg = topModule(rel.replace(/\\/g, "/"));
+      for (const t of parseStoreTables(txt)) tables.add(`${pkg}::${t}`);
+    } catch {
+      // Ignore deleted or unreadable files.
+    }
+  }
+  return tables;
+}
+
 function collectHttpRoutesInWorkspace(rootDir, workspaceFiles) {
   const rels = workspaceFiles
     ? workspaceFiles.filter((p) => isServerBizGo(p.replace(/\\/g, "/")))
@@ -213,17 +247,23 @@ export function scanSemanticReviewDelta(
   }
 
   let addedTables = [];
-  if (changedFiles.has(STORE_SCHEMA_FILE) && typeof parseStoreTables === "function") {
-    const baseSchemaSrc = tryGit(rootDir, ["show", `${base.commit}:${STORE_SCHEMA_FILE}`]) || "";
-    let curSchemaSrc = "";
-    try {
-      curSchemaSrc = fs.readFileSync(path.join(rootDir, STORE_SCHEMA_FILE), "utf8");
-    } catch {
-      curSchemaSrc = "";
+  const internalGoTouched = [...changedFiles].some((p) => isInternalBizGo(p));
+  if (internalGoTouched && typeof parseStoreTables === "function") {
+    const baseTables = collectSqliteTablesAtBase(rootDir, base.commit, parseStoreTables);
+    const curTables = collectSqliteTablesInWorkspace(rootDir, workspaceFiles, parseStoreTables);
+    const baseBareNames = new Set([...baseTables].map((k) => k.split("::")[1]));
+    const addedEntries = [...curTables].filter((k) => !baseTables.has(k));
+    const addedBareCounts = new Map();
+    for (const k of addedEntries) {
+      const bare = k.split("::")[1];
+      addedBareCounts.set(bare, (addedBareCounts.get(bare) || 0) + 1);
     }
-    const baseTables = parseStoreTables(baseSchemaSrc);
-    const curTables = parseStoreTables(curSchemaSrc);
-    addedTables = [...curTables].filter((t) => !baseTables.has(t)).sort();
+    addedTables = addedEntries
+      .map((k) => {
+        const [pkg, bare] = k.split("::");
+        return baseBareNames.has(bare) || (addedBareCounts.get(bare) || 0) > 1 ? `${pkg}/${bare}` : bare;
+      })
+      .sort();
   }
 
   const topSubsystems = [...subsystems.entries()]

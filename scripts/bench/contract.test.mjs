@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { sampler, tree } from "./process_sample.mjs";
+import { linuxProcRows, parseProcBootTime, parseProcStat, parseSmapsRollupPss, sampler, tree } from "./process_sample.mjs";
 import { checkCoverage, comparable, delta, goErrors, snapshot, webErrors } from "./contract.mjs";
 import { buildChromeLaunchArgs } from "./web_perf.mjs";
 import { shouldRunWebBench } from "./record.mjs";
@@ -78,6 +78,61 @@ test("CIM tree excludes unrelated, exited and reused PID counters", () => {
   assert.equal(tree([root,child,{ ...newborn, ProcessId: 6 }],root.ProcessId,1000,initial,1797865124051).cpu,50);
   assert.throws(() => tree([],root.ProcessId,0));
   assert.throws(() => tree([{ ...root, ThreadCount: null }],root.ProcessId,0));
+});
+
+test("Linux /proc parser handles nested parens, sub-second CPU ticks, PSS and RSS fallback", (t) => {
+  assert.equal(parseProcBootTime("cpu 0 0 0\nbtime 1700000000\n"), 1700000000);
+  assert.equal(parseSmapsRollupPss("Rss:               12000 kB\nPss:                8192 kB\n"), 8192 * 1024);
+
+  // Build valid /proc/<pid>/stat lines where comm contains spaces & nested parentheses.
+  const mkStat = (pid, comm, ppid, utime, stime, threads, starttime, rssPages) => {
+    // fields after ") ": state(0) ppid(1) pgrp(2) sess(3) tty(4) tpgid(5) flags(6) minflt(7) cminflt(8)
+    // majflt(9) cmajflt(10) utime(11) stime(12) cutime(13) cstime(14) prio(15) nice(16)
+    // num_threads(17) itrealvalue(18) starttime(19) vsize(20) rss(21)
+    const rest = [
+      "S", ppid, ppid, ppid, 0, -1, 0, 0, 0,
+      0, 0, utime, stime, 0, 0, 20, 0,
+      threads, 0, starttime, 0, rssPages,
+    ];
+    return `${pid} (${comm}) ${rest.join(" ")}\n`;
+  };
+
+  const parsed = parseProcStat(mkStat(101, "Chrome (GPU) Helper", 100, 15, 5, 4, 2500, 1000));
+  assert.deepEqual(parsed, { pid: 101, ppid: 100, utime: 15, stime: 5, threads: 4, starttime: 2500, rssPages: 1000 });
+
+  const procDir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-proc-"));
+  t.after(() => fs.rmSync(procDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(procDir, "stat"), "btime 1700000000\n");
+  for (const [pid, stat, rollup] of [
+    [100, mkStat(100, "chrome", 1, 10, 2, 6, 1000, 5000), "Rss:               20000 kB\nPss:               10240 kB\n"],
+    [101, mkStat(101, "chrome (renderer)", 100, 20, 5, 8, 1010, 4000), "Rss:               16000 kB\nPss:                6144 kB\n"],
+    [999, mkStat(999, "unrelated-root", 1, 500, 100, 1, 500, 9999), null], // unrelated PID has no smaps_rollup
+  ]) {
+    const pdir = path.join(procDir, String(pid));
+    fs.mkdirSync(pdir, { recursive: true });
+    fs.writeFileSync(path.join(pdir, "stat"), stat);
+    if (rollup) fs.writeFileSync(path.join(pdir, "smaps_rollup"), rollup);
+  }
+
+  // First sample: PSS sum = 10240 KB + 6144 KB = 16 MB (not 36 MB RSS); unrelated PID 999 ignored without triggering pssFallback
+  const s1 = linuxProcRows(100, { procDir, clkTck: 100, pageSize: 4096 });
+  assert.equal(s1.pssFallback, false);
+  const t1 = tree(s1.rows, 100, 0, undefined, 1700001000000);
+  assert.equal(t1.rss, 16);
+  assert.equal(t1.threads, 14);
+
+  // Advance child by 2 ticks (20ms CPU) over 5000ms wall time -> 0.4% CPU (no 19.94% 1-second ps quantization artifact!)
+  fs.writeFileSync(path.join(procDir, "101", "stat"), mkStat(101, "chrome (renderer)", 100, 21, 6, 8, 1010, 4000));
+  const s2 = linuxProcRows(100, { procDir, clkTck: 100, pageSize: 4096 });
+  const t2 = tree(s2.rows, 100, 5000, t1, 1700001005000);
+  assert.equal(Number(t2.cpu.toFixed(2)), 0.4);
+
+  // Removing smaps_rollup from child falls back cleanly to rssPages * pageSize (4000 * 4096 = 16000 KB -> 15.625 MB)
+  fs.unlinkSync(path.join(procDir, "101", "smaps_rollup"));
+  const s3 = linuxProcRows(100, { procDir, clkTck: 100, pageSize: 4096 });
+  assert.equal(s3.pssFallback, true);
+  const t3 = tree(s3.rows, 100, 6000, t2, 1700001006000);
+  assert.equal(t3.rss, (10240 * 1024 + 4000 * 4096) / 1048576);
 });
 
 test("partial process windows cannot prove peaks or steady state", () => {

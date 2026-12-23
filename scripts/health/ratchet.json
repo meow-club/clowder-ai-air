@@ -32,5 +32,9 @@
   },
   "goFuncs": {},
   "webFuncs": {},
-  "webStates": {}
+  "webStates": {
+    "web/src/components/settings/AgentProfilePane.tsx": 32,
+    "web/src/components/settings/useMembersDraft.ts": 27,
+    "web/src/hooks/useWorkspaceData.ts": 31
+  }
 }

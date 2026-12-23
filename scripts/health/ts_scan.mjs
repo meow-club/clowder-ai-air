@@ -912,10 +912,10 @@ function extractFunctions(tokens, pairs, minLines) {
 }
 
 function extractHooks(tokens, pairs) {
-  const names = new Map([["useState", "states"], ["useEffect", "effects"]]);
-  const counts = { states: 0, effects: 0 };
+  const names = new Map([["useState", "states"], ["useRef", "refs"], ["useEffect", "effects"]]);
+  const counts = { states: 0, refs: 0, effects: 0 };
 
-  // Collect named import aliases: `import { useState as state } from "react"`
+  // Collect named import aliases: `import { useState as state, useRef as ref } from "react"`
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].type === "id" && tokens[i].value === "import") {
       let j = i + 1;
@@ -927,7 +927,7 @@ function extractHooks(tokens, pairs) {
             for (let k = j + 1; k < close; k++) {
               if (
                 tokens[k].type === "id" &&
-                (tokens[k].value === "useState" || tokens[k].value === "useEffect") &&
+                (tokens[k].value === "useState" || tokens[k].value === "useRef" || tokens[k].value === "useEffect") &&
                 tokens[k + 1]?.type === "id" && tokens[k + 1].value === "as" &&
                 tokens[k + 2]?.type === "id"
               ) {
@@ -942,7 +942,7 @@ function extractHooks(tokens, pairs) {
     }
   }
 
-  // Count hook calls: `useState(...)`, `useState<T>(...)`, `React.useState(...)`
+  // Count hook calls: `useState(...)`, `useRef<T>(...)`, `React.useState(...)`
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.type !== "id") continue;
@@ -1034,6 +1034,7 @@ export function analyzeTsSource(filePath, text, { minFuncLines = 200 } = {}) {
   return {
     functions,
     states: hooks.states,
+    refs: hooks.refs,
     effects: hooks.effects,
     imports,
   };

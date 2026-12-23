@@ -16,6 +16,242 @@ const TEST_PATH_RE = /(?:_test\.go$|(?:^|\/)(?:tests?|__tests__|testdata|fixture
 const GENERATED_PATH_RE = /(?:^|\/)(?:dist|webdist|node_modules|vendor|build|out|\.git)\//;
 const HTTP_ROUTE_RE = /"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^"\r\n]*)"/g;
 const INNER_FIX_LINE_RE = /^\s*\*\s*(?:fix|hotfix|bugfix)(?:\(|:|\s)/i;
+const SQL_CONSTRAINT_PREFIX_RE = /^(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK|CONSTRAINT)\b/i;
+
+export function isInternalBizGo(filePath) {
+  return filePath.startsWith("internal/") && filePath.endsWith(".go") && !filePath.endsWith("_test.go");
+}
+
+export function extractGoStringLiterals(src) {
+  const literals = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const start = i + 1;
+      i++;
+      while (i < n && src[i] !== "`") i++;
+      literals.push(src.slice(start, i));
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      let out = "";
+      while (i < n && src[i] !== '"') {
+        if (src[i] === "\\" && i + 1 < n) {
+          out += src[i + 1];
+          i += 2;
+        } else {
+          out += src[i++];
+        }
+      }
+      literals.push(out);
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return literals;
+}
+
+export function stripSqlComments(sql) {
+  let out = "";
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < n) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function unquoteSqlIdent(raw) {
+  const s = raw.trim();
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("`") && s.endsWith("`")) ||
+    (s.startsWith("[") && s.endsWith("]"))
+  ) {
+    return s.slice(1, -1).toLowerCase();
+  }
+  return s.toLowerCase();
+}
+
+function splitTopLevelSqlItems(body) {
+  const items = [];
+  let cur = "";
+  let depth = 0;
+  let inSingleQuote = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inSingleQuote) {
+      cur += ch;
+      if (ch === "'") {
+        if (body[i + 1] === "'") {
+          cur += body[i + 1];
+          i++;
+        } else {
+          inSingleQuote = false;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      cur += ch;
+    } else if (ch === "(") {
+      depth++;
+      cur += ch;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === "," && depth === 0) {
+      items.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) items.push(cur);
+  return items;
+}
+
+/**
+ * Parse SQLite CREATE [TEMP|TEMPORARY] TABLE and (optionally) CREATE VIRTUAL TABLE statements.
+ * Anchored at statement boundaries (start of string, newline, or semicolon) so inline prose
+ * mentions like Markdown prompt examples are ignored without path hardcoding.
+ */
+export function parseCreateTableStatements(sql, tables, { includeVirtual = false } = {}) {
+  const clean = stripSqlComments(sql);
+  const re = /(?:^|[\n;])[ \t]*CREATE\s+(?:(TEMP|TEMPORARY|VIRTUAL)\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s*(?:(USING\s+[A-Za-z_][A-Za-z0-9_]*)\s*)?(\(|;|$)/gi;
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    const modifier = (m[1] || "").toUpperCase();
+    const isVirtual = modifier === "VIRTUAL";
+    if (isVirtual && !includeVirtual) continue;
+    const tableName = unquoteSqlIdent(m[2]);
+    const opener = m[4];
+    const cols = tables.get(tableName) || new Set();
+    if (opener === "(") {
+      let idx = re.lastIndex;
+      let depth = 1;
+      let inSingleQuote = false;
+      while (idx < clean.length && depth > 0) {
+        const ch = clean[idx];
+        if (inSingleQuote) {
+          if (ch === "'") {
+            if (clean[idx + 1] === "'") {
+              idx += 2;
+              continue;
+            }
+            inSingleQuote = false;
+          }
+        } else if (ch === "'") {
+          inSingleQuote = true;
+        } else if (ch === "(") {
+          depth++;
+        } else if (ch === ")") {
+          depth--;
+        }
+        idx++;
+      }
+      const body = clean.slice(re.lastIndex, idx - 1);
+      if (!isVirtual) {
+        for (const rawItem of splitTopLevelSqlItems(body)) {
+          const item = rawItem.trim();
+          if (!item || SQL_CONSTRAINT_PREFIX_RE.test(item)) continue;
+          const colMatch = item.match(/^([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)/);
+          if (colMatch) cols.add(unquoteSqlIdent(colMatch[1]));
+        }
+      }
+      tables.set(tableName, cols);
+      re.lastIndex = idx;
+    } else if (isVirtual) {
+      tables.set(tableName, cols);
+    }
+  }
+}
+
+export function applyAlterTableStatements(sql, tables) {
+  const clean = stripSqlComments(sql);
+  const stmtRe = /\bALTER\s+TABLE\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s+(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)(?:\s+TO\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?))?/gi;
+  let m;
+  while ((m = stmtRe.exec(clean)) !== null) {
+    const tableName = unquoteSqlIdent(m[1]);
+    const op = m[2].toUpperCase();
+    const colA = unquoteSqlIdent(m[3]);
+    const colB = m[4] ? unquoteSqlIdent(m[4]) : "";
+    let cols = tables.get(tableName);
+    if (!cols) {
+      cols = new Set();
+      tables.set(tableName, cols);
+    }
+    if (op === "ADD") {
+      cols.add(colA);
+    } else if (op === "DROP") {
+      cols.delete(colA);
+    } else if (op === "RENAME" && colB) {
+      cols.delete(colA);
+      cols.add(colB);
+    }
+  }
+}
+
+export function extractSqliteTableNames(goSrc, { includeVirtual = true } = {}) {
+  const tables = new Map();
+  if (goSrc) {
+    for (const lit of extractGoStringLiterals(goSrc)) {
+      parseCreateTableStatements(lit, tables, { includeVirtual });
+    }
+  }
+  return [...tables.keys()].sort();
+}
 
 export function isAdrOrRulesDoc(filePath) {
   return ADR_RULE_DOCS.has(filePath);
@@ -795,6 +1031,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       edges: [],
       webImports: [],
       states: 0,
+      refs: 0,
       effects: 0,
       codeDebtCount: 0,
       testSkipCount: 0,
@@ -803,6 +1040,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       webFuncDetails: [],
       goPerfIssues: [],
       httpRoutes: [],
+      sqliteTables: [],
       dup: null,
     };
   }
@@ -820,7 +1058,11 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   const httpRoutes = (filePath.startsWith("internal/server/") && filePath.endsWith(".go") && !filePath.endsWith("_test.go"))
     ? extractHttpRoutes(text)
     : [];
+  const sqliteTables = isInternalBizGo(filePath)
+    ? extractSqliteTableNames(text, { includeVirtual: true })
+    : [];
   let states = 0;
+  let refs = 0;
   let effects = 0;
   const codeDebtCount = isDebtTracked(filePath) ? countCodeDebtMarkers(text) : 0;
   const testSkipCount = isDebtTracked(filePath) && isTestFile(filePath) ? countTestSkips(text) : 0;
@@ -851,6 +1093,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   } else if (TS_SOURCE.test(filePath)) {
     const tsInfo = analyzeTsSource(filePath, text, { minFuncLines: LONG_FUNC_MIN_LOC });
     states = tsInfo.states;
+    refs = tsInfo.refs || 0;
     effects = tsInfo.effects;
     webImports = tsInfo.imports.filter((s) => s.startsWith(".") || s.startsWith("@/"));
     const seen = new Map();
@@ -882,6 +1125,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
     edges,
     webImports,
     states,
+    refs,
     effects,
     codeDebtCount,
     testSkipCount,
@@ -890,6 +1134,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
     webFuncDetails,
     goPerfIssues,
     httpRoutes,
+    sqliteTables,
     dup,
   };
 }

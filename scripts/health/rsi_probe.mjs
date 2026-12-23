@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { classifyFile, countLines } from "./analyzer.mjs";
 import { buildHotspotReport, evaluateRatchet, scanWorkspace } from "./check.mjs";
+import { loadNormalizedBenchHistory } from "./collect.mjs";
 
 function git(root, ...args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true,
@@ -41,18 +42,33 @@ export function collectRecentFixChurn(root) {
 }
 
 const baseline = "scripts/health/ratchet.json";
-export function evaluateRsiProbe({ head, cache = {}, files, ratchet, result, churn, hotspots = new Set(), maxHeadroom = 15 }) {
+export function evaluateRsiProbe({ head, cache = {}, benchHistory = [], files, ratchet, result, churn, hotspots = new Set(), maxHeadroom = 15 }) {
   const hits = [];
   function add(kind, file, reason, evidence, nextStep, key = file) {
     const fingerprint = createHash("sha256").update(kind + ":" + key).digest("hex").slice(0, 20);
     hits.push({ kind, fingerprint, path: file, reason, evidence, verify: ["node scripts/health/check.mjs"], nextStep });
   }
   const recent = Object.values(cache).sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, 20);
-  const bad = recent.filter(r => !(r.webSec > 0 && r.goSec > 0));
+  const bad = recent.filter(r => (!r.conclusion || r.conclusion === "success") && !(r.webSec > 0 && r.goSec > 0));
   if (bad.length) {
     add("collection-integrity", "scripts/health/collect.mjs", "近期 CI 测试耗时缺测或为零",
       bad.map(r => "Run " + r.runId + " Go=" + r.goSec + " Web=" + r.webSec), "核对 Actions 步骤与采集规则");
     hits[0].verify = ["gh run view " + bad[0].runId];
+  }
+  const latestBench = Array.isArray(benchHistory) && benchHistory.length > 0
+    ? benchHistory[benchHistory.length - 1]
+    : null;
+  const memRegressions = Array.isArray(latestBench?.memRegressions) ? latestBench.memRegressions : [];
+  if (memRegressions.length > 0) {
+    const worst = memRegressions[0];
+    add(
+      "bench-mem-regression",
+      "scripts/health/collect.mjs",
+      `核心基准 ${worst.key} 内存分配回归 +${worst.deltaPct.toFixed(1)}%（单项最差）`,
+      memRegressions.map(r => `${r.key}: ${r.baseBytes} -> ${r.curBytes} B/op (${r.ratio.toFixed(2)}x, +${r.deltaPct.toFixed(1)}%)`),
+      "定位堆分配增涨提交并运行 make bench 复核",
+      `bench-mem:${worst.key}`,
+    );
   }
   for (const v of result.violations) {
     add("ratchet-violation", v.target || baseline, v.rule, [v.message], "修复门禁违规并复测", v.rule + ":" + v.target);
@@ -101,7 +117,7 @@ const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 export function runProbe(root, defaultRatchet, args) {
   const string = { type: "string" };
   const { values: opts } = parseArgs({ args, options: {
-    "rsi-probe": { type: "boolean" }, "ratchet-file": string, "ci-cache": string,
+    "rsi-probe": { type: "boolean" }, "ratchet-file": string, "ci-cache": string, "bench-history": string,
     state: string, "cooldown-days": string, "max-bytes": string, "max-headroom": string,
   } });
   function number(key, fallback, min = 0, max = Number.MAX_SAFE_INTEGER) {
@@ -112,7 +128,7 @@ export function runProbe(root, defaultRatchet, args) {
   const cooldown = number("cooldown-days", 14) * 86400000;
   const limit = number("max-bytes", 4096, 256, 4096);
   const maxHeadroom = number("max-headroom", 15);
-  for (const key of ["state", "ci-cache", "ratchet-file"]) {
+  for (const key of ["state", "ci-cache", "bench-history", "ratchet-file"]) {
     if (opts[key] === "") throw Error("Invalid --" + key);
   }
   const ratchet = read(opts["ratchet-file"] ?? defaultRatchet);
@@ -122,7 +138,9 @@ export function runProbe(root, defaultRatchet, args) {
   const cache = opts["ci-cache"] ? read(opts["ci-cache"]) : {};
   if (!isObject(cache) || Object.values(cache).some(r =>
     !isObject(r) || !Number.isSafeInteger(r.runId) || r.runId <= 0 ||
-    !validSeconds(r.goSec) || !validSeconds(r.webSec))) throw Error("Invalid CI cache");
+    !validSeconds(r.goSec) || !validSeconds(r.webSec) ||
+    ("conclusion" in r && (typeof r.conclusion !== "string" || !r.conclusion)))) throw Error("Invalid CI cache");
+  const benchHistory = opts["bench-history"] ? loadNormalizedBenchHistory(opts["bench-history"]) : [];
   const state = opts.state && fs.existsSync(opts.state) ? read(opts.state) : {};
   if (!isObject(state) || ("reported" in state && !isObject(state.reported))) throw Error("Invalid probe state");
   const scan = scanWorkspace(root);
@@ -133,7 +151,7 @@ export function runProbe(root, defaultRatchet, args) {
     if (fixes >= 3 && file.endsWith(".css")) files.set(file, { loc: countLines(fs.readFileSync(path.join(root, file), "utf8")) });
   }
   const report = evaluateRsiProbe({ head: git(root, "rev-parse", "--short", "HEAD").trim(),
-    cache, files, ratchet, result: evaluateRatchet(scan, ratchet), churn, maxHeadroom,
+    cache, benchHistory, files, ratchet, result: evaluateRatchet(scan, ratchet), churn, maxHeadroom,
     hotspots: new Set(buildHotspotReport(scan).hotspots.map(h => h.path)) });
   if (!report) return 1;
   const output = compactReport(report, limit);
