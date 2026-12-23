@@ -153,14 +153,6 @@ func decorateWorkURLs(w *store.Work) {
 	}
 }
 
-// workVersionItemCount mirrors store's gallery member count projection (0 = single file).
-func workVersionItemCount(v store.WorkVersion) int {
-	if v.ItemCount > 0 {
-		return v.ItemCount
-	}
-	return len(v.Items)
-}
-
 func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 0
@@ -256,52 +248,6 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, result)
-}
-
-// handlePublishWorkGallery collects the repeated multipart "file" fields in request order,
-// then validates/publishes them as one immutable gallery version.
-func (s *Server) handlePublishWorkGallery(w http.ResponseWriter, r *http.Request, worksRoot string) {
-	headers := r.MultipartForm.File["file"]
-	if len(headers) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("missing multipart field 'file'"))
-		return
-	}
-	if len(headers) > maxWorkGalleryItems {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("gallery supports at most %d images", maxWorkGalleryItems))
-		return
-	}
-	files := make([]workUploadFile, 0, len(headers))
-	for _, hdr := range headers {
-		f, err := hdr.Open()
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, errors.New("failed to open uploaded file"))
-			return
-		}
-		defer f.Close()
-		files = append(files, workUploadFile{FileName: hdr.Filename, File: f})
-	}
-	silent := strings.TrimSpace(r.FormValue("silent"))
-	openInApp := strings.TrimSpace(r.FormValue("open"))
-	sourcePath := r.FormValue("sourcePath")
-	if relay.IsRemoteTunnel(r.Context()) {
-		sourcePath = ""
-	}
-	result, status, err := s.publishWorkGallery(r.Context(), workPublishInput{
-		Root: worksRoot, Files: files, TopicID: r.FormValue("topicId"), AgentID: r.FormValue("agentId"),
-		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: sourcePath,
-		Silent: silent == "1" || strings.EqualFold(silent, "true"),
-		Open:   openInApp == "1" || strings.EqualFold(openInApp, "true"),
-	})
-	if err != nil {
-		writeErr(w, status, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, result)
-}
-
-type workUploadFile struct {
-	FileName string
-	File     io.Reader
 }
 
 type workPublishInput struct {
