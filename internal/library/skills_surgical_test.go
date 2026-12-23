@@ -304,17 +304,51 @@ func TestTakeoverDiscoveredSkillPreservesUnrelatedGlobalProblems(t *testing.T) {
 		t.Fatalf("take-skill variant missing: %+v", view.DiscoveredSkillGroups)
 	}
 
-	// Seed global problems from unrelated kinds/scopes plus a stale scoped alert for this skill.
-	mgr.mu.Lock()
-	mgr.problems = []Problem{
-		{Scope: "claude", Kind: "instructions", Item: "default", Error: "instructions broken"},
-		{Scope: "codex", Kind: "mcp", Item: "some-mcp", Error: "mcp broken"},
-		{Scope: "/proj/a", Kind: "project", Error: "project broken"},
-		{Scope: "claude", Kind: "library", Error: "library broken"},
-		{Scope: "claude", Kind: "skill", Item: "take-skill", Error: "stale unmanaged alert"},
-		{Scope: "codex", Kind: "skill", Item: "other-skill", Error: "other skill broken"},
+	// Seed a real unmanaged skill conflict on codex so sync produces a reproducible problem,
+	// plus non-sync transient alerts (library/save) to verify sync is the sole persistent source.
+	var codexTargetDir string
+	for _, tgt := range mgr.targets() {
+		if tgt.ID == "codex" {
+			codexTargetDir = tgt.SkillsDir
+			break
+		}
 	}
+	if codexTargetDir == "" {
+		t.Fatal("codex target not found")
+	}
+	// Put an unmanaged directory at codex's resolved skills dir BEFORE ImportSkills so Sync emits a real conflict problem.
+	codexConflictDir := filepath.Join(codexTargetDir, "conflict-skill")
+	writeTestSkillDir(t, codexConflictDir, "---\nname: conflict-skill\ndescription: local unmanaged\n---\nbody\n", nil)
+	srcConflictDir := filepath.Join(home, "src-conflict-skill")
+	writeTestSkillDir(t, srcConflictDir, "---\nname: conflict-skill\ndescription: lib version\n---\nbody\n", nil)
+	if _, _, err := mgr.ImportSkills(context.Background(), srcConflictDir, []string{"codex"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.mu.Lock()
+	probsBefore := slices.Clone(mgr.problems)
+	hasRealSyncConflict := slices.ContainsFunc(probsBefore, func(p Problem) bool {
+		return p.Kind == "skill" && p.Item == "conflict-skill"
+	})
+	var conflictScope string
+	for _, p := range probsBefore {
+		if p.Kind == "skill" && p.Item == "conflict-skill" {
+			conflictScope = p.Scope
+			break
+		}
+	}
+	mgr.problems = append(mgr.problems,
+		Problem{Scope: "claude", Kind: "library", Error: "transient library alert"},
+		Problem{Scope: "claude", Kind: "library", Item: "save", Error: "transient save warning"},
+		Problem{Scope: "claude", Kind: "skill", Item: "take-skill", Error: "stale unmanaged alert"},
+	)
 	mgr.mu.Unlock()
+	if !hasRealSyncConflict {
+		t.Fatalf("expected Sync to emit reproducible conflict-skill problem; dir=%s probs=%+v", codexConflictDir, probsBefore)
+	}
 
 	res, err := mgr.TakeoverDiscoveredSkill("take-skill", "claude", claudeVariant, []string{"claude"})
 	if err != nil {
@@ -324,29 +358,45 @@ func TestTakeoverDiscoveredSkillPreservesUnrelatedGlobalProblems(t *testing.T) {
 		t.Fatalf("unexpected takeover failures: %+v", res.Failed)
 	}
 
+	// Immediately after takeover, unrelated problems are preserved while the taken-over scope is cleared.
 	mgr.mu.Lock()
 	got := slices.Clone(mgr.problems)
 	mgr.mu.Unlock()
-
 	remaining := map[string]Problem{}
 	for _, p := range got {
 		key := p.Kind + "\x00" + p.Item + "\x00" + p.Scope
 		remaining[key] = p
 	}
-	for _, want := range []Problem{
-		{Scope: "claude", Kind: "instructions", Item: "default"},
-		{Scope: "codex", Kind: "mcp", Item: "some-mcp"},
-		{Scope: "/proj/a", Kind: "project"},
-		{Scope: "claude", Kind: "library"},
-		{Scope: "codex", Kind: "skill", Item: "other-skill"},
+	for _, key := range []string{
+		"skill\x00conflict-skill\x00" + conflictScope,
+		"library\x00\x00claude",
+		"library\x00save\x00claude",
 	} {
-		key := want.Kind + "\x00" + want.Item + "\x00" + want.Scope
 		if _, ok := remaining[key]; !ok {
-			t.Fatalf("global problem %s was cleared by skill takeover; remaining=%+v", key, got)
+			t.Fatalf("takeover unexpectedly cleared unrelated problem %s; remaining=%+v", key, got)
 		}
 	}
 	if _, ok := remaining["skill\x00take-skill\x00claude"]; ok {
 		t.Fatalf("stale scoped alert for taken-over skill was not replaced: %+v", got)
+	}
+
+	// On the next Sync, sync is the sole persistent source: the real conflict is rebuilt while
+	// transient non-sync alerts (library / save) are replaced by the fresh sync result.
+	if _, err := mgr.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	afterSync := slices.Clone(mgr.problems)
+	mgr.mu.Unlock()
+	if !slices.ContainsFunc(afterSync, func(p Problem) bool {
+		return p.Scope == conflictScope && p.Kind == "skill" && p.Item == "conflict-skill"
+	}) {
+		t.Fatalf("expected reproducible sync conflict to persist after Sync, got %+v", afterSync)
+	}
+	if slices.ContainsFunc(afterSync, func(p Problem) bool {
+		return p.Kind == "library" && (p.Item == "" || p.Item == "save")
+	}) {
+		t.Fatalf("expected transient library/save alerts to be replaced by fresh Sync result, got %+v", afterSync)
 	}
 }
 
