@@ -301,9 +301,6 @@ func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backen
 	s.tray = newTray
 	s.badgeCtrl = newBadgeCtrl
 	s.uiMu.Unlock()
-	if s.trayUnavailableReason != "" {
-		applog.Warn("desktop", "tray.unavailable", "reason", s.trayUnavailableReason)
-	}
 	if br != nil {
 		br.SetBadgeController(newBadgeCtrl)
 	}

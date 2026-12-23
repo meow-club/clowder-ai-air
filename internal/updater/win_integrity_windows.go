@@ -16,11 +16,14 @@ import (
 
 func readMandatoryLabelSDDL(path string) (string, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
-	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) || sd == nil {
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	if sd == nil {
+		return "", nil
 	}
 	return sd.String(), nil
 }
