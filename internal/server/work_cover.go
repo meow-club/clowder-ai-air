@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -69,13 +68,19 @@ func zipEntryCountWithinLimit(filePath string, size int64) bool {
 	if _, err := f.ReadAt(buf, size-tailLen); err != nil {
 		return false
 	}
-	idx := bytes.LastIndex(buf, []byte{0x50, 0x4b, 0x05, 0x06})
-	if idx < 0 || idx+22 > len(buf) {
-		return false
+	for i := len(buf) - 22; i >= 0; i-- {
+		if buf[i] != 0x50 || buf[i+1] != 0x4b || buf[i+2] != 0x05 || buf[i+3] != 0x06 {
+			continue
+		}
+		commentLen := int(binary.LittleEndian.Uint16(buf[i+20 : i+22]))
+		if i+22+commentLen != len(buf) {
+			continue
+		}
+		n := int(binary.LittleEndian.Uint16(buf[i+10 : i+12]))
+		// 0xffff signals ZIP64 EOCD; treat as over limit for cover summaries.
+		return n > 0 && n != 0xffff && n <= maxPPTXCoverZIPEntries
 	}
-	n := int(binary.LittleEndian.Uint16(buf[idx+10 : idx+12]))
-	// 0xffff signals ZIP64 EOCD; treat as over limit for cover summaries.
-	return n > 0 && n != 0xffff && n <= maxPPTXCoverZIPEntries
+	return false
 }
 
 func extractPPTXCover(filePath string) (workVersionCover, bool) {

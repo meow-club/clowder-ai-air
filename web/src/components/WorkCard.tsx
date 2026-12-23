@@ -310,14 +310,14 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
 
   if (work.kind === "doc") {
     if (isPptxFile(latest?.fileName, latest?.mimeType) && latest) {
-      return <LazyPptxCover work={work} />;
+      return <LazyPptxCover key={`${work.id}:${latest.version}`} work={work} />;
     }
     return <DocFallbackThumb work={work} />;
   }
 
   const isVideo = latest?.mimeType.startsWith("video/");
   if (isVideo) {
-    return <LazyVideoThumb work={work} src={rawUrl} />;
+    return <LazyVideoThumb key={`${work.id}:${latest?.version ?? 0}:${rawUrl}`} work={work} src={rawUrl} />;
   }
   return (
     <div className="work-media-thumb">

@@ -171,6 +171,37 @@ func TestExtractPPTXCover_RejectsMalformedAndUnsafePackages(t *testing.T) {
 	if _, ok := extractPPTXCover(manyPath); ok {
 		t.Fatal("zip exceeding entry limit should fail")
 	}
+
+	// 6. Valid PPTX whose ZIP comment contains an embedded EOCD signature bytes sequence
+	var commentBuf bytes.Buffer
+	zw := zip.NewWriter(&commentBuf)
+	for name, body := range map[string]string{
+		"ppt/presentation.xml":            `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>`,
+		"ppt/slides/slide1.xml":           `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr sz="2800"/><a:t>Commented Deck</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.SetComment("note PK\x05\x06 end"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	commentPath := filepath.Join(t.TempDir(), "commented.pptx")
+	if err := os.WriteFile(commentPath, commentBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cover, ok := extractPPTXCover(commentPath)
+	if !ok || cover.Title != "Commented Deck" || cover.SlideCount != 1 {
+		t.Fatalf("valid pptx with EOCD signature in comment should pass, got ok=%v cover=%+v", ok, cover)
+	}
 }
 
 func TestHandleGetWorkVersionCover_HTTP(t *testing.T) {

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   BoundedLRU,
@@ -120,4 +122,10 @@ test("isPptxFile checks extension and OOXML mime type", () => {
   );
   assert.equal(isPptxFile("archive.zip"), false);
   assert.equal(isPptxFile("doc.pdf", "application/pdf"), false);
+});
+
+test("WorkCardThumbnail keys lazy cover components by work version to prevent stale cover reuse", () => {
+  const src = fs.readFileSync(path.resolve("src/components/WorkCard.tsx"), "utf8");
+  assert.match(src, /<LazyPptxCover\s+key=\{`\$\{work\.id\}:\$\{latest\.version\}`\}/);
+  assert.match(src, /<LazyVideoThumb\s+key=\{`\$\{work\.id\}:\$\{latest\?\.version \?\? 0\}:\$\{rawUrl\}`\}/);
 });
