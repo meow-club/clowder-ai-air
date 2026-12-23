@@ -148,13 +148,13 @@ export function detectClientBrowserHint(): string | undefined {
 
 export function parseKVLines(raw: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const line of raw.split("\n")) {
-    const t = line.trim();
-    if (!t || t.startsWith("#")) continue;
-    const eq = t.indexOf("=");
+  const norm = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  for (const line of norm.split("\n")) {
+    if (line === "" || line.trimStart().startsWith("#")) continue;
+    const eq = line.indexOf("=");
     if (eq <= 0) continue;
-    const k = t.slice(0, eq).trim();
-    const v = t.slice(eq + 1).trim();
+    const k = line.slice(0, eq).trim();
+    const v = line.slice(eq + 1);
     if (k) out[k] = v;
   }
   return out;

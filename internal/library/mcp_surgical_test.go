@@ -327,13 +327,15 @@ func TestTakeoverMCPNarrowedWriteSetPreservesSiblingConflict(t *testing.T) {
 
 			mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
 			mgr.SetClowderBin(filepath.Join(home, "bin", "clowder.exe"))
-			// Register tool-b in library with different command so it stays an unmanaged conflict on disk.
+			// Register tool-b in library with different command and explicit direct mode
+			// so it stays an unmanaged conflict on disk even when Router is enabled.
 			if _, err := mgr.UpsertMCP(MCPServer{
 				Name:      "tool-b",
 				Transport: "stdio",
 				Command:   "library-b",
 				Args:      []string{"--lib"},
 				Agents:    []string{"claude", "codex", "dsh"},
+				RouteMode: RouteModeDirect,
 			}); err != nil {
 				t.Fatalf("UpsertMCP tool-b failed: %v", err)
 			}
@@ -444,5 +446,46 @@ func TestUpsertMCPRejectsRedactedPlaceholder(t *testing.T) {
 		Agents:    []string{"claude"},
 	}); err == nil {
 		t.Fatalf("expected update with redacted placeholder to be rejected")
+	}
+}
+
+func TestCleanupBuiltinMCPResidualPreservesUntouchedScopeProblem(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Only claude has a genuine built-in residual; codex has no clowder-browser entry.
+	claudePath := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(claudePath, []byte(`{"mcpServers":{"clowder-browser":{"type":"stdio","command":"clowder","args":["mcp","browser"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexPath := filepath.Join(codexDir, "config.toml")
+	if err := os.WriteFile(codexPath, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	mgr.mu.Lock()
+	mgr.problems = []Problem{
+		{Scope: "claude", Kind: "mcp", Item: "clowder-browser", Path: claudePath, Error: "stale claude residual"},
+		{Scope: "codex", Kind: "mcp", Item: "clowder-browser", Path: codexPath, Error: "untouched codex problem"},
+	}
+	mgr.mu.Unlock()
+
+	res, err := mgr.CleanupBuiltinMCPResidual("clowder-browser")
+	if err != nil {
+		t.Fatalf("CleanupBuiltinMCPResidual failed: %v", err)
+	}
+	if !slices.Contains(res.Removed, "claude") {
+		t.Fatalf("expected claude residual removed, got %+v", res)
+	}
+
+	mgr.mu.Lock()
+	probs := slices.Clone(mgr.problems)
+	mgr.mu.Unlock()
+	if len(probs) != 1 || probs[0].Scope != "codex" || probs[0].Error != "untouched codex problem" {
+		t.Fatalf("expected untouched codex problem preserved and stale claude problem cleared, got %+v", probs)
 	}
 }

@@ -7,15 +7,23 @@ import {
   type LibraryViewData,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { editLibraryScope } from "../../lib/librarySelection";
 import { AgentHandChips } from "./LibraryAgentIcons";
 import { SelectField } from "../../ui/SelectField";
 import {
-  formatKVLines,
   getMcpTransportOptions,
-  parseKVLines,
   type RunLibraryMutation,
 } from "./helpers";
+import {
+  buildMcpFormState,
+  buildMcpServerPayload,
+  EMPTY_MCP_FORM,
+  findLossyEditedFields,
+  hasMultilineArgs,
+  hasMultilineKV,
+  type McpDirtyFields,
+  type McpEditableField,
+  type McpFormState,
+} from "./mcpFormSerializer";
 
 export type McpFormTarget =
   | { mode: "new" }
@@ -30,61 +38,22 @@ interface McpFormModalProps {
   runMutation: RunLibraryMutation;
 }
 
-interface McpFormState {
-  editingName: string | null;
-  name: string;
-  transport: "stdio" | "http" | "sse";
-  command: string;
-  argsText: string;
-  url: string;
-  envText: string;
-  headersText: string;
-  note: string;
-  local: boolean;
-  scope: { agents: string[]; allAgents: boolean };
-}
-
-const EMPTY_FORM: McpFormState = {
-  editingName: null,
-  name: "",
-  transport: "stdio",
-  command: "",
-  argsText: "",
-  url: "",
-  envText: "",
-  headersText: "",
-  note: "",
-  local: false,
-  scope: { agents: [], allAgents: false },
-};
-
-function buildMcpFormState(target: McpFormTarget): McpFormState {
-  if (target.mode === "edit") {
-    const srv = target.server;
-    return {
-      editingName: srv.name,
-      name: srv.name,
-      transport: srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
-      command: srv.command ?? "",
-      argsText: (srv.args ?? []).join("\n"),
-      url: srv.url ?? "",
-      envText: formatKVLines(srv.env),
-      headersText: formatKVLines(srv.headers),
-      note: srv.note ?? "",
-      local: Boolean(srv.local),
-      scope: editLibraryScope(srv),
-    };
-  }
-  return { ...EMPTY_FORM, scope: { agents: [], allAgents: true } };
-}
-
 interface McpTransportFieldsProps {
   form: McpFormState;
-  patchForm: (patch: Partial<McpFormState>) => void;
+  existing?: LibraryMCPServer;
+  patchForm: (patch: Partial<McpFormState>, field: McpEditableField) => void;
 }
 
-function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
+function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsProps) {
   const { L } = useI18n();
+  const multilineArgs = hasMultilineArgs(existing?.args);
+  const multilineEnv = hasMultilineKV(existing?.env);
+  const multilineHeaders = hasMultilineKV(existing?.headers);
+  const multilineHint = L(
+    "含多行原始值：未修改时保存会原样保留；如需修改请先改为外部管理或单行值，避免保存被拦截。",
+    "Contains multiline raw values: untouched saves preserve them verbatim; editing is blocked to prevent truncation.",
+  );
+
   if (form.transport === "stdio") {
     return (
       <>
@@ -93,7 +62,7 @@ function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
           <input
             className="lib-input is-mono-input"
             value={form.command}
-            onChange={(e) => patchForm({ command: e.target.value })}
+            onChange={(e) => patchForm({ command: e.target.value }, "command")}
             placeholder={L("npx 或 /usr/local/bin/obscura", "npx or /usr/local/bin/obscura")}
           />
         </div>
@@ -103,9 +72,10 @@ function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
             className="lib-textarea"
             style={{ minHeight: 84 }}
             value={form.argsText}
-            onChange={(e) => patchForm({ argsText: e.target.value })}
+            onChange={(e) => patchForm({ argsText: e.target.value }, "args")}
             placeholder={"-y\nchrome-devtools-mcp@latest"}
           />
+          {multilineArgs && <div className="lib-field-hint is-warn">{multilineHint}</div>}
         </div>
         <div className="lib-field">
           <label>{L("环境变量（每行 KEY=VALUE）", "Environment (KEY=VALUE per line)")}</label>
@@ -113,9 +83,10 @@ function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
             className="lib-textarea"
             style={{ minHeight: 84 }}
             value={form.envText}
-            onChange={(e) => patchForm({ envText: e.target.value })}
+            onChange={(e) => patchForm({ envText: e.target.value }, "env")}
             placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
           />
+          {multilineEnv && <div className="lib-field-hint is-warn">{multilineHint}</div>}
         </div>
       </>
     );
@@ -127,7 +98,7 @@ function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
         <input
           className="lib-input is-mono-input"
           value={form.url}
-          onChange={(e) => patchForm({ url: e.target.value })}
+          onChange={(e) => patchForm({ url: e.target.value }, "url")}
           placeholder="https://example.com/mcp"
         />
       </div>
@@ -137,50 +108,25 @@ function McpTransportFields({ form, patchForm }: McpTransportFieldsProps) {
           className="lib-textarea"
           style={{ minHeight: 72 }}
           value={form.headersText}
-          onChange={(e) => patchForm({ headersText: e.target.value })}
+          onChange={(e) => patchForm({ headersText: e.target.value }, "headers")}
           placeholder="Authorization=Bearer ${TOKEN}"
         />
+        {multilineHeaders && <div className="lib-field-hint is-warn">{multilineHint}</div>}
       </div>
     </>
   );
 }
 
-function buildMcpServerPayload(
-  form: McpFormState,
-  existing?: LibraryMCPServer,
-): LibraryMCPServer {
-  const args = form.argsText
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return {
-    name: form.name.trim(),
-    pluginId: existing?.pluginId,
-    transport: form.transport,
-    command: form.transport === "stdio" ? form.command.trim() : undefined,
-    args: form.transport === "stdio" ? args : undefined,
-    env: form.transport === "stdio" ? parseKVLines(form.envText) : undefined,
-    url: form.transport !== "stdio" ? form.url.trim() : undefined,
-    headers: form.transport !== "stdio" ? parseKVLines(form.headersText) : undefined,
-    ...form.scope,
-    startupTimeout: existing?.startupTimeout,
-    callTimeout: existing?.callTimeout,
-    disabled: existing?.disabled,
-    pausedAgents: existing?.pausedAgents,
-    routeMode: existing?.routeMode,
-    note: form.note.trim() || undefined,
-    local: form.local,
-  };
-}
-
 function McpFormFields({
   form,
+  existing,
   mcpTargets,
   patchForm,
 }: {
   form: McpFormState;
+  existing?: LibraryMCPServer;
   mcpTargets: LibraryTargetInfo[];
-  patchForm: (patch: Partial<McpFormState>) => void;
+  patchForm: (patch: Partial<McpFormState>, field: McpEditableField) => void;
 }) {
   const { L } = useI18n();
   return (
@@ -191,7 +137,7 @@ function McpFormFields({
           className="lib-input"
           value={form.name}
           disabled={Boolean(form.editingName)}
-          onChange={(e) => patchForm({ name: e.target.value })}
+          onChange={(e) => patchForm({ name: e.target.value }, "name")}
           placeholder={L("例如：chrome-devtools", "e.g. chrome-devtools")}
         />
       </div>
@@ -202,18 +148,18 @@ function McpFormFields({
           ariaLabel={L("传输方式", "Transport")}
           value={form.transport}
           options={getMcpTransportOptions(L)}
-          onChange={(transport) => patchForm({ transport })}
+          onChange={(transport) => patchForm({ transport }, "transport")}
         />
       </div>
 
-      <McpTransportFields form={form} patchForm={patchForm} />
+      <McpTransportFields form={form} existing={existing} patchForm={patchForm} />
 
       <div className="lib-field is-full">
         <label>{L("备注（可选）", "Note (optional)")}</label>
         <input
           className="lib-input"
           value={form.note}
-          onChange={(e) => patchForm({ note: e.target.value })}
+          onChange={(e) => patchForm({ note: e.target.value }, "note")}
           placeholder={L("说明这个 MCP 用来做什么...", "Describe what this MCP does...")}
         />
       </div>
@@ -225,7 +171,7 @@ function McpFormFields({
           targets={mcpTargets}
           selected={form.scope.agents}
           allAgents={form.scope.allAgents}
-          onChange={(agents, all) => patchForm({ scope: { agents, allAgents: Boolean(all) } })}
+          onChange={(agents, all) => patchForm({ scope: { agents, allAgents: Boolean(all) } }, "scope")}
         />
       </div>
     </div>
@@ -241,7 +187,8 @@ export function McpFormModal({
   runMutation,
 }: McpFormModalProps) {
   const { L } = useI18n();
-  const [form, setForm] = useState<McpFormState>(EMPTY_FORM);
+  const [form, setForm] = useState<McpFormState>(EMPTY_MCP_FORM);
+  const [dirty, setDirty] = useState<McpDirtyFields>({});
   const [formError, setFormError] = useState("");
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailLoadFailed, setDetailLoadFailed] = useState(false);
@@ -250,7 +197,8 @@ export function McpFormModal({
   useEffect(() => {
     if (!target) return;
     let cancelled = false;
-    setForm(buildMcpFormState(target));
+    setForm(buildMcpFormState(target.mode, target.mode === "edit" ? target.server : undefined));
+    setDirty({});
     setFormError("");
     setDetailLoadFailed(false);
     setLoadedServer(undefined);
@@ -266,7 +214,8 @@ export function McpFormModal({
       .then((full) => {
         if (cancelled) return;
         setLoadedServer(full);
-        setForm(buildMcpFormState({ mode: "edit", server: full }));
+        setForm(buildMcpFormState("edit", full));
+        setDirty({});
         setLoadingDetail(false);
       })
       .catch((err: unknown) => {
@@ -289,8 +238,9 @@ export function McpFormModal({
 
   if (!target) return null;
 
-  const patchForm = (patch: Partial<McpFormState>) => {
+  const patchForm = (patch: Partial<McpFormState>, field: McpEditableField) => {
     if (!detailLoadFailed) setFormError("");
+    setDirty((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
@@ -298,7 +248,17 @@ export function McpFormModal({
     if (loadingDetail || detailLoadFailed) return;
     setFormError("");
     const existing = loadedServer ?? data.mcp.find((m) => m.name === form.editingName);
-    const srv = buildMcpServerPayload(form, existing);
+    const lossy = findLossyEditedFields(existing, dirty, form.transport);
+    if (lossy.length > 0) {
+      setFormError(
+        L(
+          `字段 ${lossy.join("、")} 含多行原始值，当前行格式无法无损编辑保存。请关闭弹窗并改用原始配置文件修改，或避免改动这些字段。`,
+          `Field(s) ${lossy.join(", ")} contain multiline raw values that cannot be edited losslessly in line format. Close the modal and edit the config directly, or leave these fields untouched.`,
+        ),
+      );
+      return;
+    }
+    const srv = buildMcpServerPayload(form, existing, dirty);
     const res = await runMutation(
       () => api.upsertLibraryMCP(srv),
       L(`已保存 MCP「${srv.name}」并同步`, `Saved and synced MCP "${srv.name}"`),
@@ -331,7 +291,7 @@ export function McpFormModal({
               <span>{L("正在加载 MCP 完整配置…", "Loading full MCP configuration…")}</span>
             </div>
           ) : detailLoadFailed ? null : (
-            <McpFormFields form={form} mcpTargets={mcpTargets} patchForm={patchForm} />
+            <McpFormFields form={form} existing={loadedServer} mcpTargets={mcpTargets} patchForm={patchForm} />
           )}
         </div>
         <div className="lib-modal-foot is-split">
@@ -340,7 +300,7 @@ export function McpFormModal({
               type="checkbox"
               checked={form.local}
               disabled={busy || loadingDetail || detailLoadFailed}
-              onChange={(e) => patchForm({ local: e.target.checked })}
+              onChange={(e) => patchForm({ local: e.target.checked }, "local")}
             />
             <span>{L("仅本机有效（local）", "Local only")}</span>
           </label>
