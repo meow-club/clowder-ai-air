@@ -803,3 +803,41 @@ func TestWorkDownloadGalleryItemSurvivesMissingCover(t *testing.T) {
 		t.Fatalf("item=3 download with missing cover: gotErr=%v wantErr=%v len=%d", err, wantErr, len(got))
 	}
 }
+
+// TestWorkDownloadSingleFileTruncatedRejected proves the length check is not limited to gallery
+// members: a single-file snapshot truncated to zero bytes is rejected with 500 and leaves no
+// partial file in Downloads for both the default and explicit item=1 downloads.
+func TestWorkDownloadSingleFileTruncatedRejected(t *testing.T) {
+	t.Parallel()
+	env := newWorkDownloadTestEnv(t)
+	content := []byte("solo14bytes!!!\n")
+	work, ver := publishWorkForDownloadTest(t, env.ts.URL, "solo-trunc", "solo.png", content)
+	if ver.SizeBytes != int64(len(content)) {
+		t.Fatalf("published single-file size=%d want %d", ver.SizeBytes, len(content))
+	}
+	stored, err := env.store.GetWorkVersion(context.Background(), work.ID, ver.Version)
+	if err != nil {
+		t.Fatalf("load stored version: %v", err)
+	}
+	snapshot, err := procutil.ResolveWithinRoot(env.worksRoot, stored.StorageRelPath, procutil.ResolveRootOptions{RequireExisting: true})
+	if err != nil {
+		t.Fatalf("resolve single-file snapshot: %v", err)
+	}
+	if err := os.Truncate(snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "?item=1"} {
+		rec := doLocalRequest(t, env.handler, http.MethodPost,
+			"/api/v1/works/"+work.ID+"/versions/1/download"+query, "", nil)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("truncated single-file download %q: status=%d want 500 body=%s", query, rec.Code, rec.Body.String())
+		}
+		entries, err := os.ReadDir(env.downloads)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read downloads: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("truncated single-file download %q left files behind: %+v", query, entries)
+		}
+	}
+}

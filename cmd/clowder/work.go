@@ -151,7 +151,9 @@ func resolveWorkGalleryPaths(args []string) ([]string, error) {
 		if !isGalleryImageName(p) {
 			return nil, fmt.Errorf("gallery member %q is not a supported image type (png, jpg, jpeg, gif, webp)", p)
 		}
-		info, err := os.Stat(p)
+		// Lstat: a symlink is rejected as a gallery member rather than followed, so an
+		// explicit path can never pull in a target outside the caller's chosen files.
+		info, err := os.Lstat(p)
 		if err != nil {
 			return nil, fmt.Errorf("stat %s: %w", p, err)
 		}
@@ -289,6 +291,18 @@ func uploadWorkGalleryMultipart(apiURL string, paths []string, fields map[string
 // writeGalleryMultipartFile opens one gallery member, streams it into its own "file" part
 // and closes it before the next member is opened.
 func writeGalleryMultipartFile(mw *multipart.Writer, path string) error {
+	// Lstat before opening: symlinks, directories and special files are rejected without
+	// ever opening the target.
+	linkInfo, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if linkInfo.IsDir() {
+		return fmt.Errorf("gallery member %q is a directory", path)
+	}
+	if !linkInfo.Mode().IsRegular() {
+		return fmt.Errorf("gallery member %q is not a regular file", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
@@ -297,9 +311,6 @@ func writeGalleryMultipartFile(mw *multipart.Writer, path string) error {
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", path, err)
-	}
-	if info.IsDir() {
-		return fmt.Errorf("gallery member %q is a directory", path)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("gallery member %q is not a regular file", path)

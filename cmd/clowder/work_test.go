@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,6 +189,31 @@ func TestResolveWorkGalleryPaths(t *testing.T) {
 		if _, err := resolveWorkGalleryPaths([]string{linkPath, filepath.Join(linkDir, "other.gif")}); err == nil {
 			t.Errorf("expected symlink gallery member %q to be rejected", linkPath)
 		}
+	}
+}
+
+// TestWriteGalleryMultipartFileRejectsSymlink proves the upload writer refuses a symlinked
+// member before opening it, matching resolveWorkGalleryPaths' rejection.
+func TestWriteGalleryMultipartFileRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.png")
+	if err := os.WriteFile(realFile, cliPngBytes("real"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link.png")
+	if err := os.Symlink(realFile, linkPath); err != nil {
+		t.Skipf("symlink unavailable on this platform: %v", err)
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if err := writeGalleryMultipartFile(mw, linkPath); err == nil {
+		t.Fatalf("expected writeGalleryMultipartFile to reject symlink %q", linkPath)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "folder.png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGalleryMultipartFile(mw, filepath.Join(dir, "folder.png")); err == nil {
+		t.Fatal("expected writeGalleryMultipartFile to reject a directory")
 	}
 }
 

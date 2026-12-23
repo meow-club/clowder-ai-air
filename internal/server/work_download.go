@@ -225,15 +225,18 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
 		return
 	}
-	// Gallery members are checked against their manifest length before any byte is saved so
-	// a truncated member is rejected instead of saved as an empty file.
+	// Both gallery members and single-file versions are checked against their recorded
+	// length before any byte is saved, so a truncated snapshot is rejected instead of saved
+	// as an empty or short file. expected is the gallery member size for a gallery version
+	// and the version's own SizeBytes for a single-file version.
+	expected := ver.SizeBytes
 	if len(ver.Items) > 0 {
-		expected := ver.Items[itemIndex].Size
-		if info.Size() != expected {
-			writeErr(w, http.StatusInternalServerError,
-				fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, info.Size(), expected))
-			return
-		}
+		expected = ver.Items[itemIndex].Size
+	}
+	if info.Size() != expected {
+		writeErr(w, http.StatusInternalServerError,
+			fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, info.Size(), expected))
+		return
 	}
 
 	dir, err := s.resolveWorkDownloadRoot(true)
@@ -246,10 +249,10 @@ func (s *Server) handleDownloadWorkVersion(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if len(ver.Items) > 0 && written != ver.Items[itemIndex].Size {
+	if written != expected {
 		_ = procutil.Remove(savedPath)
 		writeErr(w, http.StatusInternalServerError,
-			fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, written, ver.Items[itemIndex].Size))
+			fmt.Errorf("snapshot file %q size %d does not match manifest size %d", srcName, written, expected))
 		return
 	}
 	resp := map[string]any{
