@@ -70,7 +70,7 @@ export interface MobileTimelineViewProps {
   onOpenNewTopic: () => void;
   onRetryConnection: () => void;
   onSelectTopic: (tid: string) => void;
-  onSelectFriendTopic?: (topic: Topic) => void;
+  onSelectFriendTopic: (topic: Topic) => void;
   onResolveApproval: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
@@ -211,7 +211,7 @@ interface MobileTimelineMessagesProps {
   L: (zh: string, en: string) => string;
   onLoadOlder: () => void;
   onSelectTopic: (tid: string) => void;
-  onSelectFriendTopic?: (topic: Topic) => void;
+  onSelectFriendTopic: (topic: Topic) => void;
   onResolveApproval: MobileTimelineViewProps["onResolveApproval"];
   onOpenFile: (rawRef: string) => void;
   onFillComposer: (text: string) => void;

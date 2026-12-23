@@ -9,6 +9,7 @@ import {
   sanitizeShareNoteInput,
   resolveFriendOutboundAvatar,
   upsertFriendTopic,
+  openFriendTopicIfHostActive,
 } from "../src/lib/friendPrivacy.ts";
 import type { Agent, Topic } from "../src/lib/api/topicsTypes.ts";
 test("shareNote normalization converts newlines to spaces, strips control chars, and counts Unicode runes", () => {
@@ -74,4 +75,38 @@ test("upsertFriendTopic inserts new friend topics first and deduplicates existin
   const deduped = upsertFriendTopic([t1, friendTopic, t2], friendTopicUpdated);
   assert.deepEqual(deduped.map((t) => t.id), ["friend-topic-1", "topic-1", "topic-2"]);
   assert.equal(deduped[0]?.title, "好友甲-新");
+});
+
+test("openFriendTopicIfHostActive applies topic on matching host and drops stale host switches", () => {
+  const hostATopic = { id: "friend-a", title: "主机A好友" } as Topic;
+  const hostBFirst = { id: "b-1", title: "主机B日常" } as Topic;
+  const hostBSecond = { id: "b-2", title: "主机B工作" } as Topic;
+
+  // Same host: first open inserts the full topic before selecting it.
+  let topics = [hostBFirst, hostBSecond];
+  let selectedId = "b-1";
+  const applied = openFriendTopicIfHostActive({
+    requestHostId: "host-a",
+    activeHostId: "host-a",
+    topic: hostATopic,
+    setTopics: (updater) => { topics = updater(topics); },
+    selectTopic: (id) => { selectedId = id; },
+  });
+  assert.equal(applied, true);
+  assert.equal(selectedId, "friend-a");
+  assert.deepEqual(topics.map((t) => t.id), ["friend-a", "b-1", "b-2"]);
+
+  // Stale response after switching from host-a to host-b: host-b list and selection stay untouched.
+  let hostBTopics = [hostBFirst, hostBSecond];
+  let hostBSelected = "b-2";
+  const dropped = openFriendTopicIfHostActive({
+    requestHostId: "host-a",
+    activeHostId: "host-b",
+    topic: hostATopic,
+    setTopics: (updater) => { hostBTopics = updater(hostBTopics); },
+    selectTopic: (id) => { hostBSelected = id; },
+  });
+  assert.equal(dropped, false);
+  assert.equal(hostBSelected, "b-2");
+  assert.deepEqual(hostBTopics.map((t) => t.id), ["b-1", "b-2"]);
 });

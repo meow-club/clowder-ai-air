@@ -356,7 +356,7 @@ export interface MobileDmGroupRowProps {
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
-  onSelectFriendTopic?: (topic: Topic) => void;
+  onSelectFriendTopic: (topic: Topic) => void;
 }
 
 
@@ -377,7 +377,7 @@ function MobileDmEntryCard({
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
-  onSelectFriendTopic?: (topic: Topic) => void;
+  onSelectFriendTopic: (topic: Topic) => void;
 }) {
   const { L } = useI18n();
   const fromName =
@@ -395,10 +395,7 @@ function MobileDmEntryCard({
       <FriendPeerTopicChip className="m-dm-peer-btn"
         peerTopicId={dm.peerTopicId}
         peerLabel={peerLabel}
-        onSelectTopic={(tp) => {
-          if (onSelectFriendTopic) onSelectFriendTopic(tp);
-          else onSelectTopic(tp.id);
-        }}
+        onSelectTopic={onSelectFriendTopic}
       />
     ) : (
       <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>

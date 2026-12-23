@@ -53,3 +53,23 @@ export function resolveFriendOutboundAvatar(
 export function upsertFriendTopic(prev: readonly Topic[], topic: Topic): Topic[] {
   return [topic, ...prev.filter((t) => t.id !== topic.id)];
 }
+
+/** Apply a lazily ensured friend topic only when the active host matches the host that initiated the request. */
+export function openFriendTopicIfHostActive({
+  requestHostId,
+  activeHostId,
+  topic,
+  setTopics,
+  selectTopic,
+}: {
+  requestHostId: string;
+  activeHostId: string;
+  topic: Topic;
+  setTopics: (updater: (prev: Topic[]) => Topic[]) => void;
+  selectTopic: (topicId: string) => void;
+}): boolean {
+  if (requestHostId !== activeHostId) return false;
+  setTopics((prev) => upsertFriendTopic(prev, topic));
+  selectTopic(topic.id);
+  return true;
+}
