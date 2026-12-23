@@ -1,0 +1,46 @@
+name: Bug / 报告问题
+description: 反馈 Clowder AI 桌面端或命令行故障
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        适用于 Clowder AI v2（Go 单二进制、SQLite、React 19）。安全漏洞请[私下报告](https://github.com/zts212653/clowder-ai/security/advisories/new)。
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统、版本和架构
+      placeholder: Windows 11 x64
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Clowder AI 版本
+      description: 粘贴 `clowder version` 输出，或填写桌面端显示的版本。
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: 使用方式
+      multiple: true
+      options:
+        - 桌面端
+        - CLI
+        - 浏览器
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 如何复现
+      description: 按顺序写下操作、预期结果和实际结果。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 可附上 clowder logs 的相关片段。请先移除令牌、密钥、私人路径和对话内容。
+      render: text

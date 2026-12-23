@@ -1,10 +1,10 @@
-# 参与 Clowder-L（猫咖）贡献
+# 参与 Clowder AI（猫咖）贡献
 
 欢迎提交 Bug 修复、跨端兼容性改进与轻量高价值增强。动笔前请先核对架构边界，避免投入精力写出与单机极简定位冲突的大 PR。
 
 ## 定位与明确不做（Non-Goals）
 
-Clowder-L 是**本机纯 Go + SQLite（WAL）单进程多 Agent 工作台**，以下方向默认拒收：
+Clowder AI 是**本机纯 Go + SQLite（WAL）单进程多 Agent 工作台**，以下方向默认拒收：
 
 1. **拒绝分布式/金融级过度防御**：不为“落库瞬间断电/`kill -9`”堆砌跨表事务对账、二阶段提交或外挂守护进程。
 2. **合理建表、严禁多头状态源**：具备独立生命周期或独立子系统内聚状态时允许新建小表，严禁持久化 Jobs 队列表、Worker 池、独立 Task 状态机或空壳表，也不为躲建表向现有表盲目堆稀疏列；合法业务表由 `internal/store/schema_guard_test.go` 的 `TestStoreSchemaTableAllowlist` 登记校验，单表过宽由 `health-check` 预警提示。

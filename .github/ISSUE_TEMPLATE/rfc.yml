@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         提交前请先阅读仓库根目录的 `CONTRIBUTING.md` 与 `AGENTS.md`（ADR 红线）。
-        Clowder-L 是本机单进程 Go + SQLite 工作台，优先极简直觉与低维护成本，默认拒收分布式/金融级过度防御与多头状态机。
+        Clowder AI 是本机单进程 Go + SQLite 工作台，优先极简直觉与低维护成本，默认拒收分布式/金融级过度防御与多头状态机。
 
   - type: textarea
     id: problem

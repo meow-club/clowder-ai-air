@@ -34,6 +34,11 @@ Beta 频道定位为面向作者多机与少量内测桌面端用户的 **1–3 
 
 ## 3. 本机一键发布全平台产物
 
+**受保护的 `main`**：先提交 PR 更新 `changelog.json` 和 5 个版本文件（`build/desktop/windows/` 下的 `info.json`、`nsis/project.nsi`、`nsis/wails_tools.nsh`、`wails.exe.manifest`，以及 `web/package.json`）。
+合入后在干净的 `main` 上执行 `git pull --ff-only origin main`，核对发布提交，再运行 `bash scripts/release-local.sh vX.Y.Z --skip-bump`。脚本仅推送标签并发布 Release，无需绕过分支保护。
+
+允许直推 `main` 的仓库可用以下命令自动更新版本：
+
 ```bash
 make release-local TAG=vX.Y.Z
 # 或 Beta 预发布版：

@@ -35,7 +35,7 @@ Options:
   --render-notes-only        Render and validate the full release body (from changelog.json or override) to stdout and exit
   --dry-run                  Build and verify all 11 assets locally without committing, tagging, pushing, or publishing
   --skip-tests               Skip pre-release Go & web unit tests
-  --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
+  --skip-bump                Use current HEAD without bumping versions or pushing main
   --repo <owner/repo>        GitHub repository (default: derived from git remote 'origin')
   --upload-jobs <N>          Parallel GitHub Release asset upload concurrency (default: 6)
   --win-smoke-host <host>    Optional SSH Windows host (e.g. windows-host) to run live static-UI smoke test on clowder.exe
@@ -528,7 +528,9 @@ log_step "Tagging ${TAG}, pushing to origin, and uploading ${#ASSET_PATHS[@]} as
 if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
   git tag -a "${TAG}" -m "Release ${TAG}"
 fi
-git push origin main
+if [ "${SKIP_BUMP}" -eq 0 ]; then
+  git push origin main
+fi
 git push origin "${TAG}"
 
 CREATED_DRAFT=0
