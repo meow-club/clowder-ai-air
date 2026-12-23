@@ -7,35 +7,48 @@ import {
   computeVideoThumbDimensions,
   formatVideoDuration,
   isPptxFile,
+  normalizePptxCover,
   pickCoverColors,
 } from "../src/lib/workCardCover.ts";
 
-test("BoundedLRU evicts least recently used entry", () => {
-  const cache = new BoundedLRU<string, number>(2);
-  cache.set("a", 1);
+test("BoundedLRU evicts least recently used entry and distinguishes miss vs null", () => {
+  const cache = new BoundedLRU<string, number | null>(2);
+  assert.equal(cache.get("missing"), undefined);
+  cache.set("a", null);
   cache.set("b", 2);
-  assert.equal(cache.get("a"), 1); // touch "a", so "b" is oldest
+  assert.equal(cache.get("a"), null); // touch "a", so "b" is oldest
   cache.set("c", 3);
-  assert.equal(cache.has("b"), false);
-  assert.equal(cache.get("a"), 1);
+  assert.equal(cache.get("b"), undefined);
+  assert.equal(cache.get("a"), null);
   assert.equal(cache.get("c"), 3);
   assert.equal(cache.size, 2);
 });
 
-test("SerialTaskQueue executes at most 1 task concurrently and cancels queued tasks", async () => {
+test("SerialTaskQueue runs max 1 task, cancels queued and RUNNING tasks immediately", async () => {
   const queue = new SerialTaskQueue();
   let active = 0;
   let maxActive = 0;
   const order: string[] = [];
 
-  const t1 = queue.enqueue(async () => {
-    active++;
-    maxActive = Math.max(maxActive, active);
-    order.push("t1-start");
-    await new Promise((r) => setTimeout(r, 20));
-    order.push("t1-end");
-    active--;
-  });
+  const t1 = queue.enqueue(
+    (ctx) =>
+      new Promise<void>((resolve) => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        order.push("t1-start");
+        const timer = setTimeout(() => {
+          order.push("t1-timeout-should-not-fire");
+          active--;
+          resolve();
+        }, 5000);
+        ctx.onCancel(() => {
+          clearTimeout(timer);
+          order.push("t1-cancelled");
+          active--;
+          resolve();
+        });
+      }),
+  );
   const t2 = queue.enqueue(async () => {
     order.push("t2-should-not-run");
   });
@@ -49,9 +62,23 @@ test("SerialTaskQueue executes at most 1 task concurrently and cancels queued ta
   });
 
   t2.cancel();
+  const started = Date.now();
+  await new Promise((r) => setTimeout(r, 15));
+  t1.cancel(); // cancel currently running task
   await Promise.all([t1.promise, t2.promise, t3.promise]);
+  const elapsed = Date.now() - started;
+
   assert.equal(maxActive, 1);
-  assert.deepEqual(order, ["t1-start", "t1-end", "t3-start", "t3-end"]);
+  assert.ok(elapsed < 1000, `expected immediate cancellation, took ${elapsed}ms`);
+  assert.deepEqual(order, ["t1-start", "t1-cancelled", "t3-start", "t3-end"]);
+});
+
+test("normalizePptxCover rejects missing/blank title even when slideCount exists", () => {
+  assert.equal(normalizePptxCover({ kind: "none" }), null);
+  assert.equal(normalizePptxCover({ kind: "pptx", slideCount: 12 }), null);
+  assert.equal(normalizePptxCover({ kind: "pptx", slideCount: 12, title: "   " }), null);
+  const valid = { kind: "pptx" as const, slideCount: 12, title: "真实标题" };
+  assert.deepEqual(normalizePptxCover(valid), valid);
 });
 
 test("computeVideoSeekTime clamps to min(1, duration/2)", () => {
@@ -63,21 +90,9 @@ test("computeVideoSeekTime clamps to min(1, duration/2)", () => {
 });
 
 test("computeVideoThumbDimensions scales to maxWidth and detects portrait", () => {
-  assert.deepEqual(computeVideoThumbDimensions(1280, 720), {
-    width: 384,
-    height: 216,
-    isPortrait: false,
-  });
-  assert.deepEqual(computeVideoThumbDimensions(720, 1280), {
-    width: 384,
-    height: 683,
-    isPortrait: true,
-  });
-  assert.deepEqual(computeVideoThumbDimensions(320, 180), {
-    width: 320,
-    height: 180,
-    isPortrait: false,
-  });
+  assert.deepEqual(computeVideoThumbDimensions(1280, 720), { width: 384, height: 216, isPortrait: false });
+  assert.deepEqual(computeVideoThumbDimensions(720, 1280), { width: 384, height: 683, isPortrait: true });
+  assert.deepEqual(computeVideoThumbDimensions(320, 180), { width: 320, height: 180, isPortrait: false });
   assert.equal(computeVideoThumbDimensions(0, 100), null);
 });
 

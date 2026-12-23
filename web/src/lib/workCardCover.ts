@@ -5,13 +5,13 @@ export const MAX_VIDEO_THUMB_CACHE = 32;
 export const MAX_PPTX_COVER_CACHE = 128;
 export const VIDEO_THUMB_MAX_WIDTH = 384;
 export const VIDEO_THUMB_TIMEOUT_MS = 8000;
-
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/;
 
 export interface VideoThumbEntry { dataUrl: string; duration?: number; isPortrait: boolean }
+export interface QueueTaskContext { isCancelled: () => boolean; onCancel: (fn: () => void) => void }
 
-/** Simple insertion-ordered LRU cache bounded to maxSize entries. */
+/** Insertion-ordered LRU cache bounded to maxSize entries. */
 export class BoundedLRU<K, V> {
   private readonly maxSize: number;
   private readonly map = new Map<K, V>();
@@ -31,18 +31,22 @@ export class BoundedLRU<K, V> {
     }
     this.map.set(key, value);
   }
-  has(key: K): boolean { return this.map.has(key); }
   get size(): number { return this.map.size; }
   clear(): void { this.map.clear(); }
 }
 
-interface QueuedTask { cancelled: boolean; run: (isCancelled: () => boolean) => Promise<void>; done: () => void }
+interface QueuedTask {
+  cancelled: boolean;
+  cancelFn?: () => void;
+  run: (ctx: QueueTaskContext) => Promise<void>;
+  done: () => void;
+}
 
-/** Global single-flight (concurrency=1) serial queue with cancellation for queued tasks. */
+/** Single-flight (concurrency=1) serial queue; cancelling a running task immediately invokes onCancel. */
 export class SerialTaskQueue {
   private running = false;
   private readonly pending: QueuedTask[] = [];
-  enqueue(run: (isCancelled: () => boolean) => Promise<void>): { cancel: () => void; promise: Promise<void> } {
+  enqueue(run: (ctx: QueueTaskContext) => Promise<void>): { cancel: () => void; promise: Promise<void> } {
     let done!: () => void;
     const promise = new Promise<void>((resolve) => { done = resolve; });
     const task: QueuedTask = { cancelled: false, run, done };
@@ -53,19 +57,24 @@ export class SerialTaskQueue {
         if (task.cancelled) return;
         task.cancelled = true;
         const idx = this.pending.indexOf(task);
-        if (idx >= 0) { this.pending.splice(idx, 1); task.done(); }
+        if (idx >= 0) { this.pending.splice(idx, 1); task.done(); return; }
+        task.cancelFn?.();
       },
       promise,
     };
   }
-  get pendingCount(): number { return this.pending.length; }
   private drain(): void {
     if (this.running) return;
     const next = this.pending.shift();
     if (!next) return;
     if (next.cancelled) { next.done(); this.drain(); return; }
     this.running = true;
-    void next.run(() => next.cancelled).catch(() => {}).finally(() => {
+    const ctx: QueueTaskContext = {
+      isCancelled: () => next.cancelled,
+      onCancel: (fn) => { next.cancelFn = fn; if (next.cancelled) fn(); },
+    };
+    void next.run(ctx).catch(() => {}).finally(() => {
+      next.cancelFn = undefined;
       next.done();
       this.running = false;
       this.drain();
@@ -79,6 +88,9 @@ export const videoDecodeQueue = new SerialTaskQueue();
 
 export const workCoverCacheKey = (hostId: string, workId: string, version: number): string =>
   `${hostId || "local"}::${workId}::${version}`;
+
+export const normalizePptxCover = (res: WorkCover): WorkCover | null =>
+  res.kind === "pptx" && res.title?.trim() ? res : null;
 
 export function isPptxFile(fileName?: string, mimeType?: string): boolean {
   const base = (fileName ?? "").trim().split(/[\\/]/).pop()?.split(/[?#]/)[0].toLowerCase() ?? "";
@@ -100,8 +112,7 @@ export function computeVideoThumbDimensions(videoWidth: number, videoHeight: num
 
 export function formatVideoDuration(seconds?: number): string {
   if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return "";
-  const total = Math.floor(seconds);
-  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  const t = Math.floor(seconds), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }

@@ -12,11 +12,13 @@ import {
   computeVideoThumbDimensions,
   formatVideoDuration,
   isPptxFile,
+  normalizePptxCover,
   pickCoverColors,
   pptxCoverCache,
   videoDecodeQueue,
   videoThumbCache,
   workCoverCacheKey,
+  type QueueTaskContext,
   type VideoThumbEntry,
 } from "../lib/workCardCover";
 import { computeHtmlThumbLayout, observeHtmlThumbVisibility } from "../lib/workThumbScale";
@@ -92,22 +94,14 @@ function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
   );
 }
 
-function captureVideoFrame(
-  src: string,
-  isCancelled: () => boolean,
-): Promise<VideoThumbEntry | null> {
+function captureVideoFrame(src: string, ctx: QueueTaskContext): Promise<VideoThumbEntry | null> {
   return new Promise((resolve) => {
-    if (isCancelled() || typeof document === "undefined") {
-      resolve(null);
-      return;
-    }
+    if (ctx.isCancelled() || typeof document === "undefined") { resolve(null); return; }
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
     video.preload = "metadata";
-
-    let settled = false;
-    let seekStarted = false;
+    let settled = false, seekStarted = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (entry: VideoThumbEntry | null) => {
@@ -115,71 +109,39 @@ function captureVideoFrame(
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
-      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("seeked", drawFrame);
       video.removeEventListener("error", onError);
-      try {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-      } catch {
-        // Ignore teardown errors on detached media elements.
-      }
+      try { video.pause(); video.removeAttribute("src"); video.load(); } catch { /* detached */ }
       resolve(entry);
     };
-
     const drawFrame = () => {
-      if (isCancelled()) {
-        finish(null);
-        return;
-      }
+      if (ctx.isCancelled()) { finish(null); return; }
       const dims = computeVideoThumbDimensions(video.videoWidth, video.videoHeight);
-      if (!dims) {
-        finish(null);
-        return;
-      }
+      if (!dims) { finish(null); return; }
       try {
         const canvas = document.createElement("canvas");
-        canvas.width = dims.width;
-        canvas.height = dims.height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          finish(null);
-          return;
-        }
-        ctx.drawImage(video, 0, 0, dims.width, dims.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+        canvas.width = dims.width; canvas.height = dims.height;
+        const g = canvas.getContext("2d");
+        if (!g) { finish(null); return; }
+        g.drawImage(video, 0, 0, dims.width, dims.height);
         const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
-        finish({ dataUrl, duration, isPortrait: dims.isPortrait });
-      } catch {
-        finish(null);
-      }
+        finish({ dataUrl: canvas.toDataURL("image/jpeg", 0.72), duration, isPortrait: dims.isPortrait });
+      } catch { finish(null); }
     };
-
     const onLoadedMetadata = () => {
-      if (isCancelled()) {
-        finish(null);
-        return;
-      }
+      if (ctx.isCancelled()) { finish(null); return; }
       if (seekStarted) return;
       seekStarted = true;
-      const targetTime = computeVideoSeekTime(video.duration);
-      if (targetTime <= 0) {
-        drawFrame();
-        return;
-      }
-      try {
-        video.currentTime = targetTime;
-      } catch {
-        drawFrame();
-      }
+      const target = computeVideoSeekTime(video.duration);
+      if (target <= 0) { drawFrame(); return; }
+      try { video.currentTime = target; } catch { drawFrame(); }
     };
-
-    const onSeeked = () => drawFrame();
     const onError = () => finish(null);
 
+    ctx.onCancel(() => finish(null));
     timer = setTimeout(() => finish(null), VIDEO_THUMB_TIMEOUT_MS);
     video.addEventListener("loadedmetadata", onLoadedMetadata);
-    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("seeked", drawFrame);
     video.addEventListener("error", onError);
     video.src = src;
   });
@@ -195,20 +157,16 @@ function VideoFallbackThumb({ fileName, sizeBytes, fallbackLabel }: { fileName?:
   );
 }
 
-/** Lazy serial video thumbnail extractor (local only; Relay remote stays on lightweight type card). */
+/** Lazy serial video thumbnail extractor (local only; releases off-screen image state & cancels running decode). */
 function LazyVideoThumb({ work, src }: { work: Work; src: string }) {
   const { L } = useI18n();
   const latest = work.latest;
-  const hostId = relayClient.isRemoteMode() ? relayClient.getActiveHostId() : "";
   const isRemote = relayClient.isRemoteMode();
+  const hostId = isRemote ? relayClient.getActiveHostId() : "";
   const cacheKey = workCoverCacheKey(hostId, work.id, latest?.version ?? 0);
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const [entry, setEntry] = useState<VideoThumbEntry | null>(() => videoThumbCache.get(cacheKey) ?? null);
-
-  useEffect(() => {
-    setEntry(videoThumbCache.get(cacheKey) ?? null);
-  }, [cacheKey]);
+  const [entry, setEntry] = useState<VideoThumbEntry | null>(null);
 
   useEffect(() => {
     if (isRemote || !src) return;
@@ -216,42 +174,30 @@ function LazyVideoThumb({ work, src }: { work: Work; src: string }) {
     if (!el) return;
     return observeHtmlThumbVisibility(
       el,
-      (nextVisible) => setVisible((prev) => (prev === nextVisible ? prev : nextVisible)),
+      (v) => setVisible((prev) => (prev === v ? prev : v)),
       VIDEO_THUMB_OBSERVER_ROOT_MARGIN,
     );
   }, [isRemote, src]);
 
   useEffect(() => {
-    if (isRemote || !visible || !src || entry) return;
-    if (videoThumbCache.has(cacheKey)) {
-      setEntry(videoThumbCache.get(cacheKey) ?? null);
-      return;
-    }
+    if (isRemote || !visible || !src) { setEntry(null); return; }
+    const cached = videoThumbCache.get(cacheKey);
+    if (cached) { setEntry(cached); return; }
     let alive = true;
-    const queued = videoDecodeQueue.enqueue(async (isCancelled) => {
-      if (!alive || isCancelled()) return;
-      const result = await captureVideoFrame(src, () => !alive || isCancelled());
-      if (result) {
+    const queued = videoDecodeQueue.enqueue(async (ctx) => {
+      if (!alive || ctx.isCancelled()) return;
+      const result = await captureVideoFrame(src, ctx);
+      if (result && !ctx.isCancelled()) {
         videoThumbCache.set(cacheKey, result);
         if (alive) setEntry(result);
       }
     });
-    return () => {
-      alive = false;
-      queued.cancel();
-    };
-  }, [isRemote, visible, src, entry, cacheKey]);
+    return () => { alive = false; queued.cancel(); };
+  }, [isRemote, visible, src, cacheKey]);
 
   if (isRemote) {
-    return (
-      <VideoFallbackThumb
-        fileName={latest?.fileName}
-        sizeBytes={latest?.sizeBytes ?? 0}
-        fallbackLabel={L("视频作品", "Video")}
-      />
-    );
+    return <VideoFallbackThumb fileName={latest?.fileName} sizeBytes={latest?.sizeBytes ?? 0} fallbackLabel={L("视频作品", "Video")} />;
   }
-
   const durationText = formatVideoDuration(entry?.duration);
   return (
     <div ref={hostRef} className={entry?.isPortrait ? "work-video-thumb is-portrait" : "work-video-thumb"}>
@@ -264,11 +210,7 @@ function LazyVideoThumb({ work, src }: { work: Work; src: string }) {
           </span>
         </>
       ) : (
-        <VideoFallbackThumb
-          fileName={latest?.fileName}
-          sizeBytes={latest?.sizeBytes ?? 0}
-          fallbackLabel={L("视频作品", "Video")}
-        />
+        <VideoFallbackThumb fileName={latest?.fileName} sizeBytes={latest?.sizeBytes ?? 0} fallbackLabel={L("视频作品", "Video")} />
       )}
     </div>
   );
@@ -311,42 +253,36 @@ function LazyPptxCover({ work }: { work: Work }) {
   const [cover, setCover] = useState<WorkCover | null>(() => pptxCoverCache.get(cacheKey) ?? null);
 
   useEffect(() => {
-    setCover(pptxCoverCache.get(cacheKey) ?? null);
-  }, [cacheKey]);
-
-  useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
     return observeHtmlThumbVisibility(
       el,
-      (nextVisible) => setVisible((prev) => (prev === nextVisible ? prev : nextVisible)),
+      (v) => setVisible((prev) => (prev === v ? prev : v)),
       VIDEO_THUMB_OBSERVER_ROOT_MARGIN,
     );
   }, []);
 
   useEffect(() => {
-    if (!visible || !latest || pptxCoverCache.has(cacheKey)) return;
+    const cached = pptxCoverCache.get(cacheKey);
+    if (cached !== undefined) { setCover(cached); return; }
+    setCover(null);
+    if (!visible || !latest) return;
     let alive = true;
     void worksApi
       .getWorkVersionCover(work.id, latest.version, hostId || undefined)
       .then((res) => {
-        const usable = res.kind === "pptx" && (res.title || (res.slideCount ?? 0) > 0) ? res : null;
+        const usable = normalizePptxCover(res);
         pptxCoverCache.set(cacheKey, usable);
-        if (alive && usable) setCover(usable);
+        if (alive) setCover(usable);
       })
-      .catch(() => {
-        pptxCoverCache.set(cacheKey, null);
-      });
-    return () => {
-      alive = false;
-    };
+      .catch(() => { /* Transient network error: do not cache null so re-entry retries. */ });
+    return () => { alive = false; };
   }, [visible, latest, work.id, hostId, cacheKey]);
 
-  if (cover && cover.kind === "pptx") {
-    const style = pickCoverColors(cover.bg);
+  if (cover && cover.kind === "pptx" && cover.title?.trim()) {
     return (
-      <div ref={hostRef} className="work-slide-thumb" style={style}>
-        <b className="work-slide-thumb-title">{cover.title || work.title}</b>
+      <div ref={hostRef} className="work-slide-thumb" style={pickCoverColors(cover.bg)}>
+        <b className="work-slide-thumb-title">{cover.title}</b>
         {cover.subtitle && <span className="work-slide-thumb-sub">{cover.subtitle}</span>}
         {(cover.slideCount ?? 0) > 0 && (
           <small className="work-slide-thumb-count">
@@ -356,7 +292,6 @@ function LazyPptxCover({ work }: { work: Work }) {
       </div>
     );
   }
-
   return <DocFallbackThumb work={work} hostRef={hostRef} />;
 }
 

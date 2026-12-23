@@ -2,6 +2,8 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -53,9 +55,32 @@ func (s *Server) handleGetWorkVersionCover(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, workVersionCover{Kind: "none"})
 }
 
+func zipEntryCountWithinLimit(filePath string, size int64) bool {
+	if size < 22 {
+		return false
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	tailLen := min(size, 65557)
+	buf := make([]byte, tailLen)
+	if _, err := f.ReadAt(buf, size-tailLen); err != nil {
+		return false
+	}
+	idx := bytes.LastIndex(buf, []byte{0x50, 0x4b, 0x05, 0x06})
+	if idx < 0 || idx+22 > len(buf) {
+		return false
+	}
+	n := int(binary.LittleEndian.Uint16(buf[idx+10 : idx+12]))
+	// 0xffff signals ZIP64 EOCD; treat as over limit for cover summaries.
+	return n > 0 && n != 0xffff && n <= maxPPTXCoverZIPEntries
+}
+
 func extractPPTXCover(filePath string) (workVersionCover, bool) {
 	info, err := os.Stat(filePath)
-	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxPPTXCoverFileBytes {
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxPPTXCoverFileBytes || !zipEntryCountWithinLimit(filePath, info.Size()) {
 		return workVersionCover{}, false
 	}
 	zr, err := zip.OpenReader(filePath)
@@ -320,7 +345,7 @@ func parseSlideCoverXML(data []byte) (title, subtitle, bg string, err error) {
 				txD = 0
 			case t.Name.Local == "sp" && spD == endD:
 				spD = 0
-				if merged := strings.TrimSpace(strings.Join(curParas, " ")); merged != "" {
+				if merged := joinCoverParas(curParas); merged != "" {
 					cur.text = merged
 					shapes = append(shapes, cur)
 				}
@@ -355,6 +380,20 @@ func parseSlideCoverXML(data []byte) (title, subtitle, bg string, err error) {
 		}
 	}
 	return title, subtitle, bg, nil
+}
+
+func joinCoverParas(paras []string) string {
+	var b strings.Builder
+	for _, p := range paras {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		if b.Len() > 0 && b.String()[b.Len()-1] < 0x80 && p[0] < 0x80 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 func normalizeHexColor(raw string) (string, bool) {

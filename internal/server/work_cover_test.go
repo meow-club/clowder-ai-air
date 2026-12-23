@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -92,7 +93,7 @@ func TestExtractPPTXCover_RealStructureAndIgnoresThumbnailAndAppXML(t *testing.T
 	if cover.Kind != "pptx" || cover.SlideCount != 3 {
 		t.Fatalf("unexpected kind/slideCount: %+v", cover)
 	}
-	if cover.Title != "我们删了近六十万行代码， 为什么最后还是决定重写？" {
+	if cover.Title != "我们删了近六十万行代码，为什么最后还是决定重写？" {
 		t.Fatalf("unexpected title: %q", cover.Title)
 	}
 	if cover.Subtitle != "周五直播复盘与架构取舍" {
@@ -159,6 +160,16 @@ func TestExtractPPTXCover_RejectsMalformedAndUnsafePackages(t *testing.T) {
 	})
 	if _, ok := extractPPTXCover(big); ok {
 		t.Fatal("oversized xml entry should fail")
+	}
+
+	// 5. Too many ZIP entries rejected by EOCD pre-check before zip.OpenReader
+	many := make(map[string]string, maxPPTXCoverZIPEntries+1)
+	for i := 0; i <= maxPPTXCoverZIPEntries; i++ {
+		many["d/"+strconv.Itoa(i)] = ""
+	}
+	manyPath := writeTempPPTX(t, many)
+	if _, ok := extractPPTXCover(manyPath); ok {
+		t.Fatal("zip exceeding entry limit should fail")
 	}
 }
 
