@@ -656,62 +656,70 @@ func TestConcurrentHTTPAndSSEFramesPreserveMonotonicOrder(t *testing.T) {
 		sseSubs = append(sseSubs, <-sseSubCh)
 	}
 
-	// Drain ready frames + continuously verify strictly monotonic decryption for all incoming frames.
-	const totalPosts = 60
-	httpDone := make(chan error, 1)
-	go func() {
-		gotHTTP := 0
-		for gotHTTP < totalPosts {
-			env, err := readEnvelope(ctx, conn)
-			if err != nil {
-				httpDone <- fmt.Errorf("read envelope after %d http_res: %w", gotHTTP, err)
-				return
-			}
-			if env.Op != "frame" {
-				httpDone <- fmt.Errorf("unexpected op=%q err=%q after %d http_res", env.Op, env.Error, gotHTTP)
-				return
-			}
-			ctBytes, err := base64.StdEncoding.DecodeString(env.Ct)
-			if err != nil {
-				httpDone <- err
-				return
-			}
-			dec, err := sc.Open(env.Seq, ctBytes)
-			if err != nil {
-				httpDone <- fmt.Errorf("out-of-order / decrypt failure at seq=%d after %d http_res: %w", env.Seq, gotHTTP, err)
-				return
-			}
-			var tf TunnelFrame
-			if err := json.Unmarshal(dec, &tf); err != nil {
-				httpDone <- err
-				return
-			}
-			if tf.Type == "http_res" {
-				if tf.Status != http.StatusCreated {
-					httpDone <- fmt.Errorf("unexpected status %d", tf.Status)
-					return
-				}
-				gotHTTP++
-			}
+	readFrame := func() TunnelFrame {
+		t.Helper()
+		env, err := readEnvelope(ctx, conn)
+		if err != nil {
+			t.Fatal(err)
 		}
-		httpDone <- nil
-	}()
-
-	for i := 0; i < totalPosts; i++ {
-		sendFrame(TunnelFrame{
-			Type:   "http_req",
-			ID:     fmt.Sprintf("post-%d", i),
-			Method: "POST",
-			Path:   "/api/v1/topics/t1/messages",
-			Headers: map[string]string{
-				"Content-Type": "application/json",
-			},
-			BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"hello"}`)),
-		})
+		if env.Op != "frame" {
+			t.Fatalf("unexpected op=%q err=%q", env.Op, env.Error)
+		}
+		ctBytes, err := base64.StdEncoding.DecodeString(env.Ct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := sc.Open(env.Seq, ctBytes)
+		if err != nil {
+			t.Fatalf("out-of-order / decrypt failure at seq=%d: %v", env.Seq, err)
+		}
+		var tf TunnelFrame
+		if err := json.Unmarshal(dec, &tf); err != nil {
+			t.Fatal(err)
+		}
+		return tf
 	}
 
-	if err := <-httpDone; err != nil {
-		t.Fatal(err)
+	drain := func(posts, chunksPerStream int) {
+		t.Helper()
+		remaining := map[string]int{"sse-global": chunksPerStream, "sse-topic": chunksPerStream}
+		for range posts + 2*chunksPerStream {
+			tf := readFrame()
+			switch tf.Type {
+			case "http_res":
+				if tf.Status != http.StatusCreated || posts == 0 {
+					t.Fatalf("unexpected HTTP response %q status=%d", tf.ID, tf.Status)
+				}
+				posts--
+			case "sse_chunk":
+				if remaining[tf.ID] == 0 {
+					t.Fatalf("unexpected SSE chunk for %q", tf.ID)
+				}
+				remaining[tf.ID]--
+			default:
+				t.Fatalf("unexpected frame type %q", tf.Type)
+			}
+		}
+	}
+
+	drain(0, 1) // One ready event per stream.
+	// Keep concurrent HTTP and SSE writes below the send queue limit (70 frames per batch).
+	const totalPosts, batchSize = 60, 10
+	for start := 0; start < totalPosts; start += batchSize {
+		for i := start; i < start+batchSize; i++ {
+			sendFrame(TunnelFrame{
+				Type:   "http_req",
+				ID:     fmt.Sprintf("post-%d", i),
+				Method: "POST",
+				Path:   "/api/v1/topics/t1/messages",
+				Headers: map[string]string{
+					"Content-Type": "application/json",
+				},
+				BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"hello"}`)),
+			})
+		}
+
+		drain(batchSize, 3*batchSize)
 	}
 
 	// Closing a single SSE stream must NOT break the daemon tunnel or subsequent HTTP requests.
@@ -724,17 +732,7 @@ func TestConcurrentHTTPAndSSEFramesPreserveMonotonicOrder(t *testing.T) {
 		BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"still alive"}`)),
 	})
 	for {
-		env, err := readEnvelope(ctx, conn)
-		if err != nil {
-			t.Fatalf("read after sse_close failed: %v", err)
-		}
-		ctBytes, _ := base64.StdEncoding.DecodeString(env.Ct)
-		dec, err := sc.Open(env.Seq, ctBytes)
-		if err != nil {
-			t.Fatalf("decrypt after sse_close failed: %v", err)
-		}
-		var tf TunnelFrame
-		_ = json.Unmarshal(dec, &tf)
+		tf := readFrame()
 		if tf.Type == "http_res" && tf.ID == "post-after-sse-close" {
 			break
 		}

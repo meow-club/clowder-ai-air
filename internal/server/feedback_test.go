@@ -672,39 +672,37 @@ func TestFeedbackHistoryWriteFailureStillReturnsIssueLink(t *testing.T) {
 	}
 }
 
-func TestFeedbackHostPluginOverridesStatusSubmitAndPrompt(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Fatalf("node is required for plugin hook test: %v", err)
+func TestHelperFeedbackHook(t *testing.T) {
+	if os.Getenv("CLOWDER_FEEDBACK_HOOK_HELPER") != "1" {
+		return
 	}
+	var req plugins.HookRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	switch req.Action {
+	case "feedback_status":
+		fmt.Println(`{"ok":true,"result":{"installed":true,"loggedIn":true}}`)
+	case "feedback_submit":
+		fmt.Println(`{"ok":true,"result":{"number":77,"url":"https://git.example.com/org/clowder-ai/issues/77"}}`)
+	default:
+		fmt.Println(`{"ok":false,"error":"unknown"}`)
+	}
+	os.Exit(0)
+}
+
+func TestFeedbackHostPluginOverridesStatusSubmitAndPrompt(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOWDER_FEEDBACK_HOOK_HELPER", "1")
 	t.Cleanup(func() { engine.SetFeedbackTargetOverride(nil) })
 
 	srv, dir := newFeedbackTestServer(t)
 	pluginsDir := filepath.Join(dir, "plugins")
 	pdir := filepath.Join(pluginsDir, "forge-fb")
 	if err := os.MkdirAll(pdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	hookScript := `
-let buf = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", c => buf += c);
-process.stdin.on("end", () => {
-  const req = JSON.parse(buf || "{}");
-  if (req.action === "feedback_status") {
-    console.log(JSON.stringify({ ok: true, result: { installed: true, loggedIn: true } }));
-    return;
-  }
-  if (req.action === "feedback_submit") {
-    console.log(JSON.stringify({
-      ok: true,
-      result: { number: 77, url: "https://git.example.com/org/clowder-ai/issues/77" }
-    }));
-    return;
-  }
-  console.log(JSON.stringify({ ok: false, error: "unknown" }));
-});
-`
-	if err := os.WriteFile(filepath.Join(pdir, "hook.mjs"), []byte(hookScript), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mf := plugins.Manifest{
@@ -714,7 +712,7 @@ process.stdin.on("end", () => {
 		Version:       "1.0.0",
 		Kind:          "extension",
 		Hook: &plugins.HookSpec{
-			Command: []string{"node", "hook.mjs"},
+			Command: []string{exe, "-test.run=^TestHelperFeedbackHook$"},
 			Actions: []string{"feedback_status", "feedback_submit"},
 		},
 		Host: &plugins.HostSpec{

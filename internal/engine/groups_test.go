@@ -44,9 +44,9 @@ func TestGroupMessageBoundaryTagEscaping(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mark slot active with nil handle so steer returns false and WakeGroupLocalCats enqueues the task deterministically.
+	// Keep the slot busy so it cannot drain the queue. A nil handle prevents steering.
 	eng.mu.Lock()
-	eng.slots[slotKey{topicID: tp.ID, agentID: "cat1"}] = &agentSlot{active: func() {}}
+	eng.slots[slotKey{topicID: tp.ID, agentID: "cat1"}] = &agentSlot{busy: true, active: func() {}}
 	eng.mu.Unlock()
 
 	srcMsg := store.Message{
