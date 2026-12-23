@@ -282,6 +282,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"PUT /api/v1/library/mcp/router/agents/{agent}":          relayPolicyLocalOnly,
 	"POST /api/v1/library/mcp/router/agents/reset":           relayPolicyLocalOnly,
 	"POST /api/v1/library/mcp/router/refresh":                relayPolicyLocalOnly,
+	"GET /api/v1/library/mcp/{name}":                         relayPolicyLocalOnly,
 	"PUT /api/v1/library/mcp/{name}":                         relayPolicyLocalOnly,
 	"PUT /api/v1/library/mcp/{name}/route":                   relayPolicyLocalOnly,
 	"POST /api/v1/library/mcp/{name}/agents":                 relayPolicyLocalOnly,

@@ -242,6 +242,20 @@ func (s *Server) handleRestoreLibraryBuiltinInstrSet(w http.ResponseWriter, r *h
 // MCP Endpoints
 // ============================================================================
 
+func (s *Server) handleGetLibraryMCP(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	srv, ok, err := s.libMgr().GetMCP(name)
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !ok {
+		writeLibError(w, http.StatusNotFound, "MCP server not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, srv)
+}
+
 func (s *Server) handleUpsertLibraryMCP(w http.ResponseWriter, r *http.Request) {
 	var srv library.MCPServer
 	if err := decodeJSON(r, &srv); err != nil {
@@ -316,7 +330,6 @@ func (s *Server) handleCleanupBuiltinMCPResidual(w http.ResponseWriter, r *http.
 		writeLibError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	view.Problems = res.Sync.Problems
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": res,
 		"sync":   res.Sync,
@@ -345,7 +358,6 @@ func (s *Server) handleTakeoverDiscoveredMCP(w http.ResponseWriter, r *http.Requ
 		writeLibError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	view.Problems = res.Sync.Problems
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": res,
 		"sync":   res.Sync,

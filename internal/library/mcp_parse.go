@@ -654,8 +654,8 @@ func yamlKVMap(node *yaml.Node) (map[string]string, bool) {
 		k := node.Content[i].Value
 		vn := node.Content[i+1]
 		if vn.Tag == "!!js" {
-			if varName, ok := strings.CutPrefix(strings.TrimSpace(vn.Value), "process.env."); ok && isSimpleEnvIdent(varName) {
-				out[k] = "${" + varName + "}"
+			if decoded, ok := decodeDshJSExpr(vn.Value); ok {
+				out[k] = decoded
 				continue
 			}
 			inc = true
@@ -668,6 +668,98 @@ func yamlKVMap(node *yaml.Node) (map[string]string, bool) {
 		out[k] = vn.Value
 	}
 	return out, inc
+}
+
+// decodeDshJSExpr strictly reverses dshYAMLValNode for:
+//   - process.env.VAR
+//   - "lit" + (process.env.VAR ?? "") + ...
+// Any other JS expression returns ("", false) so ParseIncomplete stays true.
+func decodeDshJSExpr(expr string) (string, bool) {
+	s := strings.TrimSpace(expr)
+	if varName, ok := strings.CutPrefix(s, "process.env."); ok && isSimpleEnvIdent(varName) {
+		return "${" + varName + "}", true
+	}
+	var out strings.Builder
+	hasEnvRef := false
+	i := 0
+	for {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			return "", false
+		}
+		switch s[i] {
+		case '"':
+			end := i + 1
+			escaped := false
+			for end < len(s) {
+				c := s[end]
+				if escaped {
+					escaped = false
+					end++
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					end++
+					continue
+				}
+				if c == '"' {
+					break
+				}
+				end++
+			}
+			if end >= len(s) || s[end] != '"' {
+				return "", false
+			}
+			var lit string
+			if err := json.Unmarshal([]byte(s[i:end+1]), &lit); err != nil {
+				return "", false
+			}
+			out.WriteString(lit)
+			i = end + 1
+		case '(':
+			closeIdx := strings.IndexByte(s[i:], ')')
+			if closeIdx < 0 {
+				return "", false
+			}
+			inner := strings.TrimSpace(s[i+1 : i+closeIdx])
+			rest, ok := strings.CutPrefix(inner, "process.env.")
+			if !ok {
+				return "", false
+			}
+			lhs, rhs, ok := strings.Cut(rest, "??")
+			if !ok || strings.TrimSpace(rhs) != `""` {
+				return "", false
+			}
+			varName := strings.TrimSpace(lhs)
+			if !isSimpleEnvIdent(varName) {
+				return "", false
+			}
+			out.WriteString("${")
+			out.WriteString(varName)
+			out.WriteByte('}')
+			hasEnvRef = true
+			i += closeIdx + 1
+		default:
+			return "", false
+		}
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i == len(s) {
+			break
+		}
+		if s[i] != '+' {
+			return "", false
+		}
+		i++
+	}
+	if !hasEnvRef {
+		return "", false
+	}
+	return out.String(), true
 }
 
 func isSimpleEnvIdent(s string) bool {

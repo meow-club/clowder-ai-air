@@ -236,7 +236,7 @@ func TestPartialTakeoverPreservesUncheckedAndSurfacesLibraryDiff(t *testing.T) {
 	codexDir := filepath.Join(home, ".codex")
 	_ = os.MkdirAll(codexDir, 0o755)
 	codexPath := filepath.Join(codexDir, "config.toml")
-	codexOrig := "[mcp_servers.demo]\ncommand = \"npx\"\nargs = [\"-y\", \"demo@2\"]\nenv = { SECRET = \"v2-secret\" }\n"
+	codexOrig := "[mcp_servers.demo]\ncommand = 'npx'\nargs = ['-y', 'demo@2']\nenv = { SECRET = 'v2-secret' }\n"
 	_ = os.WriteFile(codexPath, []byte(codexOrig), 0o600)
 
 	// Take over using Codex as baseline, ONLY targeting Codex (leave Claude untouched!)
@@ -440,8 +440,7 @@ custom_flag = true
 		t.Fatalf("TOML with startup_timeout_sec/tool_timeout_sec should parse cleanly, got %+v", byName["timed-ok"])
 	}
 
-	// Taking over url-secret and editing with placeholder (both note AND URL query param mode=fast->mode=slow)
-	// MUST preserve original secrets on disk.
+	// Taking over url-secret: View.MCP stays redacted while GetMCP returns real secrets for editing.
 	if _, err := mgr.TakeoverDiscoveredMCP("url-secret", "claude", "", []string{"claude"}); err != nil {
 		t.Fatal(err)
 	}
@@ -458,40 +457,50 @@ custom_flag = true
 	if strings.Contains(redactedSrv.URL, "sk-live-999") || redactedSrv.Headers["X-Api-Key"] == "hdr-secret-888" {
 		t.Fatalf("library View.MCP leaked plaintext secret: %+v", redactedSrv)
 	}
-	redactedSrv.Note = "updated note"
-	redactedSrv.URL = strings.ReplaceAll(redactedSrv.URL, "mode=fast", "mode=slow")
-	if _, err := mgr.UpsertMCP(redactedSrv); err != nil {
+	if strings.Contains(strings.ToLower(redactedSrv.URL), "%e2%80%a2") {
+		t.Fatalf("redacted URL must not contain percent-encoded placeholder: %q", redactedSrv.URL)
+	}
+	// Saving redacted View object back MUST be rejected (no backfill chain).
+	if _, err := mgr.UpsertMCP(redactedSrv); err == nil {
+		t.Fatalf("expected UpsertMCP to reject redacted View payload")
+	}
+	// Editing via GetMCP preserves real secrets and applies changes cleanly.
+	fullSrv, ok, err := mgr.GetMCP("url-secret")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(url-secret) failed: ok=%v err=%v", ok, err)
+	}
+	fullSrv.Note = "updated note"
+	fullSrv.URL = strings.ReplaceAll(fullSrv.URL, "mode=fast", "mode=slow")
+	if _, err := mgr.UpsertMCP(fullSrv); err != nil {
 		t.Fatal(err)
 	}
 	saved, _ := os.ReadFile(filepath.Join(libDir, "library.json"))
 	if !strings.Contains(string(saved), "sk-live-999") || !strings.Contains(string(saved), "user:pass") || !strings.Contains(string(saved), "hdr-secret-888") || !strings.Contains(string(saved), "mode=slow") {
-		t.Fatalf("UpsertMCP lost credentials or edit when editing URL query param: %s", string(saved))
+		t.Fatalf("UpsertMCP lost credentials or edit when saving via GetMCP: %s", string(saved))
 	}
 
-	// Unresolvable placeholder in URL query param MUST be rejected instead of written to disk.
-	badSrv := redactedSrv
+	// Reject placeholder in URL query param (raw or percent-encoded).
+	badSrv := fullSrv
 	badSrv.URL = "https://api.example.com/mcp?new_token=" + redactedPlaceholder
 	if _, err := mgr.UpsertMCP(badSrv); err == nil {
-		t.Fatalf("expected error when saving unresolvable redacted URL placeholder")
+		t.Fatalf("expected error when saving redacted URL placeholder")
+	}
+	badSrvEnc := fullSrv
+	badSrvEnc.URL = "https://api.example.com/mcp?new_token=%E2%80%A2%E2%80%A2%E2%80%A2%E2%80%A2"
+	if _, err := mgr.UpsertMCP(badSrvEnc); err == nil {
+		t.Fatalf("expected error when saving percent-encoded URL placeholder")
 	}
 
-	// Taking over arg-secret and adding/removing startup args MUST preserve secret args.
+	// Taking over arg-secret: edit via GetMCP keeps secret args; redacted View payload is rejected.
 	if _, err := mgr.TakeoverDiscoveredMCP("arg-secret", "claude", "", []string{"claude"}); err != nil {
 		t.Fatal(err)
 	}
-	libView, err = mgr.View()
-	if err != nil {
-		t.Fatal(err)
+	fullArg, ok, err := mgr.GetMCP("arg-secret")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(arg-secret) failed: ok=%v err=%v", ok, err)
 	}
-	var argSrv MCPServer
-	for _, s := range libView.MCP {
-		if s.Name == "arg-secret" {
-			argSrv = s
-		}
-	}
-	// Prepend a new flag (shifts indices!) and keep redacted placeholders for existing flags.
-	argSrv.Args = append([]string{"--verbose"}, argSrv.Args...)
-	if _, err := mgr.UpsertMCP(argSrv); err != nil {
+	fullArg.Args = append([]string{"--verbose"}, fullArg.Args...)
+	if _, err := mgr.UpsertMCP(fullArg); err != nil {
 		t.Fatal(err)
 	}
 	savedArg, _ := os.ReadFile(filepath.Join(libDir, "library.json"))
@@ -499,15 +508,25 @@ custom_flag = true
 		t.Fatalf("UpsertMCP lost secret args when prepending new arg: %s", string(savedArg))
 	}
 
-	// Unresolvable placeholder in env MUST be rejected.
-	badArg := argSrv
+	// Reject placeholder in env on both update and create.
+	badArg := fullArg
 	badArg.Env = map[string]string{"NEW_SECRET": redactedPlaceholder}
 	if _, err := mgr.UpsertMCP(badArg); err == nil {
-		t.Fatalf("expected error when saving unresolvable redacted env placeholder")
+		t.Fatalf("expected error when saving redacted env placeholder on update")
+	}
+	badCreate := MCPServer{
+		Name:      "new-redacted",
+		Transport: "stdio",
+		Command:   "node",
+		Env:       map[string]string{"TOKEN": redactedPlaceholder},
+		Agents:    []string{"claude"},
+	}
+	if _, err := mgr.UpsertMCP(badCreate); err == nil {
+		t.Fatalf("expected error when creating MCP with redacted env placeholder")
 	}
 }
 
-func TestPreserveRedactedDuplicateArgsAndPartialPlaceholder(t *testing.T) {
+func TestRejectRedactedPlaceholdersWithoutBackfill(t *testing.T) {
 	home := t.TempDir()
 	libDir := filepath.Join(home, ".clowder-l", "library")
 	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
@@ -534,38 +553,42 @@ func TestPreserveRedactedDuplicateArgsAndPartialPlaceholder(t *testing.T) {
 			redacted = s
 		}
 	}
-	// Editing note must preserve both duplicate --token values in order
+	// Editing with redacted View payload MUST be rejected (no backfill chain).
 	redacted.Note = "edited note"
-	if _, err := mgr.UpsertMCP(redacted); err != nil {
-		t.Fatalf("expected duplicate --token edit to succeed, got: %v", err)
+	if _, err := mgr.UpsertMCP(redacted); err == nil {
+		t.Fatalf("expected redacted View payload to be rejected")
 	}
+	// Editing via GetMCP preserves duplicate --token values and secrets in order.
 	got, ok, err := mgr.GetMCP("dup-secret")
 	if err != nil || !ok {
 		t.Fatalf("GetMCP(dup-secret) failed: ok=%v err=%v", ok, err)
 	}
-	if !slices.Equal(got.Args, []string{"--token=first", "--token=second"}) {
-		t.Fatalf("duplicate --token values corrupted: got %v", got.Args)
+	got.Note = "edited note"
+	if _, err := mgr.UpsertMCP(got); err != nil {
+		t.Fatalf("expected GetMCP edit to succeed, got: %v", err)
+	}
+	after, ok, err := mgr.GetMCP("dup-secret")
+	if err != nil || !ok {
+		t.Fatalf("GetMCP(dup-secret) after save failed: ok=%v err=%v", ok, err)
+	}
+	if !slices.Equal(after.Args, []string{"--token=first", "--token=second"}) {
+		t.Fatalf("duplicate --token values corrupted: got %v", after.Args)
 	}
 
-	// Appending a character to redacted placeholder (••••x) MUST be rejected and preserve original secret
-	partial := redacted
+	// Partial placeholder in env or arg MUST be rejected without mutating stored secret.
+	partial := after
 	partial.Env = map[string]string{"API_KEY": redactedPlaceholder + "x"}
 	if _, err := mgr.UpsertMCP(partial); err == nil {
 		t.Fatalf("expected error when saving partial redacted env value %q", partial.Env["API_KEY"])
 	}
-	after, ok, err := mgr.GetMCP("dup-secret")
-	if err != nil || !ok {
-		t.Fatalf("GetMCP(dup-secret) after rejected save failed: ok=%v err=%v", ok, err)
-	}
-	if after.Env["API_KEY"] != "real-key-123" {
-		t.Fatalf("rejected save mutated stored secret: got %q", after.Env["API_KEY"])
-	}
-
-	// Same check for partial placeholder inside an arg value (--token=••••x)
-	partialArg := redacted
+	partialArg := after
 	partialArg.Args = []string{"--token=" + redactedPlaceholder + "x", "--token=" + redactedPlaceholder}
 	if _, err := mgr.UpsertMCP(partialArg); err == nil {
 		t.Fatalf("expected error when saving partial redacted arg value")
+	}
+	check, _, _ := mgr.GetMCP("dup-secret")
+	if check.Env["API_KEY"] != "real-key-123" {
+		t.Fatalf("rejected save mutated stored secret: got %q", check.Env["API_KEY"])
 	}
 }
 

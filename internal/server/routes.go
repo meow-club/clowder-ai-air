@@ -278,6 +278,7 @@ func (s *Server) registerDeliverableAndLibraryRoutes() {
 	s.mux.HandleFunc("POST /api/v1/library/mcp/router/refresh", s.handleRefreshLibraryMCPRouter)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/residuals/{name}/cleanup", s.handleCleanupBuiltinMCPResidual)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/discovered/{name}/takeover", s.handleTakeoverDiscoveredMCP)
+	s.mux.HandleFunc("GET /api/v1/library/mcp/{name}", s.handleGetLibraryMCP)
 	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}", s.handleUpsertLibraryMCP)
 	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}/route", s.handleSetLibraryMCPRouteMode)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/agents", s.handleSetLibraryMCPAgents)

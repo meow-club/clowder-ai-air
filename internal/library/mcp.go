@@ -45,6 +45,15 @@ type mcpFileGroup struct {
 
 type mcpSyncOpts struct {
 	allowOverwriteUnmanaged bool
+	backupFn                func(path string) error
+}
+
+func (m *Manager) runMCPBackup(path string, opts mcpSyncOpts) error {
+	if opts.backupFn != nil {
+		return opts.backupFn(path)
+	}
+	_ = m.backupFile(path)
+	return nil
 }
 
 type unmanagedMCPConflict struct {
@@ -339,7 +348,9 @@ func (m *Manager) syncJSONMCPFile(path string, format mcpFormat, desired map[str
 	}
 
 	if existed {
-		_ = m.backupFile(path)
+		if err := m.runMCPBackup(path, opts); err != nil {
+			return mcpFileSyncResult{}, err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return mcpFileSyncResult{}, err

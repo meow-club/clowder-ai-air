@@ -418,7 +418,9 @@ func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[str
 		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
 	}
 	if existed {
-		_ = m.backupFile(path)
+		if err := m.runMCPBackup(path, opts); err != nil {
+			return mcpFileSyncResult{}, err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return mcpFileSyncResult{}, err

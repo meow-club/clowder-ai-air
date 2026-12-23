@@ -1,10 +1,10 @@
 package library
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,131 +16,41 @@ import (
 // DeepSeek Harness (dsh) cordis.patch.yml surgical block editor
 // ============================================================================
 
-type dshPatchDoc struct {
-	head  []string
-	items [][]string
+func yamlStrNode(v string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
 }
 
-func parseDshPatchFile(raw string) (*dshPatchDoc, error) {
-	doc := &dshPatchDoc{}
-	norm := strings.TrimRight(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	if strings.TrimSpace(norm) == "" {
-		return doc, nil
-	}
-	for _, line := range strings.Split(norm, "\n") {
-		trim := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "- ") || line == "-":
-			doc.items = append(doc.items, []string{line})
-		case len(doc.items) == 0:
-			if trim != "[]" {
-				doc.head = append(doc.head, line)
-			}
-		default:
-			doc.items[len(doc.items)-1] = append(doc.items[len(doc.items)-1], line)
-		}
-	}
-	return doc, nil
-}
-
-// dshManagedItemName returns the MCP serverName if a top-level patch item is managed by clowder or magpie.
-func dshManagedItemName(item []string) (serverName string, managed bool) {
-	joined := strings.Join(item, "\n")
-	if !strings.Contains(joined, "@deepseek-ai/dsh-mcp-client") {
-		return "", false
-	}
-	isMarked := strings.Contains(joined, "# clowder") ||
-		strings.Contains(joined, "# magpie") ||
-		strings.Contains(joined, "id: clowder-mcp-") ||
-		strings.Contains(joined, "id: magpie-mcp-")
-	if !isMarked {
-		return "", false
-	}
-	for _, line := range item {
-		trim := strings.TrimSpace(line)
-		if rest, ok := strings.CutPrefix(trim, "serverName:"); ok {
-			rest = strings.TrimSpace(rest)
-			rest = strings.Trim(rest, `"'`)
-			return rest, true
-		}
-	}
-	return "", true
-}
-
-func renderDshMCPItem(s MCPServer) ([]string, error) {
-	if err := validateMCPForFormat(fmtDsh, s); err != nil {
-		return nil, err
-	}
-	lines := []string{
-		"- insert:",
-		"    # clowder",
-		fmt.Sprintf("    - id: clowder-mcp-%s", s.Name),
-		`      name: "@deepseek-ai/dsh-mcp-client"`,
-		"      config:",
-		fmt.Sprintf("        serverName: %s", strconv.Quote(s.Name)),
-	}
-	if s.Remote() {
-		lines = append(lines, `        transport: "streamable-http"`)
-		lines = append(lines, fmt.Sprintf("        url: %s", strconv.Quote(s.URL)))
-		if len(s.Headers) > 0 {
-			lines = append(lines, "        headers:")
-			for _, k := range sortedKeys(s.Headers) {
-				lines = append(lines, fmt.Sprintf("          %s: %s", yamlKey(k), formatDshYAMLVal(s.Headers[k])))
-			}
-		}
-	} else {
-		lines = append(lines, `        transport: "stdio"`)
-		lines = append(lines, fmt.Sprintf("        command: %s", strconv.Quote(s.Command)))
-		if len(s.Args) == 0 {
-			lines = append(lines, "        args: []")
-		} else {
-			quoted := make([]string, len(s.Args))
-			for i, a := range s.Args {
-				quoted[i] = strconv.Quote(a)
-			}
-			lines = append(lines, "        args: [ "+strings.Join(quoted, ", ")+" ]")
-		}
-		if len(s.Env) > 0 {
-			lines = append(lines, "        env:")
-			for _, k := range sortedKeys(s.Env) {
-				lines = append(lines, fmt.Sprintf("          %s: %s", yamlKey(k), formatDshYAMLVal(s.Env[k])))
-			}
-		}
-	}
-	if s.CallTimeout > 0 {
-		lines = append(lines, fmt.Sprintf("        toolCallTimeoutMs: %d", s.CallTimeout*1000))
-	}
-	return lines, nil
-}
-
-func formatDshYAMLVal(v string) string {
+func dshYAMLValNode(v string) *yaml.Node {
 	if m := envRefWhole.FindStringSubmatch(v); m != nil {
-		return "!!js process.env." + m[1]
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!js", Value: "process.env." + m[1]}
 	}
 	if envRefAny.MatchString(v) {
 		var parts []string
 		last := 0
 		for _, loc := range envRefAny.FindAllStringSubmatchIndex(v, -1) {
 			if loc[0] > last {
-				parts = append(parts, strconv.Quote(v[last:loc[0]]))
+				lit, _ := json.Marshal(v[last:loc[0]])
+				parts = append(parts, string(lit))
 			}
 			varName := v[loc[2]:loc[3]]
-			parts = append(parts, fmt.Sprintf("(process.env.%s ?? \"\")", varName))
+			parts = append(parts, "(process.env."+varName+` ?? "")`)
 			last = loc[1]
 		}
 		if last < len(v) {
-			parts = append(parts, strconv.Quote(v[last:]))
+			lit, _ := json.Marshal(v[last:])
+			parts = append(parts, string(lit))
 		}
-		return "!!js " + strconv.Quote(strings.Join(parts, " + "))
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!js", Value: strings.Join(parts, " + ")}
 	}
-	return strconv.Quote(v)
+	return yamlStrNode(v)
 }
 
-func yamlKey(k string) string {
-	if regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`).MatchString(k) {
-		return k
+func yamlKVMapNode(m map[string]string) *yaml.Node {
+	mp := &yaml.Node{Kind: yaml.MappingNode}
+	for _, k := range sortedKeys(m) {
+		mp.Content = append(mp.Content, yamlStrNode(k), dshYAMLValNode(m[k]))
 	}
-	return strconv.Quote(k)
+	return mp
 }
 
 func dshPluginNodeMeta(plugin, entry *yaml.Node) (serverName string, isMCPClient, managed bool) {
@@ -173,23 +83,52 @@ func dshPluginNodeMeta(plugin, entry *yaml.Node) (serverName string, isMCPClient
 }
 
 func renderDshPluginNode(s MCPServer) (*yaml.Node, error) {
-	lines, err := renderDshMCPItem(s)
-	if err != nil {
+	if err := validateMCPForFormat(fmtDsh, s); err != nil {
 		return nil, err
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")+"\n"), &doc); err != nil || len(doc.Content) == 0 {
-		return nil, fmt.Errorf("render dsh plugin node %q: %w", s.Name, err)
+	cfg := &yaml.Node{
+		Kind: yaml.MappingNode,
+		Content: []*yaml.Node{
+			yamlStrNode("serverName"), yamlStrNode(s.Name),
+		},
 	}
-	seq := doc.Content[0]
-	if seq.Kind != yaml.SequenceNode || len(seq.Content) == 0 {
-		return nil, fmt.Errorf("render dsh plugin node %q: unexpected yaml root", s.Name)
+	if s.Remote() {
+		cfg.Content = append(cfg.Content,
+			yamlStrNode("transport"), yamlStrNode("streamable-http"),
+			yamlStrNode("url"), yamlStrNode(s.URL),
+		)
+		if len(s.Headers) > 0 {
+			cfg.Content = append(cfg.Content, yamlStrNode("headers"), yamlKVMapNode(s.Headers))
+		}
+	} else {
+		argsNode := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+		for _, a := range s.Args {
+			argsNode.Content = append(argsNode.Content, yamlStrNode(a))
+		}
+		cfg.Content = append(cfg.Content,
+			yamlStrNode("transport"), yamlStrNode("stdio"),
+			yamlStrNode("command"), yamlStrNode(s.Command),
+			yamlStrNode("args"), argsNode,
+		)
+		if len(s.Env) > 0 {
+			cfg.Content = append(cfg.Content, yamlStrNode("env"), yamlKVMapNode(s.Env))
+		}
 	}
-	insertNode := yamlMapValue(seq.Content[0], "insert")
-	if insertNode == nil || insertNode.Kind != yaml.SequenceNode || len(insertNode.Content) == 0 {
-		return nil, fmt.Errorf("render dsh plugin node %q: missing insert sequence", s.Name)
+	if s.CallTimeout > 0 {
+		cfg.Content = append(cfg.Content,
+			yamlStrNode("toolCallTimeoutMs"),
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(s.CallTimeout * 1000)},
+		)
 	}
-	return insertNode.Content[0], nil
+	return &yaml.Node{
+		Kind:        yaml.MappingNode,
+		HeadComment: "# clowder",
+		Content: []*yaml.Node{
+			yamlStrNode("id"), yamlStrNode("clowder-mcp-" + s.Name),
+			yamlStrNode("name"), yamlStrNode("@deepseek-ai/dsh-mcp-client"),
+			yamlStrNode("config"), cfg,
+		},
+	}, nil
 }
 
 func newDshInsertEntry(plugin *yaml.Node) *yaml.Node {
@@ -339,7 +278,7 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 				didChange = true
 				continue
 			}
-			if managed && owned[srvName] {
+			if (managed || opts.allowOverwriteUnmanaged) && owned[srvName] {
 				didChange = true
 				continue
 			}
@@ -380,7 +319,9 @@ func (m *Manager) syncDshMCPFile(path string, desired map[string]MCPServer, owne
 		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
 	}
 	if existed {
-		_ = m.backupFile(path)
+		if err := m.runMCPBackup(path, opts); err != nil {
+			return mcpFileSyncResult{}, err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return mcpFileSyncResult{}, err

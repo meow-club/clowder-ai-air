@@ -45,9 +45,11 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 	}
 	backupRoot := m.backupRootDir()
 	appliedChanged := false
+	touchedScopes := map[string]bool{}
 
 	for _, g := range groupMCPTargets(targets) {
 		t := g.primary
+		touchedScopes[t.ID] = true
 		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
 		var grpErr error
 		removedAny := false
@@ -120,6 +122,7 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 			return res, err
 		}
 	}
+	m.problems = mergeScopedProblems(m.problems, touchedScopes, "mcp", name, res.Sync.Problems)
 	m.writeSeq++
 	return res, nil
 }
@@ -245,6 +248,7 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID str
 	for _, id := range selected {
 		selectedSet[id] = true
 	}
+	touchedScopes := map[string]bool{}
 
 	// Write ONLY to target groups explicitly selected by the user.
 	for _, g := range groups {
@@ -258,60 +262,8 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID str
 		if !targeted {
 			continue
 		}
-		t := g.primary
-		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
-		var grpErr error
-		if err := validateMCPForFormat(t.MCPFormat, srv); err != nil {
-			grpErr = err
-		} else {
-			for _, p := range allPaths {
-				if _, serr := os.Stat(p); serr == nil {
-					bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
-					if berr != nil {
-						grpErr = fmt.Errorf("backup %s: %w", p, berr)
-						break
-					}
-					if bpath != "" && !slices.Contains(res.BackupPaths, bpath) {
-						res.BackupPaths = append(res.BackupPaths, bpath)
-					}
-				}
-				fileRes, serr := m.syncMCPFile(p, t.MCPFormat, map[string]MCPServer{name: srv}, nil, t.ID == "claude", mcpSyncOpts{allowOverwriteUnmanaged: true})
-				if serr != nil {
-					grpErr = serr
-					break
-				}
-				if fileRes.changed {
-					res.Sync.Changed++
-				}
-				m.invalidateMCPFileCache(p, t.MCPFormat)
-			}
-		}
-		if grpErr != nil {
-			if res.Failed == nil {
-				res.Failed = map[string]string{}
-			}
-			res.Failed[t.ID] = grpErr.Error()
-			res.Sync.Problems = append(res.Sync.Problems, Problem{
-				Scope: t.ID,
-				Kind:  "mcp",
-				Item:  name,
-				Path:  t.MCPPath,
-				Error: grpErr.Error(),
-			})
-			continue
-		}
-		res.Agents = append(res.Agents, t.ID)
-		for _, member := range g.members {
-			if lib.Applied == nil {
-				lib.Applied = map[string]Applied{}
-			}
-			ap := lib.Applied[member.ID]
-			if !slices.Contains(ap.MCP, name) {
-				ap.MCP = append(ap.MCP, name)
-				sort.Strings(ap.MCP)
-				lib.Applied[member.ID] = ap
-			}
-		}
+		touchedScopes[g.primary.ID] = true
+		m.takeoverMCPGroupLocked(lib, g, name, srv, backupRoot, &res)
 	}
 
 	sort.Strings(res.Agents)
@@ -319,9 +271,105 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID str
 	if err := m.saveLocked(lib); err != nil {
 		return res, err
 	}
-	m.problems = res.Sync.Problems
+	m.problems = mergeScopedProblems(m.problems, touchedScopes, "mcp", name, res.Sync.Problems)
 	m.writeSeq++
 	return res, nil
+}
+
+func (m *Manager) takeoverMCPGroupLocked(lib *Library, g *mcpFileGroup, name string, srv MCPServer, backupRoot string, res *MCPTakeoverResult) {
+	t := g.primary
+	memberIDs := make([]string, 0, len(g.members))
+	for _, member := range g.members {
+		memberIDs = append(memberIDs, member.ID)
+	}
+	agentMode := EffectiveAgentRouterMode(lib, t.ID, memberIDs...)
+	useRouter := lib.MCPRouter && agentMode != AgentRouterModeDirect
+	routed := useRouter && srv.EffectiveRouteMode() == RouteModeRouter
+	desired := m.resolveGroupDesiredMCP(lib, g, t.ID, useRouter)
+
+	var owned map[string]bool
+	if routed {
+		owned = map[string]bool{name: true}
+	}
+
+	allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
+	var grpErr error
+	if err := validateMCPForFormat(t.MCPFormat, srv); err != nil {
+		grpErr = err
+	} else {
+		opts := mcpSyncOpts{
+			allowOverwriteUnmanaged: true,
+			backupFn: func(p string) error {
+				bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
+				if berr != nil {
+					return fmt.Errorf("backup %s: %w", p, berr)
+				}
+				if bpath != "" && !slices.Contains(res.BackupPaths, bpath) {
+					res.BackupPaths = append(res.BackupPaths, bpath)
+				}
+				return nil
+			},
+		}
+		for _, p := range allPaths {
+			fileRes, serr := m.syncMCPFile(p, t.MCPFormat, desired, owned, t.ID == "claude", opts)
+			if serr != nil {
+				grpErr = serr
+				break
+			}
+			if fileRes.changed {
+				res.Sync.Changed++
+			}
+			m.invalidateMCPFileCache(p, t.MCPFormat)
+		}
+	}
+	if grpErr != nil {
+		if res.Failed == nil {
+			res.Failed = map[string]string{}
+		}
+		res.Failed[t.ID] = grpErr.Error()
+		res.Sync.Problems = append(res.Sync.Problems, Problem{
+			Scope: t.ID,
+			Kind:  "mcp",
+			Item:  name,
+			Path:  t.MCPPath,
+			Error: grpErr.Error(),
+		})
+		return
+	}
+	res.Agents = append(res.Agents, t.ID)
+	for _, member := range g.members {
+		if lib.Applied == nil {
+			lib.Applied = map[string]Applied{}
+		}
+		ap := lib.Applied[member.ID]
+		if routed {
+			ap.MCP = slices.DeleteFunc(ap.MCP, func(n string) bool { return n == name })
+			if !slices.Contains(ap.MCP, RouterEntryName) {
+				ap.MCP = append(ap.MCP, RouterEntryName)
+			}
+		} else if !slices.Contains(ap.MCP, name) {
+			ap.MCP = append(ap.MCP, name)
+		}
+		sort.Strings(ap.MCP)
+		lib.Applied[member.ID] = ap
+	}
+}
+
+// mergeScopedProblems replaces only problems matching (kind, item) within
+// scopeSet and preserves all unrelated global problems.
+func mergeScopedProblems(existing []Problem, scopeSet map[string]bool, kind, item string, next []Problem) []Problem {
+	out := make([]Problem, 0, len(existing)+len(next))
+	for _, p := range existing {
+		if p.Kind == kind && p.Item == item && scopeSet[p.Scope] {
+			continue
+		}
+		out = append(out, p)
+	}
+	out = append(out, next...)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // backupConfigFileInto writes a unique backup copy per physical config file so

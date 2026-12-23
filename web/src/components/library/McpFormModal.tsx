@@ -59,40 +59,89 @@ const EMPTY_FORM: McpFormState = {
   scope: { agents: [], allAgents: false },
 };
 
-function buildMcpFormState(target: McpFormTarget): McpFormState {
+const REDACTED_PLACEHOLDER = "••••";
+
+function hasRedactedToken(s?: string): boolean {
+  if (!s) return false;
+  return s.includes(REDACTED_PLACEHOLDER) || s.toLowerCase().includes("%e2%80%a2");
+}
+
+function sanitizePrefillKV(map?: Record<string, string>): { clean?: Record<string, string>; stripped: boolean } {
+  if (!map) return { clean: undefined, stripped: false };
+  const clean: Record<string, string> = {};
+  let stripped = false;
+  for (const [k, v] of Object.entries(map)) {
+    if (hasRedactedToken(k) || hasRedactedToken(v)) {
+      clean[k] = "";
+      stripped = true;
+    } else {
+      clean[k] = v;
+    }
+  }
+  return { clean, stripped };
+}
+
+function buildMcpFormState(target: McpFormTarget): { form: McpFormState; strippedSecrets: boolean } {
   if (target.mode === "edit") {
     const srv = target.server;
     return {
-      editingName: srv.name,
-      name: srv.name,
-      transport: srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
-      command: srv.command ?? "",
-      argsText: (srv.args ?? []).join("\n"),
-      url: srv.url ?? "",
-      envText: formatKVLines(srv.env),
-      headersText: formatKVLines(srv.headers),
-      note: srv.note ?? "",
-      local: Boolean(srv.local),
-      scope: editLibraryScope(srv),
+      form: {
+        editingName: srv.name,
+        name: srv.name,
+        transport: srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
+        command: srv.command ?? "",
+        argsText: (srv.args ?? []).join("\n"),
+        url: srv.url ?? "",
+        envText: formatKVLines(srv.env),
+        headersText: formatKVLines(srv.headers),
+        note: srv.note ?? "",
+        local: Boolean(srv.local),
+        scope: editLibraryScope(srv),
+      },
+      strippedSecrets: false,
     };
   }
   if (target.prefill) {
     const prefill = target.prefill;
+    let stripped = false;
+    let command = prefill.command ?? "";
+    if (hasRedactedToken(command)) {
+      command = "";
+      stripped = true;
+    }
+    let url = prefill.url ?? "";
+    if (hasRedactedToken(url)) {
+      url = "";
+      stripped = true;
+    }
+    const args = (prefill.args ?? []).filter((a) => {
+      if (hasRedactedToken(a)) {
+        stripped = true;
+        return false;
+      }
+      return true;
+    });
+    const envRes = sanitizePrefillKV(prefill.env);
+    const hdrRes = sanitizePrefillKV(prefill.headers);
+    if (envRes.stripped || hdrRes.stripped) stripped = true;
     return {
-      editingName: null,
-      name: prefill.name,
-      transport: prefill.transport === "http" || prefill.transport === "sse" ? prefill.transport : "stdio",
-      command: prefill.command ?? "",
-      argsText: (prefill.args ?? []).join("\n"),
-      url: prefill.url ?? "",
-      envText: formatKVLines(prefill.env),
-      headersText: formatKVLines(prefill.headers),
-      note: "",
-      local: false,
-      scope: { agents: [prefill.agentId], allAgents: false },
+      form: {
+        editingName: null,
+        name: prefill.name,
+        transport: prefill.transport === "http" || prefill.transport === "sse" ? prefill.transport : "stdio",
+        command,
+        argsText: args.join("\n"),
+        url,
+        envText: formatKVLines(envRes.clean),
+        headersText: formatKVLines(hdrRes.clean),
+        note: "",
+        local: false,
+        scope: { agents: [prefill.agentId], allAgents: false },
+      },
+      strippedSecrets: stripped,
     };
   }
-  return { ...EMPTY_FORM, scope: { agents: [], allAgents: true } };
+  return { form: { ...EMPTY_FORM, scope: { agents: [], allAgents: true } }, strippedSecrets: false };
 }
 
 interface McpTransportFieldsProps {
@@ -256,24 +305,64 @@ export function McpFormModal({
   const { L } = useI18n();
   const [form, setForm] = useState<McpFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState("");
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailLoadFailed, setDetailLoadFailed] = useState(false);
+  const [prefillRedacted, setPrefillRedacted] = useState(false);
+  const [loadedServer, setLoadedServer] = useState<LibraryMCPServer | undefined>(undefined);
 
   useEffect(() => {
-    if (target) {
-      setForm(buildMcpFormState(target));
-      setFormError("");
+    if (!target) return;
+    let cancelled = false;
+    const initial = buildMcpFormState(target);
+    setForm(initial.form);
+    setPrefillRedacted(initial.strippedSecrets);
+    setFormError("");
+    setDetailLoadFailed(false);
+    setLoadedServer(undefined);
+
+    if (target.mode !== "edit") {
+      setLoadingDetail(false);
+      return;
     }
-  }, [target]);
+
+    setLoadingDetail(true);
+    api
+      .getLibraryMCP(target.server.name)
+      .then((full) => {
+        if (cancelled) return;
+        setLoadedServer(full);
+        setForm(buildMcpFormState({ mode: "edit", server: full }).form);
+        setLoadingDetail(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setLoadingDetail(false);
+        setDetailLoadFailed(true);
+        const detail = err instanceof Error ? err.message : String(err);
+        setFormError(
+          L(
+            `无法读取 MCP 完整配置：${detail}`,
+            `Failed to load full MCP configuration: ${detail}`,
+          ),
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [target, L]);
 
   if (!target) return null;
 
   const patchForm = (patch: Partial<McpFormState>) => {
-    setFormError("");
+    if (!detailLoadFailed) setFormError("");
     setForm((prev) => ({ ...prev, ...patch }));
   };
 
   const handleSaveMCP = async () => {
+    if (loadingDetail || detailLoadFailed) return;
     setFormError("");
-    const existing = data.mcp.find((m) => m.name === form.editingName);
+    const existing = loadedServer ?? data.mcp.find((m) => m.name === form.editingName);
     const srv = buildMcpServerPayload(form, existing);
     const res = await runMutation(
       () => api.upsertLibraryMCP(srv),
@@ -302,7 +391,23 @@ export function McpFormModal({
               <span>{formError}</span>
             </div>
           )}
-          <McpFormFields form={form} mcpTargets={mcpTargets} patchForm={patchForm} />
+          {prefillRedacted && (
+            <div className="lib-banner is-warn" role="status" style={{ marginBottom: 12 }}>
+              <span>
+                {L(
+                  "已清空发现配置中的脱敏占位符，请重新填写敏感凭据或参数后再保存。",
+                  "Masked placeholder values from the discovered config were cleared. Please re-enter sensitive credentials or arguments before saving.",
+                )}
+              </span>
+            </div>
+          )}
+          {loadingDetail ? (
+            <div className="lib-banner" role="status" style={{ marginBottom: 12 }}>
+              <span>{L("正在加载 MCP 完整配置…", "Loading full MCP configuration…")}</span>
+            </div>
+          ) : (
+            <McpFormFields form={form} mcpTargets={mcpTargets} patchForm={patchForm} />
+          )}
         </div>
         <div className="lib-modal-foot is-split">
           <label className="lib-check-label">
@@ -320,7 +425,7 @@ export function McpFormModal({
             <button
               type="button"
               className="btn primary btn-sm"
-              disabled={busy || !form.name.trim()}
+              disabled={busy || loadingDetail || detailLoadFailed || !form.name.trim()}
               onClick={() => void handleSaveMCP()}
             >
               {L("保存并同步", "Save & sync")}
