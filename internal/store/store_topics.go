@@ -217,8 +217,15 @@ type TopicListOptions struct {
 	Offset int
 }
 
+// Bounded initial slice capacities for topic list queries (Attention is a small
+// indexed subset; full/paged list queries start at a modest cap).
+const (
+	topicListPrefetchCap      = 64
+	topicAttentionPrefetchCap = 8
+)
+
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, TopicListOptions{})
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, TopicListOptions{}, topicListPrefetchCap)
 }
 
 // ListAttentionTopics returns active (non-archived) non-group topics that need user attention
@@ -232,16 +239,17 @@ func (s *Store) ListAttentionTopics(ctx context.Context) ([]Topic, error) {
 		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') AND t.external_key NOT LIKE ?`,
 		topicActiveOrderClause,
 		TopicListOptions{},
+		topicAttentionPrefetchCap,
 		GroupTopicExternalKeyPrefix+"%",
 	)
 }
 
 func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, TopicListOptions{})
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, TopicListOptions{}, topicListPrefetchCap)
 }
 
 func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, TopicListOptions{})
+	return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, TopicListOptions{}, topicListPrefetchCap)
 }
 
 // ListTopicsPage returns topics filtered by archived mode ("", "only", "all")
@@ -249,11 +257,11 @@ func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
 func (s *Store) ListTopicsPage(ctx context.Context, archived string, opts TopicListOptions) ([]Topic, error) {
 	switch strings.TrimSpace(archived) {
 	case "only":
-		return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, opts)
+		return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC, t.id ASC`, opts, topicListPrefetchCap)
 	case "all":
-		return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, opts)
+		return s.listTopicsQuery(ctx, ``, topicActiveOrderClause, opts, topicListPrefetchCap)
 	default:
-		return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, opts)
+		return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, opts, topicListPrefetchCap)
 	}
 }
 
@@ -267,7 +275,7 @@ func (s *Store) CountArchivedTopics(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string, opts TopicListOptions, whereArgs ...any) ([]Topic, error) {
+func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string, opts TopicListOptions, prefetchCap int, whereArgs ...any) ([]Topic, error) {
 	query := `SELECT ` + topicSelectCols + ` FROM topics t`
 	if whereClause != "" {
 		query += ` ` + whereClause
@@ -294,11 +302,19 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	}
 	defer rows.Close()
 
+	// Cap the initial slice at the SQL LIMIT so paged queries don't over-allocate.
+	capHint := prefetchCap
+	if opts.Limit > 0 && opts.Limit < capHint {
+		capHint = opts.Limit
+	}
 	topics := []Topic{}
 	for rows.Next() {
 		t, err := scanTopic(rows)
 		if err != nil {
 			return nil, err
+		}
+		if len(topics) == 0 {
+			topics = make([]Topic, 0, capHint)
 		}
 		topics = append(topics, t)
 	}
