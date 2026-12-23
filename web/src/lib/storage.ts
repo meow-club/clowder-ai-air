@@ -200,23 +200,40 @@ type Task = {
   total: number;
   progress: Progress;
   targets?: StorageEntry[];
-  group?: string;
-  scanBaseline?: string;
 };
 type CleanupState =
   | { kind: "idle" }
   | ({ kind: "running" } & Task)
-  | ({ kind: "uncertain"; receipt: Receipt } & Task)
+  | { kind: "uncertain"; receipt: Receipt; group?: string; baseline?: ScanBaseline; sawScanning?: boolean }
   | { kind: "settled"; receipt: Receipt; settledIds: Set<string> };
+
+type ScanBaseline = { scannedAt?: string; groups: Record<string, string | undefined> };
+
+function scanBaseline(snapshot: StorageSnapshot): ScanBaseline {
+  const groups = Object.entries(snapshot.groups ?? {}).map(([key, meta]) => [key, meta.scannedAt]);
+  return { scannedAt: snapshot.scannedAt, groups: Object.fromEntries(groups) };
+}
+
+function verifiedScan(snapshot: StorageSnapshot, baseline: ScanBaseline, group?: string) {
+  const newer = (stamp?: string, before = baseline.scannedAt) =>
+    Boolean(stamp && Date.parse(stamp) > (before ? Date.parse(before) : 0));
+  const keys = new Set([...Object.keys(baseline.groups), ...Object.keys(snapshot.groups ?? {})]);
+  if (!keys.size) return newer(snapshot.scannedAt);
+  const required = group ? [group] : [...keys].filter(key => key !== "cli");
+  return required.length > 0 && required.every(key => {
+    const meta = snapshot.groups?.[key];
+    return meta && !meta.cached && newer(meta.scannedAt, baseline.groups[key]);
+  });
+}
 
 // Recovery uses the server's ordered progress, never the post-cleanup directory list.
 function matchesResults(task: Task, results: WorktreeCleanupResult[]) {
   if (!results.length || results.length > task.total) return false;
   if (task.origin === "local") return results.every((r, i) => r.targetId === task.targets?.[i].cleanTargetId);
   const { completed, currentTargetId, removed, skipped } = task.progress;
-  if (completed > results.length || completed !== removed + skipped) return false;
-  if (completed < results.length && currentTargetId && results[completed].targetId !== currentTargetId) return false;
-  return results.slice(0, completed).filter(r => r.removed).length === removed;
+  return !!currentTargetId && completed < results.length && completed === removed + skipped
+    && results[completed].targetId === currentTargetId
+    && results.slice(0, completed).filter(r => r.removed).length === removed;
 }
 
 export function createCleanupStore() {
@@ -230,19 +247,22 @@ export function createCleanupStore() {
   }
 
   function start(origin: Task["origin"], progress: Progress, targets?: StorageEntry[]) {
-    const group = origin === "local" ? targets?.[0].group : "worktrees";
-    const grouped = group && latest?.groups?.[group]?.scannedAt;
-    publish({ kind: "running", origin, progress, targets, total: progress.total,
-      group: grouped ? group : undefined, scanBaseline: grouped || latest?.scannedAt });
+    publish({ kind: "running", origin, progress, targets, total: progress.total });
   }
 
   function disconnected() {
     if (state.kind !== "running") return;
-    publish({ ...state, kind: "uncertain", receipt: buildCleanupReceipt([], [], state.total, true) });
+    const { origin, targets, progress, total } = state;
+    const matches = (e: StorageEntry) => (progress.currentTargetId && e.cleanTargetId === progress.currentTargetId)
+      || (progress.currentPath && e.path === progress.currentPath);
+    const group = origin === "local" ? targets?.[0]?.group
+      : (targets?.find(matches) ?? latest?.entries?.find(matches))?.group;
+    publish({ kind: "uncertain", group, baseline: latest && scanBaseline(latest),
+      receipt: buildCleanupReceipt([], [], total, true) });
   }
 
   function settle(results: WorktreeCleanupResult[]) {
-    if (state.kind !== "running" && state.kind !== "uncertain") return;
+    if (state.kind !== "running") return;
     const settledIds = new Set(results.map(r => r.targetId));
     if (settledIds.size !== results.length || results.some(r => !r.targetId) || !matchesResults(state, results)) return disconnected();
     const receipt = buildCleanupReceipt(state.targets ?? latest?.entries ?? [], results, state.total);
@@ -258,15 +278,17 @@ export function createCleanupStore() {
 
   function update(snapshot: StorageSnapshot) {
     const { cleanup, cleanupResults, entries, status } = snapshot;
-    if (entries?.length || (!cleanup && entries)) latest = snapshot;
-    if (cleanupResults) return settle(cleanupResults);
     if (state.kind === "uncertain") {
-      if (status !== "done" || snapshot.cached || cleanup || !entries) return;
-      const meta = state.group ? snapshot.groups?.[state.group] : undefined;
-      const stamp = state.group ? meta?.scannedAt : snapshot.scannedAt;
-      if (!meta?.cached && stamp && (!state.scanBaseline || Date.parse(stamp) > Date.parse(state.scanBaseline))) reset();
+      if (cleanup || cleanupResults) return;
+      if (!state.baseline && status === "scanning") state.sawScanning = true;
+      if (status !== "done" || snapshot.cached || !entries) return;
+      latest = snapshot;
+      if (!state.baseline && !state.sawScanning) state.baseline = scanBaseline(snapshot);
+      else if (verifiedScan(snapshot, state.baseline ?? { groups: {} }, state.group)) reset();
       return;
     }
+    if (entries?.length || (!cleanup && entries)) latest = snapshot;
+    if (cleanupResults) return settle(cleanupResults);
     if (!cleanup) {
       if (state.kind === "running" && state.origin === "recovered" && (entries || status)) disconnected();
       return;

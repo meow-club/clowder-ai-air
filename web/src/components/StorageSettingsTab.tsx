@@ -197,7 +197,7 @@ function useStorageActions(
         await refresh();
       } catch (err) {
         if (!(err instanceof ApiError) || err.status === 0) {
-          // The receipt already reports disconnection and can recover from a late event.
+          // Only a new scan can verify the inventory after losing the receipt.
           await refresh(false);
           store.disconnected();
           return;

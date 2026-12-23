@@ -287,17 +287,16 @@ const stopped = { cleanupResults: batch.slice(0, 4).map((e, i) => ({
   targetId: e.cleanTargetId, removed: i !== 3, branchStatus: i === 0 ? "kept" : undefined,
 })) } as StorageSnapshot;
 
-for (const timing of ["early", "late", "reopened"]) {
+for (const timing of ["early", "reopened"]) {
   test("stopped cleanup settles once with skipped and kept branches: " + timing, () => {
     const store = createCleanupStore();
     if (timing === "reopened") {
-      store.update({ entries: batch, cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, phase: "checking" } } as StorageSnapshot);
+      store.update({ entries: batch, cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, currentTargetId: "id3", phase: "checking" } } as StorageSnapshot);
     } else {
       store.begin(batch);
       if (timing === "early") store.update(stopped);
       store.update({ entries: [] } as StorageSnapshot);
       store.disconnected();
-      if (timing === "late") assert.equal(store.receipt()?.uncertain, true);
     }
     store.update(stopped);
     const r = store.receipt()!;
@@ -307,7 +306,7 @@ for (const timing of ["early", "late", "reopened"]) {
   });
 }
 
-const progress = { cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, phase: "checking" } } as StorageSnapshot;
+const progress = { cleanup: { total: 5, completed: 3, removed: 3, skipped: 0, currentTargetId: "id3", phase: "checking" } } as StorageSnapshot;
 function disconnectedBatch() {
   const store = createCleanupStore();
   store.begin(batch);
@@ -321,10 +320,10 @@ test("foreign receipts and dismissal cannot unlock an uncertain task", () => {
   store.dismiss();
   assert.equal(store.receipt()?.uncertain, true);
   store.update(stopped);
-  assert.equal(store.receipt()?.removed, 3);
+  assert.equal(store.receipt()?.uncertain, true);
 });
 
-test("only a fresh complete scan or matching terminal unlocks after a rescan request", () => {
+test("only a fresh complete scan unlocks after a rescan request", () => {
   const done = { entries: batch, status: "done", scannedAt: "2026-12-23T14:30:25Z" } as StorageSnapshot;
   for (const late of [true, false]) {
     const store = createCleanupStore();
@@ -339,7 +338,7 @@ test("only a fresh complete scan or matching terminal unlocks after a rescan req
     }
     if (late) {
       store.update(stopped);
-      assert.equal(store.receipt()?.removed, 3);
+      assert.equal(store.receipt()?.uncertain, true);
     } else {
       store.update({ ...done, scannedAt: "2026-12-23T14:31:00Z" });
       store.update(stopped);
@@ -377,7 +376,7 @@ test("reopened cleanup missing its terminal becomes uncertain on an ordinary sna
   store.update({ entries: [], status: "done" } as StorageSnapshot);
   assert.equal(store.receipt()?.uncertain, true);
   store.update(stopped);
-  assert.equal(store.receipt()?.remaining, 1);
+  assert.equal(store.receipt()?.uncertain, true);
 });
 
 test("dirty open PR stays in All with single removal only", () => {
@@ -396,7 +395,7 @@ test("dismissing a verified result prevents duplicate terminal events from resto
   assert.equal(store.receipt(), undefined);
 });
 
-const checkpoint = { cleanup: { ...progress.cleanup!, currentTargetId: "id3" } } as StorageSnapshot;
+const checkpoint = progress;
 const results = stopped.cleanupResults!;
 
 function replay() {
@@ -487,7 +486,7 @@ for (const ids of [["other"], ["id0", "id0"], ["id1", "id0"], [""], [...batch.ma
     store.settle(ids.map(targetId => ({ targetId, removed: true })));
     assert.equal(store.receipt()?.uncertain, true);
     store.update(stopped);
-    assert.equal(store.receipt()?.removed, 3);
+    assert.equal(store.receipt()?.uncertain, true);
   });
 }
 
@@ -502,15 +501,15 @@ for (const invalid of [
     store.update(invalid as StorageSnapshot);
     assert.equal(store.receipt()?.uncertain, true);
     store.update(stopped);
-    assert.equal(store.receipt()?.removed, 3);
+    assert.equal(store.receipt()?.uncertain, true);
   });
 }
 
-test("recovery accepts stopped results exactly matching completed count", () => {
+test("equal counts do not prove ownership of foreign results", () => {
   const store = replay();
   store.update(checkpoint);
-  store.settle(results.slice(0, 3));
-  assert.equal(store.receipt()?.remaining, 2);
+  store.settle(["x", "y", "z"].map(targetId => ({ targetId, removed: true })));
+  assert.equal(store.receipt()?.uncertain, true);
 });
 
 for (const origin of ["local", "recovered"]) {
@@ -534,3 +533,71 @@ for (const origin of ["local", "recovered"]) {
     assert.equal(store.receipt(), undefined);
   });
 }
+
+const before = "2026-12-23T14:30:25Z", after = "2026-12-23T14:40:25Z";
+function inventory(updated: string[], entries: StorageEntry[] = []) {
+  const groups = Object.fromEntries(["worktrees", "clowder", "untracked", "cli"].map(key =>
+    [key, { scannedAt: updated.includes(key) ? after : before, cached: false }]));
+  return { status: "done", entries, scannedAt: updated.length ? after : before, groups } as StorageSnapshot;
+}
+
+for (const key of ["currentTargetId", "currentPath"] as const) {
+  test("recovered rotated log uses the clowder group via " + key, () => {
+    const store = replay();
+    const log = { ...batch[0], name: "server.log.1", path: "/logs/server.log.1", group: "clowder" };
+    const snap = inventory([], [log]);
+    store.update({ ...snap, cleanup: { phase: "removing", completed: 0, removed: 0, skipped: 0, total: 1,
+      [key]: key === "currentPath" ? log.path : log.cleanTargetId } });
+    store.update(snap);
+    store.update(inventory(["worktrees"]));
+    assert.equal(store.receipt()?.uncertain, true);
+    store.update(inventory(["clowder"]));
+    assert.equal(store.receipt(), undefined);
+  });
+}
+
+test("first inventory after lightweight progress establishes every group baseline", () => {
+  const store = replay();
+  store.update(progress);
+  store.update(inventory([]));
+  for (const groups of [[], ["cli"], ["worktrees"], ["clowder"], ["clowder", "worktrees"]]) {
+    store.update(inventory(groups));
+    assert.equal(store.receipt()?.uncertain, true);
+  }
+  store.update(inventory(["worktrees", "clowder", "untracked"]));
+  assert.equal(store.receipt(), undefined);
+});
+
+test("missing batch A terminal cannot be replaced by serial batch B or late A", () => {
+  const store = replay();
+  store.update(progress);
+  store.update(inventory([]));
+  const pending = store.receipt();
+  assert.ok(pending?.uncertain);
+  const foreign = ["x", "y", "z"].map(targetId => ({ targetId, removed: true }));
+  foreign.forEach(({ targetId }, i) => store.update({ cleanup: { total: 3, completed: i, removed: i,
+    skipped: 0, currentTargetId: targetId, phase: "removing" } } as StorageSnapshot));
+  store.update({ ...inventory([]), cleanupResults: foreign });
+  store.update(stopped);
+  store.settle(results);
+  assert.equal(store.receipt(), pending);
+  assert.equal(store.failures().size, 0);
+});
+
+test("no inventory requires a baseline or observed scanning before accepting done", () => {
+  const store = disconnectedBatch();
+  store.update(inventory([]));
+  store.update(inventory([]));
+  assert.ok(store.receipt()?.uncertain);
+  const scanning = disconnectedBatch();
+  scanning.update({ status: "scanning" } as StorageSnapshot);
+  scanning.update(inventory([]));
+  assert.equal(scanning.receipt(), undefined);
+});
+
+test("recovered progress without a target ID cannot authenticate a terminal", () => {
+  const store = replay();
+  store.update({ ...progress, cleanup: { ...progress.cleanup!, currentTargetId: undefined } });
+  store.update(stopped);
+  assert.ok(store.receipt()?.uncertain);
+});
