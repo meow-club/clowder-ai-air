@@ -36,6 +36,12 @@ export type BrowserTab = {
   operator?: string;
   operation?: string;
   paused?: boolean;
+  navigationId?: number;
+  loading?: boolean;
+  canBack?: boolean;
+  canForward?: boolean;
+  error?: string;
+  managedCount?: number;
 };
 
 export type TerminalTabStatus = "connecting" | "running" | "exited" | "error";

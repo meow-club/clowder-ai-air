@@ -16,6 +16,8 @@ import {
   type TopicWorkbench,
   type WorkbenchTab,
 } from "../../lib/workbenchTabs";
+import type { BrowserWorkbenchApi } from "../../hooks/useTopicWorkbench";
+
 import { workQuote } from "../../lib/works";
 
 export type WorkApprovalPin = Extract<WorkbenchTab, { kind: "work" }>["approvalPin"];
@@ -35,6 +37,7 @@ export interface WorkbenchTabContentProps {
     updater: (curr: TopicWorkbench) => TopicWorkbench,
     persist?: boolean,
   ) => void;
+  browser: BrowserWorkbenchApi;
   openWorkbenchTab: (topicId: string, tab: WorkbenchTab) => void;
   openWorkView: OpenWork;
   openWorkLibrary: (workId?: string | null, version?: number | null) => void;
@@ -94,6 +97,7 @@ function BrowserTabContent({
   topicId,
   agents,
   windowFixed,
+  browser,
   workbenchByTopicRef,
   applyTopicWorkbench,
   quoteInlineInChatRef,
@@ -102,6 +106,7 @@ function BrowserTabContent({
   topicId: string;
   agents: Agent[];
   windowFixed: boolean;
+  browser: BrowserWorkbenchApi;
   workbenchByTopicRef: WorkbenchTabContentProps["workbenchByTopicRef"];
   applyTopicWorkbench: WorkbenchTabContentProps["applyTopicWorkbench"];
   quoteInlineInChatRef: WorkbenchTabContentProps["quoteInlineInChatRef"];
@@ -113,6 +118,7 @@ function BrowserTabContent({
       topicId={topicId}
       agents={agents}
       windowFixed={windowFixed}
+      browser={browser}
       onReleased={(id) => {
         for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
           const matched = state.tabs.find((t) => t.id === id);
@@ -197,7 +203,7 @@ function WorkTabContent({
 export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
   const {
     activeTopic, activeWorkbenchTab, agents, works, worktreeRepos = [], windowFixed, approvalPin, sourceApproval,
-    workbenchByTopicRef, applyTopicWorkbench, openWorkbenchTab, openWorkView, openWorkLibrary,
+    workbenchByTopicRef, applyTopicWorkbench, browser, openWorkbenchTab, openWorkView, openWorkLibrary,
     openPreviewPlugins, focusApproval, quoteInlineInChat, quoteInlineInChatRef, quoteInChat,
   } = props;
   if (!activeWorkbenchTab) return null;
@@ -221,6 +227,7 @@ export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
         topicId={activeTopic.id}
         agents={agents}
         windowFixed={windowFixed}
+        browser={browser}
         workbenchByTopicRef={workbenchByTopicRef}
         applyTopicWorkbench={applyTopicWorkbench}
         quoteInlineInChatRef={quoteInlineInChatRef}

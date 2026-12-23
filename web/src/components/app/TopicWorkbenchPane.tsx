@@ -335,6 +335,7 @@ function TopicSceneSlot({
           sourceApproval={workbench.sourceApproval}
           workbenchByTopicRef={workbench.workbenchByTopicRef}
           applyTopicWorkbench={workbench.applyTopicWorkbench}
+          browser={workbench.browser}
           openWorkbenchTab={workbench.openWorkbenchTab}
           openWorkView={workbench.openWorkView}
           openWorkLibrary={openWorkLibrary}

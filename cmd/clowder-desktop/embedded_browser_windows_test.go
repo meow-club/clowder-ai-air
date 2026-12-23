@@ -400,3 +400,97 @@ func TestEmbeddedBrowserEvictionPrefersOwningSession(t *testing.T) {
 		t.Fatalf("expected cross-session idle tab evicted: created=%v remain=%d", created != nil, len(h.tabs))
 	}
 }
+
+func TestEmbeddedBrowserRevMonotonic(t *testing.T) {
+	h := &browserHost{
+		relayHost: relayHost{selected: map[string]int{}, collaboration: true},
+		bridge:    &desktopBridge{},
+		tabs:      map[string]*browserTab{},
+		starting:  true,
+	}
+
+	// Empty list serializes rev:0 (not omitted) and tabs:[].
+	emptyList, err := h.command(browserCommand{Action: "list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(emptyList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded["rev"]) != "0" || string(decoded["tabs"]) != "[]" {
+		t.Fatalf("expected rev:0 and tabs:[], got %s", raw)
+	}
+
+	// addTab advances rev.
+	tab := &browserTab{host: h, browserState: browserState{TabID: "m1", Owner: "s1", URL: "https://example.org/"}}
+	h.addTab(tab)
+	if tab.Rev != 1 || h.rev != 1 {
+		t.Fatalf("expected addTab rev=1, got tab=%d host=%d", tab.Rev, h.rev)
+	}
+
+	// control() emits synchronously and returns the same advanced rev (no stale defer rev).
+	paused, err := h.control(tab, "pause")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Rev <= 1 || paused.Rev != tab.Rev || paused.Rev != h.rev || !paused.Paused {
+		t.Fatalf("control(pause) returned stale rev: paused=%+v tab.Rev=%d host.rev=%d", paused, tab.Rev, h.rev)
+	}
+
+	resumed, err := h.control(tab, "resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Rev <= paused.Rev || resumed.Rev != tab.Rev || resumed.Paused {
+		t.Fatalf("control(resume) rev did not advance: resumed=%+v prev=%d", resumed, paused.Rev)
+	}
+
+	// list is a pure read and does not advance host rev.
+	beforeList := h.rev
+	listState, err := h.command(browserCommand{Action: "list"})
+	if err != nil || listState.Rev != beforeList || h.rev != beforeList {
+		t.Fatalf("list mutated rev: before=%d list=%d after=%d err=%v", beforeList, listState.Rev, h.rev, err)
+	}
+
+	// keep at 3/3 user-tab limit advances rev and preserves Owner.
+	for _, id := range []string{"u1", "u2", "u3"} {
+		ut := &browserTab{host: h, browserState: browserState{TabID: id, URL: "https://u.example/"}}
+		h.addTab(ut)
+	}
+	beforeLimit := h.rev
+	keptLimit, err := h.control(tab, "keep")
+	if err != nil || len(keptLimit.Limit) == 0 || keptLimit.Rev <= beforeLimit || tab.Owner != "s1" {
+		t.Fatalf("keep at limit failed contract: before=%d kept=%+v owner=%q err=%v", beforeLimit, keptLimit, tab.Owner, err)
+	}
+
+	// clean_managed advances rev when managed tabs are reaped.
+	beforeClean := h.rev
+	cleaned, err := h.command(browserCommand{Action: "clean_managed"})
+	if err != nil || cleaned.Rev <= beforeClean || cleaned.ManagedCount != 0 {
+		t.Fatalf("clean_managed did not advance rev: before=%d cleaned=%+v err=%v", beforeClean, cleaned, err)
+	}
+
+	// detachRelay advances rev per closed tab.
+	beforeDetach := h.rev
+	u1 := h.tabs["u1"]
+	u1.detachRelay()
+	if u1.Rev <= beforeDetach || h.rev != u1.Rev {
+		t.Fatalf("detachRelay did not advance rev: before=%d u1=%d host=%d", beforeDetach, u1.Rev, h.rev)
+	}
+
+	// Create at 3/3 user-tab limit advances rev.
+	u2 := h.tabs["u2"]
+	u3 := h.tabs["u3"]
+	_ = u2
+	_ = u3
+	beforeCreateLimit := h.rev
+	createLimit, err := h.command(browserCommand{Action: "create", TabID: "u4", URL: "https://example.org/4"})
+	if err != nil || len(createLimit.Limit) == 0 || createLimit.Rev <= beforeCreateLimit {
+		t.Fatalf("create at limit did not advance rev: before=%d got=%+v err=%v", beforeCreateLimit, createLimit, err)
+	}
+}

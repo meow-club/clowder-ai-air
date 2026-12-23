@@ -79,8 +79,11 @@ func (t *browserTab) live() bool { return t.host.tabs[t.TabID] == t }
 
 func (t *browserTab) emit() {
 	if t.live() {
+		t.Rev = t.host.nextRev()
 		t.ManagedCount = t.host.managedCount()
-		t.host.bridge.emitSSE("browser_state", t.browserState)
+		if t.host.bridge != nil {
+			t.host.bridge.emitSSE("browser_state", t.browserState)
+		}
 		t.changed()
 	}
 }
@@ -309,8 +312,10 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		if t == nil {
 			if h.userCount() >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
-				h.bridge.emitSSE("browser_state", s)
+				s := browserState{Rev: h.nextRev(), TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
+				if h.bridge != nil {
+					h.bridge.emitSSE("browser_state", s)
+				}
 				return s, nil
 			}
 			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID, TopicID: c.TopicID}, used: time.Now()}
@@ -340,14 +345,20 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	case "pause", "resume", "keep":
 		return h.control(t, c.Action)
 	case "list":
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+		return browserState{Rev: h.rev, ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "clean_managed":
+		before := len(h.tabs)
 		h.reap(browserRequest{Type: "clean_all"})
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+		if len(h.tabs) != before {
+			h.nextRev()
+		}
+		return browserState{Rev: h.rev, ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "stop":
 		if t == nil || t.web == nil {
 			return empty, nil
 		}
+		t.Loading = false
+		t.emit()
 		return t.browserState, t.web.call(43)
 	case "destroy":
 		if t != nil {
@@ -368,6 +379,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	if !ok || t == nil || t.web == nil {
 		return empty, fmt.Errorf("invalid browser command or missing tab")
 	}
+	t.Loading = true
+	t.emit()
 	return t.browserState, t.web.call(slot)
 }
 

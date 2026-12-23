@@ -5,12 +5,17 @@ import type { OpenWork } from "../ui/MessageWorkCard";
 import { api, type Approval, type CompanionSnapshot, type Topic, type Work } from "../lib/api";
 import {
   browserCommand,
-  emitBrowserSynced,
+  reconnectDesktopBridge,
   subscribeBrowser,
   subscribeDesktopQuickBrowserQuote,
   supportsEmbeddedBrowser,
 } from "../lib/desktopBridge";
-import { partitionReconcileSnapshot } from "../lib/desktopBrowserBridge";
+import {
+  createBrowserSessionController,
+  type BrowserBanner,
+  type BrowserState,
+  type BrowserSyncSnapshot,
+} from "../lib/desktopBrowserBridge";
 import { insertDraftInlineTokens, updateTopicDraft } from "../lib/draftStore";
 import { formatQuickBrowserQuote } from "../lib/externalLink";
 import { tr } from "../lib/i18n";
@@ -129,6 +134,27 @@ function useWorkbenchStoreActions() {
   };
 }
 
+export interface BrowserWorkbenchApi {
+  sync: BrowserSyncSnapshot;
+  bannerFor: (tabId: string) => BrowserBanner | undefined;
+  limitFor: (tabId: string) => BrowserState["limit"] | undefined;
+  ensureTab: (tab: { id: string; url: string; pinned?: boolean; owner?: string }, topicId: string) => void;
+  runCommand: (tabId: string, action: string, data?: Record<string, unknown>) => Promise<BrowserState | undefined>;
+  runControl: (tabId: string, action: "pause" | "resume" | "keep") => Promise<BrowserState | undefined>;
+  cleanManagedTabs: (tabId: string) => Promise<void>;
+  cancelKeep: (tabId: string) => void;
+  dismissBanner: (tabId: string) => void;
+  reconnect: () => void;
+}
+
+const EMPTY_BROWSER_SYNC: BrowserSyncSnapshot = {
+  disconnected: false,
+  reconnecting: false,
+  managedCount: 0,
+  limits: {},
+  banners: {},
+};
+
 function useWorkbenchBrowserBridge(params: {
   activeTopic: Topic | null;
   activeWorkbenchTabId?: string;
@@ -144,6 +170,8 @@ function useWorkbenchBrowserBridge(params: {
     applyTopicWorkbench, openWorkbenchTab, closeWorkbenchTab,
     quoteInlineInChatRef, onOpenSearchRef,
   } = params;
+  const [browserSync, setBrowserSync] = useState<BrowserSyncSnapshot>(EMPTY_BROWSER_SYNC);
+  const controllerRef = useRef<ReturnType<typeof createBrowserSessionController> | null>(null);
 
   useEffect(() => {
     return subscribeDesktopQuickBrowserQuote((ev) => {
@@ -185,128 +213,97 @@ function useWorkbenchBrowserBridge(params: {
 
   useEffect(() => {
     if (!supportsEmbeddedBrowser()) return;
-    let alive = true;
-    let syncReqSeq = 0;
-    let eventSeq = 0;
-    const tabEventSeq = new Map<string, number>();
-    const upsertManagedTab = (ev: {
-      tabId: string;
-      topicId?: string;
-      title?: string;
-      url?: string;
-      owner?: string;
-      operator?: string;
-      operation?: string;
-      paused?: boolean;
-      front?: boolean;
-    }) => {
-      const { tabId, topicId, title, url, owner, operator, operation, paused, front } = ev;
-      for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
-        const tab = state.tabs.find((t) => t.id === tabId);
-        if (tab?.kind !== "browser") continue;
-        const nextUrl = url || tab.url;
-        const nextTitle = url ? title || url : tab.title;
-        const nextTab: BrowserTab = { ...tab, url: nextUrl, title: nextTitle, owner, operator, operation, paused };
-        const unchanged =
-          tab.url === nextUrl &&
-          tab.title === nextTitle &&
-          tab.owner === owner &&
-          tab.operator === operator &&
-          tab.operation === operation &&
-          Boolean(tab.paused) === Boolean(paused);
-        if (!unchanged) {
-          applyTopicWorkbench(
-            id,
-            (curr) => ({
-              ...curr,
-              tabs: curr.tabs.map((t) => (t.id === tabId ? nextTab : t)),
-            }),
-            false,
-          );
-        }
-        if (front) openWorkbenchTab(id, nextTab);
-        return;
+    const findBrowserTab = (tabId: string | undefined) => {
+      if (!tabId) return undefined;
+      for (const state of Object.values(workbenchByTopicRef.current)) {
+        const t = state.tabs.find((x) => x.id === tabId && x.kind === "browser");
+        if (t?.kind === "browser") return t;
       }
-      if (!owner) return;
-      const targetTopicId = topicId || activeTopicIdRef.current;
-      if (!targetTopicId) return;
-      const created: BrowserTab = {
-        id: tabId,
-        kind: "browser",
-        url: url || "",
-        title: title || url || tr("托管标签页", "Managed tab"),
-        owner,
-        operator,
-        operation,
-        paused,
-      };
-      if (front) {
-        openWorkbenchTab(targetTopicId, created);
-      } else {
-        applyTopicWorkbench(
-          targetTopicId,
-          (curr) => (curr.tabs.some((t) => t.id === tabId) ? curr : { ...curr, tabs: [...curr.tabs, created] }),
-          false,
-        );
-      }
+      return undefined;
     };
-    const syncHostTabs = () => {
-      const reqSeq = ++syncReqSeq;
-      const startEventSeq = eventSeq;
-      void browserCommand("list", "")
-        .then((res) => {
-          if (!alive || reqSeq !== syncReqSeq) return;
-          const hostTabs = res.tabs;
-          if (!Array.isArray(hostTabs)) return;
-          const { upsertTabs, aliveManaged, isFresh } = partitionReconcileSnapshot(
-            hostTabs,
-            tabEventSeq,
-            startEventSeq,
-          );
-          for (const ht of upsertTabs) upsertManagedTab({ ...ht, front: false });
-          for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
-            const stale = state.tabs.filter(
-              (t) => t.kind === "browser" && Boolean(t.owner) && isFresh(t.id) && !aliveManaged.has(t.id),
-            );
-            if (stale.length === 0) continue;
-            applyTopicWorkbench(
-              id,
-              (curr) => {
-                let next = curr;
-                for (const s of stale) next = closeTab(s.pinned ? toggleTabPinned(next, s.id) : next, s.id);
-                return next;
-              },
-              false,
-            );
-          }
-          emitBrowserSynced();
-        })
-        .catch(() => {
-          // ignore transient sync error when bridge is disconnected
-        });
-    };
-    syncHostTabs();
-    const off = subscribeBrowser({
-      browser_state: (ev) => {
-        tabEventSeq.set(ev.tabId, ++eventSeq);
-        upsertManagedTab(ev);
-      },
-      disconnect: () => {
-        syncReqSeq++;
-      },
-      reconnect: syncHostTabs,
-      browser_closed: ({ tabId }) => {
-        tabEventSeq.set(tabId, ++eventSeq);
+    const controller = createBrowserSessionController({
+      commitState: (ev, { front }) => {
+        const { tabId, topicId, title, url, owner, operator, operation, paused, navigationId, loading, canBack, canForward, error, managedCount } = ev;
         for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
           const tab = state.tabs.find((t) => t.id === tabId);
           if (tab?.kind !== "browser") continue;
+          const nextUrl = url || tab.url;
+          const nextTitle = url ? title || url : tab.title;
+          const nextTab: BrowserTab = {
+            ...tab, url: nextUrl, title: nextTitle,
+            owner, operator, operation, paused,
+            navigationId, loading, canBack, canForward, error, managedCount,
+          };
+          const unchanged =
+            tab.url === nextUrl && tab.title === nextTitle &&
+            tab.owner === owner && tab.operator === operator &&
+            tab.operation === operation && Boolean(tab.paused) === Boolean(paused) &&
+            tab.navigationId === navigationId && Boolean(tab.loading) === Boolean(loading) &&
+            Boolean(tab.canBack) === Boolean(canBack) && Boolean(tab.canForward) === Boolean(canForward) &&
+            tab.error === error && tab.managedCount === managedCount;
+          if (!unchanged) {
+            applyTopicWorkbench(id, (curr) => ({ ...curr, tabs: curr.tabs.map((t) => (t.id === tabId ? nextTab : t)) }), false);
+          }
+          if (front) openWorkbenchTab(id, nextTab);
+          return;
+        }
+        if (!owner) return;
+        const targetTopicId = topicId || activeTopicIdRef.current;
+        if (!targetTopicId) return;
+        const created: BrowserTab = {
+          id: tabId, kind: "browser", url: url || "", title: title || url || tr("托管标签页", "Managed tab"),
+          owner, operator, operation, paused, navigationId, loading, canBack, canForward, error, managedCount,
+        };
+        if (front) openWorkbenchTab(targetTopicId, created);
+        else {
           applyTopicWorkbench(
-            id,
-            (curr) => closeTab(tab.pinned ? toggleTabPinned(curr, tabId) : curr, tabId),
+            targetTopicId,
+            (curr) => (curr.tabs.some((t) => t.id === tabId) ? curr : { ...curr, tabs: [...curr.tabs, created] }),
             false,
           );
         }
       },
+      closeManagedNotIn: (aliveManaged, canClose) => {
+        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+          const stale = state.tabs.filter(
+            (t) => t.kind === "browser" && Boolean(t.owner) && canClose(t.id) && !aliveManaged.has(t.id),
+          );
+          if (stale.length === 0) continue;
+          applyTopicWorkbench(id, (curr) => {
+            let next = curr;
+            for (const s of stale) next = closeTab(s.pinned ? toggleTabPinned(next, s.id) : next, s.id);
+            return next;
+          }, false);
+        }
+      },
+      closeTabById: (tabId) => {
+        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+          const tab = state.tabs.find((t) => t.id === tabId);
+          if (tab?.kind !== "browser") continue;
+          applyTopicWorkbench(id, (curr) => closeTab(tab.pinned ? toggleTabPinned(curr, tabId) : curr, tabId), false);
+        }
+      },
+      getActiveTabId: () => activeWorkbenchTabIdRef.current,
+      command: browserCommand,
+      reconnectBridge: reconnectDesktopBridge,
+      onChange: setBrowserSync,
+      messages: {
+        reconnected: tr("已恢复连接", "Reconnected"),
+        reconnectedSynced: tr("已恢复连接 · 归属已同步", "Reconnected · ownership synced"),
+        closed: tr("该标签页已由宿主或会话关闭", "This tab was closed by the host or session"),
+        download: tr("已触发文件下载", "File download started"),
+        kept: tr("已转为你的自有标签页，解除自动回收", "Kept as your tab; auto-close disabled"),
+        cleaned: tr("已清理未暂停的托管标签页", "Cleaned unpaused managed tabs"),
+      },
+    });
+    controllerRef.current = controller;
+    void controller.syncList();
+    const off = subscribeBrowser({
+      browser_state: controller.onBrowserState,
+      browser_closed: controller.onBrowserClosed,
+      browser_download: controller.onBrowserDownload,
+      disconnect: controller.onDisconnect,
+      reconnect: () => controller.onReconnectEvent(findBrowserTab(activeWorkbenchTabIdRef.current), activeTopicIdRef.current || ""),
       browser_open: ({ tabId, url }) => {
         if (tabId === activeWorkbenchTabIdRef.current) openBrowserTabRef.current(url);
       },
@@ -318,12 +315,29 @@ function useWorkbenchBrowserBridge(params: {
       },
     });
     return () => {
-      alive = false;
+      controller.dispose();
+      controllerRef.current = null;
       off();
     };
   }, [openWorkbenchTab, closeWorkbenchTab, applyTopicWorkbench, workbenchByTopicRef, onOpenSearchRef]);
 
-  return openBrowserTab;
+  const browser = useMemo<BrowserWorkbenchApi>(
+    () => ({
+      sync: browserSync,
+      bannerFor: (tabId) => browserSync.banners[tabId],
+      limitFor: (tabId) => browserSync.limits[tabId],
+      ensureTab: (tab, topicId) => { void controllerRef.current?.refreshTab(tab, topicId); },
+      runCommand: (tabId, action, data) => controllerRef.current?.runCommand(action, tabId, data) ?? Promise.resolve(undefined),
+      runControl: (tabId, action) => controllerRef.current?.runControl(action, tabId) ?? Promise.resolve(undefined),
+      cleanManagedTabs: (tabId) => controllerRef.current?.cleanManagedTabs(tabId) ?? Promise.resolve(),
+      cancelKeep: (tabId) => controllerRef.current?.cancelKeep(tabId),
+      dismissBanner: (tabId) => controllerRef.current?.dismissBanner(tabId),
+      reconnect: () => controllerRef.current?.reconnect(),
+    }),
+    [browserSync],
+  );
+
+  return { openBrowserTab, browser };
 }
 
 function useSceneExpandedEffects(params: {
@@ -569,7 +583,7 @@ export function useTopicWorkbench({
     requestFocusMessage(sourceApproval.topicId, sourceApproval.cardMessageId || sourceApproval.sourceMessageId);
   };
 
-  const openBrowserTab = useWorkbenchBrowserBridge({
+  const { openBrowserTab, browser } = useWorkbenchBrowserBridge({
     activeTopic, activeWorkbenchTabId: activeWorkbenchTab?.id, workbenchByTopicRef,
     applyTopicWorkbench, openWorkbenchTab: openAndQuote.openWorkbenchTab,
     closeWorkbenchTab, quoteInlineInChatRef: openAndQuote.quoteInlineInChatRef, onOpenSearchRef,
@@ -592,6 +606,6 @@ export function useTopicWorkbench({
     refPickerOpen, setRefPickerOpen, revealTreeTarget, setRevealTreeTarget,
     sceneExpanded, setSceneExpanded, focusComposerTick, setFocusComposerTick,
     feedback, focusMessageId, focusMessageSeq, requestFocusMessage, clearFocusMessage, approvalPin, sourceApproval, focusApproval,
-    ...openAndQuote, openBrowserTab, showCompanion, isViewingWorkbenchTab, effectiveSceneWidth,
+    ...openAndQuote, openBrowserTab, browser, showCompanion, isViewingWorkbenchTab, effectiveSceneWidth,
   };
 }

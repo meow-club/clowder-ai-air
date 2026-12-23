@@ -64,6 +64,7 @@ func selectBrowserEvictionChoices(candidates []browserEvictionCandidate) []brows
 }
 
 type browserState struct {
+	Rev          uint64          `json:"rev"`
 	BrowserID    int             `json:"browserId,omitempty"`
 	TopicID      string          `json:"topicId,omitempty"`
 	Owner        string          `json:"owner,omitempty"`

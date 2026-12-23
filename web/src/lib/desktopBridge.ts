@@ -547,7 +547,7 @@ export function triggerNativeTitlebarDoubleClick(): boolean {
   return postNativeWailsMessage("wails:drag:doubleclick");
 }
 
-export type { BrowserDownloadEvent, BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
+export type { BrowserBanner, BrowserDownloadEvent, BrowserEvents, BrowserState, BrowserSyncSnapshot } from "./desktopBrowserBridge.ts";
 import type { BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
 
 export function supportsEmbeddedBrowser() {
@@ -557,7 +557,10 @@ export function supportsEmbeddedBrowser() {
 // All close paths (including topic removal) share this local bridge.
 const capacityWaiters = new Set<() => void>();
 
-export function retryLimitedPage(state: BrowserState | undefined, retry: (next: BrowserState) => void) {
+export function retryLimitedPage(
+  state: BrowserState | undefined,
+  retry: (next: BrowserState) => void,
+) {
   if (!state?.limit || !state.url) return;
   const resume = () => {
     capacityWaiters.delete(resume);
@@ -574,16 +577,8 @@ export async function browserCommand(action: string, tabId: string, data = {}): 
   return res.json();
 }
 
-export function browserControl(action: "pause" | "resume" | "keep", tabId: string): Promise<BrowserState> {
-  return browserCommand(action, tabId);
-}
-
 export function subscribeBrowser(events: BrowserEvents) {
   return subscribeDesktopBridge(events);
-}
-
-export function emitBrowserSynced(): void {
-  emitDesktopBridge((sub) => sub.synced?.());
 }
 
 export function reconnectDesktopBridge(): void {

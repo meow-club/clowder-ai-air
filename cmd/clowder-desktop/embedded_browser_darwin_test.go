@@ -368,3 +368,55 @@ func TestDarwinDialogAndSameDocumentNavigation(t *testing.T) {
 		t.Fatal(tab.browserState)
 	}
 }
+
+func TestDarwinEmbeddedBrowserRevMonotonic(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{
+		relayHost: relayHost{selected: map[string]int{}, collaboration: true},
+		bridge:    &desktopBridge{},
+		tabs:      map[string]*browserTab{},
+		native:    fn,
+	}
+	defer h.shutdown()
+
+	created, err := h.command(browserCommand{Action: "create", TabID: "t1", URL: "https://example.org/"})
+	if err != nil || created.Rev == 0 || !created.Loading {
+		t.Fatalf("unexpected create state: %+v err=%v", created, err)
+	}
+	prevRev := created.Rev
+
+	// stop/reload/back/forward must strictly advance rev whenever Loading changes.
+	for _, tc := range []struct {
+		action  string
+		loading bool
+	}{
+		{"stop", false},
+		{"reload", true},
+		{"stop", false},
+		{"back", true},
+		{"stop", false},
+		{"forward", true},
+	} {
+		got, err := h.command(browserCommand{Action: tc.action, TabID: "t1"})
+		if err != nil {
+			t.Fatalf("%s failed: %v", tc.action, err)
+		}
+		if got.Rev <= prevRev || got.Loading != tc.loading {
+			t.Fatalf("%s expected rev>%d and loading=%v, got rev=%d loading=%v", tc.action, prevRev, tc.loading, got.Rev, got.Loading)
+		}
+		prevRev = got.Rev
+	}
+
+	// control() returns synchronously emitted rev.
+	paused, err := h.control(h.tabs["t1"], "pause")
+	if err != nil || paused.Rev <= prevRev || !paused.Paused {
+		t.Fatalf("control(pause) failed rev contract: prev=%d got=%+v err=%v", prevRev, paused, err)
+	}
+	prevRev = paused.Rev
+
+	// list is a pure read and does not increment rev.
+	listState, err := h.command(browserCommand{Action: "list"})
+	if err != nil || listState.Rev != prevRev || h.rev != prevRev {
+		t.Fatalf("list mutated rev: prev=%d list=%d host=%d err=%v", prevRev, listState.Rev, h.rev, err)
+	}
+}
