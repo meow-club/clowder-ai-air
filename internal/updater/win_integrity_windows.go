@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unsafe"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"golang.org/x/sys/windows"
@@ -44,118 +43,21 @@ func hasCappingMandatoryIntegrity(path string) (bool, error) {
 	return hasCappingMandatoryLabel(sddl), nil
 }
 
-const (
-	securityMandatoryMediumRID uint32 = 0x2000
-	securityMandatoryHighRID   uint32 = 0x3000
-)
-
-func currentProcessIntegrityRID() uint32 {
-	var bufSize uint32
-	tok := windows.GetCurrentProcessToken()
-	_ = windows.GetTokenInformation(tok, windows.TokenIntegrityLevel, nil, 0, &bufSize)
-	if bufSize == 0 {
-		return securityMandatoryMediumRID
-	}
-	buf := make([]byte, bufSize)
-	if err := windows.GetTokenInformation(tok, windows.TokenIntegrityLevel, &buf[0], bufSize, &bufSize); err != nil {
-		return securityMandatoryMediumRID
-	}
-	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buf[0]))
-	if label.Label.Sid == nil {
-		return securityMandatoryMediumRID
-	}
-	count := label.Label.Sid.SubAuthorityCount()
-	if count == 0 {
-		return securityMandatoryMediumRID
-	}
-	return label.Label.Sid.SubAuthority(uint32(count - 1))
-}
-
-func setMandatoryIntegrityLabel(path string, isDir bool, trustee string) error {
-	sddl := fmt.Sprintf("S:(ML;;NW;;;%s)", trustee)
-	if isDir {
-		sddl = fmt.Sprintf("S:(ML;OICI;NW;;;%s)", trustee)
-	}
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return err
-	}
-	sacl, _, err := sd.SACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl)
-}
-
-func clearMandatoryIntegrity(path string, isDir bool) error {
-	// Clearing the explicit Mandatory Label SACL lets Windows inherit the
-	// caller's integrity level naturally (Medium for standard UAC users,
-	// High for Administrator/UAC-disabled sessions matching explorer.exe).
+func clearMandatoryIntegrity(path string) error {
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, nil); err != nil {
-		return err
+		return fmt.Errorf("clear mandatory label: %w", err)
 	}
-	stillCapping, checkErr := hasCappingMandatoryIntegrity(path)
-	if checkErr != nil {
-		return checkErr
+	capped, err := hasCappingMandatoryIntegrity(path)
+	if err != nil {
+		return fmt.Errorf("verify mandatory label: %w", err)
 	}
-	if !stillCapping {
-		return nil
-	}
-	// An ancestor directory above the install folder still propagates a
-	// capping label (Low or Medium). Try protecting the SACL first so no
-	// inherited capping label is left behind.
-	if protErr := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION|windows.PROTECTED_SACL_SECURITY_INFORMATION, nil, nil, nil, nil); protErr == nil {
-		stillCapping, checkErr = hasCappingMandatoryIntegrity(path)
-		if checkErr != nil {
-			return checkErr
-		}
-		if !stillCapping {
-			return nil
-		}
-	}
-	stillLow, checkErr := isLowMandatoryIntegrity(path)
-	if checkErr != nil {
-		return checkErr
-	}
-	procIL := currentProcessIntegrityRID()
-	if !stillLow && procIL < securityMandatoryHighRID {
-		// An inherited Medium label (from an ancestor folder or the OS default)
-		// is not capping relative to a standard UAC (Medium) Explorer: explorer.exe
-		// runs at Medium too, so leaving it inherited is correct. A non-Low process
-		// cannot out-stamp an inherited Medium label anyway. Low is always capping
-		// and must still be repaired below.
-		return nil
-	}
-	// Fallback: stamp an explicit label at the caller's own IL and verify the
-	// result. Below High the target is Medium itself, so the only failure left
-	// to check is a residual Low label; at High the label must no longer cap.
-	if procIL < securityMandatoryHighRID {
-		if err := setMandatoryIntegrityLabel(path, isDir, "ME"); err != nil {
-			return err
-		}
-		stillLow, checkErr = isLowMandatoryIntegrity(path)
-		if checkErr != nil {
-			return checkErr
-		}
-		if stillLow {
-			return fmt.Errorf("low mandatory integrity label on %s is still set after repair", path)
-		}
-		return nil
-	}
-	if err := setMandatoryIntegrityLabel(path, isDir, "HI"); err != nil {
-		return err
-	}
-	stillCapping, checkErr = hasCappingMandatoryIntegrity(path)
-	if checkErr != nil {
-		return checkErr
-	}
-	if stillCapping {
-		return fmt.Errorf("failed to clear capping mandatory integrity label on %s", path)
+	if capped {
+		return errors.New("mandatory integrity label at or below Medium remains after clearing")
 	}
 	return nil
 }
 
-func ensurePathIntegrity(path string, isDir bool) error {
+func ensurePathIntegrity(path string) error {
 	p := strings.TrimSpace(path)
 	if p == "" {
 		return nil
@@ -167,7 +69,7 @@ func ensurePathIntegrity(path string, isDir bool) error {
 	if !capping {
 		return nil
 	}
-	if err := clearMandatoryIntegrity(p, isDir); err != nil {
+	if err := clearMandatoryIntegrity(p); err != nil {
 		return fmt.Errorf("检测到 %s 带有显式低/中 Mandatory Integrity Level 且自动清除失败，请移除其强制完整性标签后重试: %w", p, err)
 	}
 	return nil
@@ -198,7 +100,7 @@ func EnsureWindowsInstallIntegrity(targets ...string) error {
 		if err != nil || !fi.IsDir() {
 			continue
 		}
-		if err := ensurePathIntegrity(dir, true); err != nil {
+		if err := ensurePathIntegrity(dir); err != nil {
 			return err
 		}
 	}
@@ -218,7 +120,7 @@ func EnsureWindowsInstallIntegrity(targets ...string) error {
 		if err != nil || fi.IsDir() {
 			continue
 		}
-		if err := ensurePathIntegrity(trimmed, false); err != nil {
+		if err := ensurePathIntegrity(trimmed); err != nil {
 			return err
 		}
 	}

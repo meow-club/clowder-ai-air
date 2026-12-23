@@ -112,6 +112,9 @@ func TestEnsureWindowsInstallIntegrityClearsMediumMandatoryLabel(t *testing.T) {
 			t.Fatalf("expected icacls output for %s to have no Medium Mandatory Level, got:\n%s", p, out)
 		}
 	}
+	if err := EnsureWindowsInstallIntegrity(desktop, cli); err != nil {
+		t.Fatalf("second integrity check: %v", err)
+	}
 }
 
 func TestInstallDesktopFromZipRepairsLowIntegrityDir(t *testing.T) {
