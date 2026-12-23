@@ -495,11 +495,16 @@ export async function collectCIDurations(runs, fetchJobsFn, initialCache = {}) {
 
     const existing = cache[sha];
     const hasNewerRun = existing && typeof r.id === "number" && r.id > (existing.runId || 0);
+    const sameRunChanged = existing && r.id === existing.runId && (
+      r.run_attempt > (existing.runAttempt || 1) ||
+      conclusion !== existing.conclusion ||
+      Date.parse(r.updated_at) > Date.parse(existing.at)
+    );
     const needsLegacyRefresh = existing && (
       !existing.conclusion ||
       (existing.conclusion === "success" && (existing.webSec === 0 || existing.webSec === null))
     );
-    if (existing && !hasNewerRun && !needsLegacyRefresh) continue;
+    if (existing && !hasNewerRun && !sameRunChanged && !needsLegacyRefresh) continue;
 
     const jobsData = await fetchJobsFn(r.id);
     const jobs = Array.isArray(jobsData?.jobs) ? jobsData.jobs : null;
@@ -509,6 +514,7 @@ export async function collectCIDurations(runs, fetchJobsFn, initialCache = {}) {
     if (goSec !== null || webSec !== null || conclusion !== "success") {
       cache[sha] = {
         runId: r.id,
+        ...(r.run_attempt ? { runAttempt: r.run_attempt } : {}),
         conclusion,
         ...(failedJobs.length > 0 ? { failedJobs } : {}),
         goSec,

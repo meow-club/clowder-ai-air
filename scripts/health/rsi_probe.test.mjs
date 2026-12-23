@@ -38,6 +38,20 @@ test("priority, remaining hits and UTF-8 budget", () => {
   assert.equal(evaluateRsiProbe(input), null);
 });
 
+test("non-exempt files use the new file limit, excluding CSS and over-limit files", () => {
+  for (const limits of [{}, { newFileMaxLoc: 600 }]) {
+    const limit = limits.newFileMaxLoc ?? 800;
+    const input = { head: "abc1234", ratchet: { files: {}, limits }, churn: new Map(),
+      result: { violations: [], improvements: [] }, maxHeadroom: 15,
+      files: new Map([["style.css", { loc: limit }], ["over.go", { loc: limit + 1 }], ["safe.go", { loc: limit - 16 }]]) };
+    assert.equal(evaluateRsiProbe(input), null);
+    input.files.set("edge.go", { loc: limit - 15 });
+    assert.equal(evaluateRsiProbe(input).candidate.kind, "headroom-tight");
+    input.files.set("full.ts", { loc: limit });
+    assert.equal(evaluateRsiProbe(input).candidate.path, "full.ts");
+  }
+});
+
 test("equal headroom favors more frequent fixes", () => {
   const report = evaluateRsiProbe({
     head: "abc1234", files: new Map([["a.go", { loc: 940 }], ["b.go", { loc: 940 }]]),

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { classifyFile, countLines } from "./analyzer.mjs";
-import { buildHotspotReport, evaluateRatchet, scanWorkspace } from "./check.mjs";
+import { DEFAULT_LIMITS, buildHotspotReport, evaluateRatchet, scanWorkspace } from "./check.mjs";
 import { loadNormalizedBenchHistory } from "./collect.mjs";
 
 function git(root, ...args) {
@@ -76,13 +76,16 @@ export function evaluateRsiProbe({ head, cache = {}, benchHistory = [], files, r
   const tight = [];
   const frequent = [];
   for (const [file, { loc }] of files) {
-    const left = ratchet.files[file] + ratchet.limits.fileBuffer - loc;
-    if (left >= 0 && left <= maxHeadroom) tight.push({ file, left, loc });
+    const exempt = Object.hasOwn(ratchet.files, file);
+    const limit = exempt ? ratchet.files[file] + ratchet.limits.fileBuffer
+      : ratchet.limits.newFileMaxLoc ?? DEFAULT_LIMITS.newFileMaxLoc;
+    const left = limit - loc;
+    if (!file.endsWith(".css") && left >= 0 && left <= maxHeadroom) tight.push({ file, left, loc, exempt });
     const fixes = churn.get(file);
     if (fixes >= 3 && (loc >= 200 || hotspots.has(file))) frequent.push({ file, fixes, loc });
   }
   tight.sort((a, b) => a.left - b.left || (churn.get(b.file) || 0) - (churn.get(a.file) || 0) || a.file.localeCompare(b.file));
-  for (const { file, left, loc } of tight) {
+  for (const { file, left, loc, exempt } of tight) {
     add("headroom-tight", file, "文件接近豁免上限", [loc + " 行，余 " + left + " 行"], "检查近期变更是否有可拆分职责");
   }
   frequent.sort((a, b) => b.fixes - a.fixes || b.loc - a.loc || a.file.localeCompare(b.file));

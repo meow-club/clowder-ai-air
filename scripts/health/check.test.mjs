@@ -26,6 +26,7 @@ import {
 import {
   CORE_BENCH_MEM_KEYS,
   collectCIDurations,
+  normalizeCacheEntry,
   extractCIJobDurations,
   loadNormalizedBenchHistory,
 } from "./collect.mjs";
@@ -1774,6 +1775,25 @@ test("collect.mjs matches web-test matrix job names and records failed runs with
   assert.equal(cache.sha_rerun.webSec, 45);
   assert.equal(cache.sha_legacy.webSec, 45, "legacy cache entry with webSec: null must be refreshed");
   assert.equal(cache.sha_legacy.totalSec, 170);
+});
+
+test("same CI run refreshes on attempt, conclusion or timestamp and clears resolved failures", async () => {
+  const sha = "8691f08c55e76f5e87f4aaa28fcbd59292104c2f";
+  const run = { head_sha: sha, id: 51265289425, run_attempt: 2, conclusion: "success", updated_at: "2026-12-23T06:50:47Z" };
+  const previous = { runId: run.id, conclusion: "failure", at: "2026-12-23T06:38:48Z",
+    failedJobs: ["go-test (ubuntu-latest)", "go-test (windows-latest)"], goSec: 209, webSec: 77, totalSec: 286 };
+  const jobs = [
+    { name: "go-test (ubuntu-latest)", conclusion: "success", steps: [{ name: "Run Go tests (Linux with race detector)",
+      started_at: "2026-12-23T06:40:27Z", completed_at: "2026-12-23T06:43:25Z" }] },
+    { name: "web-test (ubuntu-latest)", conclusion: "success", steps: [{ name: "Lint, typecheck, test, and verify entry bundle budget (Linux)",
+      started_at: "2026-12-23T06:23:51Z", completed_at: "2026-12-23T06:25:08Z" }] },
+  ];
+  for (const old of [previous, { ...previous, conclusion: "success", at: run.updated_at },
+    { ...previous, runAttempt: 2, at: run.updated_at }, { ...previous, runAttempt: 2, conclusion: "success" }]) {
+    const { cache } = await collectCIDurations([run], async () => ({ jobs }), { [sha]: old });
+    assert.deepEqual(normalizeCacheEntry(cache[sha]), { runId: run.id, runAttempt: 2, conclusion: "success",
+      at: run.updated_at, goSec: 178, webSec: 77, totalSec: 255 });
+  }
 });
 
 test("CORE_BENCH_MEM_KEYS includes high-frequency queries and alerts on worst single-item regression instead of geometric mean", (t) => {
