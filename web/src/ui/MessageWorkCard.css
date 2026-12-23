@@ -67,6 +67,7 @@
 }
 
 .msg-work-meta {
+  font-variant-numeric: tabular-nums;
   font-size: 0.85714rem;
   line-height: 1.41;
   color: var(--ink-2);

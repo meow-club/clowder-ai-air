@@ -1,10 +1,18 @@
-export const initialGallery = { index: 0, grid: false, attempts: {} as Record<number, number> };
+export const initialGallery = { index: 0, grid: false, thumbs: {} as Record<number, { failed: boolean; generation: number }>, attempts: {} as Record<number, number> };
 
-type Action = { select: number } | { grid: boolean } | { retry: number };
+type Action = { select: number } | { grid: boolean } | { retry: number } | { thumbFailed: number } | { loaded: number };
 
 export function galleryView(state: typeof initialGallery, action: Action) {
   if ("grid" in action) return { ...state, grid: action.grid };
   if ("select" in action) return { ...state, index: action.select, grid: false };
+  if ("thumbFailed" in action || "loaded" in action) {
+    const failed = "thumbFailed" in action;
+    const i = failed ? action.thumbFailed : action.loaded;
+    const thumb = state.thumbs[i] ?? { failed: false, generation: 0 };
+    if (failed === thumb.failed) return state;
+    const generation = failed ? thumb.generation : thumb.generation + 1;
+    return { ...state, thumbs: { ...state.thumbs, [i]: { failed, generation } } };
+  }
   const i = action.retry;
   return { ...state, attempts: { ...state.attempts, [i]: (state.attempts[i] ?? 0) + 1 } };
 }

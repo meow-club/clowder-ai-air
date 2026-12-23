@@ -514,9 +514,11 @@ function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
         desktopApp={meta.desktopApp}
         downloading={meta.downloading}
         downloadUrl={meta.downloadUrl}
-        activeDownload={(activeVer.items?.length ?? 0) > 1 ? null : meta.activeDownload}
-        onDownloadClick={data.handleDownloadClick}
-        onRevealClick={data.handleRevealClick}
+        {...((activeVer.items?.length ?? 0) > 1 ? { activeDownload: null } : {
+          activeDownload: meta.activeDownload,
+          onDownloadClick: data.handleDownloadClick,
+          onRevealClick: data.handleRevealClick,
+        })}
         onOpenLibrary={p.onOpenLibrary}
         onDeleteWork={() => void data.deleteCurrentWork()}
         authorAgent={meta.authorAgent}

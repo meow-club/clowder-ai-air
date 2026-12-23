@@ -14,6 +14,7 @@ export interface WorkDownloadState {
   workId: string;
   version: number;
   phase: WorkDownloadPhase;
+  target?: WorkTarget;
   saved?: WorkDownloadSaved;
   error?: string;
   revealBusy?: boolean;
@@ -64,7 +65,7 @@ export function createWorkDownloadController(
     revealing = false;
     const gen = ++generation;
     const previous = saved;
-    publish({ key, workId, version, phase: "downloading", saved: previous });
+    publish({ key, workId, version, phase: "downloading", target, saved: previous });
     try {
       const res = await deps.downloadWorkVersion(workId, version, target);
       if (disposed || gen !== generation) return;
@@ -74,7 +75,7 @@ export function createWorkDownloadController(
     } catch (err) {
       if (disposed || gen !== generation) return;
       downloading = false;
-      publish({ key, workId, version, phase: "error", saved: previous, error: errorMessage(err) });
+      publish({ key, workId, version, phase: "error", target, saved: previous, error: errorMessage(err) });
     }
   };
 

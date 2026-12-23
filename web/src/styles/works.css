@@ -576,6 +576,18 @@
   flex-shrink: 0;
 }
 
+@media (max-width: 640px) {
+  .work-detail-head {
+    height: auto;
+    min-height: 46px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .work-crumb, .work-detail-actions { flex: 1 1 100%; min-width: 0; }
+  .work-detail-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
+
 .work-detail.is-embedded {
   container: work-preview / inline-size;
 }

@@ -5,7 +5,7 @@ import { relayClient } from "../lib/relayClient";
 
 /**
  * Resolves a daemon media URL so it works identically in local mode (direct src)
- * and E2EE mobile relay mode (fetched & decrypted via relayClient.fetchBlobUrl).
+ * and E2EE mobile relay mode (fetched & decrypted via relayClient.acquireBlobUrl).
  */
 export function useRelayMediaUrl(src: string | undefined | null, hostId?: string, retry = 0): {
   resolvedUrl: string;
@@ -14,8 +14,8 @@ export function useRelayMediaUrl(src: string | undefined | null, hostId?: string
 } {
   const needsRelay = relayClient.isRemoteMode() && isRelayTunneledMediaPath(src);
   const activeHostId = needsRelay ? hostId || relayClient.getActiveHostId() : "";
-  const [result, setResult] = useState<{ src: string; host: string; url: string } | null>(null);
-  const current = result?.src === src && result?.host === activeHostId ? result : null;
+  const [result, setResult] = useState<{ src: string; host: string; retry: number; url: string } | null>(null);
+  const current = result?.src === src && result?.host === activeHostId && result.retry === retry ? result : null;
 
   useEffect(() => {
     if (!needsRelay || !src) {
@@ -23,16 +23,17 @@ export function useRelayMediaUrl(src: string | undefined | null, hostId?: string
       return;
     }
     let cancelled = false;
-    void relayClient
-      .fetchBlobUrl(src, activeHostId || undefined)
+    const lease = relayClient.acquireBlobUrl(src, activeHostId || undefined, retry);
+    void lease.url
       .then((url) => {
-        if (!cancelled) setResult({ src, host: activeHostId, url });
+        if (!cancelled) setResult({ src, host: activeHostId, retry, url });
       })
       .catch(() => {
-        if (!cancelled) setResult({ src, host: activeHostId, url: "" });
+        if (!cancelled) setResult({ src, host: activeHostId, retry, url: "" });
       });
     return () => {
       cancelled = true;
+      lease.release();
     };
   }, [needsRelay, src, activeHostId, retry]);
 

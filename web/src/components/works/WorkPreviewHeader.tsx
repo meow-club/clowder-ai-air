@@ -59,8 +59,8 @@ interface WorkPreviewHeaderProps {
   downloading: boolean;
   downloadUrl: string;
   activeDownload: WorkDownloadState | null;
-  onDownloadClick: () => void;
-  onRevealClick: () => void;
+  onDownloadClick?: () => void;
+  onRevealClick?: () => void;
   onOpenLibrary?: (workId: string, version: number) => void;
   onDeleteWork: () => void;
   authorAgent?: Agent;
@@ -470,7 +470,7 @@ function WorkMetaStrip({
           {work.slug}
         </span>
         <span style={{ color: "var(--ink-3)" }}>·</span>
-        <span>{formatWorkSize(activeVer.sizeBytes)}</span>
+        <span>{(activeVer.itemCount ?? 0) > 1 && L("共 ", "Total ")}{formatWorkSize(activeVer.sizeBytes)}</span>
         <span style={{ color: "var(--ink-3)" }}>·</span>
         <span>{formatRelativeWorkTime(activeVer.createdAt, resolvedLocale)}</span>
       </div>
@@ -580,7 +580,7 @@ export function WorkPreviewHeader(props: WorkPreviewHeaderProps) {
         </div>
       </header>
 
-      {props.desktopApp && props.activeDownload && props.activeDownload.phase !== "idle" && (
+      {props.desktopApp && props.onDownloadClick && props.onRevealClick && props.activeDownload && props.activeDownload.phase !== "idle" && (
         <WorkDownloadStatusBar
           activeVer={props.activeVer}
           activeDownload={props.activeDownload}

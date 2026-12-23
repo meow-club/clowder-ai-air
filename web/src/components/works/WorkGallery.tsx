@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { workVersionRawUrl, type WorkImageItem, type WorkTarget, type WorkVersion } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { relayClient } from "../../lib/relayClient";
+import { ApiError } from "../../lib/api/client";
 import { saveRelayWork } from "../../lib/saveWork";
 import { galleryMove, galleryView, initialGallery } from "../../lib/workGallery";
 import { observeHtmlThumbVisibility } from "../../lib/workThumbScale";
@@ -21,12 +22,16 @@ interface Props {
   download: Pick<ReturnType<typeof useWorkPreviewData>, "downloadState" | "startDownload" | "handleRevealClick">;
 }
 
-function Picture({ src, name, hostId, thumb = false, onRetry }: {
+function Picture({ src, name, hostId, thumb = false, onRetry, attempt, onLoad, onFailure }: {
+  attempt: number; onLoad?: () => void; onFailure?: () => void;
   src: string; name: string; hostId?: string; thumb?: boolean; onRetry?: () => void;
 }) {
   const { L } = useI18n();
   const [failed, setFailed] = useState(false);
-  const media = useRelayMediaUrl(src, hostId);
+  const media = useRelayMediaUrl(src, hostId, attempt);
+  useEffect(() => {
+    if (media.failed || failed) onFailure?.();
+  }, [media.failed, failed, onFailure]);
   if (failed || media.failed) {
     return thumb ? <span>{L("加载失败", "Failed")}</span> : <div role="status">
       {L("图片加载失败", "Image failed to load")}{" "}
@@ -35,10 +40,11 @@ function Picture({ src, name, hostId, thumb = false, onRetry }: {
   }
   if (media.loading) return <span role="status">…</span>;
   return <img src={media.resolvedUrl} alt={name} loading={thumb ? "lazy" : "eager"}
-    decoding="async" onError={() => setFailed(true)} />;
+    decoding="async" onLoad={onLoad} onError={() => setFailed(true)} />;
 }
 
-function Thumbnail({ src, name, hostId, active, select, grid }: {
+function Thumbnail({ src, name, hostId, active, select, grid, attempt, onFailure }: {
+  attempt: number; onFailure: () => void;
   src: string; name: string; hostId?: string; active: boolean; select: () => void; grid: boolean;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -50,7 +56,8 @@ function Thumbnail({ src, name, hostId, active, select, grid }: {
     if (active) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active, grid]);
   return <button type="button" ref={ref} aria-label={name} title={name} aria-current={active} onClick={select}>
-    {visible && <Picture thumb src={src} name={name} hostId={hostId} />}
+    {visible && <Picture thumb attempt={attempt}
+      onFailure={onFailure} src={src} name={name} hostId={hostId} />}
     {grid && <span>{name}</span>}
   </button>;
 }
@@ -58,19 +65,19 @@ function Thumbnail({ src, name, hostId, active, select, grid }: {
 function GalleryDownloads({ workId, version, items, desktop, hostId, index, download }: Props & { index: number }) {
   const { L } = useI18n();
   const { downloadState, startDownload, handleRevealClick } = download;
-  const [target, setTarget] = useState<WorkTarget>({ item: 1 });
-  const [remoteError, setRemoteError] = useState("");
+  const target = downloadState?.target ?? downloadState?.saved?.target;
+  const [remoteError, setRemoteError] = useState<{ message: string; oversized: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const filename = (t: WorkTarget) => t.bundle ? version.fileName.replace(/\.[^.]+$/, "") + ".zip" : items[t.item - 1].name;
   const save = async (t: WorkTarget) => {
-    setTarget(t);
+    if (busy || downloadState?.phase === "downloading") return;
     if (!relayClient.isRemoteMode()) return startDownload(t);
     setBusy(true);
-    setRemoteError("");
+    setRemoteError(null);
     try {
       await saveRelayWork(workVersionRawUrl(workId, version.version, true, t), filename(t), hostId);
     } catch (error) {
-      setRemoteError(String(error));
+      setRemoteError({ message: String(error), oversized: !!t.bundle && error instanceof ApiError && error.status === 413 });
     } finally {
       setBusy(false);
     }
@@ -87,8 +94,11 @@ function GalleryDownloads({ workId, version, items, desktop, hostId, index, down
       {action({ item: index + 1 }, L("下载当前图", "Download image"))}
       {action({ bundle: "zip" }, L("下载整套 (.zip)", "Download set (.zip)"))}
     </div>
-    {remoteError && <div role="alert">{remoteError}</div>}
-    {downloadState?.version === version.version && downloadState.workId === workId && <WorkDownloadStatusBar activeVer={{ ...version, fileName: filename(target) }}
+    {remoteError && <div role="alert">{remoteError.oversized ? <>
+      {L("整套压缩包超过跨机中继单次传输上限，请逐张下载。", "This ZIP exceeds the relay transfer limit. Download images individually.")}
+      {action({ item: index + 1 }, L("下载当前图", "Download image"))}
+    </> : remoteError.message}</div>}
+    {target && downloadState?.version === version.version && downloadState.workId === workId && <WorkDownloadStatusBar activeVer={{ ...version, fileName: filename(target) }}
       activeDownload={downloadState} onDownloadClick={() => void save(target)} onRevealClick={handleRevealClick} />}
   </>;
 }
@@ -96,7 +106,7 @@ function GalleryDownloads({ workId, version, items, desktop, hostId, index, down
 export function WorkGallery(props: Props) {
   const { workId, version, items, hostId } = props;
   const { L } = useI18n();
-  const [{ grid, index, attempts }, dispatch] = useReducer(galleryView, initialGallery);
+  const [{ grid, index, attempts, thumbs }, dispatch] = useReducer(galleryView, initialGallery);
   const pictureKey = (i: number) => i + ":" + (attempts[i] ?? 0);
   const [checks, setChecks] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -135,14 +145,15 @@ export function WorkGallery(props: Props) {
     {!grid && <div className="work-gallery-view">
       <button className="icon-btn" type="button" aria-label={L("上一张", "Previous image")}
         disabled={!index} onClick={() => go(index - 1)}><ChevronLeft size={18} /></button>
-      <Picture key={pictureKey(index)} onRetry={() => { dispatch({ retry: index }); root.current?.focus(); }}
+      <Picture key={pictureKey(index)} attempt={attempts[index] ?? 0} onLoad={() => dispatch({ loaded: index })}
+        onRetry={() => { dispatch({ retry: index }); root.current?.focus(); }}
          src={url(index)} name={current.name} hostId={hostId} />
       <button className="icon-btn" type="button" aria-label={L("下一张", "Next image")}
         disabled={index === items.length - 1} onClick={() => go(index + 1)}><ChevronRight size={18} /></button>
     </div>}
     <div className={"work-gallery-thumbs" + (grid ? " is-grid" : "")}>
-      {items.map((item, i) => <Thumbnail key={pictureKey(i)} src={url(i)} hostId={hostId} name={item.name}
-        grid={grid} active={i === index} select={() => go(i)} />)}
+      {items.map((item, i) => <Thumbnail key={pictureKey(i) + ":" + (thumbs[i]?.generation ?? 0)} src={url(i)} hostId={hostId} name={item.name}
+        attempt={attempts[i] ?? 0} onFailure={() => dispatch({ thumbFailed: i })} grid={grid} active={i === index} select={() => go(i)} />)}
     </div>
   </div>;
 }

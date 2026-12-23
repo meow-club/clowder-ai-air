@@ -1,3 +1,4 @@
+import { RelayMediaPool } from "./relayMediaPool.ts";
 // Multi-host E2EE Relay Client for Mobile PWA mode.
 // Multiplexes encrypted HTTP & SSE tunnels across paired Clowder daemons over the blind relay hub.
 
@@ -71,7 +72,7 @@ class RelayClientManager {
   private sessionById = new Map<string, LiveSession>();
   private handshakes = new Map<string, PendingHandshake>(); // sessionId -> pending
   private connectingHost = new Map<string, Promise<LiveSession>>();
-  private blobUrlCache = new Map<string, string>();
+  private media = new RelayMediaPool();
 
   isRemoteMode(): boolean { return this.remoteMode; }
   getActiveHostId(): string { return this.activeHostId; }
@@ -778,17 +779,14 @@ class RelayClientManager {
     };
   }
 
-  async fetchBlobUrl(path: string, deviceId?: string): Promise<string> {
-    const key = `${deviceId || this.activeHostId}|${path}`;
-    const cached = this.blobUrlCache.get(key);
-    if (cached) return cached;
+  acquireBlobUrl(path: string, deviceId = this.activeHostId, retry = 0) {
+    return this.media.acquire(deviceId + "|" + path, retry, () => this.fetchBlob(path, deviceId));
+  }
+
+  async fetchBlob(path: string, deviceId?: string): Promise<Blob> {
     const res = await this.request(path, { method: "GET" }, deviceId);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const mime = res.headers["Content-Type"] || "application/octet-stream";
-    const ab = res.bytes.buffer.slice(res.bytes.byteOffset, res.bytes.byteOffset + res.bytes.byteLength) as ArrayBuffer;
-    const url = URL.createObjectURL(new Blob([ab], { type: mime }));
-    this.blobUrlCache.set(key, url);
-    return url;
+    return new Blob([res.bytes.slice()], { type: res.headers["Content-Type"] || "application/octet-stream" });
   }
 }
 

@@ -56,6 +56,18 @@ test("overview selects a member and retry only refreshes that member", () => {
   assert.equal(galleryView(retry, { select: 1 }).index, 1);
 });
 
+test("returning to a recovered image refreshes its failed thumbnail only once", () => {
+  const failed = galleryView(initialGallery, { thumbFailed: 1 });
+  const away = galleryView(failed, { select: 2 });
+  const other = galleryView(away, { loaded: 2 });
+  assert.deepEqual(other.thumbs, failed.thumbs);
+  const back = galleryView(other, { select: 1 });
+  const recovered = galleryView(back, { loaded: 1 });
+  assert.equal(recovered.thumbs[1].failed, false);
+  assert.ok(recovered.thumbs[1].generation > failed.thumbs[1].generation);
+  assert.deepEqual(galleryView(recovered, { loaded: 1 }), recovered);
+});
+
 test("one cover, snapshot cards and gallery controls only for multi-image versions", async () => {
   const vite = await createServer({
     configFile: false, server: { middlewareMode: true, hmr: false, watch: null },

@@ -14,10 +14,10 @@ async function publishPreview(topicId: string, source: Source) {
   let blob: Blob;
   if ("html" in source) {
     blob = new Blob([source.html], { type: "text/html" });
+  } else if (relayClient.isRemoteMode() && source.src.startsWith("/api/")) {
+    blob = await relayClient.fetchBlob(source.src);
   } else {
-    const url = relayClient.isRemoteMode() && source.src.startsWith("/api/")
-      ? await relayClient.fetchBlobUrl(source.src) : source.src;
-    const res = await fetch(url);
+    const res = await fetch(source.src);
     if (!res.ok) throw new Error(tr("读取文件失败 ", "Failed to read file ") + res.status);
     blob = await res.blob();
   }
