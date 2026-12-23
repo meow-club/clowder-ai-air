@@ -383,7 +383,9 @@ func installGrokNative(ctx context.Context, client *http.Client, report func(ste
 
 	report("验证下载文件…", 88)
 	vctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	vErr := procutil.CommandContextTree(vctx, tmpBin, "--version").Run()
+	versionCmd := procutil.CommandContextTree(vctx, tmpBin, "--version")
+	versionCmd.Env = procutil.WithNonInteractiveProbeEnv(nil)
+	vErr := versionCmd.Run()
 	cancel()
 	if vErr != nil {
 		return fmt.Errorf("下载的 Grok %s 无法在当前环境运行：%w", ver, vErr)

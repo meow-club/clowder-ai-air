@@ -103,7 +103,7 @@ func fetchBrewLatest(ctx context.Context, brewBin, pkg string, cask bool) (strin
 		args = []string{"info", "--json=v2", "--cask", pkg}
 	}
 	cmd := procutil.CommandContextTree(ctx, brewBin, args...)
-	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1")
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1"))
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -136,6 +136,7 @@ func fetchBrewLatest(ctx context.Context, brewBin, pkg string, cask bool) (strin
 
 func fetchWinGetLatest(ctx context.Context, wingetBin, pkgID string) (string, error) {
 	cmd := procutil.CommandContextTree(ctx, wingetBin, "list", "--id", pkgID, "--exact", "--accept-source-agreements", "--disable-interactivity")
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(nil)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -476,6 +477,7 @@ func runShortOutput(ctx context.Context, bin string, args ...string) (string, er
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := procutil.CommandContextTree(cctx, bin, args...)
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(nil)
 	out, err := cmd.Output()
 	return string(out), err
 }

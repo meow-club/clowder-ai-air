@@ -397,7 +397,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	env = clowderruntime.WithAgyAutoUpdateDisabled(env)
-	stdout, stderr, runErr := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
+	stdout, stderr, runErr := m.runCmdFn(tctx, "", procutil.WithNonInteractiveProbeEnv(env), bin, "usage", "--json")
 
 	q, markLapsed, parsed := parseAntigravityUsageJSON(stdout, stderr, runErr, acc.Plan, now)
 	if !parsed {

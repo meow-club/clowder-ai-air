@@ -67,12 +67,19 @@ func TestAgyChildEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("BROWSER", "parent")
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("OPENAI_API_KEY", "")
+	checkCodexAuth(ctx, exe)
+	check("silent 1 login status")
+	probeACPModels(ctx, exe, []string{"acp"}, map[string]string{"Browser": "plugin", "NO_BROWSER": "0", "CI": "0"})
+	check("silent 1 acp")
 	checkAntigravityAuth(ctx, agy)
-	check("true login --status")
+	check("silent true login --status")
 	probeBinaryVersion(ctx, agy)
-	check("true --version")
+	check("silent true --version")
 	probeAntigravityModels(ctx, agy)
-	check("true acp\ntrue models")
+	check("silent true acp\nsilent true models")
 	for bin, want := range map[string]string{agy: "true", exe: "1"} {
 		p, err := startManagedProcessWithStderr(ctx, bin, []string{"managed"}, dir, nil, nil, nil)
 		if err != nil {
@@ -122,5 +129,16 @@ func TestAgyChildEnvironment(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		check("true login")
+	}
+}
+
+func TestExplicitLoginKeepsBrowserShim(t *testing.T) {
+	t.Setenv("BROWSER", "parent")
+	t.Setenv("NO_BROWSER", "0")
+	dir := t.TempDir()
+	shim := filepath.Join(dir, "clowder-browser-shim")
+	env := buildLoginEnv(dir, shim)
+	if !slices.Contains(env, "BROWSER="+shim) || slices.Contains(env, "BROWSER=") || slices.Contains(env, "NO_BROWSER=1") {
+		t.Fatal("explicit login lost browser shim")
 	}
 }

@@ -458,7 +458,7 @@ func probeFeedbackGH(ctx context.Context) (installed, loggedIn bool) {
 		return false, false
 	}
 	cmd := procutil.CommandContext(ctx, bin, "auth", "status", "--hostname", feedbackGitHubHost)
-	cmd.Env = feedbackGHCommandEnv()
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(feedbackGHCommandEnv())
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {

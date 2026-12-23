@@ -392,7 +392,7 @@ func npmPackageVersion(realPath string, pkgs []string) string {
 
 func npmSupportsAllowScripts(ctx context.Context, npmBin, pathFirst string) bool {
 	cmd := procutil.CommandContextTree(ctx, npmBin, "--version")
-	cmd.Env = prependPathEnv(os.Environ(), pathFirst)
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(prependPathEnv(os.Environ(), pathFirst))
 	out, err := cmd.Output()
 	if err != nil {
 		return false

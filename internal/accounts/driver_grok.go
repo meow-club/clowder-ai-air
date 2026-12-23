@@ -238,7 +238,7 @@ func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActi
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	_, _, _ = m.runCmdFn(tctx, "", env, bin, "models")
+	_, _, _ = m.runCmdFn(tctx, "", procutil.WithNonInteractiveProbeEnv(env), bin, "models")
 	raw, err := os.ReadFile(filepath.Join(targetDir, "auth.json"))
 	if err != nil {
 		return clowderruntime.GrokCredential{}, nil, false
@@ -327,7 +327,7 @@ func probeGrokUsageCLI(ctx context.Context, m *Manager, acc Account, isActive bo
 	}
 	tctx, tcancel := context.WithTimeout(ctx, 8*time.Second)
 	defer tcancel()
-	stdout, _, err := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
+	stdout, _, err := m.runCmdFn(tctx, "", procutil.WithNonInteractiveProbeEnv(env), bin, "usage", "--json")
 	if err != nil && len(bytes.TrimSpace(stdout)) == 0 {
 		return AccountQuota{}, false
 	}

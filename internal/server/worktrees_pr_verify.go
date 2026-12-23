@@ -144,7 +144,7 @@ func queryPRs(ctx context.Context, bin string, keys []storage.PRKey) (storage.Ve
 		return storage.Verification{}, err
 	}
 	cmd := procutil.CommandContext(ctx, bin, "api", "graphql", "--input", "-")
-	cmd.Env = feedbackGHCommandEnv()
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(feedbackGHCommandEnv())
 	cmd.Stdin = bytes.NewReader(body)
 	out, err := cmd.Output()
 	if err != nil {

@@ -75,6 +75,7 @@ func TestHookEnvHelperProcess(t *testing.T) {
 		"GIT_TERMINAL_PROMPT": os.Getenv("GIT_TERMINAL_PROMPT"),
 		"GCM_INTERACTIVE":     os.Getenv("GCM_INTERACTIVE"),
 		"MISE_AUTO_INSTALL":   os.Getenv("MISE_AUTO_INSTALL"),
+		"BROWSER":             os.Getenv("BROWSER"),
 		"CUSTOM_MARKER":       os.Getenv("CLOWDER_TEST_CUSTOM_MARKER"),
 	}
 	raw, _ := json.Marshal(HookResponse{OK: true, Result: mustMarshalRaw(payload)})
@@ -102,6 +103,14 @@ func TestInvokeHookInjectsNonInteractiveGitEnv(t *testing.T) {
 	spec := &HookSpec{
 		Command:        []string{exe, "-test.run=^TestHookEnvHelperProcess$"},
 		TimeoutSeconds: 15,
+	}
+	t.Setenv("BROWSER", "parent")
+	for action, want := range map[string]string{"check_auth": "", "install_cli": "parent"} {
+		raw, err := invokeHook(context.Background(), t.TempDir(), "test-plugin", spec, HookRequest{Action: action})
+		var payload map[string]string
+		if err != nil || json.Unmarshal(raw, &payload) != nil || payload["BROWSER"] != want {
+			t.Fatalf("%s: %s %v", action, raw, err)
+		}
 	}
 	raw, err := invokeHook(context.Background(), t.TempDir(), "test-plugin", spec, HookRequest{Action: "env_probe"})
 	if err != nil {

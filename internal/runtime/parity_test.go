@@ -79,6 +79,9 @@ func runParityHelper(mode string) {
 			panic(err)
 		}
 		defer f.Close()
+		if browser, ok := os.LookupEnv("BROWSER"); ok && browser == "" && os.Getenv("CI") == "1" && os.Getenv("NO_BROWSER") == "1" {
+			fmt.Fprint(f, "silent ")
+		}
 		fmt.Fprintln(f, os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE"), strings.Join(os.Args[1:], " ")+os.Getenv(AntigravityGeminiDirEnv))
 		return
 	}

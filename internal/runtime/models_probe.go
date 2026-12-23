@@ -10,6 +10,8 @@ import (
 	goruntime "runtime"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const modelProbeTimeout = 12 * time.Second
@@ -128,9 +130,7 @@ func ProbeACPModels(ctx context.Context, binPath string, args []string, initTime
 }
 
 func probeEnv() []string {
-	env := append([]string{}, os.Environ()...)
-	env = append(env, "CI=1", "NO_COLOR=1", "TERM=dumb")
-	return env
+	return append(procutil.WithNonInteractiveProbeEnv(nil), "NO_COLOR=1", "TERM=dumb")
 }
 
 // startProbeCmd launches a short-lived CLI probe in its own process group so

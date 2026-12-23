@@ -748,7 +748,7 @@ func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]b
 func defaultProbeVersion(ctx context.Context, bin string, env []string) (string, int, error) {
 	cmd := procutil.CommandContextTree(ctx, bin, "--version")
 	cmd.Stdin = nil
-	cmd.Env = env
+	cmd.Env = procutil.WithNonInteractiveProbeEnv(env)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {

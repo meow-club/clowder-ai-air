@@ -300,7 +300,7 @@ func probeDevinStatusCLI(ctx context.Context, m *Manager, stored devinStoredAuth
 	}
 	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	stdout, stderr, _ := m.runCmdFn(tctx, "", env, bin, "auth", "status")
+	stdout, stderr, _ := m.runCmdFn(tctx, "", procutil.WithNonInteractiveProbeEnv(env), bin, "auth", "status")
 	txt := strings.TrimSpace(string(stdout) + "\n" + string(stderr))
 	lower := strings.ToLower(txt)
 	for _, bad := range []string{"not logged in", "invalid token", "authentication required"} {

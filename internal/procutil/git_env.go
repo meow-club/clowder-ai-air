@@ -1,6 +1,19 @@
 package procutil
 
-import "strings"
+import (
+	"os"
+	"strings"
+)
+
+// WithNonInteractiveProbeEnv requests silent operation for background queries.
+func WithNonInteractiveProbeEnv(env []string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	env = SetEnv(env, "NO_BROWSER", "1")
+	env = SetEnv(env, "CI", "1")
+	return SetEnv(env, "BROWSER", "")
+}
 
 // SetEnv returns a copy of env with any existing entries matching key
 // (case-insensitively, so Windows env keys are deduplicated safely) replaced by

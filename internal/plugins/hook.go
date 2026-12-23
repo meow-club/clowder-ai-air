@@ -136,6 +136,10 @@ func invokeStreamingHook(
 	cmd := procutil.CommandContextTree(tctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = pluginDir
 	cmd.Env = hookCommandEnv(os.Environ())
+	switch req.Action {
+	case "probe_models", "check_auth", "probe_quota", "fetch_usage", "check_latest", "feedback_status", "app_update_check", "discover_plugins", "resolve_plugin_ref":
+		cmd.Env = procutil.WithNonInteractiveProbeEnv(cmd.Env)
+	}
 	cmd.Stdin = bytes.NewReader(inputBytes)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

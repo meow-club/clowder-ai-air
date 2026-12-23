@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func applyExtraEnv(base []string, extra map[string]string) []string {
@@ -44,7 +46,7 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 
 	env := probeEnv()
 	if len(extraEnv) > 0 && len(extraEnv[0]) > 0 {
-		env = applyExtraEnv(env, extraEnv[0])
+		env = procutil.WithNonInteractiveProbeEnv(applyExtraEnv(env, extraEnv[0]))
 	}
 
 	conn, err := startJSONRPCConn(tctx, binary, args, cwd, env, nil, jsonrpcHandlers{})
