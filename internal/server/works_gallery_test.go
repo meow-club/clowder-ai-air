@@ -598,3 +598,133 @@ func TestWorksGalleryAttachItemCountToMessageWorkRef(t *testing.T) {
 		t.Fatalf("message WorkCardRef.itemCount=%d want 3", got)
 	}
 }
+
+// TestWorksGalleryZipRejectsTruncatedAndMissingMembers proves the ZIP endpoint never
+// returns HTTP 200 for a damaged snapshot: a truncated member is rejected before any
+// ZIP byte is written, and a missing member returns a JSON error rather than a ZIP.
+func TestWorksGalleryZipRejectsTruncatedAndMissingMembers(t *testing.T) {
+	t.Parallel()
+	srv, _, eng, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	worksRoot, err := eng.WorksRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp := uploadMultipartGallery(t, ts.URL, "gallery=1", map[string]string{"slug": "zip-integrity", "silent": "1"}, galleryThree())
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("gallery publish status=%d body=%s", resp.StatusCode, string(b))
+	}
+	var pub workPublication
+	if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+		t.Fatal(err)
+	}
+	zipURL := ts.URL + pub.Work.Latest.RawURL + "?download=1&bundle=zip"
+
+	// 1. Truncate the 2nd member to 0 bytes -> non-200 JSON, no ZIP structure.
+	member2 := filepath.Join(worksRoot, pub.Work.ID, "v1", "002-anim.gif")
+	if err := os.Truncate(member2, 0); err != nil {
+		t.Fatal(err)
+	}
+	truncResp, err := http.Get(zipURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(truncResp.Body)
+	truncResp.Body.Close()
+	if truncResp.StatusCode == http.StatusOK {
+		t.Fatalf("truncated member zip status=200 body=%d bytes, want non-200", len(body))
+	}
+	if _, zipErr := zip.NewReader(bytes.NewReader(body), int64(len(body))); zipErr == nil {
+		t.Fatalf("truncated member response parsed as a valid ZIP")
+	}
+	if ct := truncResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("truncated member content-type=%q want application/json error", ct)
+	}
+
+	// 2. Restore valid content then delete the 3rd member -> 404 JSON, never a 200 ZIP.
+	if err := os.WriteFile(member2, gifBytes("anim-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	member3 := filepath.Join(worksRoot, pub.Work.ID, "v1", "003-photo.webp")
+	if err := os.Remove(member3); err != nil {
+		t.Fatal(err)
+	}
+	missingResp, err := http.Get(zipURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(missingResp.Body)
+	missingResp.Body.Close()
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing member zip status=%d want 404", missingResp.StatusCode)
+	}
+	if ct := missingResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("missing member content-type=%q want application/json error", ct)
+	}
+}
+
+// TestWorksGalleryPreexistingVersionDirSurvivesFailedPublish proves a failed gallery
+// publish never deletes pre-existing snapshot files (SE P1 regression).
+func TestWorksGalleryPreexistingVersionDirSurvivesFailedPublish(t *testing.T) {
+	t.Parallel()
+	srv, st, eng, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	worksRoot, err := eng.WorksRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "既有版本"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := uploadMultipartGallery(t, ts.URL, "gallery=1", map[string]string{
+		"slug": "preexisting-v2", "title": "首版", "topicId": topic.ID, "silent": "1",
+	}, galleryThree())
+	defer first.Body.Close()
+	if first.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(first.Body)
+		t.Fatalf("v1 publish status=%d body=%s", first.StatusCode, string(b))
+	}
+	var pub1 workPublication
+	if err := json.NewDecoder(first.Body).Decode(&pub1); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(worksRoot, pub1.Work.ID, "v2", "existing.png")
+	if err := os.MkdirAll(filepath.Dir(existing), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("existing-v2-sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Force rename failure while publishing v2.
+	srv.osHooks.workSnapshotRename = func(oldPath, newPath string) error { return os.ErrPermission }
+	defer func() { srv.osHooks.workSnapshotRename = nil }()
+
+	failed := uploadMultipartGallery(t, ts.URL, "gallery=1", map[string]string{
+		"slug": "preexisting-v2", "title": "第二版", "topicId": topic.ID, "silent": "1",
+	}, galleryThree())
+	failed.Body.Close()
+	if failed.StatusCode == http.StatusCreated {
+		t.Fatalf("expected failed publish on rename error, got 201")
+	}
+	got, err := os.ReadFile(existing)
+	if err != nil || string(got) != "existing-v2-sentinel" {
+		t.Fatalf("preexisting v2 snapshot file damaged: err=%v body=%q", err, got)
+	}
+	entries, err := os.ReadDir(worksRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".gallery-") || strings.HasPrefix(e.Name(), ".upload-") {
+			t.Fatalf("failed publish left temp artifact %s", e.Name())
+		}
+	}
+}

@@ -193,7 +193,10 @@ func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (w
 		return workPublication{}, http.StatusBadRequest, err
 	}
 
-	var createdWorkDir, createdVersionDir string
+	// Stage every member under a per-publish staging directory that this publish
+	// exclusively owns, so the final atomic rename moves a complete snapshot into
+	// place and rollback only ever deletes directories created by this publish.
+	var stageDir string
 	work, ver, err := s.store.PublishWork(ctx, store.PublishWorkParams{
 		Slug: slug, Title: title, Kind: store.WorkKindImage,
 		TopicID: topicID, TopicTitle: topicTitle, ProjectName: projectName,
@@ -205,33 +208,57 @@ func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (w
 		workDir := filepath.Join(in.Root, workID)
 		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
 		versionDir := filepath.Join(in.Root, relDir)
-		if _, statErr := os.Stat(workDir); errors.Is(statErr, os.ErrNotExist) {
-			createdWorkDir = workDir
+		// The version directory must not exist yet; never touch a pre-existing snapshot.
+		if _, statErr := os.Stat(versionDir); statErr == nil {
+			return "", 0, fmt.Errorf("snapshot directory %s already exists", relDir)
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", 0, statErr
 		}
-		if mkErr := os.MkdirAll(versionDir, 0o700); mkErr != nil {
-			return "", 0, mkErr
+		_, workStatErr := os.Stat(workDir)
+		workDirExisted := workStatErr == nil
+		if workStatErr != nil && !errors.Is(workStatErr, os.ErrNotExist) {
+			return "", 0, workStatErr
 		}
-		createdVersionDir = versionDir
+		stageDir, err = os.MkdirTemp(in.Root, ".gallery-*")
+		if err != nil {
+			return "", 0, err
+		}
+		if err := os.Chmod(stageDir, 0o700); err != nil {
+			return "", 0, err
+		}
 		renameFn := s.osHooks.workSnapshotRename
 		if renameFn == nil {
 			renameFn = procutil.RenameWithRetry
 		}
 		for i := range staged {
 			st := &staged[i]
-			destPath := filepath.Join(versionDir, st.fileName)
+			destPath := filepath.Join(stageDir, st.fileName)
 			if mvErr := renameFn(st.tmpPath, destPath); mvErr != nil {
 				return "", 0, mvErr
 			}
 			st.tmpPath = ""
 		}
+		if !workDirExisted {
+			if mkErr := os.Mkdir(workDir, 0o700); mkErr != nil {
+				if errors.Is(mkErr, os.ErrExist) {
+					workDirExisted = true
+				} else {
+					return "", 0, mkErr
+				}
+			}
+		}
+		if mvErr := renameFn(stageDir, versionDir); mvErr != nil {
+			if !workDirExisted {
+				_ = procutil.Remove(workDir)
+			}
+			return "", 0, mvErr
+		}
+		stageDir = ""
 		return filepath.ToSlash(filepath.Join(relDir, cover.fileName)), totalSize, nil
 	})
 	if err != nil {
-		if createdVersionDir != "" {
-			_ = procutil.RemoveAll(createdVersionDir)
-		}
-		if createdWorkDir != "" {
-			_ = procutil.Remove(createdWorkDir)
+		if stageDir != "" {
+			_ = procutil.RemoveAll(stageDir)
 		}
 		if errors.Is(err, store.ErrFieldTooLong) {
 			return workPublication{}, http.StatusBadRequest, err
@@ -320,8 +347,17 @@ func resolveRequestedItem(worksRoot string, work store.Work, ver store.WorkVersi
 	return target, resolved, status, err
 }
 
-// serveGalleryZip streams the ordered gallery members as an on-demand ZIP archive
-// (store method: images are already compressed; nothing is buffered in memory or on disk).
+// galleryZipEntry is a pre-flighted gallery member opened before any response bytes are written.
+type galleryZipEntry struct {
+	file *os.File
+	info os.FileInfo
+	item store.WorkImageItem
+}
+
+// serveGalleryZip streams the ordered gallery members as an on-demand ZIP archive.
+// Every member is resolved, opened and checked against the manifest size BEFORE any
+// response header or ZIP byte is written; once streaming starts any error aborts the
+// stream without emitting an error body or a central directory for a partial archive.
 func (s *Server) serveGalleryZip(w http.ResponseWriter, r *http.Request, work store.Work, ver store.WorkVersion) {
 	worksRoot, err := s.engineWorksRoot()
 	if err != nil {
@@ -329,14 +365,41 @@ func (s *Server) serveGalleryZip(w http.ResponseWriter, r *http.Request, work st
 		return
 	}
 	items := ver.Items
-	resolved := make([]string, len(items))
+	entries := make([]galleryZipEntry, 0, len(items))
+	defer func() {
+		for i := range entries {
+			_ = entries[i].file.Close()
+		}
+	}()
+
 	for i, item := range items {
-		path, status, err := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(i, item.Name))
-		if err != nil {
-			writeErr(w, status, err)
+		path, status, resolveErr := resolveGalleryItemPath(worksRoot, galleryVersionDir(work.ID, ver), galleryItemFileName(i, item.Name))
+		if resolveErr != nil {
+			writeErr(w, status, resolveErr)
 			return
 		}
-		resolved[i] = path
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrNotExist) {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("snapshot file %q missing", item.Name))
+			} else {
+				writeErr(w, http.StatusInternalServerError, errors.New("failed to read snapshot file"))
+			}
+			return
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			writeErr(w, http.StatusNotFound, fmt.Errorf("snapshot file %q unavailable", item.Name))
+			return
+		}
+		if info.Size() != item.Size {
+			_ = f.Close()
+			writeErr(w, http.StatusInternalServerError,
+				fmt.Errorf("snapshot file %q size %d does not match manifest size %d", item.Name, info.Size(), item.Size))
+			return
+		}
+		entries = append(entries, galleryZipEntry{file: f, info: info, item: item})
 	}
 
 	archiveName := sanitizeWorkFileName(ver.FileName)
@@ -353,30 +416,29 @@ func (s *Server) serveGalleryZip(w http.ResponseWriter, r *http.Request, work st
 	w.Header().Set("Content-Disposition", attachmentContentDisposition(archiveName))
 
 	zw := zip.NewWriter(w)
-	defer func() { _ = zw.Close() }()
-	for i, item := range items {
-		f, err := os.Open(resolved[i])
-		if err != nil {
-			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
-			return
+	aborted := false
+	for i := range entries {
+		if r.Context().Err() != nil {
+			aborted = true
+			break
 		}
-		info, statErr := f.Stat()
-		if statErr != nil || info.IsDir() {
-			_ = f.Close()
-			writeErr(w, http.StatusNotFound, errors.New("snapshot file unavailable"))
-			return
+		entry := &entries[i]
+		header := &zip.FileHeader{Name: galleryItemFileName(i, entry.item.Name), Method: zip.Store}
+		header.Modified = entry.info.ModTime()
+		dst, createErr := zw.CreateHeader(header)
+		if createErr != nil {
+			aborted = true
+			break
 		}
-		header := &zip.FileHeader{Name: galleryItemFileName(i, item.Name), Method: zip.Store}
-		header.Modified = info.ModTime()
-		entry, err := zw.CreateHeader(header)
-		if err != nil {
-			_ = f.Close()
-			return
-		}
-		_, copyErr := io.Copy(entry, f)
-		_ = f.Close()
-		if copyErr != nil {
-			return
+		written, copyErr := io.Copy(dst, entry.file)
+		if copyErr != nil || r.Context().Err() != nil || written != entry.item.Size {
+			aborted = true
+			break
 		}
 	}
+	if aborted {
+		// Never write a central directory for a partial archive; the client observes a truncated stream.
+		return
+	}
+	_ = zw.Close()
 }

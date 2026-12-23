@@ -266,6 +266,10 @@ func (s *Server) handlePublishWorkGallery(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, errors.New("missing multipart field 'file'"))
 		return
 	}
+	if len(headers) > maxWorkGalleryItems {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("gallery supports at most %d images", maxWorkGalleryItems))
+		return
+	}
 	files := make([]workUploadFile, 0, len(headers))
 	for _, hdr := range headers {
 		f, err := hdr.Open()
