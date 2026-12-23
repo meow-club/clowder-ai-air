@@ -204,10 +204,7 @@ function LazyVideoThumb({ work, src }: { work: Work; src: string }) {
       {entry ? (
         <>
           <img src={entry.dataUrl} alt={work.title} loading="lazy" />
-          <span className="work-video-badge">
-            <Play size={10} fill="currentColor" aria-hidden="true" />
-            {durationText || L("视频", "Video")}
-          </span>
+          <WorkExtra duration={durationText || L("视频", "Video")} />
         </>
       ) : (
         <VideoFallbackThumb fileName={latest?.fileName} sizeBytes={latest?.sizeBytes ?? 0} fallbackLabel={L("视频作品", "Video")} />
@@ -244,7 +241,6 @@ function DocFallbackThumb({ work, hostRef }: { work: Work; hostRef?: React.RefOb
 
 /** Lazy PPTX slide-summary cover fetched via immutable version cover endpoint. */
 function LazyPptxCover({ work }: { work: Work }) {
-  const { L } = useI18n();
   const latest = work.latest;
   const hostId = relayClient.isRemoteMode() ? relayClient.getActiveHostId() : "";
   const cacheKey = workCoverCacheKey(hostId, work.id, latest?.version ?? 0);
@@ -284,11 +280,7 @@ function LazyPptxCover({ work }: { work: Work }) {
       <div ref={hostRef} className="work-slide-thumb" style={pickCoverColors(cover.bg)}>
         <b className="work-slide-thumb-title">{cover.title}</b>
         {cover.subtitle && <span className="work-slide-thumb-sub">{cover.subtitle}</span>}
-        {(cover.slideCount ?? 0) > 0 && (
-          <small className="work-slide-thumb-count">
-            {L(`${cover.slideCount} 页`, `${cover.slideCount} slides`)}
-          </small>
-        )}
+        <WorkExtra slides={cover.slideCount} />
       </div>
     );
   }
@@ -301,7 +293,7 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
   const rawUrl = latest ? workVersionRawUrl(work.id, latest.version) : "";
 
   if (work.kind === "image" && rawUrl) {
-    return <RelayImage src={rawUrl} alt={work.title} loading="lazy" />;
+    return <RelayImage src={rawUrl} alt={work.title} loading="lazy" className={(latest?.itemCount ?? 0) > 1 ? "work-gallery-cover" : ""} />;
   }
 
   if (work.kind === "html" && rawUrl) {
@@ -346,6 +338,13 @@ export function WorkCardThumbnail({ work }: { work: Work }) {
   );
 }
 
+export function WorkExtra({ count, duration, slides }: { count?: number; duration?: string; slides?: number }) {
+  const { L } = useI18n();
+  if (duration) return <span className="work-video-badge"><Play size={10} fill="currentColor" aria-hidden />{duration}</span>;
+  if (slides) return <small className="work-slide-thumb-count">{L(`${slides} 页`, `${slides} slides`)}</small>;
+  return count && count > 1 ? <span className="work-ver-pill">{L(`${count} 张`, `${count} images`)}</span> : null;
+}
+
 interface WorkCardProps {
   work: Work;
   agent?: Agent;
@@ -363,6 +362,7 @@ export function WorkCard({ work, agent, onClick }: WorkCardProps) {
       <div className="work-card-meta">
         <div className="work-card-title-row">
           <span className="work-card-title">{work.title}</span>
+          <WorkExtra count={work.latest?.itemCount} />
           {work.latestVersion > 1 && <span className="work-ver-pill">v{work.latestVersion}</span>}
         </div>
         <div className="work-card-sub">

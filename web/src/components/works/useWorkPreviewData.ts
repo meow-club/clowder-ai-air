@@ -7,6 +7,7 @@ import {
   type Work,
   type WorkCardRef,
   type WorkVersion,
+  type WorkTarget,
 } from "../../lib/api";
 import { tr } from "../../lib/i18n";
 import {
@@ -156,10 +157,7 @@ function useWorkDownloadState(activeWorkId: string, activeVersionNum: number) {
     const controller = createWorkDownloadController(
       activeWorkId,
       activeVersionNum,
-      {
-        downloadWorkVersion: (id, version) => api.downloadWorkVersion(id, version),
-        revealWorkDownload: (id, version, index) => api.revealWorkDownload(id, version, index),
-      },
+      api,
       (next) => setDownloadState(next),
     );
     downloadControllerRef.current = controller;
@@ -173,6 +171,7 @@ function useWorkDownloadState(activeWorkId: string, activeVersionNum: number) {
 
   return {
     downloadState,
+    startDownload: (target: WorkTarget) => downloadControllerRef.current?.download(target),
     handleDownloadClick: () => void downloadControllerRef.current?.download(),
     handleRevealClick: () => void downloadControllerRef.current?.reveal(),
   };
@@ -358,7 +357,7 @@ export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
   );
 
   const mediaUrl =
-    work && activeVer
+    work && activeVer && (activeVer.itemCount ?? activeVer.items?.length ?? 0) <= 1
       ? activeKind === "html" && htmlMode === "preview"
         ? workHTMLPreviewUrl(work.id, activeVer.version)
         : workVersionRawUrl(work.id, activeVer.version)
@@ -395,7 +394,8 @@ export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
     triggerRetry: () => setRetry((n) => n + 1),
     selectedVersion: detail.selectedVersion, setSelectedVersion: detail.setSelectedVersion,
     versions, activeVer, activeKind, titleDraft: detail.titleDraft, setTitleDraft: detail.setTitleDraft,
-    commitTitle, deleteCurrentWork, media,
+    commitTitle, deleteCurrentWork, media, hostId,
+    startDownload: download.startDownload,
     downloadState: download.downloadState,
     handleDownloadClick: download.handleDownloadClick,
     handleRevealClick: download.handleRevealClick,

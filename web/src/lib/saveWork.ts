@@ -1,4 +1,15 @@
+import { relayClient } from "./relayClient.ts";
 import { tr } from "./i18n.ts";
+
+export async function saveRelayWork(path: string, name: string, hostId?: string) {
+  const response = await relayClient.request(path, { method: "GET" }, hostId);
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([response.bytes.slice()]));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
 
 export function canSaveSource(src: string, origin: string) {
   if (/^data:image\//i.test(src)) return true;

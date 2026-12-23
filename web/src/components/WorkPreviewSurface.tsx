@@ -32,6 +32,7 @@ import {
   WorkMediaIcon,
   WorkRecovery,
 } from "./works/workFormat";
+import { WorkGallery } from "./works/WorkGallery";
 import { WorkPreviewHeader } from "./works/WorkPreviewHeader";
 
 export {
@@ -284,6 +285,10 @@ function WorkPreviewStageContent(p: WorkPreviewStageContentProps) {
   const { work, activeVer, rawUrl, htmlMode, isHtmlPreview, data, fit } = p;
   const { activeKind, docKind, provider, shouldProbeHtml, textContent, textLoading } = data;
   const verKind = activeKind ?? work.kind;
+  if (activeVer.items && activeVer.items.length > 1) {
+    return <WorkGallery key={workDownloadKey(work.id, activeVer.version)} workId={work.id}
+      version={activeVer} items={activeVer.items} hostId={data.hostId} desktop={p.desktopApp} download={data} />;
+  }
 
   return (
     <>
@@ -509,7 +514,7 @@ function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
         desktopApp={meta.desktopApp}
         downloading={meta.downloading}
         downloadUrl={meta.downloadUrl}
-        activeDownload={meta.activeDownload}
+        activeDownload={(activeVer.items?.length ?? 0) > 1 ? null : meta.activeDownload}
         onDownloadClick={data.handleDownloadClick}
         onRevealClick={data.handleRevealClick}
         onOpenLibrary={p.onOpenLibrary}
@@ -590,8 +595,9 @@ export function WorkPreviewSurface(props: WorkPreviewSurfaceProps) {
   const agentMap = useMemo(() => new Map(props.agents.map((a) => [a.id, a])), [props.agents]);
   const { work, activeVer, versions, media } = data;
 
-  if (data.error || !work || !activeVer || media.loading || media.failed) {
-    const pending = !data.error && (media.loading || (data.loading && !activeVer));
+  const missingItems = (activeVer?.itemCount ?? 0) > 1 && !activeVer?.items?.length;
+  if (data.error || !work || !activeVer || missingItems || media.loading || media.failed) {
+    const pending = !data.error && (media.loading || (data.loading && (!activeVer || missingItems)));
     return (
       <WorkPreviewUnavailableState
         pending={pending}

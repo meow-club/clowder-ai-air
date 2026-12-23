@@ -372,6 +372,7 @@
 }
 
 .work-ver-pill {
+  font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
   height: 18px;
@@ -434,6 +435,12 @@
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .works-list-topic { display: none; }
+  .works-list-row { gap: 6px; padding-inline: 4px; }
+  .works-list-time { width: 56px; }
 }
 
 /* Empty State */

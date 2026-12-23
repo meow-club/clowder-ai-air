@@ -211,10 +211,11 @@ type WorkHeaderDownloadAndManageProps = Pick<
 };
 
 function WorkHeaderDownloadAndManage(p: WorkHeaderDownloadAndManageProps) {
+  const gallery = (p.activeVer.items?.length ?? 0) > 1;
   const { L } = useI18n();
   return (
     <>
-      {!p.fallbackRef && p.canOpenDetached && (
+      {!gallery && !p.fallbackRef && p.canOpenDetached && (
         <button
           type="button"
           className="icon-btn"
@@ -225,7 +226,7 @@ function WorkHeaderDownloadAndManage(p: WorkHeaderDownloadAndManageProps) {
           <ExternalLink size={14} />
         </button>
       )}
-      {p.desktopApp ? (
+      {gallery ? null : p.desktopApp ? (
         <button
           type="button"
           className="icon-btn"
@@ -353,7 +354,7 @@ function WorkHeaderActionButtons(
   );
 }
 
-function WorkDownloadStatusBar({
+export function WorkDownloadStatusBar({
   activeVer,
   activeDownload,
   onDownloadClick,

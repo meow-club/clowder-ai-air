@@ -14,7 +14,7 @@ interface MessageWorkCardProps {
   onOpenWork: OpenWork;
 }
 
-export function workFormat({ fileName = "", kind }: WorkCardRef, locale: Locale) {
+export function workFormat({ fileName = "", kind, itemCount }: WorkCardRef, locale: Locale) {
   const ext = fileName.split(".").pop()?.toLowerCase();
   switch (ext) {
     case "doc": case "docx": return ["Word", FileText, "blue"] as const;
@@ -23,7 +23,7 @@ export function workFormat({ fileName = "", kind }: WorkCardRef, locale: Locale)
     case "pdf": return ["PDF", FileText, "danger"] as const;
     case "html": case "htm": return ["HTML", FileCode2, "blue"] as const;
   }
-  if (kind === "image") return [tr("图片", "Image", locale), FileImage, "green"] as const;
+  if (kind === "image") return [tr("图片", "Image", locale) + (itemCount && itemCount > 1 ? tr(` · ${itemCount} 张`, ` · ${itemCount} images`, locale) : ""), FileImage, "green"] as const;
   if (kind === "media") return /\.(mp4|webm|mov|avi|mkv|m4v)$/i.test(fileName)
     ? [tr("视频", "Video", locale), Film, "amber"] as const : [tr("音频", "Audio", locale), Music, "blue"] as const;
   return [tr("文档", "Document", locale), FileText, "blue"] as const;

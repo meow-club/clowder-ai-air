@@ -5,7 +5,7 @@ import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SearchField } from "../ui/SearchField";
 import { SelectField } from "../ui/SelectField";
-import { WorkCard } from "./WorkCard";
+import { WorkCard, WorkExtra } from "./WorkCard";
 import {
   WorkPreviewSurface,
   formatRelativeWorkTime,
@@ -202,7 +202,7 @@ function WorksLibraryEmpty({
   );
 }
 
-function WorksLibraryListView({
+export function WorksLibraryListView({
   works,
   agentMap,
   onSelectWork,
@@ -227,6 +227,7 @@ function WorksLibraryListView({
               {getWorkKindLabel(w.kind, resolvedLocale)}
             </span>
             <span className="works-list-title">{w.title}</span>
+            <WorkExtra count={w.latest?.itemCount} />
             {w.latestVersion > 1 && <span className="work-ver-pill">v{w.latestVersion}</span>}
             <span className="works-list-topic">{w.topicTitle || w.projectName || w.slug}</span>
             <AgentAvatar agent={ag} size={AVATAR_SIZE.compact} />

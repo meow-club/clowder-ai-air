@@ -25,12 +25,12 @@ export function ApprovalWorks({ approval, onOpen }: {
   if (!refs?.length) return null;
   return <div className="approval-works">
     {refs.map(ref => {
-      const [, Icon, tone] = workFormat(ref, resolvedLocale);
+      const [format, Icon, tone] = workFormat(ref, resolvedLocale);
       return <button type="button" key={ref.workId} title={ref.title} onClick={() => onOpen(ref)}>
         <span className="msg-work-icon" style={{ color: "var(--" + tone + ")" }}><Icon size={18} /></span>
         <span className="approval-work-info">
           <span>{ref.title}</span>
-          <span>{getWorkKindLabel(ref.kind, resolvedLocale)}{ref.agentName && " · " + ref.agentName}</span>
+          <span>{ref.kind === "image" ? format : getWorkKindLabel(ref.kind, resolvedLocale)}{ref.agentName && " · " + ref.agentName}</span>
         </span>
         <small>v{ref.version}</small><ArrowUpRight size={14} />
       </button>;
