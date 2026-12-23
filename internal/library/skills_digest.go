@@ -84,9 +84,13 @@ func computeSkillTreeStamp(root string) skillTreeStamp {
 			// Follow the link so edits to an internal symlink target invalidate the cache.
 			if link, isLink := procutil.ReadLink(p); isLink {
 				_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
+			} else {
+				incomplete = true
 			}
 			if target, terr := os.Stat(p); terr == nil {
 				_, _ = fmt.Fprintf(h, "t\x00%s\x00%o\x00%d\x00%d\n", relSlash, target.Mode(), target.Size(), target.ModTime().UnixNano())
+			} else {
+				incomplete = true
 			}
 		}
 		return nil
@@ -103,6 +107,9 @@ func (m *Manager) skillDirDigestCached(dir string) skillDigestResult {
 		return computeSkillDirDigest(resolved)
 	}
 	stamp := computeSkillTreeStamp(resolved)
+	if stamp.incomplete {
+		return computeSkillDirDigest(resolved)
+	}
 	key := procutil.PathKey(resolved)
 	m.skillDigestCache.mu.RLock()
 	ent, ok := m.skillDigestCache.entries[key]

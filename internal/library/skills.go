@@ -435,7 +435,7 @@ func hashDir(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if shouldSkipSkillEntry(d.Name(), d.IsDir()) {
+		if p != root && shouldSkipSkillEntry(d.Name(), d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -470,7 +470,7 @@ func copyDirContents(src, dst string) error {
 			return err
 		}
 		name := d.Name()
-		if shouldSkipSkillEntry(name, d.IsDir()) {
+		if p != src && shouldSkipSkillEntry(name, d.IsDir()) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

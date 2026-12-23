@@ -78,8 +78,16 @@ func TestSkillsIgnoreListConsistentAcrossDiscoveryHashAndCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hashDir(marked) failed: %v", err)
 	}
-	if markedHash != "sd_marked" && markedHash == "" {
-		t.Fatal("marked dir hash unexpectedly empty")
+	unmarkedDir := filepath.Join(home, "unmarked-source")
+	writeTestSkillDir(t, unmarkedDir, "---\nname: marked\ndescription: Marked\n---\nbody\n", map[string]string{
+		"index.js": "console.log(2)",
+	})
+	unmarkedHash, err := hashDir(unmarkedDir)
+	if err != nil {
+		t.Fatalf("hashDir(unmarked) failed: %v", err)
+	}
+	if markedHash != unmarkedHash {
+		t.Fatalf("hashDir must ignore copy markers: marked=%s unmarked=%s", markedHash, unmarkedHash)
 	}
 	markedCopy := filepath.Join(home, "marked-copied")
 	if err := copyDirContents(markedDir, markedCopy); err != nil {
@@ -218,9 +226,14 @@ func TestSkillsStampCachesLegalSymlinkAndOversizedSkills(t *testing.T) {
 	if symlinkOK && symVariant.ID == "" {
 		t.Fatalf("expected sym-skill discovered: %+v", view.DiscoveredSkillGroups)
 	}
-	// Legal symlink keeps the digest complete; oversized stays incomplete (safety semantics intact).
-	if symlinkOK && (symGroup.CompareIncomplete || symVariant.CompareIncomplete) {
-		t.Fatalf("legal internal symlink must not mark variant incomplete: %+v", symVariant)
+	// Both legal symlinks and oversized trees stay conservatively incomplete (safety semantics intact).
+	if symlinkOK && (!symGroup.CompareIncomplete || !symVariant.CompareIncomplete) {
+		t.Fatalf("internal symlink must remain conservatively incomplete: %+v", symVariant)
+	}
+	if symlinkOK {
+		if _, err := mgr.TakeoverDiscoveredSkill("sym-skill", "claude", symVariant.ID, []string{"claude"}); err == nil {
+			t.Fatalf("expected TakeoverDiscoveredSkill to reject incomplete symlink skill")
+		}
 	}
 	if !overGroup.CompareIncomplete || !overVariant.CompareIncomplete {
 		t.Fatalf("oversized skill must remain incomplete: %+v", overVariant)
@@ -377,5 +390,77 @@ func TestMergeSkillTakeoverProblemsReplacesScopedAndAppendsFreshFailures(t *test
 		if !slices.Contains(kept, want) {
 			t.Fatalf("scoped merge dropped unrelated problem %q; kept=%v", want, kept)
 		}
+	}
+}
+
+func TestSkillsRootNamedNodeModulesCopied(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, "node_modules")
+	writeTestSkillDir(t, src, "---\nname: node_modules\ndescription: root named node_modules\n---\nbody\n", map[string]string{
+		"helper.txt":                     "keep-me",
+		"node_modules/nested/ignored.js": "skip-me",
+	})
+
+	h, err := hashDir(src)
+	if err != nil {
+		t.Fatalf("hashDir failed on root named node_modules: %v", err)
+	}
+	emptyHash, err := hashDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h == emptyHash {
+		t.Fatalf("root skill named node_modules must not hash as empty")
+	}
+
+	dst := filepath.Join(home, "copied-skill")
+	if err := copyDirContents(src, dst); err != nil {
+		t.Fatalf("copyDirContents failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "SKILL.md")); err != nil {
+		t.Fatalf("expected SKILL.md copied: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "helper.txt")); err != nil {
+		t.Fatalf("expected helper.txt copied: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "node_modules", "nested", "ignored.js")); !os.IsNotExist(err) {
+		t.Fatalf("nested node_modules must still be ignored, stat err=%v", err)
+	}
+}
+
+func TestSkillsDigestSkipsCacheOnIncompleteStamp(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-l", "library")
+	skillDir := filepath.Join(home, "broken-link-skill")
+	writeTestSkillDir(t, skillDir, "---\nname: broken-link-skill\n---\nbody\n", nil)
+
+	missingTarget := filepath.Join(skillDir, "target.txt")
+	linkPath := filepath.Join(skillDir, "dangling.txt")
+	if err := os.Symlink(missingTarget, linkPath); err != nil {
+		t.Skipf("symlink unavailable on this platform: %v", err)
+	}
+
+	mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+	stamp := computeSkillTreeStamp(resolveSkillDirPath(skillDir))
+	if !stamp.incomplete {
+		t.Fatalf("expected dangling symlink stamp to be incomplete")
+	}
+	_ = mgr.skillDirDigestCached(skillDir)
+	key := procutil.PathKey(resolveSkillDirPath(skillDir))
+	if _, exists := mgr.skillDigestCache.entries[key]; exists {
+		t.Fatalf("incomplete stamp must skip cache writes")
+	}
+
+	// Recover the target file: stamp becomes complete and reads fresh content.
+	if err := os.WriteFile(missingTarget, []byte("recovered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stampAfter := computeSkillTreeStamp(resolveSkillDirPath(skillDir))
+	if stampAfter.incomplete {
+		t.Fatalf("expected recovered symlink stamp to be complete")
+	}
+	d := mgr.skillDirDigestCached(skillDir)
+	if !d.incomplete {
+		t.Fatalf("expected symlink skill digest to stay conservatively incomplete")
 	}
 }

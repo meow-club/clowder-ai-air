@@ -156,7 +156,7 @@ export function SkillVariantDiffPanel({
     setFailedMessage(null);
     try {
       const res = await api.takeoverDiscoveredSkill(group.name, sourceAgent, activeVariant.id, validTargets);
-      applyView({ ...res.view, problems: res.sync.problems });
+      applyView(res.view);
       const failedAgents = Object.keys(res.result.failed ?? {});
       if (failedAgents.length > 0) {
         onTakeoverPartialFailure?.(group.name, failedAgents);
@@ -288,7 +288,7 @@ export function DiscoveredSkillsSection({
     setNotice(null);
     try {
       const res = await api.takeoverDiscoveredSkill(g.name, srcAgent, v.id, g.agents);
-      applyView({ ...res.view, problems: res.sync.problems });
+      applyView(res.view);
       const failedAgents = Object.keys(res.result.failed ?? {});
       if (failedAgents.length > 0) {
         onTakeoverPartialFailure?.(g.name, failedAgents);

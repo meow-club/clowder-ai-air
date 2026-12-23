@@ -35,7 +35,6 @@ func (s *Server) handleTakeoverDiscoveredSkill(w http.ResponseWriter, r *http.Re
 		writeLibError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	view.Problems = res.Sync.Problems
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result": res,
 		"sync":   res.Sync,
