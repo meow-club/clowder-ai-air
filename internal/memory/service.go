@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -208,81 +207,6 @@ func classifyDreamError(parentCtx, dreamCtx context.Context, err error) error {
 		return fmt.Errorf("memory dream canceled: %w", context.Canceled)
 	}
 	return err
-}
-
-// TranslateItem returns an ephemeral Simplified Chinese translation for an active memory item.
-// It never writes to SQLite and blocks forgotten or archived items before calling the model.
-func (s *Service) TranslateItem(ctx context.Context, id string) (TranslationView, error) {
-	return s.translateItem(ctx, id, nil)
-}
-
-// TranslateVisibleItem applies the same visibility boundary as ListVisibleItems before calling the model.
-func (s *Service) TranslateVisibleItem(ctx context.Context, id string, actor Actor) (TranslationView, error) {
-	return s.translateItem(ctx, id, &actor)
-}
-
-func (s *Service) translateItem(ctx context.Context, id string, actor *Actor) (TranslationView, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return TranslationView{}, ErrInvalid
-	}
-	if s.Store == nil {
-		return TranslationView{}, s.openErr
-	}
-	s.mu.Lock()
-	cfg, comp, timeout := s.cfg, s.comp, s.extractTimeout
-	s.mu.Unlock()
-
-	query := "SELECT payload FROM memories WHERE id=?"
-	args := []any{id}
-	if actor != nil {
-		a, err := normalizeActor(*actor)
-		if err != nil {
-			return TranslationView{}, err
-		}
-		cond, visArgs := visibleCond(a, Query{})
-		query = "SELECT m.payload FROM memories m WHERE m.id=? AND " + cond
-		args = append(args, visArgs...)
-	}
-	var raw string
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return TranslationView{}, ErrNotFound
-	}
-	if err != nil {
-		return TranslationView{}, err
-	}
-	var m Memory
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return TranslationView{}, fmt.Errorf("decode memory %s: %w", id, err)
-	}
-	hydrate(&m)
-	if m.Archived != "" {
-		return TranslationView{}, ErrNotFound
-	}
-	var fenced int
-	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM memories WHERE scope=? AND owner=? AND archived='forgotten' AND (text=? OR fingerprint=?)", m.Scope, m.Owner, m.Text, fingerprint(m.Text)).Scan(&fenced); err != nil {
-		return TranslationView{}, err
-	}
-	if fenced > 0 {
-		return TranslationView{}, ErrNotFound
-	}
-	if cfg.AgentID == "" {
-		return TranslationView{}, ErrAgentRequired
-	}
-	trCtx, cancel := withBudget(ctx, timeout)
-	defer cancel()
-	text, err := translateWith(trCtx, comp, cfg.AgentID, m.Text)
-	if err != nil {
-		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
-			return TranslationView{}, fmt.Errorf("memory translate canceled: %w", context.Canceled)
-		}
-		if errors.Is(trCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-			return TranslationView{}, fmt.Errorf("memory translate timed out: %w", context.DeadlineExceeded)
-		}
-		return TranslationView{}, err
-	}
-	return TranslationView{ID: m.ID, Text: text}, nil
 }
 
 // Dream immediately consolidates memories using the configured agent and returns actual runs.
