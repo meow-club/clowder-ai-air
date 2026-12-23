@@ -1,4 +1,5 @@
 export interface BrowserState {
+  rev?: number;
   browserId?: number;
   topicId?: string;
   owner?: string;
@@ -32,17 +33,36 @@ export interface BrowserEvents {
   browser_open?: (data: { tabId: string; url: string }) => void;
   reconnect?: () => void;
   disconnect?: () => void;
-  synced?: () => void;
 }
 
-/** Filters a host `list` snapshot by per-tab event sequence so unrelated updates never drop the whole snapshot. */
-export function partitionReconcileSnapshot(
+/** Accepts a tab update only when its monotonic host rev is not older than the last seen rev. */
+export function acceptBrowserRev(
+  lastRevByTab: Map<string, number>,
+  tabId: string,
+  rev: number | undefined,
+): boolean {
+  if (typeof rev !== "number" || !Number.isFinite(rev)) return true;
+  const last = lastRevByTab.get(tabId);
+  if (last !== undefined && rev < last) return false;
+  lastRevByTab.set(tabId, rev);
+  return true;
+}
+
+/** Splits a host `list` snapshot using its monotonic `rev`, skipping tabs touched at a newer rev. */
+export function partitionHostSnapshot(
   hostTabs: readonly BrowserState[],
-  tabEventSeq: ReadonlyMap<string, number>,
-  startEventSeq: number,
+  snapshotRev: number | undefined,
+  lastRevByTab: Map<string, number>,
 ) {
-  const isFresh = (tabId: string) => (tabEventSeq.get(tabId) ?? 0) <= startEventSeq;
+  const hasRev = typeof snapshotRev === "number" && Number.isFinite(snapshotRev);
+  const isFresh = (tabId: string) => !hasRev || (lastRevByTab.get(tabId) ?? -Infinity) <= snapshotRev;
   const aliveManaged = new Set(hostTabs.filter((t) => Boolean(t.owner)).map((t) => t.tabId));
-  const upsertTabs = hostTabs.filter((t) => isFresh(t.tabId));
+  const upsertTabs: BrowserState[] = [];
+  for (const ht of hostTabs) {
+    if (!isFresh(ht.tabId)) continue;
+    const rev = hasRev ? Math.max(snapshotRev, ht.rev ?? 0) : ht.rev;
+    if (typeof rev === "number" && Number.isFinite(rev)) lastRevByTab.set(ht.tabId, rev);
+    upsertTabs.push(ht);
+  }
   return { upsertTabs, aliveManaged, isFresh };
 }

@@ -400,3 +400,54 @@ func TestEmbeddedBrowserEvictionPrefersOwningSession(t *testing.T) {
 		t.Fatalf("expected cross-session idle tab evicted: created=%v remain=%d", created != nil, len(h.tabs))
 	}
 }
+
+func TestEmbeddedBrowserRevMonotonic(t *testing.T) {
+	h := &browserHost{tabs: map[string]*browserTab{}, starting: true, bridge: &desktopBridge{}}
+	tb := &browserTab{host: h, browserState: browserState{TabID: "t1", Owner: "s1"}, used: time.Now()}
+	h.addTab(tb)
+	r1 := tb.Rev
+	if r1 == 0 {
+		t.Fatalf("expected addTab to assign non-zero rev, got %d", r1)
+	}
+
+	tb.emit()
+	r2 := tb.Rev
+	if r2 <= r1 {
+		t.Fatalf("expected emit rev > %d, got %d", r1, r2)
+	}
+
+	listed, err := h.command(browserCommand{Action: "list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed.Rev != r2 || len(listed.Tabs) != 1 || listed.Tabs[0].Rev != r2 {
+		t.Fatalf("unexpected list rev: %+v want %d", listed, r2)
+	}
+
+	paused, err := h.command(browserCommand{Action: "pause", TabID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Rev <= r2 {
+		t.Fatalf("expected pause rev > %d, got %d", r2, paused.Rev)
+	}
+
+	r3 := paused.Rev
+	tb.detachRelay()
+	if tb.Rev <= r3 {
+		t.Fatalf("expected close rev > %d, got %d", r3, tb.Rev)
+	}
+
+	r4 := tb.Rev
+	// Fill three user tabs so create returns a Limit state with a newer rev.
+	for _, id := range []string{"u1", "u2", "u3"} {
+		h.tabs[id] = &browserTab{host: h, browserState: browserState{TabID: id}, used: time.Now()}
+	}
+	limited, err := h.command(browserCommand{Action: "create", TabID: "u4", URL: "https://example.org/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited.Limit) == 0 || limited.Rev <= r4 {
+		t.Fatalf("expected limit response with rev > %d, got %+v", r4, limited)
+	}
+}

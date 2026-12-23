@@ -335,6 +335,7 @@ func (t *browserTab) live() bool { return t.host != nil && t.host.tabs[t.TabID] 
 
 func (t *browserTab) emit() {
 	if t.live() {
+		t.Rev = t.host.nextRev()
 		t.ManagedCount = t.host.managedCount()
 		t.changed()
 	}
@@ -630,7 +631,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		if c.Action == "clean_managed" {
 			h.reap(browserRequest{Type: "clean_all"})
 		}
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+		return browserState{Rev: h.rev, ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "pause", "resume", "keep":
 		return h.control(t, c.Action)
 	case "create", "navigate":
@@ -640,7 +641,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		if t == nil {
 			if h.userCount() >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
+				s := browserState{Rev: h.nextRev(), TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
 				if h.bridge != nil {
 					h.bridge.emitSSE("browser_state", s)
 				}

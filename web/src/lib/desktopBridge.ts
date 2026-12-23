@@ -582,10 +582,6 @@ export function subscribeBrowser(events: BrowserEvents) {
   return subscribeDesktopBridge(events);
 }
 
-export function emitBrowserSynced(): void {
-  emitDesktopBridge((sub) => sub.synced?.());
-}
-
 export function reconnectDesktopBridge(): void {
   const info = getDesktopBridgeInfo();
   if (!info || typeof EventSource === "undefined") return;

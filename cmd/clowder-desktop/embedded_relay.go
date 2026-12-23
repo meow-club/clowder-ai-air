@@ -26,12 +26,19 @@ type relayHost struct {
 	collaboration bool
 	lifetime      context.Context
 	seq           int
+	rev           uint64
 	selected      map[string]int
 	stop          context.CancelFunc
 	dispatch      func(func())
 	status        chan struct{}
 	backend       func() string
 }
+
+func (h *browserHost) nextRev() uint64 {
+	h.rev++
+	return h.rev
+}
+
 type browserMap = map[string]any
 
 func (h *browserHost) connect(s *desktopShell) {
@@ -243,6 +250,7 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 	if action == "keep" && t.Owner != "" {
 		if h.userCount() >= 3 {
 			s := t.browserState
+			s.Rev = h.nextRev()
 			s.ManagedCount = h.managedCount()
 			s.Limit = h.choices()
 			return s, nil
@@ -254,7 +262,6 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 	if t.Paused || action == "keep" {
 		t.stopCollabHold()
 	}
-	defer t.emit()
 	if t.Paused && t.cancel != nil {
 		t.cancel()
 	}
@@ -267,7 +274,7 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 		t.Operator = ""
 		t.endCapture()
 	}
-	t.ManagedCount = h.managedCount()
+	t.emit()
 	return t.browserState, err
 }
 
@@ -306,6 +313,7 @@ func (t *browserTab) expireDialog() {
 func (h *browserHost) addTab(t *browserTab) {
 	h.seq++
 	t.BrowserID = h.seq
+	t.Rev = h.nextRev()
 	t.initPlatform()
 	t.modal = make(chan struct{}, 1)
 	t.gate = make(chan struct{}, 1)
@@ -342,6 +350,7 @@ func (t *browserTab) detachRelay() {
 			delete(t.host.selected, sid)
 		}
 	}
+	t.Rev = t.host.nextRev()
 	if t.host.bridge != nil {
 		t.host.bridge.emitSSE("browser_closed", t.browserState)
 	}

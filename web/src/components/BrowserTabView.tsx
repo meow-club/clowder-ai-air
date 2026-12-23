@@ -192,12 +192,12 @@ export function BrowserAgentBar({
   onReconnect,
   onDismissBanner,
 }: {
-  state?: BrowserState;
+  state?: Pick<BrowserState, "owner" | "operator" | "operation" | "paused">;
   agents: Agent[];
   busy: boolean;
   disconnected?: boolean;
   reconnecting?: boolean;
-  eventBanner?: { kind: "ok" | "neutral" | "error"; text: string };
+  eventBanner?: { kind: "ok" | "neutral"; text: string };
   onControl: (action: "pause" | "resume" | "keep") => void;
   onReconnect?: () => void;
   onDismissBanner: () => void;
@@ -304,7 +304,7 @@ export function BrowserAgentBar({
   }
 
   if (eventBanner && !isManaged) {
-    const cls = eventBanner.kind === "ok" ? " is-ok" : eventBanner.kind === "error" ? " is-error" : " is-neutral";
+    const cls = eventBanner.kind === "ok" ? " is-ok" : " is-neutral";
     return (
       <div className={`browser-agent-bar${cls}`} role="status">
         <div className="browser-agent-left">
@@ -517,66 +517,62 @@ function useBrowserTabSync(
   const [controlBusy, setControlBusy] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
-  const [eventBanner, setEventBanner] = useState<{ kind: "ok" | "neutral" | "error"; text: string }>();
+  const [eventBanner, setEventBanner] = useState<{ kind: "ok" | "neutral"; text: string }>();
   const fail = useCallback((e: Error) => setError(e.message), []);
   const current = state?.url || tab.url;
   const initial = useRef(tab.url);
   const pinned = useRef(tab.pinned);
-  const isManagedRef = useRef(Boolean(tab.owner));
-  isManagedRef.current = Boolean(tab.owner || state?.owner);
+  const ownerRef = useRef(tab.owner);
+  ownerRef.current = tab.owner;
   const seenDisconnect = useRef(false);
-  const stateReady = useRef(false);
-  const listSynced = useRef(false);
-  const refreshSeq = useRef(0);
+  const lastRev = useRef(0);
   pinned.current = tab.pinned;
   const loading = state?.loading ?? Boolean(current);
   const { slow, notice, setNotice } = useBrowserTransientFlags(loading, state?.navigationId);
-  const finishSynced = useCallback(() => {
-    if (!seenDisconnect.current || !stateReady.current || !listSynced.current) return;
-    seenDisconnect.current = false;
-    listSynced.current = false;
-    setEventBanner({ kind: "ok", text: tr("已恢复连接 · 归属已同步", "Reconnected · ownership synced") });
+  const applyState = useCallback((next: BrowserState) => {
+    if (!next.tabId) return;
+    if (typeof next.rev === "number" && next.rev < lastRev.current) return;
+    if (typeof next.rev === "number") lastRev.current = next.rev;
+    setState(next);
+    if (!next.error) setError("");
   }, []);
 
   useEffect(() => {
-    if (!eventBanner || eventBanner.kind === "error") return;
+    if (!eventBanner) return;
     const timer = setTimeout(() => setEventBanner(undefined), 4000);
     return () => clearTimeout(timer);
   }, [eventBanner]);
 
   const refresh = useCallback(() => {
     if (!supported || !initial.current) return;
-    const seq = ++refreshSeq.current;
-    const req = isManagedRef.current
+    const req = ownerRef.current
       ? browserCommand("state", tab.id, { pinned: pinned.current })
       : browserCommand("create", tab.id, { url: initial.current, pinned: pinned.current, topicId }).then((s) =>
           s.limit ? s : browserCommand("state", tab.id, { pinned: pinned.current }),
         );
     void req
       .then((s) => {
-        if (seq !== refreshSeq.current) return;
-        if (s.tabId) setState(s);
-        stateReady.current = true;
+        applyState(s);
         setDisconnected(false);
         setReconnecting(false);
-        if (seenDisconnect.current && !listSynced.current) setEventBanner({ kind: "ok", text: tr("已恢复连接", "Reconnected") });
-        finishSynced();
+        if (seenDisconnect.current) {
+          seenDisconnect.current = false;
+          setEventBanner({ kind: "ok", text: tr("已恢复连接 · 归属已同步", "Reconnected · ownership synced") });
+        }
       })
       .catch((e: Error) => {
-        if (seq !== refreshSeq.current) return;
         seenDisconnect.current = true;
-        stateReady.current = false;
         setDisconnected(true);
         setReconnecting(false);
         fail(e);
       });
-  }, [supported, tab.id, topicId, fail, finishSynced]);
+  }, [supported, tab.id, topicId, applyState, fail]);
 
   useEffect(() => {
     if (!supported) return;
     const off = subscribeBrowser({
       browser_state: (s) => {
-        if (s.tabId === tab.id) { setState(s); if (!s.error) setError(""); }
+        if (s.tabId === tab.id) applyState(s);
       },
       browser_closed: (s) => {
         if (s.tabId === tab.id) setEventBanner({ kind: "neutral", text: tr("该标签页已由宿主或会话关闭", "This tab was closed by the host or session") });
@@ -588,20 +584,16 @@ function useBrowserTabSync(
         if (e.tabId === tab.id && e.key === "L") { address.current?.focus(); address.current?.select(); }
       },
       disconnect: () => {
-        refreshSeq.current++;
         seenDisconnect.current = true;
-        stateReady.current = false;
-        listSynced.current = false;
         setDisconnected(true);
         setReconnecting(false);
         setEventBanner(undefined);
       },
       reconnect: refresh,
-      synced: () => { if (seenDisconnect.current) { listSynced.current = true; finishSynced(); } },
     });
     refresh();
-    return () => { refreshSeq.current++; off(); };
-  }, [tab.id, supported, refresh, address, finishSynced]);
+    return off;
+  }, [tab.id, supported, refresh, address, applyState]);
 
   useEffect(() => {
     initial.current = current;
@@ -612,23 +604,23 @@ function useBrowserTabSync(
     setError("");
     void browserCommand(action, tab.id, { url: target, pinned: pinned.current, topicId })
       .then((s) => {
-        if (s.limit) setState(s);
+        if (s.limit) applyState(s);
       })
       .catch(fail);
   }
+
+  const applyKeep = useCallback((next: BrowserState) => {
+    applyState(next);
+    if (!next.limit) setEventBanner({ kind: "ok", text: tr("已转为你的自有标签页，解除自动回收", "Kept as your tab; auto-close disabled") });
+  }, [applyState]);
 
   async function runControl(action: "pause" | "resume" | "keep") {
     setControlBusy(true);
     setError("");
     try {
       const next = await browserControl(action, tab.id);
-      if (next.tabId) setState(next);
-      if (action === "keep" && !next.limit) {
-        setEventBanner({
-          kind: "ok",
-          text: tr("已转为你的自有标签页，解除自动回收", "Kept as your tab; auto-close disabled"),
-        });
-      }
+      if (action === "keep") applyKeep(next);
+      else applyState(next);
     } catch (e) {
       fail(e as Error);
     } finally {
@@ -638,29 +630,20 @@ function useBrowserTabSync(
 
   useLayoutEffect(
     () =>
-      retryLimitedPage(state?.owner ? undefined : state, (next) => {
+      retryLimitedPage(tab.owner ? undefined : state, (next) => {
         setState(next);
         run("create", next.url);
       }),
-    [state, tab.id],
+    [state, tab.id, tab.owner],
   );
 
   async function replacePage(id: string) {
     setReleasing(true);
-    const keepAfter = Boolean(state?.owner);
+    const keepAfter = Boolean(tab.owner);
     try {
       await browserCommand("destroy", id);
       onReleased(id);
-      if (keepAfter) {
-        const next = await browserControl("keep", tab.id);
-        if (next.tabId) setState(next);
-        if (!next.limit) {
-          setEventBanner({
-            kind: "ok",
-            text: tr("已转为你的自有标签页，解除自动回收", "Kept as your tab; auto-close disabled"),
-          });
-        }
-      }
+      if (keepAfter) applyKeep(await browserControl("keep", tab.id));
     } catch (e) {
       fail(e as Error);
     } finally {
@@ -684,14 +667,8 @@ function useBrowserTabSync(
     }
   }
 
-  const cancelKeep = () => {
-    setState((prev) => (prev ? { ...prev, limit: undefined } : prev));
-  };
-
-  const reconnect = () => {
-    setReconnecting(true);
-    reconnectDesktopBridge();
-  };
+  const cancelKeep = () => setState((prev) => (prev ? { ...prev, limit: undefined } : prev));
+  const reconnect = () => { setReconnecting(true); reconnectDesktopBridge(); };
 
   return {
     url, setURL, state, error, slow, notice, setNotice, releasing,
@@ -760,7 +737,7 @@ export function BrowserTabView({
         onExternal={external}
       />
       <BrowserAgentBar
-        state={state}
+        state={tab}
         agents={agents}
         busy={controlBusy}
         disconnected={disconnected}
@@ -775,7 +752,7 @@ export function BrowserTabView({
           <BrowserStatusOverlay
             supported={supported}
             limit={limit}
-            keepMode={Boolean(state?.owner && limit)}
+            keepMode={Boolean(tab.owner && limit)}
             managedCount={state?.managedCount}
             issue={issue}
             slow={slow}
