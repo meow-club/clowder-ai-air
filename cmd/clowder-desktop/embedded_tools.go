@@ -95,6 +95,7 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 	}
 	return t, nil
 }
+
 // evictionCandidate picks the least-recently-used idle managed tab to free a
 // capacity slot while keeping the global cap of four WebViews. Tabs owned by the
 // requesting session are preferred; when none is idle, the oldest idle tab from
