@@ -216,6 +216,10 @@ export function formatMarkdownSummary(result, meta = {}) {
   if (meta.packages?.length) {
     lines.push(`- Packages: \`${meta.packages.join(" ")}\` (\`-benchtime=${meta.benchtime || "150ms"} -count=${meta.count || 3}\`)`);
   }
+  for (const { name, cpu, benchtime, count } of meta.overrides || []) {
+    const row = rows.find(r => "Benchmark" + r.name === name);
+    lines.push(`- Stabilized override: ${name} (-cpu=${cpu} -benchtime=${benchtime} -count=${count}), ${row?.base?.bytes ?? "n/a"} -> ${row?.head?.bytes ?? "n/a"} B/op`);
+  }
   if (meta.baseRef) {
     lines.push(`- Base ref: \`${meta.baseRef}\` vs \`HEAD\``);
   }
@@ -256,11 +260,27 @@ export function formatMarkdownSummary(result, meta = {}) {
   return lines.join("\n") + "\n";
 }
 
-function runGoBench(cwd, packages, { benchtime, count }) {
+// Large JSON buffers make this benchmark sensitive to scheduler and GC timing.
+const BENCH_OVERRIDES = [
+  { pkg: "./internal/server", name: "BenchmarkHTTPListMessagesPageHeavyTools", cpu: 1, benchtime: "20x", count: 3 },
+];
+
+export function selectBenchOverrides(packages) {
+  return BENCH_OVERRIDES.filter(({ pkg }) => packages.includes(pkg));
+}
+
+export function replaceBenchSample(samples, name, override) {
+  const merged = new Map(samples);
+  if (override.has(name)) merged.set(name, override.get(name));
+  return merged;
+}
+
+function runGoBench(cwd, packages, { benchtime, count, name, cpu }) {
   const args = [
     "test",
     "-run=^$",
-    "-bench=.",
+    name ? `-bench=^${name}$` : "-bench=.",
+    ...(cpu ? [`-cpu=${cpu}`] : []),
     "-benchmem",
     `-benchtime=${benchtime}`,
     `-count=${count}`,
@@ -279,6 +299,17 @@ function runGoBench(cwd, packages, { benchtime, count }) {
     throw new Error(`go test bench failed (exit ${res.status}):\n${detail}`);
   }
   return res.stdout;
+}
+
+function samplePackages(cwd, packages, opts) {
+  if (!packages.length) return new Map();
+  let samples = parseBenchText(runGoBench(cwd, packages, opts));
+  for (const spec of selectBenchOverrides(packages)) {
+    // Parse independently: the parser groups CPU suffixes under the same key.
+    const override = parseBenchText(runGoBench(cwd, [spec.pkg], spec));
+    samples = replaceBenchSample(samples, spec.name, override);
+  }
+  return samples;
 }
 
 function listChangedFiles(rootDir, baseRef) {
@@ -406,11 +437,8 @@ function main() {
     const basePkgs = packages.filter((pkg) => fs.existsSync(path.join(tmpBaseDir, pkg.replace(/^\.\//, ""))));
     const headPkgs = packages.filter((pkg) => fs.existsSync(path.join(REPO_ROOT, pkg.replace(/^\.\//, ""))));
 
-    const baseOut = basePkgs.length > 0 ? runGoBench(tmpBaseDir, basePkgs, opts) : "";
-    const headOut = headPkgs.length > 0 ? runGoBench(REPO_ROOT, headPkgs, opts) : "";
-
-    const baseMap = parseBenchText(baseOut);
-    const headMap = parseBenchText(headOut);
+    const baseMap = samplePackages(tmpBaseDir, basePkgs, opts);
+    const headMap = samplePackages(REPO_ROOT, headPkgs, opts);
     if (headMap.size === 0) {
       throw new Error(`Head benchmark run produced no results for packages: ${headPkgs.join(", ")}`);
     }
@@ -419,6 +447,7 @@ function main() {
     emitOutput(result, {
       baseRef: baseSha.slice(0, 8),
       packages: headPkgs,
+      overrides: selectBenchOverrides([...basePkgs, ...headPkgs]),
       benchtime: opts.benchtime,
       count: opts.count,
     }, opts);

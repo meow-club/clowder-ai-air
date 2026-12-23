@@ -10,7 +10,25 @@ import {
   evaluatePerfDiff,
   formatMarkdownSummary,
   selectBenchPackages,
+  selectBenchOverrides,
+  replaceBenchSample,
 } from "./perf_diff.mjs";
+
+test("server overrides replace an independent sample without mixing CPU groups", () => {
+  const name = "BenchmarkHTTPListMessagesPageHeavyTools";
+  assert.deepEqual(selectBenchOverrides(["./internal/store"]), []);
+  assert.deepEqual(selectBenchOverrides(["./internal/server"]).map(s => s.name), [name]);
+  const original = parseBenchText([
+    name + "-16 3 500 ns/op 13000000 B/op 1590 allocs/op",
+    "BenchmarkOther-16 3 200 ns/op 100 B/op 2 allocs/op",
+  ].join("\n"));
+  const stable = parseBenchText(name + " 20 490 ns/op 8460000 B/op 1574 allocs/op");
+  const merged = replaceBenchSample(original, name, stable);
+  assert.deepEqual(merged.get(name), stable.get(name));
+  assert.deepEqual(merged.get("BenchmarkOther"), original.get("BenchmarkOther"));
+  assert.deepEqual(replaceBenchSample(original, name, new Map()), original);
+  assert.equal(replaceBenchSample(new Map(), name, new Map()).size, 0);
+});
 
 test("selectBenchPackages maps changed core paths to affected benchmark packages", () => {
   assert.deepEqual(selectBenchPackages(["README.md", "web/src/App.tsx", "internal/friends/client.go"]), []);
