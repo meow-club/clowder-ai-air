@@ -728,3 +728,101 @@ func TestWorksGalleryPreexistingVersionDirSurvivesFailedPublish(t *testing.T) {
 		}
 	}
 }
+
+// TestWorksGalleryCancelAfterRenameRollsBackSnapshot proves that cancelling the
+// request after the snapshot directory has been renamed into place (but before the
+// SQLite transaction commits) removes the orphaned version dir, so the same gallery
+// can be republished cleanly (SE P1 regression):
+//   - v2 cancelled after rename: DB stays at v1, v2 is emptied, retry succeeds 201;
+//   - v1 cancelled after rename: the freshly created work dir is removed, no empty
+//     work dir is left behind.
+func TestWorksGalleryCancelAfterRenameRollsBackSnapshot(t *testing.T) {
+	t.Parallel()
+	srv, st, eng, _, _ := newAttachmentTestServer(t)
+	worksRoot, err := eng.WorksRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(ctx context.Context, slug string) (workPublication, error) {
+		pub, _, err := srv.publishWorkGallery(ctx, workPublishInput{
+			Root:   worksRoot,
+			Slug:   slug,
+			Silent: true,
+			Files: []workUploadFile{
+				{FileName: "a.png", File: bytes.NewReader(pngBytes("a"))},
+				{FileName: "b.gif", File: bytes.NewReader(gifBytes("b"))},
+			},
+		})
+		return pub, err
+	}
+
+	// v1 cancelled right after rename: no work dir must survive and DB must have no row.
+	v1Ctx, v1Cancel := context.WithCancel(context.Background())
+	defer v1Cancel()
+	srv.osHooks.workSnapshotRename = func(oldPath, newPath string) error {
+		renameErr := os.Rename(oldPath, newPath)
+		if renameErr == nil && filepath.Base(newPath) == "v1" {
+			v1Cancel()
+		}
+		return renameErr
+	}
+	if _, err := publish(v1Ctx, "cancel-after-rename-v1"); err == nil {
+		t.Fatal("expected v1 publish to fail when cancelled after rename")
+	}
+	srv.osHooks.workSnapshotRename = nil
+
+	if _, err := st.GetWork(context.Background(), "cancel-after-rename-v1"); err == nil {
+		t.Fatal("cancelled v1 publish must not commit a work record")
+	}
+	rootEntries, err := os.ReadDir(worksRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rootEntries {
+		if strings.HasPrefix(e.Name(), "wk_") {
+			t.Fatalf("cancelled v1 publish left work dir %s behind", e.Name())
+		}
+		if strings.HasPrefix(e.Name(), ".gallery-") || strings.HasPrefix(e.Name(), ".upload-") {
+			t.Fatalf("cancelled v1 publish left temp artifact %s", e.Name())
+		}
+	}
+
+	// v2 cancelled right after rename: DB stays at v1, v2 is emptied, retry returns 201.
+	first, err := publish(context.Background(), "cancel-after-rename-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Ctx, v2Cancel := context.WithCancel(context.Background())
+	defer v2Cancel()
+	srv.osHooks.workSnapshotRename = func(oldPath, newPath string) error {
+		renameErr := os.Rename(oldPath, newPath)
+		if renameErr == nil && filepath.Base(newPath) == "v2" {
+			v2Cancel()
+		}
+		return renameErr
+	}
+	if _, err := publish(v2Ctx, "cancel-after-rename-v2"); err == nil {
+		t.Fatal("expected v2 publish to fail when cancelled after rename")
+	}
+	srv.osHooks.workSnapshotRename = nil
+
+	stored, err := st.GetWork(context.Background(), first.Work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.LatestVersion != 1 {
+		t.Fatalf("DB version after cancelled v2=%d want 1", stored.LatestVersion)
+	}
+	v2Dir := filepath.Join(worksRoot, first.Work.ID, "v2")
+	if _, statErr := os.Stat(v2Dir); !os.IsNotExist(statErr) {
+		entries, _ := os.ReadDir(v2Dir)
+		t.Fatalf("cancelled v2 left snapshot dir %s (entries=%d)", v2Dir, len(entries))
+	}
+	retry, err := publish(context.Background(), "cancel-after-rename-v2")
+	if err != nil {
+		t.Fatalf("retry publish after cancelled v2 failed: %v", err)
+	}
+	if retry.Work.LatestVersion != 2 {
+		t.Fatalf("retry version=%d want 2", retry.Work.LatestVersion)
+	}
+}

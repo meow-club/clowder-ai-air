@@ -197,7 +197,12 @@ func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (w
 	// Stage every member under a per-publish staging directory that this publish
 	// exclusively owns, so the final atomic rename moves a complete snapshot into
 	// place and rollback only ever deletes directories created by this publish.
-	var stageDir string
+	// ownedSnapshotDir tracks the directory this publish still owns: the staging dir
+	// before the rename lands, then the newly materialized version dir until the
+	// database transaction commits. A pre-existing version dir is never renamed over
+	// and never recorded here, so rollback can never touch it.
+	var ownedSnapshotDir string
+	var createdWorkDir string
 	work, ver, err := s.store.PublishWork(ctx, store.PublishWorkParams{
 		Slug: slug, Title: title, Kind: store.WorkKindImage,
 		TopicID: topicID, TopicTitle: topicTitle, ProjectName: projectName,
@@ -220,10 +225,11 @@ func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (w
 		if workStatErr != nil && !errors.Is(workStatErr, os.ErrNotExist) {
 			return "", 0, workStatErr
 		}
-		stageDir, err = os.MkdirTemp(in.Root, ".gallery-*")
-		if err != nil {
-			return "", 0, err
+		stageDir, mkTmpErr := os.MkdirTemp(in.Root, ".gallery-*")
+		if mkTmpErr != nil {
+			return "", 0, mkTmpErr
 		}
+		ownedSnapshotDir = stageDir
 		if err := os.Chmod(stageDir, 0o700); err != nil {
 			return "", 0, err
 		}
@@ -246,20 +252,24 @@ func (s *Server) publishWorkGallery(ctx context.Context, in workPublishInput) (w
 				} else {
 					return "", 0, mkErr
 				}
+			} else {
+				createdWorkDir = workDir
 			}
 		}
 		if mvErr := renameFn(stageDir, versionDir); mvErr != nil {
-			if !workDirExisted {
-				_ = procutil.Remove(workDir)
-			}
 			return "", 0, mvErr
 		}
-		stageDir = ""
+		// The rename consumed the staging dir; ownership of the cleanup target moves
+		// atomically to the version dir until PublishWork commits (or rolls back).
+		ownedSnapshotDir = versionDir
 		return filepath.ToSlash(filepath.Join(relDir, cover.fileName)), totalSize, nil
 	})
 	if err != nil {
-		if stageDir != "" {
-			_ = procutil.RemoveAll(stageDir)
+		if ownedSnapshotDir != "" {
+			_ = procutil.RemoveAll(ownedSnapshotDir)
+		}
+		if createdWorkDir != "" {
+			_ = procutil.Remove(createdWorkDir)
 		}
 		if errors.Is(err, store.ErrFieldTooLong) {
 			return workPublication{}, http.StatusBadRequest, err
