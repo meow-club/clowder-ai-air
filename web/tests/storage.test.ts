@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { buildCleanupReceipt, reviewStorageCount, worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -15,7 +15,7 @@ test("batch cleanup includes only visible worktrees with scan credentials", () =
 test("storage combines group, localized name, path and safe cleanup filters without reordering the snapshot", () => {
   const entries = [
     { group: "cli", name: "Gemini", path: "/home/.gemini", category: "gemini", bytes: 1 },
-    { group: "clowder", name: "Logs", path: "/home/server.log.1", category: "logs", cleanTargetId: "id", bytes: 1024 },
+    { group: "clowder", name: "Logs", path: "/home/server.log.1", category: "logs", cleanKind: "rotated_log", cleanTargetId: "id", bytes: 1024 },
   ] as StorageEntry[];
   assert.deepEqual(storageRows(entries, "", " HOME ", false), [entries[1], entries[0]]);
   assert.deepEqual(storageRows(entries, "cli", "", true), []);
@@ -108,7 +108,7 @@ test("shellCleanupCounts distinguishes live removable shells from cached shells"
   assert.equal(activeCleanableStorageCount([staleNoToken]), 0);
   assert.equal(activeCleanableStorageCount([cachedShell]), 0);
   assert.equal(activeCleanableStorageCount([liveShell, cachedShell, staleNoToken]), 1);
-  assert.equal(cleanableStorageCount([staleNoToken]), 1);
+  assert.equal(cleanableStorageCount([staleNoToken]), 0);
 });
 
 test("unmeasured CLI entries disable prioritize and reveal actions", () => {
@@ -130,14 +130,13 @@ test("aggregate reveal selects a usable member and disables unavailable groups",
   assert.equal(canRevealStorage(aggregateStorage([skipped])[0]), false);
 });
 
-test("failed cleanup stays in its filtered position until dismissed", () => {
+test("failed cleanup stays only in all", () => {
   const failed = { group: "worktrees", category: "worktree", name: "feat-a", path: "/work/a", bytes: 0, pathExists: false } as StorageEntry;
-  const remaining = { ...failed, path: "/work/b", bytes: 50, cleanTargetId: "b" };
-  const retained = new Map([[failed.path, 100]]);
+  const remaining = { ...failed, path: "/work/b", bytes: 50, cleanKind: "merged_worktree", cleanTargetId: "b" };
   const entries = [remaining, failed];
-  assert.deepEqual(storageRows(entries, "worktrees", "feat", true, retained), [failed, remaining]);
-  assert.deepEqual(storageRows(entries, "cli", "feat", true, retained), []);
-  assert.deepEqual(storageRows(entries, "worktrees", "other", false, retained), []);
+  assert.deepEqual(storageRows(entries, "worktrees", "feat", false), [remaining, failed]);
+  assert.deepEqual(storageRows(entries, "cli", "feat", true), []);
+  assert.deepEqual(storageRows(entries, "worktrees", "other", false), []);
   assert.deepEqual(storageRows(entries, "worktrees", "feat", true), [remaining]);
   assert.equal(canRevealStorage(failed), false);
   for (const code of ["cleaning_busy", "scanning_busy", "stale_target"]) assert.equal(cleanupReason(code), code);
@@ -157,7 +156,7 @@ test("progress leaves the list intact and unknown sizes never read as zero", () 
   assert.equal(groupSize([{ ...item, sizeState: "complete" }], 0, "?"), "0 B");
 });
 
-test("cached snapshot preserves entries and summary during refresh, blocks reveal, and counts cleanable by cleanKind", () => {
+test("cached snapshot preserves entries and summary during refresh, blocks reveal, and excludes expired credentials", () => {
   const cachedEntry = {
     group: "clowder", name: "Logs", path: "/data/server.log.1", category: "logs",
     cleanKind: "rotated_log", cleanTargetId: "", bytes: 2048, sizeState: "complete",
@@ -166,8 +165,8 @@ test("cached snapshot preserves entries and summary during refresh, blocks revea
     status: "done", cached: true, scannedAt: "2026-12-22T06:00:00Z",
     bytes: 2048, cleanBytes: 2048, files: 1, entries: [cachedEntry],
   } as StorageSnapshot;
-  assert.equal(cleanableStorageCount([cachedEntry]), 1);
-  assert.deepEqual(storageRows([cachedEntry], "", "", true), [cachedEntry]);
+  assert.equal(cleanableStorageCount([cachedEntry]), 0);
+  assert.deepEqual(storageRows([cachedEntry], "", "", true), []);
   assert.equal(canRevealStorage(cachedEntry, true), false);
   assert.equal(canRevealStorage(cachedEntry, false), true);
   const refreshing = storageUpdate(cached, {
@@ -248,7 +247,37 @@ test("idle batch excludes single-only branches and review rows remain sorted by 
   const review = { ...keep, cleanKind: "force_worktree", singleOnly: true };
   const bigger = { ...review, bytes: 23 };
   const entries = [review, keep, { ...keep, singleOnly: true }, bigger];
-  assert.deepEqual(storageRows(entries, "", "", "review"), [bigger, review]);
+  assert.deepEqual(storageRows(entries, "", "", "review"), [bigger, review, entries[2]]);
   assert.deepEqual(mergedWorktrees(entries), [keep]);
   assert.equal(activeCleanableStorageCount(entries), 1);
+});
+
+test("16 worktrees across projects keep open PRs in All and respect scoped cache", () => {
+  const entries = Array.from({ length: 16 }, (_, i) => ({
+    group: "worktrees", projectId: i % 2 ? "plugin" : "main", name: "work-" + i,
+    path: "/repo/" + i, bytes: i, cleanTargetId: i < 12 ? "id" + i : "",
+    cleanKind: i < 5 ? "keep_branch_worktree" : i < 12 ? "force_worktree" : "",
+    singleOnly: i < 12, pr: i < 2 ? { state: "OPEN", number: [232, 5][i] } : undefined,
+  } as StorageEntry));
+  assert.equal(storageRows(entries, "", "", false).length, 16);
+  assert.equal(cleanableStorageCount(entries), 0);
+  assert.equal(reviewStorageCount(entries), 10);
+  assert.deepEqual(storageRows(entries, "", "", "review"), entries.slice(2, 12).reverse());
+  const snap = { cached: true } as StorageSnapshot;
+  const batch = entries.slice(2, 4).map((e, i) => ({ ...e, singleOnly: false, cached: i === 0 ? false : undefined }));
+  assert.deepEqual(mergedWorktrees(batch, snap), [batch[0]]);
+  assert.equal(activeCleanableStorageCount(batch, snap), 1);
+  assert.equal(reviewStorageCount(entries, snap), 0);
+});
+
+test("cleanup receipts count only returned results, including stopped and interrupted runs", () => {
+  const targets = Array.from({ length: 5 }, (_, i) => ({ path: "/repo/" + i, cleanTargetId: String(i) } as StorageEntry));
+  const results = targets.map((e, i) => ({ targetId: e.cleanTargetId, removed: i !== 3 }));
+  for (const done of [0, 3, 4, 5]) {
+    const r = buildCleanupReceipt(targets, results.slice(0, done), 5, !done);
+    assert.equal(r.total, r.removed + r.skipped.length + r.remaining);
+    assert.equal(r.remaining, 5 - done);
+    assert.equal(r.uncertain, !done);
+    assert.deepEqual(r.skipped.map(e => e.path), done >= 4 ? ["/repo/3"] : []);
+  }
 });

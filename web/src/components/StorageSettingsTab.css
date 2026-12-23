@@ -293,6 +293,7 @@
 .storage-picker .fp-pop { max-width: 100%; }
 .storage-empty progress { accent-color: var(--blue); max-width: 100%; }
 
+.storage-receipt { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .storage-segment {
   display: flex;
   height: 32px;
@@ -301,7 +302,7 @@
   border-radius: var(--r-md);
   font-variant-numeric: tabular-nums;
 }
-.storage-segment button { padding: 0 8px; color: var(--ink-3); }
+.storage-segment button { padding: 0 clamp(2px, 1cqw, 8px); color: var(--ink-3); }
 .storage-segment button[aria-pressed="true"] {
   border-radius: var(--r-md);
   background: var(--card);

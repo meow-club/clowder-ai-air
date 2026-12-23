@@ -1,4 +1,4 @@
-import type { StorageEntry, StorageSnapshot } from "./api";
+import type { StorageEntry, StorageSnapshot, WorktreeCleanupResult } from "./api";
 
 type StorageRow = StorageEntry & { canReveal?: boolean };
 
@@ -56,12 +56,36 @@ export function aggregateStorage(entries: StorageEntry[]) {
   return rows;
 }
 
-export function cleanableStorageCount(entries: StorageEntry[]) {
-  return entries.filter(e => Boolean(e.cleanKind) && e.cleanKind !== "force_worktree").length;
+export function isOpenPRWorktree(e: StorageEntry) {
+  return e.group === "worktrees" && e.pr?.state === "OPEN";
 }
 
-export function activeCleanableStorageCount(entries: StorageEntry[], snapshot?: StorageSnapshot): number {
-  return entries.filter(e => Boolean(e.cleanTargetId) && !e.singleOnly && !isEntryCached(e, snapshot)).length;
+export function isCleanableEntry(e: StorageEntry, snap?: StorageSnapshot) {
+  return Boolean(e.cleanKind && e.cleanTargetId && !e.singleOnly && !isOpenPRWorktree(e) && !isEntryCached(e, snap));
+}
+
+export function isReviewEntry(e: StorageEntry, snap?: StorageSnapshot) {
+  return Boolean(e.cleanKind && e.cleanTargetId && e.singleOnly && !isOpenPRWorktree(e) && !isEntryCached(e, snap));
+}
+
+export function cleanableStorageCount(entries: StorageEntry[], snap?: StorageSnapshot) {
+  return entries.filter(e => isCleanableEntry(e, snap)).length;
+}
+
+export const activeCleanableStorageCount = cleanableStorageCount;
+
+export function reviewStorageCount(entries: StorageEntry[], snap?: StorageSnapshot) {
+  return entries.filter(e => isReviewEntry(e, snap)).length;
+}
+
+export function buildCleanupReceipt(targets: StorageEntry[], results: WorktreeCleanupResult[], total = targets.length, uncertain = false) {
+  const names = new Map(targets.map(e => [e.cleanTargetId, e]));
+  const kept = results.filter(r => r.removed && r.branchStatus === "kept")
+    .map(r => ({ name: names.get(r.targetId)?.name ?? "", result: r }));
+  const skipped = results.filter(r => !r.removed).map(r => ({
+    ...r, path: names.get(r.targetId)?.path ?? "", bytes: names.get(r.targetId)?.bytes ?? 0,
+  }));
+  return { total, uncertain, removed: results.length - skipped.length, skipped, kept, remaining: total - results.length };
 }
 
 export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSnapshot): { removable: number; cached: number } {
@@ -75,16 +99,16 @@ export function shellCleanupCounts(entries: StorageEntry[], snapshot?: StorageSn
   return { removable, cached };
 }
 
-export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean | "review", retained?: ReadonlyMap<string, number>) {
+export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean | "review", snap?: StorageSnapshot) {
   const term = query.trim().toLowerCase();
-  return entries.filter(e => (!group || e.group === group) && (!only || retained?.has(e.path) || (only === "review" ? e.cleanKind === "force_worktree" : e.cleanKind !== "force_worktree" && Boolean(e.cleanKind || e.cleanTargetId)))
+  return entries.filter(e => (!group || e.group === group) && (!only || (only === "review" ? isReviewEntry(e, snap) : isCleanableEntry(e, snap)))
     && (!term || [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term))
       || ((e.category === "memory" || e.category === "config") && e.topChildren?.some(c => c.name.toLowerCase().includes(term)))))
-    .sort((a, b) => (retained?.get(b.path) ?? b.bytes) - (retained?.get(a.path) ?? a.bytes));
+    .sort((a, b) => b.bytes - a.bytes);
 }
 
-export function mergedWorktrees(rows: StorageEntry[]) {
-  return rows.filter(e => e.group === "worktrees" && (e.cleanKind === "merged_worktree" || (e.cleanKind === "keep_branch_worktree" && !e.singleOnly)) && e.cleanTargetId && e.projectId);
+export function mergedWorktrees(rows: StorageEntry[], snap?: StorageSnapshot) {
+  return rows.filter(e => e.group === "worktrees" && isCleanableEntry(e, snap) && e.projectId);
 }
 
 export function storageSize(bytes: number) {
