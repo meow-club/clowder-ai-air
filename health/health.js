@@ -3,10 +3,19 @@ const KPI_ICONS = {
   total: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
   tests: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>`,
   testSec: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5"/><path d="M10 2h4"/></svg>`,
+  mass20: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>`,
+  churnRate: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
   bigFiles: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>`,
   reworkRate: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
   fixRate: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
 };
+
+function fmtSignedK(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  const sign = v > 0 ? "+" : "";
+  if (Math.abs(v) >= 1000) return `${sign}${(v / 1000).toFixed(1)}k`;
+  return `${sign}${Math.round(v)}`;
+}
 
 let DATA = INLINE_DATA;
 let AUTHOR_MAP = {};
@@ -84,33 +93,36 @@ const KPI_METRICS = [
     }
   },
   {
-    key: "bigFiles",
-    name: "巨石文件 ≥1k",
+    key: "mass20",
+    name: "扩容质量 · 20提交",
     color: "#d94343",
-    desc: "超过 1,000 行的非测试源码文件数",
-    threshold: 40,
-    thresholdLabel: "40 个红线",
+    desc: "守恒量：近 20 次提交全语言非测试源码净增行数（含 Go/TS/ObjC/JS 等，切文件与换语言均无法规避）",
+    threshold: 12000,
+    thresholdLabel: "12k 爆发线",
     higherIsWorse: true,
-    fmt: v => v === null ? "—" : String(v),
-    fmtShort: v => String(v),
-    fmtDelta: d => (d > 0 ? "+" : "") + d,
-    sub: c => `最大 ${c.maxFile.split("/").pop()} (${c.maxLoc} 行)`
+    allowNegative: true,
+    fmt: v => fmtSignedK(v),
+    fmtShort: v => fmtSignedK(v),
+    fmtDelta: d => fmtSignedK(d),
+    sub: c => `表面积 ${c.surface ?? "—"} (路由 ${c.routes ?? 0} · 表 ${c.tables}) · 改红线 ${c.adrChanges20 ?? 0}`
   },
   {
-    key: "reworkRate",
-    name: "同文件重复修复占比",
+    key: "churnRate",
+    name: "物理短期覆写率",
     color: "#84684c",
-    desc: "近 20 次先序提交中触碰前 20 次已改非测试源码文件的修复提交占比（观察线索，不设惩罚红灯）",
-    neutral: true,
-    fmt: v => v === null || v === undefined ? "—" : v.toFixed(0) + "%",
+    desc: "守恒量：近 20 次提交对 15 次提交内刚改过的非测试源码文件的删改行 ÷ 同期新增行（不看 commit 标题，不被 Squash 洗绿）",
+    threshold: 25,
+    thresholdLabel: "25% 返工线",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : v.toFixed(1) + "%",
     fmtShort: v => (v ?? 0).toFixed(0) + "%",
-    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(0) + "%",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "%",
     sub: c => {
       const debtText = typeof c.codeDebt === "number"
-        ? `业务债务 ${c.codeDebt} · 跳过 ${c.testSkips ?? 0}`
-        : `债务标记 ${c.debt ?? 0}`;
-      const fixObs = typeof c.fixRate === "number" ? `修复 ${c.fixRate.toFixed(0)}%` : "";
-      return fixObs ? `${fixObs} · ${debtText}` : debtText;
+        ? `债务 ${c.codeDebt} · 跳过 ${c.testSkips ?? 0}`
+        : `债务 ${c.debt ?? 0}`;
+      const rwObs = typeof c.reworkRate === "number" ? `标题重复 ${c.reworkRate.toFixed(0)}%` : "";
+      return rwObs ? `${rwObs} · ${debtText}` : debtText;
     }
   }
 ];
@@ -208,19 +220,109 @@ const COMPLEXITY_FACTORS = [
     fmtShort: v => (v ?? 0).toFixed(1) + "%",
     fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(2) + "%",
   },
+  {
+    key: "bigFiles",
+    short: "巨石文件",
+    name: "巨石文件 ≥1k",
+    color: "#d94343",
+    desc: "超过 1,000 行的非测试源码文件数",
+    threshold: 40,
+    thresholdLabel: "40 个红线",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : String(v) + " 个",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
 ];
 
-// Extra table metric for inspector
+// Drill-down conserved physical quantities under "扩容质量" / "短期覆写率"
+const CONSERVED_FACTORS = [
+  {
+    key: "mass20",
+    short: "20提交扩容",
+    name: "近期扩容质量（近 20 提交净增）",
+    color: "#d94343",
+    desc: "近 20 次提交全语言非测试业务源码净增行数（拆文件/换语言均守恒，不被历史总行数稀释）",
+    threshold: 12000,
+    thresholdLabel: "12k 爆发线",
+    higherIsWorse: true,
+    allowNegative: true,
+    fmt: v => fmtSignedK(v),
+    fmtShort: v => fmtSignedK(v),
+    fmtDelta: d => fmtSignedK(d),
+  },
+  {
+    key: "surface",
+    short: "公共表面积",
+    name: "公共表面积（HTTP 路由 + SQLite 表）",
+    color: "#84259c",
+    desc: "后端唯一 HTTP 路由数 + SQLite 表数之和：每增一个常驻接口或表必然 +1，无法通过拆文件隐藏",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : String(v),
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
+  {
+    key: "routes",
+    short: "HTTP 路由",
+    name: "HTTP API 路由总数",
+    color: "#2383e2",
+    desc: "internal/server/* 非测试代码中注册的唯一 HTTP 路由总数（同时覆盖直接 HandleFunc 与路由表）",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : String(v) + " 条",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
+  {
+    key: "churnRate",
+    short: "物理覆写率",
+    name: "物理短期覆写率（近 20 提交）",
+    color: "#84684c",
+    desc: "对近 15 次提交内刚改过文件的删除行数 ÷ 同期新增业务行数（不看 commit 标题，Squash 洗不掉）",
+    threshold: 25,
+    thresholdLabel: "25% 返工线",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : v.toFixed(1) + "%",
+    fmtShort: v => (v ?? 0).toFixed(0) + "%",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(1) + "%",
+  },
+  {
+    key: "adrChanges20",
+    short: "红线/ADR 变动",
+    name: "近 20 提交红线/ADR 变动次数",
+    color: "#c47f17",
+    desc: "近 20 次提交中改动 AGENTS.md 或 docs/ADR.md 的次数（防止规则与安全边界被悄悄放宽）",
+    threshold: 3,
+    thresholdLabel: "3 次留意线",
+    higherIsWorse: true,
+    fmt: v => v === null || v === undefined ? "—" : String(v) + " 次",
+    fmtShort: v => String(Math.round(v)),
+    fmtDelta: d => (d > 0 ? "+" : "") + Math.round(d),
+  },
+];
+
+// Extra metrics for inspector & compare
 const EXTRA_METRICS = {
   tables: {
     key: "tables", name: "SQLite 表数", color: "#84259c", higherIsWorse: true,
     fmt: v => String(v), fmtShort: v => String(v), fmtDelta: d => (d > 0 ? "+" : "") + d
+  },
+  reworkRate: {
+    key: "reworkRate",
+    name: "标题重复修复占比",
+    color: "#84684c",
+    desc: "近 20 次先序提交中触碰前 20 次已改非测试源码文件的修复提交占比（受 Squash 标题影响，仅供参考）",
+    neutral: true,
+    fmt: v => v === null || v === undefined ? "—" : v.toFixed(0) + "%",
+    fmtShort: v => (v ?? 0).toFixed(0) + "%",
+    fmtDelta: d => (d > 0 ? "+" : "") + d.toFixed(0) + "%",
   }
 };
 
 const ALL_METRICS = {
   ...Object.fromEntries(KPI_METRICS.map(m => [m.key, m])),
   ...Object.fromEntries(COMPLEXITY_FACTORS.map(m => [m.key, m])),
+  ...Object.fromEntries(CONSERVED_FACTORS.map(m => [m.key, m])),
   ...EXTRA_METRICS,
   fixRate: {
     key: "fixRate",
@@ -234,6 +336,7 @@ const ALL_METRICS = {
   },
 };
 const FACTOR_KEYS = new Set(COMPLEXITY_FACTORS.map(f => f.key));
+const CONSERVED_KEYS = new Set(CONSERVED_FACTORS.map(f => f.key));
 
 const state = {
   cabin: location.hash === "#perf" ? "perf" : location.hash === "#evo" ? "evo" : "struct",
@@ -1132,12 +1235,14 @@ function renderAll() {
       const b = first[m.key];
       diff = (typeof a === "number" && typeof b === "number") ? Number((a - b).toFixed(2)) : null;
     }
-    const isSel = state.metric === m.key || (m.key === "complexity" && FACTOR_KEYS.has(state.metric));
+    const isSel = state.metric === m.key
+      || (m.key === "complexity" && FACTOR_KEYS.has(state.metric))
+      || (m.key === "mass20" && CONSERVED_KEYS.has(state.metric) && state.metric !== "churnRate");
     const isCmp = state.compare === m.key;
     const warn = m.threshold && curVal !== null && curVal >= m.threshold;
     let railHtml = "";
     if (m.threshold && curVal !== null) {
-      const pct = Math.min(100, Math.max(4, Math.round((curVal / m.threshold) * 100)));
+      const pct = Math.min(100, Math.max(4, Math.round((Math.max(0, curVal) / m.threshold) * 100)));
       const col = warn ? "var(--danger)" : pct >= 78 ? "var(--amber)" : m.color;
       railHtml = `<div class="kpi-rail" title="相对红线 ${m.thresholdLabel}：${pct}%"><div class="kpi-rail-fill" style="width:${pct}%;background:${col};opacity:0.78"></div></div>`;
     } else {
@@ -1177,12 +1282,16 @@ function renderAll() {
     });
   });
 
-  // 2. Complexity factor drill-down bar
+  // 2. Factor drill-down bar (complexity factors OR conserved physical quantities)
   const factorBar = document.getElementById("factorBar");
-  const showFactors = FACTOR_KEYS.has(state.metric);
-  factorBar.classList.toggle("is-show", showFactors);
-  if (showFactors) {
-    factorBar.innerHTML = COMPLEXITY_FACTORS.map(f => {
+  const activeFactors = FACTOR_KEYS.has(state.metric)
+    ? COMPLEXITY_FACTORS
+    : CONSERVED_KEYS.has(state.metric)
+      ? CONSERVED_FACTORS
+      : null;
+  factorBar.classList.toggle("is-show", Boolean(activeFactors));
+  if (activeFactors) {
+    factorBar.innerHTML = activeFactors.map(f => {
       const active = state.metric === f.key;
       return `
         <button class="factor-btn ${active ? "is-active" : ""}" data-factor="${f.key}">
@@ -1256,19 +1365,24 @@ function drawHeroChart(list, m1, m2) {
 
   let min1 = Math.min(...valid1.map(p => p.v));
   let max1 = Math.max(...valid1.map(p => p.v));
+  if (m1.allowNegative) {
+    min1 = Math.min(min1, 0);
+    max1 = Math.max(max1, 0);
+  }
   if (m1.threshold) {
     max1 = Math.max(max1, m1.threshold * 1.04);
-    min1 = Math.min(min1, m1.threshold * 0.96);
+    min1 = Math.min(min1, m1.allowNegative ? min1 : m1.threshold * 0.96);
   }
   if (min1 === max1) { min1 -= 0.5; max1 += 0.5; }
   const padY1 = (max1 - min1) * 0.13;
-  min1 = Math.max(0, min1 - padY1);
+  min1 = m1.allowNegative ? (min1 - padY1) : Math.max(0, min1 - padY1);
   max1 = max1 + padY1;
   const y1At = v => padT + innerH - ((v - min1) / (max1 - min1)) * innerH;
+  const baseLineY1 = m1.allowNegative && min1 < 0 && max1 > 0 ? y1At(0) : (padT + innerH);
 
   const validPts1 = valid1.map(p => ({ ...p, x: xAt(p.c, p.idx), y: y1At(p.v) }));
   const linePath1 = validPts1.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-  const areaPath1 = `${linePath1} L${validPts1[validPts1.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)} L${validPts1[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
+  const areaPath1 = `${linePath1} L${validPts1[validPts1.length - 1].x.toFixed(1)},${baseLineY1.toFixed(1)} L${validPts1[0].x.toFixed(1)},${baseLineY1.toFixed(1)} Z`;
 
   const ptByLocal = list.map((c, idx) => {
     const x = xAt(c, idx);
@@ -1285,7 +1399,7 @@ function drawHeroChart(list, m1, m2) {
       max2 = Math.max(...valid2.map(p => p.v));
       if (min2 === max2) { min2 -= 0.5; max2 += 0.5; }
       const padY2 = (max2 - min2) * 0.13;
-      min2 = Math.max(0, min2 - padY2);
+      min2 = m2.allowNegative ? (min2 - padY2) : Math.max(0, min2 - padY2);
       max2 = max2 + padY2;
       const y2At = v => padT + innerH - ((v - min2) / (max2 - min2)) * innerH;
       linePath2 = valid2.map((p, i) => `${i === 0 ? "M" : "L"}${xAt(p.c, p.idx).toFixed(1)},${y2At(p.v).toFixed(1)}`).join(" ");
@@ -1318,9 +1432,13 @@ function drawHeroChart(list, m1, m2) {
   }
 
   let threshHtml = "";
+  if (m1.allowNegative && min1 < 0 && max1 > 0) {
+    const zy = y1At(0);
+    threshHtml += `<line x1="${padL}" y1="${zy.toFixed(1)}" x2="${W - padR}" y2="${zy.toFixed(1)}" stroke="${axisInk}" stroke-width="1" stroke-dasharray="3,3" opacity="0.5" />`;
+  }
   if (m1.threshold && m1.threshold >= min1 && m1.threshold <= max1) {
     const ty = y1At(m1.threshold);
-    threshHtml = `
+    threshHtml += `
       <line x1="${padL}" y1="${ty.toFixed(1)}" x2="${W - padR}" y2="${ty.toFixed(1)}" stroke="#d94343" stroke-width="1.2" stroke-dasharray="5,4" opacity="0.72" />
       <rect x="${W - padR - 88}" y="${(ty - 19).toFixed(1)}" width="86" height="16" rx="4" fill="rgba(217,67,67,0.12)" />
       <text x="${W - padR - 45}" y="${(ty - 7).toFixed(1)}" text-anchor="middle" fill="#d94343" font-size="10.5" font-weight="600">${m1.thresholdLabel}</text>
@@ -1335,12 +1453,15 @@ function drawHeroChart(list, m1, m2) {
       dotsHtml += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.6" fill="${a.color}" stroke="${pinBg}" stroke-width="1.4" opacity="${dim}" />`;
     }
   } else {
+    const showAdrMarks = CONSERVED_KEYS.has(m1.key);
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
       const a = AUTHOR_MAP[c.a] || { color: "#888" };
       const pt = ptByLocal[i];
       if (pt.y === null) continue;
-      if (state.authorFilter && c.a === state.authorFilter) {
+      if (showAdrMarks && c.adrChanged) {
+        dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.2" fill="#d94343" stroke="${pinBg}" stroke-width="1.5"><title>改动了 AGENTS.md / docs/ADR.md</title></circle>`;
+      } else if (state.authorFilter && c.a === state.authorFilter) {
         dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.2" fill="${a.color}" stroke="${pinBg}" stroke-width="1.2" />`;
       } else if (i > 0 && m1.higherIsWorse && c[m1.key] < list[i - 1][m1.key] && (m1.key === "complexity" ? list[i - 1].complexity - c.complexity >= 0.02 : true)) {
         dotsHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.2" fill="#0f7b6c" stroke="${pinBg}" stroke-width="1.2" />`;
@@ -1558,7 +1679,18 @@ function drawHeroChart(list, m1, m2) {
       : null;
 
     let extraRows = "";
-    if (FACTOR_KEYS.has(m1.key)) {
+    if (CONSERVED_KEYS.has(m1.key)) {
+      const bn = c.bizNet ?? c.net;
+      const flags = [];
+      if (c.adrChanged) flags.push("改红线/ADR");
+      if (c.innerFixes > 0) flags.push(`内含 ${c.innerFixes} fix`);
+      extraRows = `
+        <div class="tt-kv"><span class="tt-k">本次业务净增</span><span class="tt-v mono" style="color:${bn >= 800 ? "var(--danger-ink)" : bn >= 0 ? "var(--blue-ink)" : "var(--green-ink)"}">${fmtSignedK(bn)} 行 (20次 ${fmtSignedK(c.mass20)})</span></div>
+        <div class="tt-kv"><span class="tt-k">公共表面积</span><span class="tt-v mono">${c.surface ?? "—"} (路由 ${c.routes ?? 0} · 表 ${c.tables})</span></div>
+        <div class="tt-kv"><span class="tt-k">物理短期覆写</span><span class="tt-v mono">${(c.churnRate ?? 0).toFixed(1)}% (标题重复 ${(c.reworkRate ?? 0).toFixed(0)}%)</span></div>
+        <div class="tt-kv"><span class="tt-k">审校线索</span><span class="tt-v mono">${flags.length ? flags.join(" · ") : "无特殊触发"}</span></div>
+      `;
+    } else if (FACTOR_KEYS.has(m1.key)) {
       extraRows = `
         <div class="tt-kv"><span class="tt-k">加权文件 / 规则</span><span class="tt-v mono">${c.wFileLoc}行 / ${c.bootKB}KB</span></div>
         <div class="tt-kv"><span class="tt-k">长函数 / 净耦合</span><span class="tt-v mono">${c.longFuncs}${c.webLongFuncs !== undefined ? ` (Go ${c.goLongFuncs}+Web ${c.webLongFuncs})` : ""} / ${c.coupling}${c.webCoupling !== undefined ? ` (Go ${c.goCoupling}+Web ${c.webCoupling})` : (c.totalCoupling ? ` (总${c.totalCoupling})` : "")}</span></div>
@@ -1612,13 +1744,12 @@ function renderInspector(list) {
   const repoBase = `https://github.com/${DATA.repo}`;
   const inspList = [
     ALL_METRICS.complexity,
-    ALL_METRICS.wFileLoc,
-    ALL_METRICS.dupRate,
+    ALL_METRICS.mass20,
+    ALL_METRICS.surface,
+    ALL_METRICS.churnRate,
     ALL_METRICS.total,
     ALL_METRICS.tests,
     ALL_METRICS.bigFiles,
-    ALL_METRICS.tables,
-    ALL_METRICS.reworkRate,
   ];
 
   if (state.brush) {
@@ -1626,7 +1757,20 @@ function renderInspector(list) {
     const c1 = DATA.commits[state.brush.endGlobalIdx];
     const slice = DATA.commits.slice(state.brush.startGlobalIdx + 1, state.brush.endGlobalIdx + 1);
     const byAuthor = {};
-    slice.forEach(c => { byAuthor[c.a] = (byAuthor[c.a] || 0) + 1; });
+    let spanBizNet = 0, spanAdr = 0, spanInnerFix = 0;
+    slice.forEach(c => {
+      byAuthor[c.a] = (byAuthor[c.a] || 0) + 1;
+      spanBizNet += (c.bizNet ?? c.net ?? 0);
+      if (c.adrChanged) spanAdr++;
+      spanInnerFix += (c.innerFixes || 0);
+    });
+    const dRoutes = (c1.routes ?? 0) - (c0.routes ?? 0);
+    const spanSignals = [
+      `<span class="badge ${spanBizNet >= 2000 ? "badge-red" : spanBizNet < 0 ? "badge-green" : "badge-blue"} mono">业务净增 ${fmtSignedK(spanBizNet)}</span>`,
+      dRoutes !== 0 ? `<span class="badge ${dRoutes > 0 ? "badge-amber" : "badge-green"} mono">路由 ${dRoutes > 0 ? "+" : ""}${dRoutes}</span>` : "",
+      spanAdr > 0 ? `<span class="badge badge-red mono">改红线 ${spanAdr} 次</span>` : "",
+      spanInnerFix > 0 ? `<span class="badge badge-amber mono">内含 ${spanInnerFix} fix</span>` : "",
+    ].filter(Boolean).join("");
     const authorChips = Object.entries(byAuthor)
       .sort((a, b) => b[1] - a[1])
       .map(([aid, cnt]) => `<span style="display:inline-flex;align-items:center;gap:5px;">${avatarHtml(aid, "av-sm")}<span class="num" style="font-size:12px;">${escapeHtml(AUTHOR_MAP[aid].name)} ${cnt} 次</span></span>`)
@@ -1637,13 +1781,14 @@ function renderInspector(list) {
         <span class="insp-title mono">
           <a href="${repoBase}/compare/${c0.hash}...${c1.hash}" target="_blank" rel="noopener">#${c0.i} (${c0.h}) → #${c1.i} (${c1.h}) · 共 ${slice.length} 次提交 ↗</a>
         </span>
+        ${spanSignals}
         <div style="display:flex;align-items:center;gap:10px;">${authorChips}</div>
         <button class="pill-btn" id="clearBrush">清除框选</button>
       </div>
       <div class="insp-deltas">
         ${inspList.map(m => {
           const v0 = c0[m.key], v1 = c1[m.key];
-          const d = (v0 !== null && v1 !== null) ? Number((v1 - v0).toFixed(2)) : null;
+          const d = (v0 !== null && v0 !== undefined && v1 !== null && v1 !== undefined) ? Number((v1 - v0).toFixed(2)) : null;
           return `<div class="delta-chip"><span class="dk">${m.short || m.name}</span><span class="dv mono">${m.fmt(v0)} → ${m.fmt(v1)}</span>${deltaBadge(m, d)}</div>`;
         }).join("")}
       </div>
@@ -1671,6 +1816,14 @@ function renderInspector(list) {
   const ciLink = c.ciRunId
     ? `<a class="badge badge-amber mono" href="${repoBase}/actions/runs/${c.ciRunId}" target="_blank" rel="noopener" title="${ciPartial ? "部分采集，点击查看 GitHub Actions 日志" : "查看 GitHub Actions 实测日志"}">CI ${ciBadgeVal} ↗</a>`
     : "";
+  const dRoutesSingle = (c.routes ?? 0) - (prev.routes ?? 0);
+  const singleBizNet = c.bizNet ?? c.net ?? 0;
+  const singleSignals = [
+    c.adrChanged ? `<span class="badge badge-red mono" title="本次提交改动了 AGENTS.md 或 docs/ADR.md">改红线/ADR</span>` : "",
+    singleBizNet >= 800 ? `<span class="badge badge-amber mono" title="单次非测试业务代码净增 ≥800 行，建议独立语义审校">大净增 ${fmtSignedK(singleBizNet)}</span>` : "",
+    dRoutesSingle >= 2 ? `<span class="badge badge-amber mono" title="单次新增 ≥2 条 HTTP 路由">+${dRoutesSingle} 路由</span>` : "",
+    c.innerFixes > 0 ? `<span class="badge badge-amber mono" title="Squash 提交正文包含 fix 子提交记录">内含 ${c.innerFixes} fix</span>` : "",
+  ].filter(Boolean).join("");
 
   el.innerHTML = `
     <div class="insp-head">
@@ -1680,6 +1833,7 @@ function renderInspector(list) {
       <a class="insp-title" href="${repoBase}/commit/${c.hash}" target="_blank" rel="noopener">${escapeHtml(c.s)}</a>
       <span class="badge ${c.net < 0 ? "badge-green" : "badge-blue"} mono">+${c.add} / -${c.del}</span>
       <span class="badge badge-neutral mono">${c.files} 文件 · 工作集 ${c.wsKB} KB</span>
+      ${singleSignals}
       ${ciLink}
       <div class="insp-nav">
         <button class="icon-btn" id="prevCommit" ${state.selectedIdx <= minGlobal ? "disabled" : ""} title="上一条 commit (←)">
@@ -1694,7 +1848,7 @@ function renderInspector(list) {
       ${inspList.map(m => {
         const curV = c[m.key];
         const prevV = prev[m.key];
-        const d = (curV !== null && prevV !== null) ? Number((curV - prevV).toFixed(2)) : null;
+        const d = (curV !== null && curV !== undefined && prevV !== null && prevV !== undefined) ? Number((curV - prevV).toFixed(2)) : null;
         return `<div class="delta-chip"><span class="dk">${m.short || m.name}</span><span class="dv mono">${m.fmt(curV)}</span>${deltaBadge(m, d)}</div>`;
       }).join("")}
     </div>
@@ -1746,6 +1900,59 @@ function renderBottomTables(list) {
         </a>
       `;
     }).join("");
+  } else if (state.leftTab === "subsystems") {
+    const scopeSlice = state.brush
+      ? DATA.commits.slice(state.brush.startGlobalIdx + 1, state.brush.endGlobalIdx + 1)
+      : list;
+    const scopeLabel = state.brush
+      ? `框选 #${DATA.commits[state.brush.startGlobalIdx].i}→#${DATA.commits[state.brush.endGlobalIdx].i}`
+      : `当前窗口（近 ${list.length} 提交）`;
+    const subMap = new Map();
+    let totalBizDelta = 0;
+    for (const c of scopeSlice) {
+      totalBizDelta += (c.bizNet ?? c.net ?? 0);
+      if (!c.modDelta) continue;
+      for (const [sub, dv] of Object.entries(c.modDelta)) {
+        subMap.set(sub, (subMap.get(sub) || 0) + dv);
+      }
+    }
+    const curLocs = DATA.subsystemLocs || {};
+    const items = [...subMap.entries()]
+      .filter(([, dv]) => dv !== 0)
+      .map(([sub, dv]) => {
+        const cur = curLocs[sub] || 0;
+        const base = Math.max(0, cur - dv);
+        const pct = base >= 50 ? Math.round((dv / base) * 100) : null;
+        return { sub, dv, cur, pct };
+      })
+      .sort((a, b) => (b.dv > 0 ? b.dv : -1e9 + b.dv) - (a.dv > 0 ? a.dv : -1e9 + a.dv))
+      .slice(0, 12);
+    const maxAbs = Math.max(1, ...items.map(x => Math.abs(x.dv)));
+    leftSub.textContent = `${scopeLabel} · 全语言业务净增 ${fmtSignedK(totalBizDelta)} 行`;
+    if (items.length === 0) {
+      leftBody.innerHTML = `<div class="clean-row" style="color:var(--ink-3);font-size:12.5px;">该区间无显著子系统增量（单次变化 ≥20 行）</div>`;
+    } else {
+      leftBody.innerHTML = items.map(it => {
+        const pctBar = Math.max(4, Math.round((Math.abs(it.dv) / maxAbs) * 100));
+        const isGrow = it.dv > 0;
+        const kind = it.sub.startsWith("web/") ? "Web" : it.sub.startsWith("cmd/") ? "Cmd" : it.sub.startsWith("scripts/") ? "Tool" : "Go";
+        const badgeCls = kind === "Web" ? "badge-purple" : kind === "Cmd" ? "badge-amber" : "badge-blue";
+        const barCol = !isGrow ? "var(--green-ink)" : it.dv >= 1500 ? "var(--danger)" : "var(--amber)";
+        const pctTxt = it.pct !== null ? ` (${it.pct > 0 ? "+" : ""}${it.pct}%)` : "";
+        const href = `${repoBase}/tree/${DATA.branch || "main"}/${encodeURI(it.sub)}`;
+        return `
+          <a class="clean-row" href="${href}" target="_blank" rel="noopener" title="当前总计 ${it.cur.toLocaleString("zh-CN")} 行">
+            <span class="badge ${badgeCls}">${kind}</span>
+            <div class="file-main">
+              <span class="file-path">${escapeHtml(it.sub)}</span>
+              <span class="file-sym">现 ${it.cur.toLocaleString("zh-CN")} 行</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pctBar}%;background:${barCol}"></div></div>
+            <span class="loc-num mono" style="color:${!isGrow ? "var(--green-ink)" : it.dv >= 1500 ? "var(--danger-ink)" : "var(--ink-strong)"}">${it.dv > 0 ? "+" : ""}${it.dv.toLocaleString("zh-CN")}${pctTxt}</span>
+          </a>
+        `;
+      }).join("");
+    }
   } else if (state.leftTab === "duplicates") {
     const dups = (DATA.topDuplicates || []).slice(0, 12);
     const maxDup = dups[0]?.dupLines || 1;
