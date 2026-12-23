@@ -1,4 +1,5 @@
 import type { LibraryMCPServer } from "../../lib/api";
+import { tr } from "../../lib/i18n.ts";
 import { editLibraryScope } from "../../lib/librarySelection.ts";
 
 export type McpEditableField =
@@ -136,7 +137,10 @@ export function parseKVLinesStrict(raw: string, fieldLabel = "KV"): ParseKVResul
         return {
           ok: false,
           line: lineNo,
-          error: `${fieldLabel} 第 ${lineNo} 行歧义：以 # 开头但包含 "="，无法判断是注释还是键值对。`,
+          error: tr(
+            `${fieldLabel} 第 ${lineNo} 行歧义：以 # 开头但包含 "="，无法判断是注释还是键值对。`,
+            `${fieldLabel} line ${lineNo} is ambiguous: starts with # and contains "=", cannot tell whether it is a comment or a key-value pair.`,
+          ),
         };
       }
       continue;
@@ -146,7 +150,10 @@ export function parseKVLinesStrict(raw: string, fieldLabel = "KV"): ParseKVResul
       return {
         ok: false,
         line: lineNo,
-        error: `${fieldLabel} 第 ${lineNo} 行缺少 "="（暂不支持多行值，请使用单行 KEY=VALUE）。`,
+        error: tr(
+          `${fieldLabel} 第 ${lineNo} 行缺少 "="（暂不支持多行值，请使用单行 KEY=VALUE）。`,
+          `${fieldLabel} line ${lineNo} is missing "=" (multiline values are not supported; use single-line KEY=VALUE).`,
+        ),
       };
     }
     const key = line.slice(0, eq);
@@ -154,21 +161,30 @@ export function parseKVLinesStrict(raw: string, fieldLabel = "KV"): ParseKVResul
       return {
         ok: false,
         line: lineNo,
-        error: `${fieldLabel} 第 ${lineNo} 行键名不能为空。`,
+        error: tr(
+          `${fieldLabel} 第 ${lineNo} 行键名不能为空。`,
+          `${fieldLabel} line ${lineNo} has an empty key.`,
+        ),
       };
     }
     if (key !== key.trim()) {
       return {
         ok: false,
         line: lineNo,
-        error: `${fieldLabel} 第 ${lineNo} 行键名首尾包含空白字符，请去掉空白后重试。`,
+        error: tr(
+          `${fieldLabel} 第 ${lineNo} 行键名首尾包含空白字符，请去掉空白后重试。`,
+          `${fieldLabel} line ${lineNo} has leading or trailing whitespace in the key; remove it and retry.`,
+        ),
       };
     }
     if (Object.prototype.hasOwnProperty.call(out, key)) {
       return {
         ok: false,
         line: lineNo,
-        error: `${fieldLabel} 第 ${lineNo} 行存在重复键名 "${key}"。`,
+        error: tr(
+          `${fieldLabel} 第 ${lineNo} 行存在重复键名 "${key}"。`,
+          `${fieldLabel} line ${lineNo} has duplicate key "${key}".`,
+        ),
       };
     }
     defineOwnKV(out, key, line.slice(eq + 1));
@@ -215,7 +231,7 @@ export function resolveMcpServerPayload(
 ): ResolveMcpPayloadResult {
   if (!form.editingName || !existing) {
     if (form.transport === "stdio") {
-      const envRes = parseKVLinesStrict(form.envText, "环境变量");
+      const envRes = parseKVLinesStrict(form.envText, tr("环境变量", "Environment"));
       if (!envRes.ok) {
         return { ok: false, field: "env", line: envRes.line, error: envRes.error };
       }
@@ -241,7 +257,7 @@ export function resolveMcpServerPayload(
         },
       };
     }
-    const hdrRes = parseKVLinesStrict(form.headersText, "请求头");
+    const hdrRes = parseKVLinesStrict(form.headersText, tr("请求头", "Headers"));
     if (!hdrRes.ok) {
       return { ok: false, field: "headers", line: hdrRes.line, error: hdrRes.error };
     }
@@ -291,7 +307,7 @@ export function resolveMcpServerPayload(
         ? [...existing.args]
         : undefined;
     if (dirty.env || switchedFamily) {
-      const envRes = parseKVLinesStrict(form.envText, "环境变量");
+      const envRes = parseKVLinesStrict(form.envText, tr("环境变量", "Environment"));
       if (!envRes.ok) {
         return { ok: false, field: "env", line: envRes.line, error: envRes.error };
       }
@@ -311,7 +327,7 @@ export function resolveMcpServerPayload(
     }
     payload.url = dirty.url || switchedFamily ? form.url.trim() : existing.url;
     if (dirty.headers || switchedFamily) {
-      const hdrRes = parseKVLinesStrict(form.headersText, "请求头");
+      const hdrRes = parseKVLinesStrict(form.headersText, tr("请求头", "Headers"));
       if (!hdrRes.ok) {
         return { ok: false, field: "headers", line: hdrRes.line, error: hdrRes.error };
       }

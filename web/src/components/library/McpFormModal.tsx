@@ -49,8 +49,8 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
   const nonLosslessEnv = hasNonLosslessKV(existing?.env);
   const nonLosslessHeaders = hasNonLosslessKV(existing?.headers);
   const readOnlyHint = L(
-    "含多行或特殊原始键值，行格式无法无损编辑，已设为只读；如需修改请直接编辑原始配置文件。",
-    "Contains multiline or special raw values that cannot be edited losslessly in line format, so this field is read-only; edit the raw config file directly to change it.",
+    "此字段只读，可复制。保存其他修改时会保留原值。",
+    "This field is read-only and copyable. Saving other changes preserves the original value.",
   );
 
   if (form.transport === "stdio") {
@@ -77,7 +77,11 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             }}
             placeholder={"-y\nchrome-devtools-mcp@latest"}
           />
-          {multilineArgs && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
+          {multilineArgs && (
+            <div className="lib-banner is-warn" style={{ marginTop: 4 }}>
+              <span>{readOnlyHint}</span>
+            </div>
+          )}
         </div>
         <div className="lib-field">
           <label>{L("环境变量（每行 KEY=VALUE）", "Environment (KEY=VALUE per line)")}</label>
@@ -91,7 +95,11 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
             }}
             placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
           />
-          {nonLosslessEnv && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
+          {nonLosslessEnv && (
+            <div className="lib-banner is-warn" style={{ marginTop: 4 }}>
+              <span>{readOnlyHint}</span>
+            </div>
+          )}
         </div>
       </>
     );
@@ -119,7 +127,11 @@ function McpTransportFields({ form, existing, patchForm }: McpTransportFieldsPro
           }}
           placeholder="Authorization=Bearer ${TOKEN}"
         />
-        {nonLosslessHeaders && <div className="lib-field-hint is-warn">{readOnlyHint}</div>}
+        {nonLosslessHeaders && (
+          <div className="lib-banner is-warn" style={{ marginTop: 4 }}>
+            <span>{readOnlyHint}</span>
+          </div>
+        )}
       </div>
     </>
   );

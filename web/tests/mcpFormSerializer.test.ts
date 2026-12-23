@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { LibraryMCPServer } from "../src/lib/api";
+import { setActiveLocale } from "../src/lib/i18n.ts";
 import {
   buildMcpFormState,
   formatKVLines,
@@ -197,4 +198,35 @@ test("switching transport clears fields from the previous transport family", () 
   assert.equal(resolved.payload.startupTimeout, existing.startupTimeout);
   assert.equal(resolved.payload.callTimeout, existing.callTimeout);
   assert.equal(resolved.payload.routeMode, existing.routeMode);
+});
+
+test("parseKVLinesStrict and resolveMcpServerPayload localize error messages in English", () => {
+  setActiveLocale("en");
+  try {
+    const cases: { input: string; line: number; pattern: RegExp }[] = [
+      { input: "PRIVATE_KEY=line1\nline2", line: 2, pattern: /line 2 is missing "="/ },
+      { input: "#X-Key=val", line: 1, pattern: /line 1 is ambiguous/ },
+      { input: "=val", line: 1, pattern: /line 1 has an empty key/ },
+      { input: "KEY =val", line: 1, pattern: /leading or trailing whitespace/ },
+      { input: "DUP=1\nDUP=2", line: 2, pattern: /duplicate key "DUP"/ },
+    ];
+    for (const tc of cases) {
+      const res = parseKVLinesStrict(tc.input, "Environment");
+      assert.equal(res.ok, false);
+      assert.equal(res.line, tc.line);
+      assert.match(res.error, tc.pattern);
+      assert.doesNotMatch(res.error, /[\u4e00-\u9fff]/);
+    }
+
+    const createRes = resolveMcpServerPayload({
+      ...buildMcpFormState("new"),
+      name: "en-srv",
+      command: "npx",
+      envText: "A=1\nBAD",
+    });
+    assert.equal(createRes.ok, false);
+    assert.match(createRes.error, /^Environment line 2 is missing "="/);
+  } finally {
+    setActiveLocale("zh-CN");
+  }
 });
