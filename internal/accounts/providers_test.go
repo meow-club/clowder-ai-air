@@ -144,8 +144,8 @@ func TestAPIProviderSyncIncrementalAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddProviderKey: %v", err)
 	}
-	if len(dsProv.Keys) != 2 || !dsProv.Keys[1].Active || dsProv.Keys[0].Active {
-		t.Fatalf("expected 2nd key active, got %+v", dsProv.Keys)
+	if len(dsProv.Keys) != 2 || !dsProv.Keys[0].Active || dsProv.Keys[1].Active {
+		t.Fatalf("expected active key pinned first, got %+v", dsProv.Keys)
 	}
 	dshEnv, _ = os.ReadFile(filepath.Join(m.dshHomeFn(), ".env"))
 	if !strings.Contains(string(dshEnv), "DEEPSEEK_API_KEY=sk-ds-second-3333") {
@@ -153,7 +153,7 @@ func TestAPIProviderSyncIncrementalAndCleanup(t *testing.T) {
 	}
 
 	// 4. Test independent member runtime binding via provkey:<providerId>:<keyId> (using the non-active 1st key!)
-	firstKeyBinding := dsProv.Keys[0].BindingID
+	firstKeyBinding := dsProv.Keys[1].BindingID
 	prepDSH, err := m.PrepareAccountRuntime(ctx, AdapterDeepSeek, firstKeyBinding)
 	if err != nil {
 		t.Fatalf("PrepareAccountRuntime deepseek provkey: %v", err)

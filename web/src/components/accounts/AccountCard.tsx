@@ -1,4 +1,5 @@
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import type { ReactNode } from "react";
 import type { AccountView, AdapterAccountCapability, Agent } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { quotaTime } from "../../lib/quotaDisplay";
@@ -27,6 +28,7 @@ export interface AccountCardProps {
   onCommitAlias: (acc: AccountView, nextAlias: string) => Promise<boolean>;
   onToggleInPool: (acc: AccountView) => Promise<void>;
   onDelete: (acc: AccountView) => Promise<boolean>;
+  reorderGrip?: ReactNode;
 }
 
 function AccountCardIdentity({
@@ -74,7 +76,7 @@ function AccountCardIdentity({
 
 function AccountCardActions({
   acc, boundAgents, busySwitchId, refreshing, expanded,
-  onReauth, onSwitch, onRefreshOne, onToggleManage,
+  onReauth, onSwitch, onRefreshOne, onToggleManage, reorderGrip,
 }: {
   acc: AccountView;
   boundAgents: Agent[];
@@ -85,6 +87,7 @@ function AccountCardActions({
   onSwitch: (id: string) => void;
   onRefreshOne: (id: string) => void;
   onToggleManage: () => void;
+  reorderGrip?: ReactNode;
 }) {
   const { L } = useI18n();
   return (
@@ -145,6 +148,7 @@ function AccountCardActions({
       >
         <SlidersHorizontal size={13} />
       </button>
+      {reorderGrip}
     </div>
   );
 }
@@ -219,7 +223,7 @@ function AccountCardQuotaSection({
 export function AccountCard({
   acc, cap, boundAgents, canFold, isOpen, expanded, busySwitchId, refreshing,
   onToggleFold, onToggleManage, onCloseManage, onSwitch, onRefreshOne, onReauth,
-  onOpenTrend, onCommitAlias, onToggleInPool, onDelete,
+  onOpenTrend, onCommitAlias, onToggleInPool, onDelete, reorderGrip,
 }: AccountCardProps) {
   const { L } = useI18n();
   const sourceText = `${fmtSourceLabel(acc, cap.label)}${
@@ -235,6 +239,7 @@ export function AccountCard({
             acc={acc} boundAgents={boundAgents} busySwitchId={busySwitchId}
             refreshing={refreshing} expanded={expanded} onReauth={onReauth}
             onSwitch={onSwitch} onRefreshOne={onRefreshOne} onToggleManage={onToggleManage}
+            reorderGrip={reorderGrip}
           />
         </div>
 

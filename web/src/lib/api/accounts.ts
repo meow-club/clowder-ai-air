@@ -211,6 +211,12 @@ export const accountsApi = {
       },
     ),
 
+  reorderAccounts: (adapter: string, ids: string[]) =>
+    req<{ snapshot: AccountsSnapshot }>("/api/v1/accounts/order", {
+      method: "PUT",
+      body: JSON.stringify({ adapter, ids }),
+    }),
+
   createAPIProvider: (body: {
     preset: string;
     name?: string;
@@ -285,5 +291,14 @@ export const accountsApi = {
     req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
       `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys/${encodeURIComponent(keyId)}/probe`,
       { method: "POST" },
+    ),
+
+  reorderAPIProviderKeys: (providerId: string, ids: string[]) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys/order`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ ids }),
+      },
     ),
 };

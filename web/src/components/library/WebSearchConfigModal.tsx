@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   type Locale,
@@ -9,6 +9,7 @@ import {
   type WebSearchTestResult,
 } from "../../lib/api";
 import { tr, useI18n } from "../../lib/i18n";
+import { usePointerReorder } from "../../lib/usePointerReorder";
 import {
   getCustomVendors,
   maskSecret,
@@ -135,59 +136,13 @@ function useWebSearchDragReorder(
   sources: ResolvedSource[],
   onCommitOrder: (order: string[]) => void,
 ) {
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
-  const dragStateRef = useRef<{ id: string; fromIndex: number; toIndex: number } | null>(null);
-
-  const handleStartDrag = (e: ReactPointerEvent, id: string, fromIndex: number) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragStateRef.current = { id, fromIndex, toIndex: fromIndex };
-    setDraggingId(id);
-    setDropTargetIndex(fromIndex);
-
-    const onMove = (ev: PointerEvent) => {
-      const container = listRef.current;
-      const cur = dragStateRef.current;
-      if (!container || !cur) return;
-      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-ws-row-id]"));
-      let target = rows.length - 1;
-      for (let i = 0; i < rows.length; i++) {
-        const rect = rows[i].getBoundingClientRect();
-        if (ev.clientY < rect.top + rect.height / 2) {
-          target = i;
-          break;
-        }
-      }
-      if (target !== cur.toIndex) {
-        cur.toIndex = target;
-        setDropTargetIndex(target);
-      }
-    };
-
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      const cur = dragStateRef.current;
-      dragStateRef.current = null;
-      setDraggingId(null);
-      setDropTargetIndex(null);
-      if (cur && cur.fromIndex !== cur.toIndex) {
-        const order = sources.map((s) => s.id);
-        const [moved] = order.splice(cur.fromIndex, 1);
-        order.splice(cur.toIndex, 0, moved);
-        onCommitOrder(order);
-      }
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  };
-
-  return { listRef, draggingId, dropTargetIndex, dragStateRef, handleStartDrag };
+  const itemIds = useMemo(() => sources.map((s) => s.id), [sources]);
+  return usePointerReorder({
+    itemIds,
+    rowSelector: "[data-ws-row-id]",
+    lockedPrefixCount: 0,
+    onCommit: onCommitOrder,
+  });
 }
 
 function appendCustomSourceToConfig(

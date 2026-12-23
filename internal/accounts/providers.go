@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -441,6 +442,12 @@ func (m *Manager) toProviderView(p APIProvider, probes map[string]APIProviderKey
 			Probe:     prPtr,
 		})
 	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		if keys[i].Active != keys[j].Active {
+			return keys[i].Active
+		}
+		return false
+	})
 	targets := map[string]bool{}
 	for k, v := range p.Targets {
 		if v {

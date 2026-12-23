@@ -346,10 +346,7 @@ func (m *Manager) list(ctx context.Context, forceRefresh, snapshot bool) ListSna
 		if views[i].Active != views[j].Active {
 			return views[i].Active
 		}
-		if (views[i].Lapsed == "") != (views[j].Lapsed == "") {
-			return views[i].Lapsed == ""
-		}
-		return strings.ToLower(views[i].Alias) < strings.ToLower(views[j].Alias)
+		return false
 	})
 
 	providerViews := make([]APIProviderView, 0, len(v.Providers))

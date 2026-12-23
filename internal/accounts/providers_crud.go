@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// ErrProviderNotFound is returned when an API provider ID does not exist in the vault.
+var ErrProviderNotFound = errors.New("API provider not found")
+
 func findProviderIdx(providers []APIProvider, id string) int {
 	for i := range providers {
 		if providers[i].ID == id {
@@ -443,4 +446,52 @@ func (m *Manager) DeleteProviderKey(ctx context.Context, providerID, keyID strin
 		}
 	}
 	return m.toProviderView(p, probes), providerBindingID(providerID, keyID), nil
+}
+
+// ReorderProviderKeys updates the persisted manual order for one provider's keys.
+// If no key is explicitly marked Active, the current effective key from activeKey()
+// is pinned Active first so reordering cannot silently change the synced credential.
+func (m *Manager) ReorderProviderKeys(_ context.Context, providerID string, orderedIDs []string) (APIProviderView, error) {
+	id := strings.TrimSpace(providerID)
+	if id == "" {
+		return APIProviderView{}, errors.New("provider id is required")
+	}
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	m.seedProvidersFromHostLocked(&v)
+	pIdx := findProviderIdx(v.Providers, id)
+	if pIdx < 0 {
+		m.mu.Unlock()
+		return APIProviderView{}, fmt.Errorf("%w: %q", ErrProviderNotFound, id)
+	}
+	p := v.Providers[pIdx]
+	normalizedActive := false
+	hasActive := false
+	for _, k := range p.Keys {
+		if k.Active {
+			hasActive = true
+			break
+		}
+	}
+	if !hasActive {
+		if eff, ok := p.activeKey(); ok {
+			if kIdx := findProviderKeyIdx(p.Keys, eff.ID); kIdx >= 0 {
+				p.Keys[kIdx].Active = true
+				normalizedActive = true
+			}
+		}
+	}
+	reordered, orderChanged := reorderByIDs(p.Keys, func(k APIProviderKey) string { return k.ID }, orderedIDs)
+	if orderChanged || normalizedActive {
+		p.Keys = reordered
+		p.UpdatedAt = time.Now().UTC()
+		v.Providers[pIdx] = p
+		if err := m.writeVaultLocked(v); err != nil {
+			m.mu.Unlock()
+			return APIProviderView{}, err
+		}
+	}
+	probes := m.copyProviderProbesLocked()
+	m.mu.Unlock()
+	return m.toProviderView(p, probes), nil
 }

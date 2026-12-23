@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from "lucide-react";
+import { GripVertical, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
@@ -11,6 +11,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { useQuotaDisplay } from "../../lib/quotaDisplay";
+import { usePointerReorder } from "../../lib/usePointerReorder";
 import {
   APIProviderKeyCard,
   APIProviderTargetChips,
@@ -30,6 +31,7 @@ interface APIProviderWorkspaceProps {
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
   onSnapshot: (snap: AccountsSnapshot) => void;
+  onReorderKeys?: (ids: string[]) => void;
   onOpenAddKey: (provider: APIProviderView) => void;
   onProviderDeleted: (snap: AccountsSnapshot) => void;
   onAccountsChanged?: () => void;
@@ -295,7 +297,7 @@ function useAPIProviderWorkspaceState(provider: APIProviderView, agents: Agent[]
 
 export function APIProviderWorkspace({
   provider, onOpenCLITools, targets, agents,
-  onClearNotice, onNotice, onError, onSnapshot, onOpenAddKey, onProviderDeleted, onAccountsChanged,
+  onClearNotice, onNotice, onError, onSnapshot, onReorderKeys, onOpenAddKey, onProviderDeleted, onAccountsChanged,
 }: APIProviderWorkspaceProps) {
   const { L, resolvedLocale } = useI18n();
   const remaining = useQuotaDisplay();
@@ -313,6 +315,18 @@ export function APIProviderWorkspace({
     onClearNotice, onNotice, onError, onSnapshot, onProviderDeleted, onAccountsChanged,
   });
 
+  const keyIds = useMemo(() => provider.keys.map((k) => k.id), [provider.keys]);
+  const lockedPrefixCount = provider.keys[0]?.active ? 1 : 0;
+  const canSort = Boolean(onReorderKeys) && provider.keys.length - lockedPrefixCount >= 2;
+  const drag = usePointerReorder({
+    itemIds: keyIds,
+    rowSelector: "[data-key-row-id]",
+    lockedPrefixCount,
+    disabled: !canSort || keyAct.busyActiveKeyId !== "",
+    onCommit: (nextIds) => onReorderKeys?.(nextIds),
+  });
+  const gripTip = L("拖动排序 · Alt + ↑ / ↓ 微调 · Esc 取消", "Drag to reorder · Alt + ↑ / ↓ · Esc to cancel");
+
   return (
     <>
       <APIProviderHeader
@@ -322,8 +336,17 @@ export function APIProviderWorkspace({
         onOpenCLITools={onOpenCLITools}
       />
 
-      <div className="acct-body">
+      <div ref={drag.listRef} className="acct-body">
         <SyncHint targets={targets} preset={provider.preset} />
+
+        {canSort && (
+          <div className="acct-reorder-hint">
+            {L(
+              "拖动调整顺序。删除默认 Key 后，排在最前的 Key 会成为默认。",
+              "Drag to reorder. When the default key is removed, the first remaining key becomes the default.",
+            )}
+          </div>
+        )}
 
         {provider.keys.length === 0 ? (
           <div className="acct-empty">
@@ -334,26 +357,64 @@ export function APIProviderWorkspace({
             </button>
           </div>
         ) : (
-          provider.keys.map((k) => (
-            <APIProviderKeyCard
-              key={k.id} provider={provider} k={k}
-              boundAgents={st.boundAgentsByBindingId.get(k.bindingId) ?? []}
-              remaining={remaining} resolvedLocale={resolvedLocale}
-              expanded={st.expandedKeyId === k.id} isProbing={keyAct.busyProbeKeyIds.has(k.id)}
-              busyActiveKeyId={keyAct.busyActiveKeyId} aliasDraft={st.aliasDraft}
-              rotateKeyDraft={st.rotateKeyDraft} baseUrlDraft={st.baseUrlDraft} modelsDraft={st.modelsDraft}
-              confirmRemove={st.confirmRemoveKeyId === k.id}
-              onSetActiveKey={() => void keyAct.handleSetActiveKey(k)}
-              onProbeKey={() => void keyAct.handleProbeKey(k)}
-              onToggleExpand={() => { st.setExpandedKeyId((prev) => (prev === k.id ? "" : k.id)); st.setConfirmRemoveKeyId(""); }}
-              onChangeAlias={st.setAliasDraft} onCommitAlias={() => void keyAct.handleCommitAlias(k)}
-              onChangeRotateKey={st.setRotateKeyDraft} onRotateKey={() => void keyAct.handleRotateKey(k)}
-              onChangeBaseUrl={st.setBaseUrlDraft} onChangeModels={st.setModelsDraft}
-              onCommitProviderMeta={() => void metaAct.handleCommitProviderMeta()}
-              onAskRemove={() => st.setConfirmRemoveKeyId(k.id)} onCancelRemove={() => st.setConfirmRemoveKeyId("")}
-              onDeleteKey={() => void keyAct.handleDeleteKey(k)}
-            />
-          ))
+          provider.keys.map((k, idx) => {
+            const isLocked = idx < lockedPrefixCount;
+            const isDragging = drag.draggingId === k.id;
+            const dragFrom = drag.dragStateRef.current?.fromIndex;
+            const showBefore =
+              drag.draggingId !== null &&
+              drag.dropSlot === idx &&
+              drag.dropTargetIndex !== dragFrom;
+            const showAfter =
+              drag.draggingId !== null &&
+              idx === provider.keys.length - 1 &&
+              drag.dropSlot === provider.keys.length &&
+              drag.dropTargetIndex !== dragFrom;
+            const grip = canSort ? (
+              isLocked ? (
+                <span className="acct-drag-spacer" aria-hidden="true" />
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn acct-card-icon-btn acct-drag-grip"
+                  aria-label={`${k.alias} ${gripTip}`}
+                  title={gripTip}
+                  onPointerDown={(e) => drag.handleStartDrag(e, k.id, idx)}
+                  onKeyDown={(e) => drag.handleKeyDown(e, idx)}
+                >
+                  <GripVertical size={13} />
+                </button>
+              )
+            ) : undefined;
+
+            return (
+              <div
+                key={k.id}
+                data-key-row-id={k.id}
+                className={`acct-reorder-row${isDragging ? " is-dragging" : ""}${showBefore ? " is-drop-before" : ""}${showAfter ? " is-drop-after" : ""}`}
+              >
+                <APIProviderKeyCard
+                  provider={provider} k={k}
+                  boundAgents={st.boundAgentsByBindingId.get(k.bindingId) ?? []}
+                  remaining={remaining} resolvedLocale={resolvedLocale}
+                  expanded={st.expandedKeyId === k.id} isProbing={keyAct.busyProbeKeyIds.has(k.id)}
+                  busyActiveKeyId={keyAct.busyActiveKeyId} aliasDraft={st.aliasDraft}
+                  rotateKeyDraft={st.rotateKeyDraft} baseUrlDraft={st.baseUrlDraft} modelsDraft={st.modelsDraft}
+                  confirmRemove={st.confirmRemoveKeyId === k.id}
+                  onSetActiveKey={() => void keyAct.handleSetActiveKey(k)}
+                  onProbeKey={() => void keyAct.handleProbeKey(k)}
+                  onToggleExpand={() => { st.setExpandedKeyId((prev) => (prev === k.id ? "" : k.id)); st.setConfirmRemoveKeyId(""); }}
+                  onChangeAlias={st.setAliasDraft} onCommitAlias={() => void keyAct.handleCommitAlias(k)}
+                  onChangeRotateKey={st.setRotateKeyDraft} onRotateKey={() => void keyAct.handleRotateKey(k)}
+                  onChangeBaseUrl={st.setBaseUrlDraft} onChangeModels={st.setModelsDraft}
+                  onCommitProviderMeta={() => void metaAct.handleCommitProviderMeta()}
+                  onAskRemove={() => st.setConfirmRemoveKeyId(k.id)} onCancelRemove={() => st.setConfirmRemoveKeyId("")}
+                  onDeleteKey={() => void keyAct.handleDeleteKey(k)}
+                  reorderGrip={grip}
+                />
+              </div>
+            );
+          })
         )}
 
         <APIProviderRemoveFooter

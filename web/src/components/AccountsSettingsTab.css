@@ -456,6 +456,73 @@
   height: 26px;
 }
 
+.acct-drag-grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--ink-3);
+}
+
+.acct-drag-grip:hover {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.acct-drag-grip:active {
+  cursor: grabbing;
+}
+
+.acct-drag-spacer {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.acct-reorder-hint {
+  font-size: 0.85714rem;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.acct-reorder-row {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.acct-reorder-row.is-dragging {
+  opacity: 0.72;
+}
+
+.acct-reorder-row.is-drop-before::before,
+.acct-reorder-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 4px;
+  background: var(--blue);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.acct-reorder-row.is-drop-before::before {
+  top: -6px;
+}
+
+.acct-reorder-row.is-drop-after::after {
+  bottom: -6px;
+}
+
+@container acct-card (max-width: 419px) {
+  .acct-card-top {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .acct-card-actions {
+    margin-left: auto;
+  }
+}
+
 .acct-chip {
   font-size: 0.89286rem;
   font-weight: 500;

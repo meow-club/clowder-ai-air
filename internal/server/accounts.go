@@ -506,6 +506,29 @@ func (s *Server) handleSetAccountAutoSwitch(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Adapter string   `json:"adapter"`
+		IDs     []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := mgr.ReorderAccounts(r.Context(), body.Adapter, body.IDs); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.publishEnrichedUsageQuotas(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshot": localizeAccountsSnapshot(mgr.List(r.Context()), s.store.GetResolvedLocale(r.Context())),
+	})
+}
+
 func (s *Server) handleCreateAPIProvider(w http.ResponseWriter, r *http.Request) {
 	mgr := s.requireAccounts(w)
 	if mgr == nil {
@@ -591,6 +614,34 @@ func (s *Server) handleAddAPIProviderKey(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"provider": view,
 		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleReorderAPIProviderKeys(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.ReorderProviderKeys(r.Context(), id, body.IDs)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, accounts.ErrProviderNotFound) {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": view,
+		"snapshot": localizeAccountsSnapshot(mgr.List(r.Context()), s.store.GetResolvedLocale(r.Context())),
 	})
 }
 

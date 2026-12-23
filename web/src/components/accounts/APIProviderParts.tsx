@@ -1,5 +1,5 @@
 import { Check, SlidersHorizontal, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   APIProviderKeyView,
   APIProviderPreset,
@@ -290,6 +290,7 @@ export interface APIProviderKeyCardProps {
   onAskRemove: () => void;
   onCancelRemove: () => void;
   onDeleteKey: () => void;
+  reorderGrip?: ReactNode;
 }
 
 export function APIProviderKeyCard({
@@ -298,7 +299,7 @@ export function APIProviderKeyCard({
   onSetActiveKey, onProbeKey, onToggleExpand,
   onChangeAlias, onCommitAlias, onChangeRotateKey, onRotateKey,
   onChangeBaseUrl, onChangeModels, onCommitProviderMeta,
-  onAskRemove, onCancelRemove, onDeleteKey,
+  onAskRemove, onCancelRemove, onDeleteKey, reorderGrip,
 }: APIProviderKeyCardProps) {
   const { L } = useI18n();
 
@@ -352,6 +353,7 @@ export function APIProviderKeyCard({
             >
               <SlidersHorizontal size={13} />
             </button>
+            {reorderGrip}
           </div>
         </div>
 

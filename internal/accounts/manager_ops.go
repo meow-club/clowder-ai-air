@@ -224,6 +224,73 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	return m.writeVaultLocked(v)
 }
 
+// reorderByIDs places items matching orderedIDs first (deduplicated, ignoring
+// unknown IDs) and appends any unlisted items in their original relative order.
+func reorderByIDs[T any](items []T, keyFn func(T) string, orderedIDs []string) ([]T, bool) {
+	if len(items) <= 1 || len(orderedIDs) == 0 {
+		return items, false
+	}
+	byID := make(map[string]int, len(items))
+	for i, item := range items {
+		byID[keyFn(item)] = i
+	}
+	out := make([]T, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, raw := range orderedIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		idx, ok := byID[id]
+		if !ok {
+			continue
+		}
+		seen[id] = true
+		out = append(out, items[idx])
+	}
+	for _, item := range items {
+		if !seen[keyFn(item)] {
+			out = append(out, item)
+		}
+	}
+	changed := false
+	for i := range items {
+		if keyFn(out[i]) != keyFn(items[i]) {
+			changed = true
+			break
+		}
+	}
+	return out, changed
+}
+
+// ReorderAccounts updates the persisted manual order for one adapter's accounts
+// without mutating other adapters, triggering CLI writes, or changing the active account.
+func (m *Manager) ReorderAccounts(_ context.Context, adapter string, orderedIDs []string) error {
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	if _, ok := m.Driver(adp); !ok {
+		return fmt.Errorf("不支持的适配器 %q", adapter)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.readVaultLocked()
+	var slots []int
+	var subset []Account
+	for i, a := range v.Accounts {
+		if a.Adapter == adp {
+			slots = append(slots, i)
+			subset = append(subset, a)
+		}
+	}
+	reordered, changed := reorderByIDs(subset, func(a Account) string { return a.ID }, orderedIDs)
+	if !changed {
+		return nil
+	}
+	for i, slot := range slots {
+		v.Accounts[slot] = reordered[i]
+	}
+	return m.writeVaultLocked(v)
+}
+
 // RediscoverLive clears dismissed host-discovered accounts (for a single adapter or all adapters)
 // and immediately rescans host live credentials into the vault.
 func (m *Manager) RediscoverLive(ctx context.Context, adapter string) (ImportResult, error) {
