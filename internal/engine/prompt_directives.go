@@ -334,11 +334,11 @@ func AwaitTopicTitle(t store.Topic) bool {
 
 func isPlaceholderTitle(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "新话题" || trimmed == "未命名话题" {
+	if trimmed == "" || trimmed == "新话题" || trimmed == "未命名话题" || trimmed == "新子话题" || trimmed == "未命名子话题" {
 		return true
 	}
 	low := strings.ToLower(trimmed)
-	return low == "new topic" || low == "untitled topic"
+	return low == "new topic" || low == "untitled topic" || low == "new subtopic" || low == "untitled subtopic"
 }
 
 func isPlaceholderOrAutoTitle(topic store.Topic) bool {

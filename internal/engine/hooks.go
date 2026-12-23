@@ -33,6 +33,7 @@ type turnHooks struct {
 	onAuthFailure         func(agent store.Agent, reason string)
 	onQuotaFailure        func(agent store.Agent, reason string)
 	onTurnSuccess         func(agent store.Agent)
+	topicCreated          func(context.Context, store.Topic)
 	publicCompleted       func(string)
 	turnRecorder          func(TurnRecord)
 	groupTurnState        func(ctx context.Context, topicID string, agent store.Agent, working bool)
@@ -235,6 +236,22 @@ func (e *Engine) SetTurnSuccessObserver(fn func(agent store.Agent)) {
 	e.hooks.mu.Lock()
 	e.hooks.turns.onTurnSuccess = fn
 	e.hooks.mu.Unlock()
+}
+
+// SetTopicCreatedObserver registers a synchronous hook before a spawned topic's first turn.
+func (e *Engine) SetTopicCreatedObserver(fn func(context.Context, store.Topic)) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.topicCreated = fn
+	e.hooks.mu.Unlock()
+}
+
+func (e *Engine) notifyTopicCreated(ctx context.Context, t store.Topic) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.topicCreated
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		fn(ctx, t)
+	}
 }
 
 // SetPublicTurnCompletedObserver registers a lightweight, independent public success hook.

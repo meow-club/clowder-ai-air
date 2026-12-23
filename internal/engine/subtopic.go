@@ -219,6 +219,7 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		return SpawnSubtopicResult{}, err
 	}
 	e.publishTopicUpdated(created)
+	e.notifyTopicCreated(ctx, created)
 
 	res := SpawnSubtopicResult{
 		Topic: created,

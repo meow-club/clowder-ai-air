@@ -332,6 +332,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	}
 	if eng != nil {
 		eng.SetPublicTurnCompletedObserver(s.publicCompleted)
+		eng.SetTopicCreatedObserver(s.registerAuto)
 	}
 	s.registerRoutes()
 	s.ensureCommonsWatcher()

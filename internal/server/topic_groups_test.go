@@ -157,7 +157,7 @@ func TestAutoGroupLifecycle(t *testing.T) {
 	if _, err := st.UpdateTopic(ctx, attachment); err != nil {
 		t.Fatal(err)
 	}
-	for _, other := range []store.Topic{{SourceTopicID: first.ID}, {ExternalKey: "bot"}, {ScheduleID: "task"}, {GroupName: "Dev"}} {
+	for _, other := range []store.Topic{{ExternalKey: "bot"}, {ScheduleID: "task"}, {GroupName: "Dev"}} {
 		other.ID = "excluded"
 		other.Projects = []store.Project{p}
 		s.registerAuto(ctx, other)
@@ -637,4 +637,120 @@ func TestSuggestBatches(t *testing.T) {
 	start()
 	srv.Close()
 	receive(stopped)
+}
+
+func TestAutoGroupSpawn(t *testing.T) {
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "spawn.db"))
+	must(err)
+	defer st.Close()
+	a, err := st.EnsureProject(ctx, "A", t.TempDir())
+	must(err)
+	b, err := st.EnsureProject(ctx, "B", t.TempDir())
+	must(err)
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "tester", Name: "tester", DisplayName: "Tester", Adapter: "mock", Available: true})
+	must(err)
+	reg := runtime.NewDefaultRegistry()
+	mock := runtime.NewMockRunner()
+	prompts := make(chan string, 10)
+	mock.Handler = func(_ context.Context, r runtime.RunRequest, emit func(runtime.Event)) {
+		text := "ok"
+		if strings.Contains(r.Prompt, "existing_only") {
+			prompts <- r.Prompt
+			group := "Build"
+			if strings.Contains(r.Prompt, "Design") {
+				group = "Design"
+			}
+			text = fmt.Sprintf(`{"groups":[{"name":%q,"ids":[1]}]}`, group)
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: text})
+	}
+	reg.Register("mock", mock)
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	srv.suggestState.mu.Lock()
+	srv.suggestState.auto.delay = 20 * time.Millisecond
+	srv.suggestState.mu.Unlock()
+	request := func(method, path string, body any, out any) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		must(err)
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(data)))
+		if w.Code >= 300 {
+			t.Fatal(path, w.Code, w.Body)
+		}
+		if out != nil {
+			must(json.Unmarshal(w.Body.Bytes(), out))
+		}
+	}
+	for id, name := range map[string]string{a.ID: "Build", b.ID: "Design"} {
+		base := "projects/" + id + "/topic-groups"
+		request("POST", base, map[string]string{"name": name}, nil)
+		request("PUT", base+"/auto", store.AutoGroupConfig{Enabled: true, AgentID: "tester"}, nil)
+	}
+	_, err = st.ChangeGroups(ctx, a.ID, store.GroupOperation{GroupChanges: store.GroupChanges{Add: []string{"Parent"}}})
+	must(err)
+	parent, err := st.CreateTopic(ctx, store.Topic{Title: "Root"}, []string{a.ID})
+	must(err)
+	request("POST", "projects/"+a.ID+"/topic-groups/apply", store.GroupChanges{Assignments: []store.Assignment{{TopicID: parent.ID, GroupName: "Parent"}}}, nil)
+	for _, tc := range []struct {
+		title                   string
+		standalone, auto, cross bool
+	}{
+		{"Compile", false, false, false}, {"Layout", true, false, true}, {"Icons", false, false, true}, {"新子话题", false, true, false}, {"New subtopic", false, true, false},
+	} {
+		req := engine.SpawnSubtopicRequest{Title: tc.title, Standalone: tc.standalone, AutoTitle: tc.auto, Targets: []string{"tester"}, Prompt: "Start"}
+		project, group, title := a.ID, "Build", tc.title
+		if tc.cross {
+			project, group = b.ID, "Design"
+			req.ProjectIDs = []string{b.ID}
+		}
+		if tc.auto {
+			req.Prompt = ""
+			req.PreferredAgentIDs = req.Targets
+		}
+		var res engine.SpawnSubtopicResult
+		request("POST", "topics/"+parent.ID+"/spawn", req, &res)
+		if tc.auto {
+			if !engine.AwaitTopicTitle(res.Topic) {
+				t.Fatal(res.Topic)
+			}
+			title = "Compile sources"
+			request("POST", "topics/"+res.Topic.ID+"/messages", map[string]any{"content": title, "targets": req.Targets}, nil)
+		}
+		eng.Wait()
+		select {
+		case prompt := <-prompts:
+			if !strings.Contains(prompt, title) {
+				t.Fatal(tc.title, prompt)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing classification", tc.title)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			child, err := st.GetTopic(ctx, res.Topic.ID)
+			must(err)
+			if child.GroupName == group && child.Projects[0].ID == project && child.Title == title {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal(tc.title, child)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	got, err := st.GetTopic(ctx, parent.ID)
+	must(err)
+	if got.GroupName != "Parent" {
+		t.Fatal(got)
+	}
 }

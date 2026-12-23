@@ -281,3 +281,11 @@ func TestResolveNamedTargetsActiveDefaultBeatsImplicitCrossLocale(t *testing.T) 
 		t.Fatalf("unexpected English referenced topics block: %q", ref)
 	}
 }
+
+func TestPlaceholderSubtopic(t *testing.T) {
+	for _, title := range []string{"新子话题", "未命名子话题", "New subtopic", "Untitled Subtopic"} {
+		if !isPlaceholderTitle(title) || !AwaitTopicTitle(store.Topic{Title: title, TitleSource: store.TitleSourceAuto}) || AwaitTopicTitle(store.Topic{Title: title, TitleSource: store.TitleSourceManual}) {
+			t.Errorf("unexpected placeholder handling for %q", title)
+		}
+	}
+}
