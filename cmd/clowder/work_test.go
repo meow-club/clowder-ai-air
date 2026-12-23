@@ -200,20 +200,21 @@ func TestWriteGalleryMultipartFileRejectsSymlink(t *testing.T) {
 	if err := os.WriteFile(realFile, cliPngBytes("real"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	linkPath := filepath.Join(dir, "link.png")
-	if err := os.Symlink(realFile, linkPath); err != nil {
-		t.Skipf("symlink unavailable on this platform: %v", err)
-	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := writeGalleryMultipartFile(mw, linkPath); err == nil {
-		t.Fatalf("expected writeGalleryMultipartFile to reject symlink %q", linkPath)
-	}
 	if err := os.Mkdir(filepath.Join(dir, "folder.png"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
 	if err := writeGalleryMultipartFile(mw, filepath.Join(dir, "folder.png")); err == nil {
 		t.Fatal("expected writeGalleryMultipartFile to reject a directory")
+	}
+	// Symlink assertion is skipped only when the platform cannot create symlinks
+	// (unprivileged Windows), matching TestResolveWorkGalleryPaths.
+	linkPath := filepath.Join(dir, "link.png")
+	if err := os.Symlink(realFile, linkPath); err == nil {
+		if err := writeGalleryMultipartFile(mw, linkPath); err == nil {
+			t.Fatalf("expected writeGalleryMultipartFile to reject symlink %q", linkPath)
+		}
 	}
 }
 
