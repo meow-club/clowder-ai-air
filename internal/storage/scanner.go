@@ -451,6 +451,7 @@ func scanRootsWithVerify(ctx context.Context, s Sources, entries []Entry, knownO
 			if proof, ok := verifiedMerged[e.PRKey]; ok && proof.Number > 0 && proof.MergeOID != "" && e.Lifecycle == "unmerged" {
 				e.Lifecycle = "merged"
 				e.PRNumber = proof.Number
+				e.MergeOID = proof.MergeOID
 				if e.SizeState == SizeComplete && e.original != nil && e.original.IsDir() && e.CleanKind == "" {
 					e.CleanKind = "merged_worktree"
 					w.result.grantCleanup(e)

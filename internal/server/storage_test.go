@@ -164,6 +164,14 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 	}
 	s.engine = nil
 	remove := s.storageRemover()
+	mustRunGit(t, tree, "switch", "-c", "other")
+	if err := remove(ctx, target, &storage.BranchResult{}); err != storage.ErrUnsafe {
+		t.Fatalf("stale target: %v", err)
+	}
+	if got, err := runGit(ctx, tree, "branch", "--show-current"); err != nil || strings.TrimSpace(string(got)) != "other" {
+		t.Fatal(string(got), err)
+	}
+	mustRunGit(t, tree, "switch", "feature")
 	mustRunGit(t, repo, "worktree", "lock", "--reason", "testing", tree)
 	if err := remove(ctx, target, &storage.BranchResult{}); !errors.As(err, &failure) || failure.Reason != "locked" {
 		t.Fatalf("locked: %v", err)

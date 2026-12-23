@@ -117,6 +117,8 @@ const (
 )
 
 type Entry struct {
+	Head          string          `json:"-"`
+	Detached      bool            `json:"-"`
 	Status        *WorktreeStatus `json:"worktreeStatus,omitempty"`
 	PR            *PRFact         `json:"pr,omitempty"`
 	PathExists    *bool           `json:"pathExists,omitempty"`

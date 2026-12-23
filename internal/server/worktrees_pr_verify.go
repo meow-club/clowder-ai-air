@@ -36,6 +36,9 @@ func (v projectWorktreesView) prKey(w worktreeEntryView) storage.PRKey {
 	if (w.Lifecycle != "unmerged" && (w.Lifecycle != "dirty" || w.status == nil)) || v.owner == "" || w.IsMain || w.Prunable || !gitOID.MatchString(w.Head) {
 		return storage.PRKey{}
 	}
+	if w.Detached {
+		w.Branch = ""
+	}
 	return storage.PRKey{Repo: v.RepoPath, Owner: v.owner, Base: v.MainBranch, Head: w.Head, Branch: w.Branch, Dirty: w.Lifecycle == "dirty"}
 }
 
@@ -84,30 +87,28 @@ func decodeProofs(ctx context.Context, raw []byte, keys []storage.PRKey) (storag
 	v := storage.Verification{Proofs: map[storage.PRKey]storage.Proof{}, Facts: map[storage.PRKey]*storage.PRFact{}}
 	for i, k := range keys {
 		commit, present := response.Data.Repository[fmt.Sprintf("c%d", i)]
-		if !present || commit != nil && commit.OID != k.Head {
-			return storage.Verification{}, errors.New("missing commit")
+		branch := response.Data.Repository[fmt.Sprintf("b%d", i)]
+		if !present || commit != nil && commit.OID != k.Head || k.Branch != "" && branch == nil {
+			v.PRVerifyHint = "unavailable"
+			v.PRUnverifiedCount++
+			continue
 		}
 		var prs []githubPR
 		if commit != nil {
 			prs = commit.AssociatedPullRequests.Nodes
 		}
 		if k.Branch != "" {
-			branch := response.Data.Repository[fmt.Sprintf("b%d", i)]
-			if branch == nil {
-				return storage.Verification{}, errors.New("missing branch query")
-			}
-			for _, pr := range branch.Nodes {
-				if pr.HeadRefName == k.Branch && strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner) {
-					prs = append(prs, pr)
-				}
-			}
+			prs = append(prs, branch.Nodes...)
 		}
 		for _, pr := range prs {
+			if k.Branch != "" && pr.HeadRefName != k.Branch || !strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner) {
+				continue
+			}
 			if pr.Number <= 0 || !strings.EqualFold(pr.BaseRepository.NameWithOwner, k.Owner) || pr.BaseRefName != k.Base || !gitOID.MatchString(pr.HeadRefOid) {
 				continue
 			}
 			different := pr.HeadRefOid != k.Head
-			if different && (pr.HeadRefName != k.Branch || !strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner)) {
+			if different && k.Branch == "" {
 				continue
 			}
 			old := v.Facts[k]
@@ -117,7 +118,7 @@ func decodeProofs(ctx context.Context, raw []byte, keys []storage.PRKey) (storag
 			if old == nil || old.Different && !different || old.Different == different && old.Number < pr.Number {
 				v.Facts[k] = &storage.PRFact{Number: pr.Number, State: pr.State, Different: different}
 			}
-			if !different && !k.Dirty && strings.EqualFold(pr.HeadRepository.NameWithOwner, k.Owner) && pr.Merged && pr.State == "MERGED" && ancestor(ctx, k, pr.MergeCommit.OID) {
+			if !different && !k.Dirty && gitOID.MatchString(pr.MergeCommit.OID) && pr.Merged && pr.State == "MERGED" && ancestor(ctx, k, pr.MergeCommit.OID) {
 				v.Proofs[k] = storage.Proof{Number: pr.Number, MergeOID: pr.MergeCommit.OID}
 				break
 			}
@@ -198,6 +199,12 @@ func verifyPRs(ctx context.Context, keys []storage.PRKey) storage.Verification {
 					v.PRUnverifiedCount += counts[k]
 				}
 				break
+			}
+			if proofs.PRUnverifiedCount > 0 {
+				v.PRUnverifiedCount += proofs.PRUnverifiedCount
+				if v.PRVerifyHint == "" {
+					v.PRVerifyHint = proofs.PRVerifyHint
+				}
 			}
 			for k, f := range proofs.Facts {
 				v.Facts[k] = f

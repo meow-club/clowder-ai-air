@@ -548,6 +548,7 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	var keys []PRKey
 	for _, t := range targets {
 		if e := entries[t]; e != nil && e.PRNumber > 0 {
+			e.MergeOID = "" // Cleanup requires a fresh proof even when the scanner had one.
 			keys = append(keys, e.PRKey)
 		}
 	}

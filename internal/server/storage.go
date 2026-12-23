@@ -55,7 +55,7 @@ func (s *Server) storageWorktrees(ctx context.Context) ([]storage.Entry, error) 
 	inspection.storageScan = true
 	for _, view := range inspection.views(ctx, "", nil) {
 		for _, wt := range view.Worktrees {
-			e := storage.Entry{Status: wt.status, PRKey: view.prKey(wt), Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
+			e := storage.Entry{Head: wt.Head, Detached: wt.Detached, Status: wt.status, PRKey: view.prKey(wt), Path: wt.Path, Name: wt.Branch, RepoName: view.RepoName, RepoPath: view.RepoPath, Group: "worktrees", ProjectID: view.ProjectID, Lifecycle: wt.Lifecycle, TopicID: wt.TopicID}
 			for _, ag := range wt.Agents {
 				if ag.Working {
 					e.AgentIDs = append(e.AgentIDs, ag.AgentID)
@@ -111,7 +111,10 @@ func (s *Server) storageRemover() func(context.Context, storage.Entry, *storage.
 				if wt.IsMain || wt.Prunable || removalPathKey(wt.Path) != removalPathKey(e.Path) {
 					continue
 				}
-				if e.PRNumber > 0 && (wt.Branch != e.Name || !applyProof(ctx, v, &wt, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID})) {
+				if !gitOID.MatchString(e.Head) || wt.Head != e.Head || wt.Branch != e.Name || wt.Detached != e.Detached {
+					return storage.ErrUnsafe
+				}
+				if e.PRNumber > 0 && !applyProof(ctx, v, &wt, e.PRKey, storage.Proof{Number: e.PRNumber, MergeOID: e.MergeOID}) {
 					return storage.ErrUnsafe
 				}
 				if !wt.Removable {

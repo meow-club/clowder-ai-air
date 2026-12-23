@@ -22,7 +22,7 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "base")
 	mustRunGit(t, repo, "remote", "add", "origin", "git@github.com:meow-club/clowder-ai-air.git")
 	tree := filepath.Join(t.TempDir(), "squashed")
-	mustRunGit(t, repo, "worktree", "add", "-b", "feature", tree)
+	mustRunGit(t, repo, "worktree", "add", "-b", "feat/storage-multirepo-scan", tree)
 	mustRunGit(t, tree, "commit", "--allow-empty", "-m", "feature")
 	mustRunGit(t, repo, "commit", "--allow-empty", "-m", "squash")
 	s := new(Server)
@@ -42,6 +42,21 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 	}
 	// Captured from GitHub for #129. Substitute only the isolated repository's OIDs.
 	sample := strings.NewReplacer("ab6c32a30b1537a1b982d8bfe12970737d8935b4", key.Head, "06abeaf23d40e826f86a007d78f5e54a2b51a4bc", v.Worktrees[1].Head).Replace(string(raw))
+	other := key
+	other.Branch = "unrelated"
+	if wrong, err := decodeProofs(ctx, []byte(sample), []storage.PRKey{other}); err != nil || len(wrong.Proofs) != 0 || len(wrong.Facts) != 0 {
+		t.Fatal(wrong, err)
+	}
+	detached := wt
+	detached.Detached = true
+	detached.Branch = key.Head[:7]
+	dk := v.prKey(detached)
+	for _, partial := range []string{sample, strings.Replace(sample, "\"c0\":", "\"c1\":null,\"c0\":", 1)} {
+		result, err := decodeProofs(ctx, []byte(partial), []storage.PRKey{dk, key})
+		if err != nil || dk.Branch != "" || result.Proofs[dk].Number != 129 || len(result.Proofs) != 1 || result.PRUnverifiedCount != 1 || result.PRVerifyHint != "unavailable" {
+			t.Fatal(result, err)
+		}
+	}
 	dirty := key
 	dirty.Dirty = true
 	facts, err := decodeProofs(ctx, []byte(sample), []storage.PRKey{dirty})
@@ -79,10 +94,33 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 		t.Fatal("changed HEAD allowed")
 	}
 	var branch storage.BranchResult
-	if err := removeWorktree(ctx, repo, "main", wt, &branch, nil); err != nil || branch.BranchStatus != "deleted" {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.EnsureProject(ctx, "repo", repo); err != nil {
+		t.Fatal(err)
+	}
+	s.store = st
+	src := storage.Sources{Scope: storage.ScopeWorktrees, DataPath: filepath.Join(t.TempDir(), "db"), Worktrees: s.storageWorktrees, Verify: func(context.Context, []storage.PRKey) storage.Verification { return result }}
+	snap, err := src.Scan(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target storage.Entry
+	for _, e := range snap.Entries {
+		if e.CleanTargetID != "" && e.PRNumber == 129 {
+			target = e
+		}
+	}
+	if target.MergeOID != proofs[key].MergeOID {
+		t.Fatal(snap.Entries)
+	}
+	if err := s.storageRemover()(ctx, target, &branch); err != nil || branch.BranchStatus != "deleted" {
 		t.Fatal(err, branch)
 	}
-	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
+	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feat/storage-multirepo-scan"); err == nil {
 		t.Fatal("feature survived")
 	}
 }

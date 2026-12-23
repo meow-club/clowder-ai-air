@@ -244,6 +244,7 @@
   .storage-card, .storage-item { padding: 6px; }
   .storage-row { padding: 3px 0; flex-wrap: wrap; }
   .storage-row > span:first-of-type { min-width: 45%; }
+  .storage-row b.storage-pr, .storage-row b.storage-untracked-title { flex-direction: column; align-items: stretch; }
   .storage-row > b { margin-left: auto; }
   .storage-detail { padding-left: 0; }
   .storage-search { flex-basis: 100%; }
