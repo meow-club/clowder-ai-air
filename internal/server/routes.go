@@ -244,6 +244,7 @@ func (s *Server) registerDeliverableAndLibraryRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/works/{id}", s.handleUpdateWork)
 	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
 	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
+	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/cover", s.handleGetWorkVersionCover)
 	s.mux.HandleFunc("POST /api/v1/works/{id}/versions/{ver}/download", s.handleDownloadWorkVersion)
 	s.mux.HandleFunc("POST /api/v1/works/{id}/versions/{ver}/download/reveal", s.handleRevealWorkDownload)
 

@@ -397,8 +397,8 @@ func matchRemoteWorkRoute(method string, rest []string) bool {
 	case 2:
 		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
 	case 5:
-		// Only raw preview is allowed remotely; /download and /download/reveal are local-only.
-		return method == http.MethodGet && rest[2] == "versions" && rest[4] == "raw"
+		// Only raw preview and cover metadata are allowed remotely; /download and /download/reveal are local-only.
+		return method == http.MethodGet && rest[2] == "versions" && (rest[4] == "raw" || rest[4] == "cover")
 	default:
 		return false
 	}

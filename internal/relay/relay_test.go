@@ -852,6 +852,7 @@ func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
 		{http.MethodPatch, "/api/v1/works/w1"},
 		{http.MethodDelete, "/api/v1/works/w1"},
 		{http.MethodGet, "/api/v1/works/w1/versions/2/raw?csp=2"},
+		{http.MethodGet, "/api/v1/works/w1/versions/2/cover"},
 		{http.MethodGet, "/api/v1/topics"},
 		{http.MethodPost, "/api/v1/topics"},
 		{http.MethodGet, "/api/v1/topics/t1"},

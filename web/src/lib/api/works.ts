@@ -53,9 +53,21 @@ export interface WorkDownloadResult {
   index: number;
 }
 
+export interface WorkCover {
+  kind: "pptx" | "none";
+  slideCount?: number;
+  title?: string;
+  subtitle?: string;
+  bg?: string;
+}
+
 export function workVersionRawUrl(workId: string, version: number, download = false): string {
   const base = `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/raw`;
   return download ? `${base}?download=1` : base;
+}
+
+export function workVersionCoverUrl(workId: string, version: number): string {
+  return `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/cover`;
 }
 
 // raw 响应带 immutable 缓存，HTML 预览用固定参数区分旧 CSP 缓存。
@@ -76,6 +88,8 @@ export const worksApi = {
   },
   getWork: (idOrSlug: string, hostId?: string) =>
     req<Work>(`/api/v1/works/${encodeURIComponent(idOrSlug)}`, undefined, hostId),
+  getWorkVersionCover: (workId: string, version: number, hostId?: string) =>
+    req<WorkCover>(workVersionCoverUrl(workId, version), undefined, hostId),
   updateWorkTitle: (id: string, title: string) =>
     req<Work>(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: "PATCH",
