@@ -395,3 +395,142 @@ test("dismissing a verified result prevents duplicate terminal events from resto
   store.update(stopped);
   assert.equal(store.receipt(), undefined);
 });
+
+const checkpoint = { cleanup: { ...progress.cleanup!, currentTargetId: "id3" } } as StorageSnapshot;
+const results = stopped.cleanupResults!;
+
+function replay() {
+  const store = createCleanupStore();
+  const check = () => {
+    const r = store.receipt();
+    assert.equal(store.busy(), !!store.get());
+    if (r) {
+      assert.equal(store.busy(), false);
+      assert.equal(r.total, r.removed + r.skipped.length + r.remaining);
+    }
+  };
+  store.subscribe(check);
+  return store;
+}
+
+for (const inventory of ["before", "during", "absent"]) {
+  for (const entries of [null, batch.slice(3)]) {
+    test("recovered inventory " + inventory + ", terminal entries " + entries?.length, () => {
+      const store = replay();
+      if (inventory === "before") store.update({ entries: batch } as StorageSnapshot);
+      store.update(checkpoint);
+      if (inventory === "during") store.update({ ...checkpoint, entries: batch });
+      store.update({ ...stopped, entries });
+      assert.equal(store.busy(), false);
+      const r = store.receipt()!;
+      assert.deepEqual([r.removed, r.skipped.length, r.remaining], [3, 1, 1]);
+      if (inventory === "absent" && !entries) {
+        assert.equal(r.skipped[0].path, "");
+        assert.equal(store.failures().size, 0);
+      }
+    });
+  }
+}
+
+test("terminal supersedes initial HTTP inventory even if progress arrived first", () => {
+  const store = replay();
+  const request = { revision: 1 };
+  store.update(checkpoint);
+  const pending = applyStorageScanEvent(request, checkpoint);
+  assert.equal(pending.revision, request.revision);
+  const terminal = { ...stopped, entries: batch.slice(3), status: "done" } as StorageSnapshot;
+  store.update(terminal);
+  const final = applyStorageScanEvent(pending, terminal);
+  assert.ok(final.revision > request.revision);
+  assert.deepEqual(final.snapshot?.entries, batch.slice(3));
+  assert.equal(store.receipt()?.removed, 3);
+  assert.equal(store.busy(), false);
+});
+
+for (const first of ["http", "sse"]) {
+  for (const currentTargetId of [undefined, "id3"]) {
+    test(first + " settles once before stale GET " + currentTargetId, () => {
+      const store = replay();
+      store.begin(batch);
+      if (first === "http") store.settle(results);
+      else store.update(stopped);
+      const receipt = store.receipt();
+      store.update({ ...checkpoint, entries: batch, cleanup: { ...checkpoint.cleanup!, currentTargetId } });
+      store.update({ entries: batch } as StorageSnapshot);
+      store.update(stopped);
+      store.settle(results);
+      assert.equal(store.receipt(), receipt);
+      assert.equal(receipt?.removed, 3);
+      store.update({ ...checkpoint, cleanup: { ...checkpoint.cleanup!, currentTargetId: "fresh" } });
+      assert.equal(store.busy(), true);
+    });
+  }
+}
+
+test("isolated terminal is not a batch and a new local submission can follow settlement", () => {
+  const store = replay();
+  store.update(stopped);
+  assert.equal(store.receipt(), undefined);
+  store.begin(batch);
+  store.update(checkpoint);
+  store.update({ ...checkpoint, cleanup: { ...checkpoint.cleanup!, completed: 1 } });
+  assert.equal(store.get()?.completed, 3);
+  store.settle(results);
+  store.begin(batch.slice(4));
+  assert.equal(store.get()?.total, 1);
+});
+
+for (const ids of [["other"], ["id0", "id0"], ["id1", "id0"], [""], [...batch.map(e => e.cleanTargetId), "extra"]]) {
+  test("reject invalid local result prefix " + ids.join(","), () => {
+    const store = replay();
+    store.begin(batch);
+    store.settle(ids.map(targetId => ({ targetId, removed: true })));
+    assert.equal(store.receipt()?.uncertain, true);
+    store.update(stopped);
+    assert.equal(store.receipt()?.removed, 3);
+  });
+}
+
+for (const invalid of [
+  { entries: [] }, { cleanupResults: results.slice(0, 2) },
+  { cleanupResults: results.map(r => ({ ...r, removed: false })) },
+  { cleanupResults: results.map((r, i) => i === 3 ? { ...r, targetId: "foreign" } : r) },
+]) {
+  test("recovery releases busy on missing or conflicting evidence " + JSON.stringify(invalid), () => {
+    const store = replay();
+    store.update(checkpoint);
+    store.update(invalid as StorageSnapshot);
+    assert.equal(store.receipt()?.uncertain, true);
+    store.update(stopped);
+    assert.equal(store.receipt()?.removed, 3);
+  });
+}
+
+test("recovery accepts stopped results exactly matching completed count", () => {
+  const store = replay();
+  store.update(checkpoint);
+  store.settle(results.slice(0, 3));
+  assert.equal(store.receipt()?.remaining, 2);
+});
+
+for (const origin of ["local", "recovered"]) {
+  test(origin + " worktrees require a fresh worktree scan, not a CLI scan", () => {
+    const store = replay();
+    const old = "2026-12-23T14:30:25Z", fresh = "2026-12-23T14:40:25Z";
+    const entries = batch.map(e => ({ ...e, group: "worktrees" }));
+    const scan = (scannedAt: string) => ({ status: "done", entries, scannedAt: fresh,
+      groups: { worktrees: { scannedAt }, cli: { scannedAt: fresh } } } as StorageSnapshot);
+    if (origin === "local") {
+      store.update(scan(old));
+      store.begin(entries);
+    } else {
+      store.update(checkpoint);
+      store.update({ ...scan(old), ...checkpoint });
+    }
+    store.disconnected();
+    store.update(scan(old));
+    assert.equal(store.receipt()?.uncertain, true);
+    store.update(scan(fresh));
+    assert.equal(store.receipt(), undefined);
+  });
+}

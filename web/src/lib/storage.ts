@@ -193,82 +193,110 @@ export function worktreeLabel(e: StorageEntry, fallback: string, L: (zh: string,
   return [e.lifecycle === "dirty" && fallback, state + " #" + pr.number, detail].filter(Boolean).join(" · ");
 }
 
+type Progress = NonNullable<StorageSnapshot["cleanup"]>;
+type Receipt = ReturnType<typeof buildCleanupReceipt>;
+type Task = {
+  origin: "local" | "recovered";
+  total: number;
+  progress: Progress;
+  targets?: StorageEntry[];
+  group?: string;
+  scanBaseline?: string;
+};
+type CleanupState =
+  | { kind: "idle" }
+  | ({ kind: "running" } & Task)
+  | ({ kind: "uncertain"; receipt: Receipt } & Task)
+  | { kind: "settled"; receipt: Receipt; settledIds: Set<string> };
+
+// Recovery uses the server's ordered progress, never the post-cleanup directory list.
+function matchesResults(task: Task, results: WorktreeCleanupResult[]) {
+  if (!results.length || results.length > task.total) return false;
+  if (task.origin === "local") return results.every((r, i) => r.targetId === task.targets?.[i].cleanTargetId);
+  const { completed, currentTargetId, removed, skipped } = task.progress;
+  if (completed > results.length || completed !== removed + skipped) return false;
+  if (completed < results.length && currentTargetId && results[completed].targetId !== currentTargetId) return false;
+  return results.slice(0, completed).filter(r => r.removed).length === removed;
+}
+
 export function createCleanupStore() {
-  type Receipt = ReturnType<typeof buildCleanupReceipt>;
-  let current: StorageSnapshot["cleanup"];
+  let state: CleanupState = { kind: "idle" };
   let latest: StorageSnapshot | undefined;
-  let task: { targets: StorageEntry[]; total: number; recovered?: boolean } | undefined;
-  let receipt: Receipt | undefined;
   let failures = new Map<string, Receipt["skipped"][number]>();
   const listeners = new Set<() => void>();
-  const notify = () => listeners.forEach(fn => fn());
+  function publish(next: CleanupState) {
+    state = next;
+    listeners.forEach(fn => fn());
+  }
+
+  function start(origin: Task["origin"], progress: Progress, targets?: StorageEntry[]) {
+    const group = origin === "local" ? targets?.[0].group : "worktrees";
+    const grouped = group && latest?.groups?.[group]?.scannedAt;
+    publish({ kind: "running", origin, progress, targets, total: progress.total,
+      group: grouped ? group : undefined, scanBaseline: grouped || latest?.scannedAt });
+  }
+
+  function disconnected() {
+    if (state.kind !== "running") return;
+    publish({ ...state, kind: "uncertain", receipt: buildCleanupReceipt([], [], state.total, true) });
+  }
 
   function settle(results: WorktreeCleanupResult[]) {
-    if (!task || !results.length || results.length > task.total) return notify();
-    const ids = new Set(task.targets.map(e => e.cleanTargetId));
-    if (!results.every(r => r.targetId && ids.delete(r.targetId))) return notify();
-    receipt = buildCleanupReceipt(task.targets, results, task.total);
+    if (state.kind !== "running" && state.kind !== "uncertain") return;
+    const settledIds = new Set(results.map(r => r.targetId));
+    if (settledIds.size !== results.length || results.some(r => !r.targetId) || !matchesResults(state, results)) return disconnected();
+    const receipt = buildCleanupReceipt(state.targets ?? latest?.entries ?? [], results, state.total);
     failures = new Map(failures);
-    for (const r of receipt.skipped) failures.set(r.path, r);
-    task = current = undefined;
-    notify();
+    for (const r of receipt.skipped) if (r.path) failures.set(r.path, r);
+    publish({ kind: "settled", receipt, settledIds });
+  }
+
+  function reset() {
+    failures = new Map();
+    publish({ kind: "idle" });
+  }
+
+  function update(snapshot: StorageSnapshot) {
+    const { cleanup, cleanupResults, entries, status } = snapshot;
+    if (entries?.length || (!cleanup && entries)) latest = snapshot;
+    if (cleanupResults) return settle(cleanupResults);
+    if (state.kind === "uncertain") {
+      if (status !== "done" || snapshot.cached || cleanup || !entries) return;
+      const meta = state.group ? snapshot.groups?.[state.group] : undefined;
+      const stamp = state.group ? meta?.scannedAt : snapshot.scannedAt;
+      if (!meta?.cached && stamp && (!state.scanBaseline || Date.parse(stamp) > Date.parse(state.scanBaseline))) reset();
+      return;
+    }
+    if (!cleanup) {
+      if (state.kind === "running" && state.origin === "recovered" && (entries || status)) disconnected();
+      return;
+    }
+    if (state.kind === "settled" && (!cleanup.currentTargetId || state.settledIds.has(cleanup.currentTargetId))) return;
+    if (state.kind !== "running") return start("recovered", cleanup, latest?.entries ?? undefined);
+    if (cleanup.total !== state.total || cleanup.completed < state.progress.completed) return;
+    if (state.origin === "recovered" && entries?.length) return start("recovered", cleanup, entries);
+    publish({ ...state, progress: cleanup });
   }
 
   return {
-    get: () => current,
-    busy: () => !!current,
-    receipt: () => receipt,
+    get: () => state.kind === "running" ? state.progress : undefined,
+    busy: () => state.kind === "running",
+    receipt: () => "receipt" in state ? state.receipt : undefined,
     failures: () => failures,
-    settle,
+    settle, update, disconnected, reset,
     begin(targets: StorageEntry[]) {
-      task = { targets, total: targets.length };
-      receipt = undefined;
-      current = { phase: "checking", total: targets.length, completed: 0, removed: 0, skipped: 0, currentPath: targets[0].path };
-      notify();
-    },
-    update(snapshot: StorageSnapshot) {
-      const { cleanup, cleanupResults, entries, status } = snapshot;
-      if (receipt?.uncertain && !cleanupResults?.length) {
-        if (status !== "done" || snapshot.cached || cleanup || !entries) return;
-        // Reconnecting can replay the same completed scan without verifying anything.
-        if (latest?.scannedAt && !(Date.parse(snapshot.scannedAt ?? "") > Date.parse(latest.scannedAt))) return;
-        latest = snapshot;
-        return this.reset();
-      }
-      if (entries?.length || (!cleanup && entries)) latest = snapshot;
-      if (cleanupResults?.length) return settle(cleanupResults);
-      if (cleanup) {
-        current = cleanup;
-        if (!task || (task.recovered && entries?.length)) {
-          task = { targets: latest?.entries ?? [], total: cleanup.total, recovered: true };
-          receipt = undefined;
-        }
-      } else if (task?.recovered && (entries || status)) {
-        return this.disconnected();
-      }
-      notify();
-    },
-    disconnected() {
-      if (!task) return;
-      current = undefined;
-      receipt = buildCleanupReceipt(task.targets, [], task.total, true);
-      notify();
+      if (state.kind === "running" || state.kind === "uncertain") return;
+      start("local", { phase: "checking", total: targets.length, completed: 0, removed: 0, skipped: 0,
+        currentPath: targets[0].path, currentTargetId: targets[0].cleanTargetId }, targets);
     },
     dismiss(path?: string) {
-      if (!path && receipt?.uncertain) return;
       if (path) {
         failures = new Map(failures);
         failures.delete(path);
       }
-      if (!path || receipt?.skipped.some(r => r.path === path)) {
-        current = receipt = task = undefined;
-      }
-      notify();
-    },
-    reset() {
-      task = current = receipt = undefined;
-      failures = new Map();
-      notify();
+      if (!path && state.kind === "uncertain") return;
+      if (!path || (state.kind === "settled" && state.receipt.skipped.some(r => r.path === path))) publish({ kind: "idle" });
+      else publish(state);
     },
     subscribe(fn: () => void) {
       listeners.add(fn);

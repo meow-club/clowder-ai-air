@@ -42,7 +42,7 @@ export function CleanupBar({ receipt, busy, onLocate }: {
   const { L } = useI18n();
   const current = p?.currentPath;
   const name = current?.split(/[\\/]/).pop();
-  const first = receipt?.skipped[0];
+  const first = receipt?.skipped.find(r => r.path);
   const hasPartial = Boolean(receipt?.skipped.some(r => r.reason === "partial_removed"));
   if (!p && !receipt) return null;
   return <div className="storage-receipt storage-sticky" role="status">
@@ -74,7 +74,7 @@ export function CleanupBar({ receipt, busy, onLocate }: {
         <button className="storage-link" disabled={busy} onClick={scan}>{L("重新扫描", "Rescan")}</button>
         {!receipt.uncertain && <button onClick={() => dismiss()}>{L("收起", "Dismiss")}</button>}
       </div>
-      {receipt.kept.map((line, i) => <div key={i}>{line.name} · {branchReceipt(line.result)}</div>)}
+      {receipt.kept.map((line, i) => <div key={i}>{line.name && line.name + " · "}{branchReceipt(line.result)}</div>)}
     </>}
   </div>;
 }
