@@ -508,12 +508,25 @@
 }
 
 .m-dm-peer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 0.78571rem;
   font-weight: 500;
   color: var(--blue);
   background: var(--blue-tint);
   padding: 1px 6px;
   border-radius: 5px;
+}
+
+.m-dm-peer-btn:disabled {
+  opacity: 0.7;
+}
+
+.m-dm-peer-btn.is-removed {
+  color: var(--ink-3);
+  background: var(--selected);
+  cursor: default;
 }
 
 .m-dm-item-body {

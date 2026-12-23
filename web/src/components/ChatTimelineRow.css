@@ -450,11 +450,24 @@
 }
 
 .friend-glass-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 550;
   color: var(--ink-strong);
   min-width: 0;
   overflow: hidden;
+}
+
+.friend-glass-who .agent-avatar-wrap {
+  flex-shrink: 0;
+}
+
+.friend-glass-who-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .friend-incoming-text {

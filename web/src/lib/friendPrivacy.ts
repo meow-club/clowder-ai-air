@@ -1,4 +1,4 @@
-import type { Message } from "./api/topicsTypes.ts";
+import type { Agent, Message, Topic } from "./api/topicsTypes.ts";
 
 export const MAX_SHARE_NOTE_RUNES = 200;
 export function countUnicodeRunes(text: string): number {
@@ -37,4 +37,19 @@ export function isFlatFriendTopicMessage(
     return m.eventMeta?.eventType === "friend_message";
   }
   return !!parseFriendDeviceIdFromPeerTopic(m.peerTopicId) && key === "clowder:" + m.peerTopicId;
+}
+
+/** Return the local agent for outbound friend glass-box rows; never attach a local avatar to incoming messages. */
+export function resolveFriendOutboundAvatar(
+  m: Pick<Message, "channel" | "peerDirection" | "agentId">,
+  agentMap: ReadonlyMap<string, Agent>,
+): Agent | undefined {
+  const isIncoming = m.channel !== "dm" || m.peerDirection === "in";
+  if (isIncoming || !m.agentId) return undefined;
+  return agentMap.get(m.agentId);
+}
+
+/** Idempotently place a friend topic at the front of the mobile topic list before selecting it. */
+export function upsertFriendTopic(prev: readonly Topic[], topic: Topic): Topic[] {
+  return [topic, ...prev.filter((t) => t.id !== topic.id)];
 }

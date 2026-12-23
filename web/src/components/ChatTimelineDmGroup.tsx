@@ -76,7 +76,7 @@ function TimelineDmItem({
         <FriendPeerTopicChip
           peerTopicId={dm.peerTopicId}
           peerLabel={peerLabel}
-          onSelectTopic={onSelectTopic}
+          onSelectTopic={onSelectTopic ? (tp) => onSelectTopic(tp.id) : undefined}
         />
       ) : onSelectTopic ? (
         <button

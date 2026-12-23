@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isFlatFriendTopicMessage, parseFriendDeviceIdFromPeerTopic, effectiveReplyPolicy, countUnicodeRunes, normalizeShareNoteForSave, sanitizeShareNoteInput } from "../src/lib/friendPrivacy.ts";
+import {
+  isFlatFriendTopicMessage,
+  parseFriendDeviceIdFromPeerTopic,
+  effectiveReplyPolicy,
+  countUnicodeRunes,
+  normalizeShareNoteForSave,
+  sanitizeShareNoteInput,
+  resolveFriendOutboundAvatar,
+  upsertFriendTopic,
+} from "../src/lib/friendPrivacy.ts";
+import type { Agent, Topic } from "../src/lib/api/topicsTypes.ts";
 test("shareNote normalization converts newlines to spaces, strips control chars, and counts Unicode runes", () => {
   assert.equal(sanitizeShareNoteInput("a\r\nb\nc\u0007d"), "a b cd");
   assert.equal(normalizeShareNoteForSave("  仅聊接口\n不提密钥  "), "仅聊接口 不提密钥");
@@ -24,4 +34,44 @@ test("only a matching friend topic unfolds its own DMs and public friend events"
   assert.equal(isFlatFriendTopicMessage({ channel: "public", senderType: "agent" }, key), false);
   assert.equal(parseFriendDeviceIdFromPeerTopic(dm.peerTopicId), "dev1");
   assert.equal(parseFriendDeviceIdFromPeerTopic("topic-123"), "");
+});
+
+test("resolveFriendOutboundAvatar only returns a local agent for outbound DMs", () => {
+  const localCat = { id: "cat-1", displayName: "宪宪" } as Agent;
+  const agentMap = new Map<string, Agent>([[localCat.id, localCat]]);
+
+  assert.equal(
+    resolveFriendOutboundAvatar({ channel: "dm", peerDirection: "out", agentId: "cat-1" }, agentMap),
+    localCat,
+  );
+  assert.equal(
+    resolveFriendOutboundAvatar({ channel: "dm", peerDirection: "out", agentId: "missing" }, agentMap),
+    undefined,
+  );
+  assert.equal(
+    resolveFriendOutboundAvatar({ channel: "dm", peerDirection: "out" }, agentMap),
+    undefined,
+  );
+  assert.equal(
+    resolveFriendOutboundAvatar({ channel: "dm", peerDirection: "in", agentId: "cat-1" }, agentMap),
+    undefined,
+  );
+  assert.equal(
+    resolveFriendOutboundAvatar({ channel: "public", peerDirection: "out", agentId: "cat-1" }, agentMap),
+    undefined,
+  );
+});
+
+test("upsertFriendTopic inserts new friend topics first and deduplicates existing ones", () => {
+  const t1 = { id: "topic-1", title: "日常" } as Topic;
+  const t2 = { id: "topic-2", title: "工作" } as Topic;
+  const friendTopic = { id: "friend-topic-1", title: "好友甲" } as Topic;
+
+  const inserted = upsertFriendTopic([t1, t2], friendTopic);
+  assert.deepEqual(inserted.map((t) => t.id), ["friend-topic-1", "topic-1", "topic-2"]);
+
+  const friendTopicUpdated = { id: "friend-topic-1", title: "好友甲-新" } as Topic;
+  const deduped = upsertFriendTopic([t1, friendTopic, t2], friendTopicUpdated);
+  assert.deepEqual(deduped.map((t) => t.id), ["friend-topic-1", "topic-1", "topic-2"]);
+  assert.equal(deduped[0]?.title, "好友甲-新");
 });

@@ -9,6 +9,7 @@ import {
   type Attachment,
   type CatGroupMember,
   type Message,
+  type Topic,
   type Work,
 } from "../../lib/api";
 import { resolveAgentLastEventMs } from "../../lib/agentSilence";
@@ -355,6 +356,7 @@ export interface MobileDmGroupRowProps {
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
+  onSelectFriendTopic?: (topic: Topic) => void;
 }
 
 
@@ -366,6 +368,7 @@ function MobileDmEntryCard({
   onOpenFile,
   onFillComposer,
   onSelectTopic,
+  onSelectFriendTopic,
 }: {
   dm: Message;
   topicId: string;
@@ -374,6 +377,7 @@ function MobileDmEntryCard({
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
+  onSelectFriendTopic?: (topic: Topic) => void;
 }) {
   const { L } = useI18n();
   const fromName =
@@ -391,7 +395,10 @@ function MobileDmEntryCard({
       <FriendPeerTopicChip className="m-dm-peer-btn"
         peerTopicId={dm.peerTopicId}
         peerLabel={peerLabel}
-        onSelectTopic={onSelectTopic}
+        onSelectTopic={(tp) => {
+          if (onSelectFriendTopic) onSelectFriendTopic(tp);
+          else onSelectTopic(tp.id);
+        }}
       />
     ) : (
       <button type="button" className="m-dm-peer-btn" onClick={() => onSelectTopic(dm.peerTopicId!)}>
@@ -438,6 +445,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
   onOpenFile,
   onFillComposer,
   onSelectTopic,
+  onSelectFriendTopic,
 }: MobileDmGroupRowProps) {
   const { L } = useI18n();
   const { foldTitle, streaming, preview } = resolveDmGroupSummary(messages, agentById, L, summarizeDMPreview);
@@ -462,6 +470,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
             onOpenFile={onOpenFile}
             onFillComposer={onFillComposer}
             onSelectTopic={onSelectTopic}
+            onSelectFriendTopic={onSelectFriendTopic}
           />
         ))}
       </div>

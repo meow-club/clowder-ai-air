@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type TopicFilePreview } from "../../lib/api";
+import { upsertFriendTopic } from "../../lib/friendPrivacy";
 import { I18nContext } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import { groupTimelineItems } from "../../lib/messagePresentation";
@@ -135,7 +136,7 @@ function MobileRelayTopicSheets({
         <Suspense fallback={null}>
           <MobileFriendsSheet key={host.activeHostId} agents={host.agents} onClose={closeSheet}
             onOpenTopic={(topic) => {
-              host.setTopics(prev => [topic, ...prev.filter(t => t.id !== topic.id)]);
+              host.setTopics((prev) => upsertFriendTopic(prev, topic));
               session.selectTopic(topic.id);
             }} />
         </Suspense>
@@ -463,6 +464,10 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
                 void host.loadActiveHostData();
               }
               session.selectTopic(tid);
+            }}
+            onSelectFriendTopic={(topic) => {
+              host.setTopics((prev) => upsertFriendTopic(prev, topic));
+              session.selectTopic(topic.id);
             }}
             onResolveApproval={session.handleResolveApproval}
             onOpenFile={handleOpenFilePreview} onFillComposer={handleFillComposer}

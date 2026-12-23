@@ -1,9 +1,15 @@
 import "./ChatTimelineRow.css";
 import { useState } from "react";
-import { api, ApiError, type Agent, type Message } from "../lib/api";
-import { isFriendDMMessage, parseFriendDeviceIdFromPeerTopic } from "../lib/friendPrivacy";
+import { api, ApiError, type Agent, type Message, type Topic } from "../lib/api";
+import {
+  isFriendDMMessage,
+  parseFriendDeviceIdFromPeerTopic,
+  resolveFriendOutboundAvatar,
+} from "../lib/friendPrivacy";
 import { useI18n } from "../lib/i18n";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import type { OpenWork } from "../ui/MessageWorkCard";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import { formatTime, summarizeDMPreview } from "./ChatTimelineRowParts";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -16,7 +22,7 @@ export function FriendPeerTopicChip({
   className?: string;
   peerTopicId: string;
   peerLabel: string;
-  onSelectTopic?: (topicId: string) => void;
+  onSelectTopic?: (topic: Topic) => void;
 }) {
   const { L } = useI18n();
   const [opening, setOpening] = useState(false);
@@ -27,7 +33,7 @@ export function FriendPeerTopicChip({
   if (removed) {
     return (
       <span
-        className="dm-peer-topic is-removed"
+        className={`${className} is-removed`}
         title={L("该好友已移除，无法打开话题", "Friend removed — topic unavailable")}
       >
         {L("好友已移除", "Friend removed")}
@@ -45,6 +51,7 @@ export function FriendPeerTopicChip({
         type="button"
         className={className}
         disabled={opening}
+        aria-busy={opening || undefined}
         title={L(`打开好友「${peerLabel}」的独立话题`, `Open friend topic "${peerLabel}"`)}
         onClick={() => {
           if (opening) return;
@@ -52,7 +59,7 @@ export function FriendPeerTopicChip({
           setError("");
           void api
             .ensureFriendTopic(deviceId)
-            .then((tp) => onSelectTopic(tp.id))
+            .then((tp) => onSelectTopic(tp))
             .catch((err) => {
               if (err instanceof ApiError && err.status === 404) setRemoved(true);
               else setError(err instanceof Error ? err.message : String(err));
@@ -62,6 +69,7 @@ export function FriendPeerTopicChip({
             });
         }}
       >
+        {opening && <WorkingIndicator size={10} tone="inherit" />}
         {peerLabel}
       </button>
       {error && <span className="msg-error" role="alert">{error}</span>}
@@ -90,6 +98,7 @@ export function FriendGlassBoxRow({
 }) {
   const { L } = useI18n();
   const isIncoming = m.channel !== "dm" || m.peerDirection === "in";
+  const outboundAvatar = resolveFriendOutboundAvatar(m, agentMap);
   const fromName =
     (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) ??
     m.senderName ??
@@ -111,8 +120,11 @@ export function FriendGlassBoxRow({
           {dirLabel}
         </span>
         <span className="friend-glass-who">
-          {fromName}
-          {toName ? ` → ${toName}` : !isIncoming && peerLabel ? ` → ${peerLabel}` : ""}
+          {outboundAvatar && <AgentAvatar agent={outboundAvatar} size={AVATAR_SIZE.inline} />}
+          <span className="friend-glass-who-text">
+            {fromName}
+            {toName ? ` → ${toName}` : !isIncoming && peerLabel ? ` → ${peerLabel}` : ""}
+          </span>
         </span>
         <span className="friend-glass-time">{formatTime(m.createdAt)}</span>
       </div>

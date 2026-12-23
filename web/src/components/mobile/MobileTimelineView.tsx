@@ -70,6 +70,7 @@ export interface MobileTimelineViewProps {
   onOpenNewTopic: () => void;
   onRetryConnection: () => void;
   onSelectTopic: (tid: string) => void;
+  onSelectFriendTopic?: (topic: Topic) => void;
   onResolveApproval: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
@@ -210,6 +211,7 @@ interface MobileTimelineMessagesProps {
   L: (zh: string, en: string) => string;
   onLoadOlder: () => void;
   onSelectTopic: (tid: string) => void;
+  onSelectFriendTopic?: (topic: Topic) => void;
   onResolveApproval: MobileTimelineViewProps["onResolveApproval"];
   onOpenFile: (rawRef: string) => void;
   onFillComposer: (text: string) => void;
@@ -233,6 +235,7 @@ function MobileTimelineMessages({
   L,
   onLoadOlder,
   onSelectTopic,
+  onSelectFriendTopic,
   onResolveApproval,
   onOpenFile,
   onFillComposer,
@@ -272,6 +275,7 @@ function MobileTimelineMessages({
               onOpenFile={onOpenFile}
               onFillComposer={onFillComposer}
               onSelectTopic={onSelectTopic}
+              onSelectFriendTopic={onSelectFriendTopic}
             />
           );
         }
@@ -453,7 +457,9 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
               timelineItems={props.timelineItems} hasMoreMessages={props.hasMoreMessages}
               loadingOlder={props.loadingOlder} timelineInnerRef={props.timelineInnerRef}
               topSentinelRef={props.topSentinelRef} L={props.L} onLoadOlder={props.onLoadOlder}
-              onSelectTopic={props.onSelectTopic} onResolveApproval={props.onResolveApproval}
+              onSelectTopic={props.onSelectTopic}
+              onSelectFriendTopic={props.onSelectFriendTopic}
+              onResolveApproval={props.onResolveApproval}
               onOpenFile={props.onOpenFile}
               onFillComposer={props.onFillComposer} onOpenLightbox={props.onOpenLightbox}
               onToast={props.onToast}
