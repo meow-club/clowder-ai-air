@@ -80,51 +80,6 @@ export interface UsePointerReorderOptions {
   onCommit: (nextIds: string[], fromIndex: number, toIndex: number) => void;
 }
 
-export interface ReorderCommitDeps<TSnap> {
-  getConfirmed: () => TSnap | null;
-  applyConfirmed: (next: TSnap) => void;
-  setDisplay: (next: TSnap) => void;
-  nextRequestId: () => number;
-  isCurrentRequest: (id: number) => boolean;
-  setBusy: (busy: boolean) => void;
-  onError: (err: unknown) => void;
-  onSuccess?: () => void;
-}
-
-/**
- * Runs an optimistic reorder against a single confirmed snapshot and request counter.
- * The confirmed snapshot is never overwritten until the server responds successfully,
- * so failures (including repeated failures) always restore the last confirmed state.
- */
-export async function executeReorderCommit<TSnap>(
-  optimistic: TSnap,
-  run: () => Promise<TSnap>,
-  deps: ReorderCommitDeps<TSnap>,
-): Promise<boolean> {
-  const confirmed = deps.getConfirmed();
-  if (!confirmed) return false;
-  const reqId = deps.nextRequestId();
-  deps.setBusy(true);
-  deps.setDisplay(optimistic);
-  try {
-    const serverSnap = await run();
-    if (deps.isCurrentRequest(reqId)) {
-      deps.applyConfirmed(serverSnap);
-    }
-    deps.onSuccess?.();
-    return true;
-  } catch (err) {
-    if (deps.isCurrentRequest(reqId)) {
-      const fallback = deps.getConfirmed();
-      if (fallback) deps.setDisplay(fallback);
-    }
-    deps.onError(err);
-    return false;
-  } finally {
-    deps.setBusy(false);
-  }
-}
-
 export function usePointerReorder({
   itemIds,
   rowSelector,
