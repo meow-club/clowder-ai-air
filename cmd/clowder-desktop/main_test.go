@@ -327,3 +327,47 @@ func TestBindTrayClickHandlersByPlatform(t *testing.T) {
 		}
 	})
 }
+
+func TestHandleMainWindowClosing(t *testing.T) {
+	t.Run("quitting allows close directly", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			true,
+			true,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if hidden || canceled || quitRequested {
+			t.Fatalf("expected no side effects when quitting, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
+		}
+	})
+
+	t.Run("canHide hides window and cancels close", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			false,
+			true,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if !hidden || !canceled || quitRequested {
+			t.Fatalf("expected hidden=true canceled=true quitRequested=false, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
+		}
+	})
+
+	t.Run("tray unavailable cancels close and requests quit instead of hiding", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			false,
+			false,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if hidden || !canceled || !quitRequested {
+			t.Fatalf("expected hidden=false canceled=true quitRequested=true, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
+		}
+	})
+}

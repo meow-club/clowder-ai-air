@@ -127,8 +127,11 @@ install:
     !insertmacro wails.webview2runtime
 
     SetOutPath $INSTDIR
-    nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR" /setintegritylevel "(OI)(CI)M"'
-    Pop $0
+    ; Clear any explicit Mandatory Label SACL (e.g. Low or Medium stamped by older
+    ; installers) so executables inherit the caller's integrity level instead of
+    ; being capped below an elevated Explorer (UIPI blocks tray icon and badge).
+    ; SE_FILE_OBJECT = 1, LABEL_SECURITY_INFORMATION = 0x10.
+    System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'
     !insertmacro wails.files
     !ifdef ARG_CLI_BINARY
         File "/oname=clowder.exe" "${ARG_CLI_BINARY}"
@@ -138,11 +141,9 @@ install:
         File /r "${ARG_BUNDLED_PLUGINS_DIR}\*.*"
         SetOutPath $INSTDIR
     !endif
-    nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}" /setintegritylevel M'
-    Pop $0
+    System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR\${PRODUCT_EXECUTABLE}", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'
     !ifdef ARG_CLI_BINARY
-        nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\clowder.exe" /setintegritylevel M'
-        Pop $0
+        System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR\clowder.exe", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'
     !endif
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

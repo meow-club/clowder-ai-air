@@ -68,17 +68,19 @@ func TestNsisUninstallDeletesOnlyWrittenArtifacts(t *testing.T) {
 	}
 }
 
-func TestNsisInstallEnsuresMediumIntegrity(t *testing.T) {
+func TestNsisInstallClearsMandatoryIntegrity(t *testing.T) {
 	srcBytes, err := os.ReadFile(filepath.Join("..", "..", "build", "desktop", "windows", "nsis", "project.nsi"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(srcBytes)
+	if strings.Contains(src, "/setintegritylevel") {
+		t.Fatalf("NSIS install script must not stamp an explicit integrity level via icacls /setintegritylevel")
+	}
 	for _, want := range []string{
-		`nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR" /setintegritylevel "(OI)(CI)M"'`,
-		`nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}" /setintegritylevel M'`,
-		`nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\clowder.exe" /setintegritylevel M'`,
-		`Pop $0`,
+		`System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'`,
+		`System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR\${PRODUCT_EXECUTABLE}", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'`,
+		`System::Call 'advapi32::SetNamedSecurityInfoW(w "$INSTDIR\clowder.exe", i 1, i 0x10, p 0, p 0, p 0, p 0) i.r0'`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("NSIS install script missing %q", want)

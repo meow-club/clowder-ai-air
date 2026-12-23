@@ -191,11 +191,16 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 	registerDeferredActivationFocus(newWin, winOpts.Frameless, onActivated, embeddedBrowserOwnsActivation)
 
 	// Closing the window hides it to the system tray so background Agents and MCP stay alive.
+	// When the tray is unavailable (e.g. UIPI blocks Shell_NotifyIcon), fall back to quitting
+	// instead of hiding the window into an unreachable background process.
 	newWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if !s.quitting.Load() {
-			newWin.Hide()
-			e.Cancel()
-		}
+		handleMainWindowClosing(
+			s.quitting.Load(),
+			s.canHideToTray(),
+			func() { newWin.Hide() },
+			e.Cancel,
+			s.requestWindowCloseQuit,
+		)
 	})
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 		s.showMainWindow()
@@ -236,6 +241,52 @@ func bindTrayClickHandlers(tray trayClickTarget, goos string, onShow func()) {
 	tray.OnDoubleClick(onShow)
 }
 
+func handleMainWindowClosing(quitting bool, canHide bool, hide func(), cancel func(), requestQuit func()) {
+	if quitting {
+		return
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if canHide {
+		if hide != nil {
+			hide()
+		}
+		return
+	}
+	if requestQuit != nil {
+		requestQuit()
+	}
+}
+
+func (s *desktopShell) canHideToTray() bool {
+	if runtime.GOOS == "darwin" {
+		return true
+	}
+	s.uiMu.Lock()
+	hasTray := s.tray != nil
+	s.uiMu.Unlock()
+	if !hasTray {
+		return false
+	}
+	ok, _ := checkPlatformTrayAvailableFn()
+	return ok
+}
+
+func (s *desktopShell) requestWindowCloseQuit() {
+	s.uiMu.Lock()
+	sysCtrl, a := s.sysCtrl, s.app
+	s.uiMu.Unlock()
+	if sysCtrl != nil {
+		go sysCtrl.RequestQuit()
+		return
+	}
+	s.quitting.Store(true)
+	if a != nil {
+		application.InvokeAsync(func() { a.Quit() })
+	}
+}
+
 func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backendTarget) {
 	s.uiMu.Lock()
 	mainWin, br := s.mainWin, s.bridge
@@ -250,6 +301,12 @@ func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backen
 	s.tray = newTray
 	s.badgeCtrl = newBadgeCtrl
 	s.uiMu.Unlock()
+	if ok, reason := checkPlatformTrayAvailableFn(); !ok {
+		applog.Warn("desktop", "tray.unavailable", "reason", reason)
+		if s.startHidden {
+			s.showMainWindow()
+		}
+	}
 	if br != nil {
 		br.SetBadgeController(newBadgeCtrl)
 	}

@@ -5,18 +5,20 @@ package updater
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
-func runIcacls(t *testing.T, args ...string) {
+func runIcacls(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := procutil.Command("icacls", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("icacls %v failed: %v (%s)", args, err, string(out))
 	}
+	return string(out)
 }
 
 func TestEnsureWindowsInstallIntegrityRepairsLowMandatoryLabel(t *testing.T) {
@@ -60,6 +62,54 @@ func TestEnsureWindowsInstallIntegrityRepairsLowMandatoryLabel(t *testing.T) {
 		}
 		if low {
 			t.Fatalf("expected %s low mandatory integrity to be cleared", p)
+		}
+		capping, err := hasCappingMandatoryIntegrity(p)
+		if err != nil {
+			t.Fatalf("hasCappingMandatoryIntegrity(%s) after repair: %v", p, err)
+		}
+		if capping {
+			t.Fatalf("expected %s capping mandatory integrity to be cleared", p)
+		}
+	}
+}
+
+func TestEnsureWindowsInstallIntegrityClearsMediumMandatoryLabel(t *testing.T) {
+	dir := t.TempDir()
+	desktop := filepath.Join(dir, "clowder-desktop.exe")
+	cli := filepath.Join(dir, "clowder.exe")
+	for _, p := range []string{desktop, cli} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runIcacls(t, dir, "/setintegritylevel", "(OI)(CI)M")
+	runIcacls(t, desktop, "/setintegritylevel", "M")
+
+	for _, p := range []string{dir, desktop, cli} {
+		capping, err := hasCappingMandatoryIntegrity(p)
+		if err != nil {
+			t.Fatalf("hasCappingMandatoryIntegrity(%s): %v", p, err)
+		}
+		if !capping {
+			t.Fatalf("expected %s to report capping mandatory integrity", p)
+		}
+	}
+
+	if err := EnsureWindowsInstallIntegrity(desktop, cli); err != nil {
+		t.Fatalf("EnsureWindowsInstallIntegrity failed: %v", err)
+	}
+
+	for _, p := range []string{dir, desktop, cli} {
+		capping, err := hasCappingMandatoryIntegrity(p)
+		if err != nil {
+			t.Fatalf("hasCappingMandatoryIntegrity(%s) after repair: %v", p, err)
+		}
+		if capping {
+			t.Fatalf("expected %s medium mandatory integrity to be cleared", p)
+		}
+		if out := runIcacls(t, p); strings.Contains(out, "Medium Mandatory Level") {
+			t.Fatalf("expected icacls output for %s to have no Medium Mandatory Level, got:\n%s", p, out)
 		}
 	}
 }

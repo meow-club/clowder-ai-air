@@ -37,7 +37,10 @@ var appIcon []byte
 //go:embed assets/tray.png
 var trayIcon []byte
 
-var hidePredecessorFromDockFn = hidePredecessorFromDock
+var (
+	hidePredecessorFromDockFn    = hidePredecessorFromDock
+	checkPlatformTrayAvailableFn = platformTrayAvailable
+)
 
 type backendTarget struct {
 	URL      string
