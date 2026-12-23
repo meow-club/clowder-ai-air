@@ -15,10 +15,11 @@ func TestMCPRedactionWordBoundariesAndHeaders(t *testing.T) {
 		"Content-Type": "application/json",
 		"Accept":       "application/json",
 		"API_KEY":      "sk-real",
+		"DB_PASS":      "db-secret-pass",
 		"X-Custom":     "Bearer my-secret",
 		"SAFE_REF":     "Bearer ${API_TOKEN}",
 		"PUBLIC_URL":   "https://example.com/api?author=felix&mode=fast",
-		"CRED_URL":     "https://user:pass@h/mcp?api_key=sk-789&mode=fast",
+		"CRED_URL":     "https://user:pass@h/mcp?api_key=sk-789&sig=abc123&mode=fast",
 	})
 	if env["NODE_ENV"] != "production" {
 		t.Fatalf("NODE_ENV wrongly redacted: %q", env["NODE_ENV"])
@@ -28,6 +29,9 @@ func TestMCPRedactionWordBoundariesAndHeaders(t *testing.T) {
 	}
 	if env["API_KEY"] != redactedPlaceholder {
 		t.Fatalf("API_KEY must be redacted: %q", env["API_KEY"])
+	}
+	if env["DB_PASS"] != redactedPlaceholder {
+		t.Fatalf("DB_PASS must be redacted: %q", env["DB_PASS"])
 	}
 	if env["X-Custom"] != redactedPlaceholder {
 		t.Fatalf("Bearer scheme under custom key must be redacted: %q", env["X-Custom"])
@@ -41,7 +45,7 @@ func TestMCPRedactionWordBoundariesAndHeaders(t *testing.T) {
 	if strings.Contains(strings.ToLower(env["CRED_URL"]), "%e2%80%a2") {
 		t.Fatalf("CRED_URL must not contain %%E2%%80%%A2: %q", env["CRED_URL"])
 	}
-	if env["CRED_URL"] != "https://"+redactedPlaceholder+"@h/mcp?api_key="+redactedPlaceholder+"&mode=fast" {
+	if env["CRED_URL"] != "https://"+redactedPlaceholder+"@h/mcp?api_key="+redactedPlaceholder+"&sig="+redactedPlaceholder+"&mode=fast" {
 		t.Fatalf("unexpected CRED_URL redaction: %q", env["CRED_URL"])
 	}
 
@@ -51,11 +55,12 @@ func TestMCPRedactionWordBoundariesAndHeaders(t *testing.T) {
 		"--authority", "org",
 		"--signal", "SIGTERM",
 		"--tokenizer", "cl100k",
+		"--pass", "arg-secret",
 		"--header", "Authorization: Bearer sk-123",
 		"-H", "X-Api-Key: ak-456",
 		"--header=Content-Type: application/json",
 		"--header=X-Auth-Token: tok-999",
-		"https://u:p@example.com/mcp?token=abc&mode=fast",
+		"https://u:p@example.com/mcp?token=abc&sig=xyz&mode=fast",
 	})
 	want := []string{
 		"--bypass", "true",
@@ -63,11 +68,12 @@ func TestMCPRedactionWordBoundariesAndHeaders(t *testing.T) {
 		"--authority", "org",
 		"--signal", "SIGTERM",
 		"--tokenizer", "cl100k",
+		"--pass", redactedPlaceholder,
 		"--header", "Authorization: " + redactedPlaceholder,
 		"-H", "X-Api-Key: " + redactedPlaceholder,
 		"--header=Content-Type: application/json",
 		"--header=X-Auth-Token: " + redactedPlaceholder,
-		"https://" + redactedPlaceholder + "@example.com/mcp?token=" + redactedPlaceholder + "&mode=fast",
+		"https://" + redactedPlaceholder + "@example.com/mcp?token=" + redactedPlaceholder + "&sig=" + redactedPlaceholder + "&mode=fast",
 	}
 	if !slices.Equal(args, want) {
 		t.Fatalf("redactArgs mismatch:\ngot:  %#v\nwant: %#v", args, want)
@@ -263,5 +269,180 @@ func TestTakeoverMCPRouterAndNoDuplicateBackupsAndProblemsPreserved(t *testing.T
 	}
 	if len(backupEntries) != 3 {
 		t.Fatalf("expected exactly 3 backup files (no duplicates), got %d", len(backupEntries))
+	}
+}
+
+func TestTakeoverMCPNarrowedWriteSetPreservesSiblingConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		useRouter bool
+		directAgt string
+	}{
+		{name: "router_off", useRouter: false},
+		{name: "router_on_routed", useRouter: true},
+		{name: "router_on_agent_direct", useRouter: true, directAgt: "claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			libDir := filepath.Join(home, ".clowder-l", "library")
+			dshRoot := filepath.Join(home, ".dsh")
+			dshDir := filepath.Join(dshRoot, "profiles", "desktop")
+			codexDir := filepath.Join(home, ".codex")
+			if err := os.MkdirAll(dshDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(codexDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DSH_HOME", dshRoot)
+
+			claudePath := filepath.Join(home, ".claude.json")
+			if err := os.WriteFile(claudePath, []byte(`{"mcpServers":{"tool-a":{"type":"stdio","command":"npx","args":["a"]},"tool-b":{"type":"stdio","command":"local-b","args":["--keep"]}}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			codexPath := filepath.Join(codexDir, "config.toml")
+			if err := os.WriteFile(codexPath, []byte("[mcp_servers.tool-a]\ncommand = \"npx\"\nargs = [\"a\"]\n\n[mcp_servers.tool-b]\ncommand = \"local-b\"\nargs = [\"--keep\"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dshPath := filepath.Join(dshDir, "cordis.patch.yml")
+			dshOrig := `- insert:
+    - id: ext-a
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: "tool-a"
+        transport: "stdio"
+        command: "npx"
+        args: [ "a" ]
+    - id: ext-b
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: "tool-b"
+        transport: "stdio"
+        command: "local-b"
+        args: [ "--keep" ]
+`
+			if err := os.WriteFile(dshPath, []byte(dshOrig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			mgr := NewManager(libDir, Options{HomeDir: home, DisablePATH: true})
+			mgr.SetClowderBin(filepath.Join(home, "bin", "clowder.exe"))
+			// Register tool-b in library with different command so it stays an unmanaged conflict on disk.
+			if _, err := mgr.UpsertMCP(MCPServer{
+				Name:      "tool-b",
+				Transport: "stdio",
+				Command:   "library-b",
+				Args:      []string{"--lib"},
+				Agents:    []string{"claude", "codex", "dsh"},
+			}); err != nil {
+				t.Fatalf("UpsertMCP tool-b failed: %v", err)
+			}
+			if tc.useRouter {
+				if _, err := mgr.SetMCPRouter(true); err != nil {
+					t.Fatalf("SetMCPRouter(true) failed: %v", err)
+				}
+			}
+			if tc.directAgt != "" {
+				if _, err := mgr.SetMCPRouterAgentMode(tc.directAgt, AgentRouterModeDirect); err != nil {
+					t.Fatalf("SetMCPRouterAgentMode failed: %v", err)
+				}
+			}
+
+			// Seed explicit conflict problems for tool-b and capture Applied before takeover.
+			mgr.mu.Lock()
+			libBefore, _, _ := mgr.loadLocked()
+			appliedBefore := map[string][]string{}
+			for _, id := range []string{"claude", "codex", "dsh"} {
+				appliedBefore[id] = slices.Clone(libBefore.Applied[id].MCP)
+			}
+			mgr.problems = append(mgr.problems,
+				Problem{Scope: "claude", Kind: "mcp", Item: "tool-b", Path: claudePath, Error: "unmanaged conflict b"},
+				Problem{Scope: "codex", Kind: "mcp", Item: "tool-b", Path: codexPath, Error: "unmanaged conflict b"},
+				Problem{Scope: "dsh", Kind: "mcp", Item: "tool-b", Path: dshPath, Error: "unmanaged conflict b"},
+			)
+			mgr.mu.Unlock()
+
+			if _, err := mgr.TakeoverDiscoveredMCP("tool-a", "claude", "", []string{"claude", "codex", "dsh"}); err != nil {
+				t.Fatalf("TakeoverDiscoveredMCP(tool-a) failed: %v", err)
+			}
+
+			// Sibling unmanaged conflict tool-b MUST remain untouched in all 3 config files.
+			for label, p := range map[string]string{"claude": claudePath, "codex": codexPath, "dsh": dshPath} {
+				raw, _ := os.ReadFile(p)
+				s := string(raw)
+				if !strings.Contains(s, "local-b") || strings.Contains(s, "library-b") {
+					t.Fatalf("%s config wrongly modified sibling tool-b:\n%s", label, s)
+				}
+			}
+
+			// Sibling tool-b conflict problems MUST survive unchanged.
+			mgr.mu.Lock()
+			libAfter, _, _ := mgr.loadLocked()
+			probs := slices.Clone(mgr.problems)
+			mgr.mu.Unlock()
+			for _, scope := range []string{"claude", "codex", "dsh"} {
+				foundProb := false
+				for _, p := range probs {
+					if p.Scope == scope && p.Kind == "mcp" && p.Item == "tool-b" && p.Error == "unmanaged conflict b" {
+						foundProb = true
+						break
+					}
+				}
+				if !foundProb {
+					t.Fatalf("expected tool-b conflict problem for %s to be preserved, got %+v", scope, probs)
+				}
+				// Applied status for tool-b must not change either.
+				if slices.Contains(appliedBefore[scope], "tool-b") != slices.Contains(libAfter.Applied[scope].MCP, "tool-b") {
+					t.Fatalf("AppliedMCP for %s changed tool-b membership: before=%v after=%v", scope, appliedBefore[scope], libAfter.Applied[scope].MCP)
+				}
+				expectRouter := tc.useRouter && scope != tc.directAgt
+				if expectRouter {
+					if !slices.Contains(libAfter.Applied[scope].MCP, RouterEntryName) || slices.Contains(libAfter.Applied[scope].MCP, "tool-a") {
+						t.Fatalf("expected router entry for %s tool-a takeover, got %v", scope, libAfter.Applied[scope].MCP)
+					}
+				} else {
+					if !slices.Contains(libAfter.Applied[scope].MCP, "tool-a") {
+						t.Fatalf("expected direct tool-a in AppliedMCP for %s, got %v", scope, libAfter.Applied[scope].MCP)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUpsertMCPRejectsRedactedPlaceholder(t *testing.T) {
+	home := t.TempDir()
+	mgr := NewManager(filepath.Join(home, ".clowder-l", "library"), Options{HomeDir: home, DisablePATH: true})
+
+	// Reject on create.
+	_, err := mgr.UpsertMCP(MCPServer{
+		Name:      "bad-create",
+		Transport: "stdio",
+		Command:   "npx",
+		Env:       map[string]string{"API_KEY": redactedPlaceholder},
+		Agents:    []string{"claude"},
+	})
+	if err == nil {
+		t.Fatalf("expected create with redacted placeholder to be rejected")
+	}
+
+	// Reject on update.
+	if _, err := mgr.UpsertMCP(MCPServer{
+		Name:      "ok-srv",
+		Transport: "stdio",
+		Command:   "npx",
+		Env:       map[string]string{"API_KEY": "real-secret"},
+		Agents:    []string{"claude"},
+	}); err != nil {
+		t.Fatalf("valid create failed: %v", err)
+	}
+	if _, err := mgr.UpsertMCP(MCPServer{
+		Name:      "ok-srv",
+		Transport: "stdio",
+		Command:   "npx",
+		Env:       map[string]string{"API_KEY": redactedPlaceholder},
+		Agents:    []string{"claude"},
+	}); err == nil {
+		t.Fatalf("expected update with redacted placeholder to be rejected")
 	}
 }

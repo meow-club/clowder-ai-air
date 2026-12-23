@@ -49,7 +49,6 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 
 	for _, g := range groupMCPTargets(targets) {
 		t := g.primary
-		touchedScopes[t.ID] = true
 		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
 		var grpErr error
 		removedAny := false
@@ -68,6 +67,7 @@ func (m *Manager) CleanupBuiltinMCPResidual(name string) (MCPCleanupResult, erro
 			if !verifiedResidual {
 				continue
 			}
+			touchedScopes[t.ID] = true
 
 			bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
 			if berr != nil {
@@ -285,41 +285,52 @@ func (m *Manager) takeoverMCPGroupLocked(lib *Library, g *mcpFileGroup, name str
 	agentMode := EffectiveAgentRouterMode(lib, t.ID, memberIDs...)
 	useRouter := lib.MCPRouter && agentMode != AgentRouterModeDirect
 	routed := useRouter && srv.EffectiveRouteMode() == RouteModeRouter
-	desired := m.resolveGroupDesiredMCP(lib, g, t.ID, useRouter)
 
+	var desired map[string]MCPServer
 	var owned map[string]bool
+	var grpErr error
 	if routed {
-		owned = map[string]bool{name: true}
+		fullDesired := m.resolveGroupDesiredMCP(lib, g, t.ID, useRouter)
+		routerEntry, ok := fullDesired[RouterEntryName]
+		if !ok {
+			grpErr = fmt.Errorf("failed to resolve %s entry for agent %q", RouterEntryName, t.ID)
+		} else {
+			desired = map[string]MCPServer{RouterEntryName: routerEntry}
+			owned = map[string]bool{name: true}
+		}
+	} else {
+		desired = map[string]MCPServer{name: srv}
 	}
 
 	allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
-	var grpErr error
-	if err := validateMCPForFormat(t.MCPFormat, srv); err != nil {
-		grpErr = err
-	} else {
-		opts := mcpSyncOpts{
-			allowOverwriteUnmanaged: true,
-			backupFn: func(p string) error {
-				bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
-				if berr != nil {
-					return fmt.Errorf("backup %s: %w", p, berr)
-				}
-				if bpath != "" && !slices.Contains(res.BackupPaths, bpath) {
-					res.BackupPaths = append(res.BackupPaths, bpath)
-				}
-				return nil
-			},
-		}
-		for _, p := range allPaths {
-			fileRes, serr := m.syncMCPFile(p, t.MCPFormat, desired, owned, t.ID == "claude", opts)
-			if serr != nil {
-				grpErr = serr
-				break
+	if grpErr == nil {
+		if err := validateMCPForFormat(t.MCPFormat, srv); err != nil {
+			grpErr = err
+		} else {
+			opts := mcpSyncOpts{
+				allowOverwriteUnmanaged: true,
+				backupFn: func(p string) error {
+					bpath, berr := backupConfigFileInto(backupRoot, t.ID, p)
+					if berr != nil {
+						return fmt.Errorf("backup %s: %w", p, berr)
+					}
+					if bpath != "" && !slices.Contains(res.BackupPaths, bpath) {
+						res.BackupPaths = append(res.BackupPaths, bpath)
+					}
+					return nil
+				},
 			}
-			if fileRes.changed {
-				res.Sync.Changed++
+			for _, p := range allPaths {
+				fileRes, serr := m.syncMCPFile(p, t.MCPFormat, desired, owned, t.ID == "claude", opts)
+				if serr != nil {
+					grpErr = serr
+					break
+				}
+				if fileRes.changed {
+					res.Sync.Changed++
+				}
+				m.invalidateMCPFileCache(p, t.MCPFormat)
 			}
-			m.invalidateMCPFileCache(p, t.MCPFormat)
 		}
 	}
 	if grpErr != nil {

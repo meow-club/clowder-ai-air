@@ -369,6 +369,7 @@ var sensitiveKeyWords = map[string]bool{
 	"apikey":        true,
 	"token":         true,
 	"secret":        true,
+	"pass":          true,
 	"password":      true,
 	"passwd":        true,
 	"pwd":           true,
@@ -379,6 +380,7 @@ var sensitiveKeyWords = map[string]bool{
 	"bearer":        true,
 	"cookie":        true,
 	"session":       true,
+	"sig":           true,
 	"signature":     true,
 	"signing":       true,
 }

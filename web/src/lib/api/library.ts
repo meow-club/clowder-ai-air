@@ -198,6 +198,7 @@ export interface LibraryBuiltinInstrTemplate {
 export interface LibraryMCPServer {
   allAgents?: boolean;
   name: string;
+  pluginId?: string;
   transport: "stdio" | "http" | "sse" | string;
   command?: string;
   args?: string[];

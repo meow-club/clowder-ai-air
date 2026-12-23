@@ -2,7 +2,6 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   api,
-  type LibraryDiscoveredMCP,
   type LibraryMCPServer,
   type LibraryTargetInfo,
   type LibraryViewData,
@@ -19,7 +18,7 @@ import {
 } from "./helpers";
 
 export type McpFormTarget =
-  | { mode: "new"; prefill?: LibraryDiscoveredMCP }
+  | { mode: "new" }
   | { mode: "edit"; server: LibraryMCPServer };
 
 interface McpFormModalProps {
@@ -59,89 +58,24 @@ const EMPTY_FORM: McpFormState = {
   scope: { agents: [], allAgents: false },
 };
 
-const REDACTED_PLACEHOLDER = "••••";
-
-function hasRedactedToken(s?: string): boolean {
-  if (!s) return false;
-  return s.includes(REDACTED_PLACEHOLDER) || s.toLowerCase().includes("%e2%80%a2");
-}
-
-function sanitizePrefillKV(map?: Record<string, string>): { clean?: Record<string, string>; stripped: boolean } {
-  if (!map) return { clean: undefined, stripped: false };
-  const clean: Record<string, string> = {};
-  let stripped = false;
-  for (const [k, v] of Object.entries(map)) {
-    if (hasRedactedToken(k) || hasRedactedToken(v)) {
-      clean[k] = "";
-      stripped = true;
-    } else {
-      clean[k] = v;
-    }
-  }
-  return { clean, stripped };
-}
-
-function buildMcpFormState(target: McpFormTarget): { form: McpFormState; strippedSecrets: boolean } {
+function buildMcpFormState(target: McpFormTarget): McpFormState {
   if (target.mode === "edit") {
     const srv = target.server;
     return {
-      form: {
-        editingName: srv.name,
-        name: srv.name,
-        transport: srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
-        command: srv.command ?? "",
-        argsText: (srv.args ?? []).join("\n"),
-        url: srv.url ?? "",
-        envText: formatKVLines(srv.env),
-        headersText: formatKVLines(srv.headers),
-        note: srv.note ?? "",
-        local: Boolean(srv.local),
-        scope: editLibraryScope(srv),
-      },
-      strippedSecrets: false,
+      editingName: srv.name,
+      name: srv.name,
+      transport: srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio",
+      command: srv.command ?? "",
+      argsText: (srv.args ?? []).join("\n"),
+      url: srv.url ?? "",
+      envText: formatKVLines(srv.env),
+      headersText: formatKVLines(srv.headers),
+      note: srv.note ?? "",
+      local: Boolean(srv.local),
+      scope: editLibraryScope(srv),
     };
   }
-  if (target.prefill) {
-    const prefill = target.prefill;
-    let stripped = false;
-    let command = prefill.command ?? "";
-    if (hasRedactedToken(command)) {
-      command = "";
-      stripped = true;
-    }
-    let url = prefill.url ?? "";
-    if (hasRedactedToken(url)) {
-      url = "";
-      stripped = true;
-    }
-    const args = (prefill.args ?? []).filter((a) => {
-      if (hasRedactedToken(a)) {
-        stripped = true;
-        return false;
-      }
-      return true;
-    });
-    const envRes = sanitizePrefillKV(prefill.env);
-    const hdrRes = sanitizePrefillKV(prefill.headers);
-    if (envRes.stripped || hdrRes.stripped) stripped = true;
-    return {
-      form: {
-        editingName: null,
-        name: prefill.name,
-        transport: prefill.transport === "http" || prefill.transport === "sse" ? prefill.transport : "stdio",
-        command,
-        argsText: args.join("\n"),
-        url,
-        envText: formatKVLines(envRes.clean),
-        headersText: formatKVLines(hdrRes.clean),
-        note: "",
-        local: false,
-        scope: { agents: [prefill.agentId], allAgents: false },
-      },
-      strippedSecrets: stripped,
-    };
-  }
-  return { form: { ...EMPTY_FORM, scope: { agents: [], allAgents: true } }, strippedSecrets: false };
+  return { ...EMPTY_FORM, scope: { agents: [], allAgents: true } };
 }
 
 interface McpTransportFieldsProps {
@@ -221,6 +155,7 @@ function buildMcpServerPayload(
     .filter(Boolean);
   return {
     name: form.name.trim(),
+    pluginId: existing?.pluginId,
     transport: form.transport,
     command: form.transport === "stdio" ? form.command.trim() : undefined,
     args: form.transport === "stdio" ? args : undefined,
@@ -228,7 +163,10 @@ function buildMcpServerPayload(
     url: form.transport !== "stdio" ? form.url.trim() : undefined,
     headers: form.transport !== "stdio" ? parseKVLines(form.headersText) : undefined,
     ...form.scope,
+    startupTimeout: existing?.startupTimeout,
+    callTimeout: existing?.callTimeout,
     disabled: existing?.disabled,
+    pausedAgents: existing?.pausedAgents,
     routeMode: existing?.routeMode,
     note: form.note.trim() || undefined,
     local: form.local,
@@ -307,15 +245,12 @@ export function McpFormModal({
   const [formError, setFormError] = useState("");
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailLoadFailed, setDetailLoadFailed] = useState(false);
-  const [prefillRedacted, setPrefillRedacted] = useState(false);
   const [loadedServer, setLoadedServer] = useState<LibraryMCPServer | undefined>(undefined);
 
   useEffect(() => {
     if (!target) return;
     let cancelled = false;
-    const initial = buildMcpFormState(target);
-    setForm(initial.form);
-    setPrefillRedacted(initial.strippedSecrets);
+    setForm(buildMcpFormState(target));
     setFormError("");
     setDetailLoadFailed(false);
     setLoadedServer(undefined);
@@ -331,7 +266,7 @@ export function McpFormModal({
       .then((full) => {
         if (cancelled) return;
         setLoadedServer(full);
-        setForm(buildMcpFormState({ mode: "edit", server: full }).form);
+        setForm(buildMcpFormState({ mode: "edit", server: full }));
         setLoadingDetail(false);
       })
       .catch((err: unknown) => {
@@ -391,21 +326,11 @@ export function McpFormModal({
               <span>{formError}</span>
             </div>
           )}
-          {prefillRedacted && (
-            <div className="lib-banner is-warn" role="status" style={{ marginBottom: 12 }}>
-              <span>
-                {L(
-                  "已清空发现配置中的脱敏占位符，请重新填写敏感凭据或参数后再保存。",
-                  "Masked placeholder values from the discovered config were cleared. Please re-enter sensitive credentials or arguments before saving.",
-                )}
-              </span>
-            </div>
-          )}
           {loadingDetail ? (
             <div className="lib-banner" role="status" style={{ marginBottom: 12 }}>
               <span>{L("正在加载 MCP 完整配置…", "Loading full MCP configuration…")}</span>
             </div>
-          ) : (
+          ) : detailLoadFailed ? null : (
             <McpFormFields form={form} mcpTargets={mcpTargets} patchForm={patchForm} />
           )}
         </div>
@@ -414,6 +339,7 @@ export function McpFormModal({
             <input
               type="checkbox"
               checked={form.local}
+              disabled={busy || loadingDetail || detailLoadFailed}
               onChange={(e) => patchForm({ local: e.target.checked })}
             />
             <span>{L("仅本机有效（local）", "Local only")}</span>

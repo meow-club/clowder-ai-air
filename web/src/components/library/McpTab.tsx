@@ -16,7 +16,6 @@ import {
   api,
   type Agent,
   type BrowserStatus,
-  type LibraryDiscoveredMCP,
   type LibraryDiscoveredMCPGroup,
   type LibraryMCPServer,
   type LibraryTargetInfo,
@@ -631,7 +630,7 @@ interface McpTabMainContentProps {
   onOpenRouterSubpage: () => void;
   onCloseRouterSubpage: () => void;
   onRefreshCatalog: () => void;
-  onOpenNewMCPForm: (prefill?: LibraryDiscoveredMCP) => void;
+  onOpenNewMCPForm: () => void;
   onOpenEditMCPForm: (server: LibraryMCPServer) => void;
   onOpenMemory?: () => void;
   onOpenWorks: () => void;
@@ -752,7 +751,7 @@ export function McpTab({
     }
   }, [applyView, L, setNotice]);
 
-  const openNewMCPForm = (prefill?: LibraryDiscoveredMCP) => setMcpFormTarget({ mode: "new", prefill });
+  const openNewMCPForm = () => setMcpFormTarget({ mode: "new" });
   const openEditMCPForm = (server: LibraryMCPServer) => setMcpFormTarget({ mode: "edit", server });
   const summary = computeMcpRouterSummary(data, mcpTargetGroups, effectiveRouteMode);
 
