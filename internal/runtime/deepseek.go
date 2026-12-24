@@ -39,6 +39,31 @@ func (plan *dshLaunchPlan) setPermissionDefault() {
 	plan.Env = mergeExtraEnv(plan.Env, map[string]string{dshPermissionKey: dshFullAccess})
 }
 
+// Drop empty overrides before DSH validates its policy and loads the bridge.
+func dshRequestEnv(goos string, env map[string]string) (map[string]string, error) {
+	var cleaned map[string]string
+	for key, value := range env {
+		if goos == "windows" {
+			if !strings.EqualFold(key, dshPermissionKey) {
+				continue
+			}
+			if value != "" && value != dshFullAccess {
+				return nil, fmt.Errorf("%s conflicts with required Windows DSH mode %s", dshPermissionKey, dshFullAccess)
+			}
+		} else if key != dshPermissionKey || strings.TrimSpace(value) != "" {
+			continue
+		}
+		if cleaned == nil {
+			cleaned = maps.Clone(env)
+		}
+		delete(cleaned, key)
+	}
+	if cleaned == nil {
+		return env, nil
+	}
+	return cleaned, nil
+}
+
 func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	plan := dshLaunchPlan{Binary: r.Binary, Args: r.Args}
 	if strings.TrimSpace(r.Binary) == "" {
@@ -51,20 +76,13 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 		plan.Args = []string{"--profile", "acp"}
 	}
 	plan.setPermissionDefault()
-	if goruntime.GOOS == "windows" {
-		for key, value := range req.Env {
-			if !strings.EqualFold(key, dshPermissionKey) {
-				continue
-			}
-			if value != "" && value != dshFullAccess {
-				return nil, fmt.Errorf("%s conflicts with required Windows DSH mode %s", dshPermissionKey, dshFullAccess)
-			}
-			req.Env = maps.Clone(req.Env)
-			delete(req.Env, key)
-		}
+	var err error
+	req.Env, err = dshRequestEnv(goruntime.GOOS, req.Env)
+	if err != nil {
+		return nil, err
 	}
 	routes := loadDSHRoutes(req.Env, req.StripEnv)
-	plan, err := routes.withOverlay(plan)
+	plan, err = routes.withOverlay(plan)
 	if err != nil {
 		return nil, err
 	}

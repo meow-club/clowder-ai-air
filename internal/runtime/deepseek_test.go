@@ -442,3 +442,29 @@ func TestProbeDSHPermissionDefault(t *testing.T) {
 		t.Fatalf("probe mode=%q err=%v", b, err)
 	}
 }
+
+func TestDSHRequestEnv(t *testing.T) {
+	for _, tc := range []struct {
+		goos, key, value string
+		keep, conflict   bool
+	}{
+		{"windows", "DSH_PERMISSION_MODE", "", false, false},
+		{"windows", "dsh_permission_mode", "danger-full-access", false, false},
+		{"windows", "Dsh_Permission_Mode", "workspace-write", false, true},
+		{"windows", "DSH_PERMISSION_MODE", "   ", false, true},
+		{"linux", "DSH_PERMISSION_MODE", "", false, false},
+		{"darwin", "DSH_PERMISSION_MODE", " \t ", false, false},
+		{"linux", "DSH_PERMISSION_MODE", "workspace-write", true, false},
+		{"darwin", "dsh_permission_mode", "", true, false},
+	} {
+		env := map[string]string{tc.key: tc.value, "OTHER": "ok"}
+		got, err := dshRequestEnv(tc.goos, env)
+		if len(env) != 2 || env[tc.key] != tc.value || env["OTHER"] != "ok" {
+			t.Fatalf("input changed: %v", env)
+		}
+		value, ok := got[tc.key]
+		if (err != nil) != tc.conflict || err == nil && (ok != tc.keep || ok && value != tc.value || got["OTHER"] != "ok") {
+			t.Errorf("%+v: got %v, %v", tc, got, err)
+		}
+	}
+}
