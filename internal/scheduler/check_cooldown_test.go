@@ -450,7 +450,9 @@ func TestFireScheduleTimeoutDuringCheckReleasesLockAndPending(t *testing.T) {
 	ctx := context.Background()
 	wd := t.TempDir()
 	envDump := filepath.Join(wd, "pending-timeout.txt")
-
+	// Write a marker at process start, then dump the pending path (with its own
+	// marker) and write the pending file before the long sleep. Under machine load
+	// PowerShell startup can exceed a tiny budget, so give Startup generous room.
 	script := shellDumpEnvScript(envDump) + "; " + shellWriteEnvFile("CLOWDER_CHECK_PENDING", "cooldown-timeout") + "; " + shellSleepSec(20) + "; exit 0"
 
 	sc, err := st.CreateSchedule(ctx, store.Schedule{
@@ -459,7 +461,7 @@ func TestFireScheduleTimeoutDuringCheckReleasesLockAndPending(t *testing.T) {
 		Timezone:        "UTC",
 		Prompt:          "timeout should not wake",
 		CheckCmd:        script,
-		CheckTimeoutSec: 1,
+		CheckTimeoutSec: 3,
 		AgentIDs:        []string{"mock"},
 		ProjectPaths:    []string{wd},
 		TopicMode:       store.ScheduleTopicNew,
@@ -477,8 +479,11 @@ func TestFireScheduleTimeoutDuringCheckReleasesLockAndPending(t *testing.T) {
 	if out.Triggered || out.CheckResult == nil || !out.CheckResult.TimedOut {
 		t.Fatalf("expected timed-out check with no trigger, got %+v", out)
 	}
-	if _, statErr := os.Stat(readMarker(t, envDump)); statErr == nil {
-		t.Fatalf("pending file must be removed after check timeout")
+	// Only assert pending-file cleanup when the subprocess got far enough to write it.
+	// If load prevented the write before timeout, the assertion would be vacuous.
+	pendingPath := readMarker(t, envDump)
+	if _, statErr := os.Stat(pendingPath); statErr == nil {
+		t.Fatalf("pending file %s must be removed after check timeout", pendingPath)
 	}
 	sched.mu.Lock()
 	_, stillHeld := sched.runningChecks[sc.ID]
