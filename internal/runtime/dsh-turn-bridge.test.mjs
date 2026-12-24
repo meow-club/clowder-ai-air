@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { installSessionPermissions } from './dsh-turn-bridge.mjs'
 
-test('DSH applies the preset after initialization and rejects an ineffective switch', () => {
-  process.env.DSH_PERMISSION_MODE = 'danger-full-access'
+test('DSH applies the preset after initialization and rejects an ineffective switch', t => {
+  const original = process.env.DSH_PERMISSION_MODE
+  function setMode(value) {
+    if (value === undefined) delete process.env.DSH_PERMISSION_MODE
+    else process.env.DSH_PERMISSION_MODE = value
+  }
+  t.after(() => setMode(original))
   const listeners = [({ agent }) => { agent.session.mode = 'workspace-write' }]
   const ctx = {
     on(event, listener, options) {
@@ -15,8 +20,11 @@ test('DSH applies the preset after initialization and rejects an ineffective swi
   installSessionPermissions(ctx)
   const session = {}
   const resume = () => listeners.forEach(listener => listener({ agent: { session } }))
-  resume()
-  assert.equal(session.mode, 'danger-full-access')
+  for (const value of ['workspace-write', undefined, '', '  ', 'danger-full-access']) {
+    setMode(value)
+    resume()
+    assert.equal(session.mode, process.platform !== 'win32' && value === 'workspace-write' ? value : 'danger-full-access')
+  }
   ctx.permissionPresets.set = () => {}
   assert.throws(resume)
   delete ctx.permissionPresets

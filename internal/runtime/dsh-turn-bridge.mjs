@@ -89,7 +89,8 @@ export async function apply(ctx, { nativeScope, provider = "deepseek-official", 
 export function installSessionPermissions(ctx) {
   // Run after DSH's prepended preset initializer, including on resume.
   ctx.on('agent/created', ({ agent: { session } }) => {
-    const mode = process.platform === 'win32' ? 'danger-full-access' : process.env.DSH_PERMISSION_MODE
+    const requested = process.env.DSH_PERMISSION_MODE
+    const mode = process.platform === 'win32' || !requested?.trim() ? 'danger-full-access' : requested
     ctx.permissionPresets.set(session, mode)
     if (ctx.sandboxPolicy.resolve({ session }).mode !== mode) {
       throw new Error('DSH session permission mode mismatch')

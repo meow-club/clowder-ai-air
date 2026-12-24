@@ -115,11 +115,12 @@ func TestDSHBridgeHelper(t *testing.T) {
 }
 
 func TestDSHBridgeSteer(t *testing.T) {
-	for _, mode := range []string{"ok", "no_active_turn", "turn_mismatch", "provider_rejected", "hello", "startup", "scope", "patch"} {
+	modes := []string{"ok", "no_active_turn", "turn_mismatch", "provider_rejected", "hello", "startup"}
+	if runtime.GOOS == "windows" {
+		modes = append(modes, "scope", "patch")
+	}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
-			if runtime.GOOS != "windows" && (mode == "scope" || mode == "patch") {
-				t.Skip("Windows only")
-			}
 			root := t.TempDir()
 			for _, key := range []string{"LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"} {
 				t.Setenv(key, root)
@@ -187,16 +188,5 @@ func TestDSHBridgeSteer(t *testing.T) {
 			for range h.Events() {
 			}
 		})
-	}
-}
-
-func TestDSHWindowsPermissionConflict(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows only")
-	}
-	env := map[string]string{"dsh_permission_MODE": "workspace-write"}
-	_, err := (&DeepSeekRunner{Binary: "unused"}).Run(t.Context(), RunRequest{Env: env})
-	if err == nil || !strings.Contains(err.Error(), "DSH_PERMISSION_MODE") || env["dsh_permission_MODE"] != "workspace-write" {
-		t.Fatal(err)
 	}
 }

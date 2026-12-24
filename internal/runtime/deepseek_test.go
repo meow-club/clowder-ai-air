@@ -127,6 +127,9 @@ func TestResolveWindowsDSHDesktopRootDirectElectronLaunch(t *testing.T) {
 	if !ok || !plan.IsDesktop {
 		t.Fatalf("resolveWindowsDSHDesktopRoot failed: ok=%v plan=%+v", ok, plan)
 	}
+	if dshScope(plan) != filepath.Join(root, "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai") {
+		t.Fatal("desktop cmd scope")
+	}
 	if plan.DisplayPath != dshCmd {
 		t.Fatalf("DisplayPath = %q, want %q", plan.DisplayPath, dshCmd)
 	}
@@ -262,6 +265,7 @@ func TestDeepSeekSnapshotACPHelper(t *testing.T) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct{ SessionID string }
 		}
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
 			continue
@@ -270,8 +274,13 @@ func TestDeepSeekSnapshotACPHelper(t *testing.T) {
 		case "_clowder/hello":
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocol": 1, "steer": true}})
 		case "initialize":
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
-		case "session/new", "session/load":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}}})
+		case "session/load":
+			os.Exit(3)
+		case "session/new", "session/resume":
+			if req.Method == "session/resume" && req.Params.SessionID != sid || scenario == "resume" && req.Method != "session/resume" {
+				os.Exit(4)
+			}
 			if scenario == "no-models" {
 				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
 				continue

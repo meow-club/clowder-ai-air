@@ -155,7 +155,7 @@ func (s *acpRunSession) openOrResumeSession(
 
 	if req.SessionID != "" {
 		method := "session/load"
-		if !s.runner.PreferSessionLoad && !s.runner.ProbeBridgeSteer && initResp.has("resume") {
+		if initResp.has("resume") && (!s.runner.PreferSessionLoad || !initResp.AgentCapabilities.LoadSession) {
 			method = "session/resume"
 		}
 		loadParams := map[string]any{
