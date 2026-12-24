@@ -221,8 +221,9 @@ deploy-relay: $(WEB_BUILD_DEP)
 	rm -f bin/clowder-linux-amd64
 
 # Query anonymous usage telemetry on the official relay host.
-# Usage: make telemetry [RELAY_HOST=shanghaigo] [FLAGS="--days 14 --limit 0 --include-test --json --prune-test"]
+# Usage: make telemetry RELAY_HOST=relay-host [FLAGS="--days 14 --limit 0 --include-test --json --prune-test"]
 telemetry:
+	@test -n "$(RELAY_HOST)" || (echo "Set RELAY_HOST to the relay SSH host" >&2; exit 1)
 	ssh "$(RELAY_HOST)" 'sudo env CLOWDER_LOCALE=$(or $(CLOWDER_LOCALE),zh) TZ=$(or $(TZ),Asia/Shanghai) /usr/local/bin/clowder relay telemetry --dir /var/lib/clowder-relay/telemetry --health-url http://127.0.0.1:8787/relay/health $(FLAGS)'
 
 # Run fast (~60ms) anti-rot ratchet guard against current workspace (hard-fail on new bloat/regression).
