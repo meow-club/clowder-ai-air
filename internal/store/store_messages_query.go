@@ -366,6 +366,7 @@ func (s *Store) TopicTitlesByIDs(ctx context.Context, topicIDs []string) (map[st
 			args = append(args, tid)
 		}
 		args = append(args, topicScopeFilterArgs()...)
+		// perf:allow chunked IN-clause batch query (max topicActivityQueryBatchSize IDs per query)
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT t.id, COALESCE(t.title, '')
 			FROM topics t
