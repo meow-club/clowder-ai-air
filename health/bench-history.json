@@ -15753,6 +15753,157 @@
         "worksIframeSteady": 16
       },
       "webAttempted": true
+    },
+    {
+      "hash": "0ae02b2b",
+      "fullHash": "0ae02b2bcc9ea35cd8374ab0f304245d4edcb538",
+      "tag": "",
+      "ts": 1798101125,
+      "msg": "test(engine): align draining DM bridge handoff negative test with cross-topic DM rule",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 15006269,
+          "bytes": 5166051,
+          "allocs": 5799,
+          "mbps": 186.05
+        },
+        "ClaudeParserLongReply": {
+          "ns": 10678299,
+          "bytes": 4850705,
+          "allocs": 5782,
+          "mbps": 240.36
+        },
+        "CodexParserLongReply": {
+          "ns": 13938771,
+          "bytes": 3359742,
+          "allocs": 4070,
+          "mbps": 183.59
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1753688,
+          "bytes": 2501526,
+          "allocs": 1098
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 921356,
+          "bytes": 368764,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 68113,
+          "bytes": 114611,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 159251,
+          "bytes": 282932,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 3996046,
+          "bytes": 945850,
+          "allocs": 13688
+        },
+        "ListAttentionTopics300": {
+          "ns": 264869,
+          "bytes": 23887,
+          "allocs": 395
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 9065601,
+          "bytes": 11078473,
+          "allocs": 1770
+        },
+        "SearchFTS3000Messages": {
+          "ns": 2890887,
+          "bytes": 190745,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 70027,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 202853,
+          "bytes": 286750,
+          "allocs": 17
+        },
+        "ListWorks200": {
+          "ns": 564953,
+          "bytes": 373135,
+          "allocs": 7672
+        },
+        "BuildSummary3000Calls": {
+          "ns": 22227972,
+          "bytes": 9172110,
+          "allocs": 73475
+        },
+        "HTTPListTopics300": {
+          "ns": 3695854,
+          "bytes": 1673978,
+          "allocs": 13757
+        },
+        "HTTPInbox300": {
+          "ns": 359824,
+          "bytes": 41468,
+          "allocs": 570
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 9037068,
+          "bytes": 15069331,
+          "allocs": 953
+        },
+        "SSEStream200Deltas": {
+          "ns": 491971,
+          "bytes": 269130,
+          "allocs": 3875
+        },
+        "StorageUntrackedDirectory/normal": {
+          "ns": 1468403
+        },
+        "StorageUntrackedDirectory/all": {
+          "ns": 2976469
+        }
+      },
+      "web": {
+        "bootInteractiveMs": 1160.3,
+        "bootDomNodes": 4577,
+        "bootHeapMB": 13.64,
+        "topicSwitchMedianMs": 108.6,
+        "topicSwitchTbtMs": 13,
+        "topicSwitchLayouts": 3,
+        "topicSwitchStyles": 6,
+        "scrollFps": 47.5,
+        "scrollFrameP95Ms": 100,
+        "scrollTbtMs": 41,
+        "streamDeltas": 640,
+        "streamTtftMs": 31.8,
+        "streamFps": 58.6,
+        "streamFrameP95Ms": 16.7,
+        "streamFrameMaxMs": 116.7,
+        "streamLongTasks": 1,
+        "streamTbtMs": 39,
+        "streamScriptMs": 1606.9,
+        "streamLayouts": 159,
+        "streamHeapPeakMB": 60.12,
+        "streamHeapAfterGcMB": 19.47,
+        "streamHeapRetainedMB": 3.69,
+        "idleScriptMs": 7.5,
+        "idleLayouts": 0,
+        "idleLongTasks": 0,
+        "idleCpuPct": 15.71968039363467,
+        "idleRssMB": 594.1220703125,
+        "idleThreads": 165,
+        "sampleMs": 22.198450000003504,
+        "worksFrameP95Ms": 16.7,
+        "worksFrameMaxMs": 16.8,
+        "worksTbtMs": 0,
+        "worksIframePeak": 24,
+        "worksIframeSteady": 16
+      },
+      "webAttempted": true
     }
   ]
 }
