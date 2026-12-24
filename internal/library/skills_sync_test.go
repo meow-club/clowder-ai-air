@@ -180,13 +180,19 @@ func TestCopyHashLinkedContent(t *testing.T) {
 	if h, e := m.copyHash(root); e != nil || h == first {
 		t.Fatal(h, e)
 	}
-	if err := os.Symlink(file, filepath.Join(root, "file")); err != nil {
-		t.Skip(err)
+	// Directory junctions work on Windows without developer privileges.
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(file, filepath.Join(root, "file")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, e := m.copyHash(root); e != nil {
 		t.Fatal(e)
 	}
 	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
 	if h, e := m.copyHash(root); e == nil || h != "" {
