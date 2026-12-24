@@ -22,7 +22,7 @@ func runHandoffCLI(args []string, defaultDB string, stdin io.Reader, out io.Writ
 	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
 	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID")
 	effort := fs.String("effort", "", "Optional single-turn reasoning effort override (e.g. low, medium, high)")
-	thenNotify := fs.String("then", "", "After target(s) finish, notify/return to <agentId|human>")
+	thenNotify := fs.String("then", "", "After target(s) finish, return to <agentId|human> (parallel defaults to sender; pass human to stop for user review)")
 	title := fs.String("title", "", "Optional topic title update")
 	parallel := fs.Bool("parallel", false, "Dispatch target(s) in parallel mode")
 
@@ -158,7 +158,9 @@ func writeHandoffSummary(out io.Writer, action store.ActionIntent, added, update
 	if displayEffort != "" {
 		fmt.Fprintf(out, " [档位: %s]", displayEffort)
 	}
-	if action.ThenNotify != "" && action.ThenNotify != "human" {
+	if strings.EqualFold(action.ThenNotify, "human") {
+		fmt.Fprintf(out, " [完成后停给人类查看，不自动唤醒成员]")
+	} else if action.ThenNotify != "" {
 		fmt.Fprintf(out, " [完成后交回 @%s]", action.ThenNotify)
 	}
 	if displayGoal != "" {

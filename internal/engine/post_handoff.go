@@ -118,7 +118,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	}
 	wasExisting := s.pendingAction != nil
 	merged, mergedThenExplicit, addedTargets, updatedTargets, mergeErr := mergePendingHandoff(
-		s.pendingAction, s.pendingThenExplicit, incoming, thenExplicit, loc,
+		fromID, s.pendingAction, s.pendingThenExplicit, incoming, thenExplicit, loc,
 	)
 	if mergeErr != nil {
 		e.mu.Unlock()
@@ -134,6 +134,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	s.pendingThenExplicit = mergedThenExplicit
 	e.mu.Unlock()
 
+	thenMode := handoffThenMode(merged.ThenNotify, mergedThenExplicit)
 	if wasExisting {
 		applog.Info("engine", "handoff.merge",
 			"topic", applog.ShortID(tp.ID),
@@ -143,6 +144,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 			"updated", strings.Join(updatedTargets, ","),
 			"targets", strings.Join(merged.Targets, ","),
 			"then", merged.ThenNotify,
+			"thenMode", thenMode,
 		)
 	} else {
 		applog.Info("engine", "handoff.queue",
@@ -151,6 +153,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 			"action", merged.Action,
 			"targets", strings.Join(merged.Targets, ","),
 			"then", merged.ThenNotify,
+			"thenMode", thenMode,
 		)
 	}
 
@@ -167,6 +170,20 @@ func formatThenLabel(id string) string {
 		return "human"
 	}
 	return "@" + id
+}
+
+func handoffThenMode(thenNotify string, explicit bool) string {
+	norm := strings.TrimSpace(thenNotify)
+	switch {
+	case strings.EqualFold(norm, "human"):
+		return "human"
+	case norm == "":
+		return "none"
+	case explicit:
+		return "explicit"
+	default:
+		return "default_sender"
+	}
 }
 
 func explicitThenValue(act *store.ActionIntent, explicit bool) string {
@@ -200,6 +217,7 @@ func actionToDispatches(act *store.ActionIntent) []store.ActionDispatch {
 }
 
 func mergePendingHandoff(
+	fromID string,
 	existing *store.ActionIntent,
 	existingThenExplicit bool,
 	incoming store.ActionIntent,
@@ -265,7 +283,11 @@ func mergePendingHandoff(
 	}
 
 	if actionKind == "parallel" && mergedThen == "" {
-		mergedThen = "human"
+		if strings.TrimSpace(fromID) != "" {
+			mergedThen = strings.TrimSpace(fromID)
+		} else {
+			mergedThen = "human"
+		}
 	} else if actionKind == "handoff" && strings.EqualFold(mergedThen, "human") {
 		mergedThen = ""
 	}

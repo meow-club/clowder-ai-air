@@ -124,6 +124,7 @@ func TestMultiHandoffSameTurnAccumulatesParallelWithIndividualGoalsAndEfforts(t 
 	})
 
 	eng = New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:1", "clowder", "")
 	defer eng.Wait()
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@Claude 请拆活给四位成员"}); err != nil {
@@ -286,6 +287,7 @@ func TestMultiHandoffSameTargetUpdatesAndRejectsConflictingThen(t *testing.T) {
 	})
 
 	eng = New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:1", "clowder", "")
 	defer eng.Wait()
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@Claude 开始"}); err != nil {
@@ -379,10 +381,181 @@ func TestQueueHandoffRejectsUnknownOfflineAndSelfTargets(t *testing.T) {
 	})
 
 	eng = New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:1", "clowder", "")
 	defer eng.Wait()
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@Claude 校验目标"}); err != nil {
 		t.Fatal(err)
 	}
 	eng.Wait()
+}
+
+func TestParallelHandoffDefaultsToSenderAndSupportsExplicitHuman(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "parallel-default-then.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "mock", Available: true},
+		{ID: "gemini", Name: "Gemini", DisplayName: "Gemini", Adapter: "mock", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tpDefault, err := st.CreateTopic(ctx, store.Topic{Title: "显式并行无then默认交回发起者"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpAccumOverride, err := st.CreateTopic(ctx, store.Topic{Title: "累加并行后续显式human覆盖"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpHuman, err := st.CreateTopic(ctx, store.Topic{Title: "显式并行then human"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpSingleParallel, err := st.CreateTopic(ctx, store.Topic{Title: "单目标parallel无then默认交回"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	claudeTurns := map[string]int{}
+	var eng *Engine
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", &runtime.MockRunner{
+		Handler: func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			topicID := req.Env["CLOWDER_TOPIC_ID"]
+			if req.AgentID == "claude" {
+				mu.Lock()
+				claudeTurns[topicID]++
+				n := claudeTurns[topicID]
+				mu.Unlock()
+				if n == 1 {
+					switch topicID {
+					case tpDefault.ID:
+						res, err := eng.QueueHandoff(runCtx, QueueHandoffInput{
+							TopicID:     topicID,
+							FromAgentID: "claude",
+							Targets:     []string{"codex", "gemini"},
+							Goal:        "各自调研",
+							Parallel:    true,
+						})
+						if err != nil {
+							t.Errorf("tpDefault QueueHandoff: %v", err)
+						} else if res.Action.ThenNotify != "claude" {
+							t.Errorf("tpDefault ThenNotify = %q, want claude", res.Action.ThenNotify)
+						}
+					case tpAccumOverride.ID:
+						res1, err := eng.QueueHandoff(runCtx, QueueHandoffInput{
+							TopicID:     topicID,
+							FromAgentID: "claude",
+							Targets:     []string{"codex"},
+							Goal:        "调研A",
+						})
+						if err != nil {
+							t.Errorf("tpAccumOverride call1: %v", err)
+						} else if res1.Action.ThenNotify != "" {
+							t.Errorf("single handoff without --then should leave ThenNotify empty, got %q", res1.Action.ThenNotify)
+						}
+						res2, err := eng.QueueHandoff(runCtx, QueueHandoffInput{
+							TopicID:     topicID,
+							FromAgentID: "claude",
+							Targets:     []string{"gemini"},
+							Goal:        "调研B",
+							ThenNotify:  "human",
+						})
+						if err != nil {
+							t.Errorf("tpAccumOverride call2: %v", err)
+						} else if res2.Action.Action != "parallel" || res2.Action.ThenNotify != "human" {
+							t.Errorf("explicit --then human should override implicit default, got %+v", res2.Action)
+						}
+					case tpHuman.ID:
+						res, err := eng.QueueHandoff(runCtx, QueueHandoffInput{
+							TopicID:     topicID,
+							FromAgentID: "claude",
+							Targets:     []string{"codex", "gemini"},
+							Goal:        "直接给人类看",
+							Parallel:    true,
+							ThenNotify:  "human",
+						})
+						if err != nil {
+							t.Errorf("tpHuman QueueHandoff: %v", err)
+						} else if res.Action.ThenNotify != "human" {
+							t.Errorf("tpHuman ThenNotify = %q, want human", res.Action.ThenNotify)
+						}
+					case tpSingleParallel.ID:
+						res, err := eng.QueueHandoff(runCtx, QueueHandoffInput{
+							TopicID:     topicID,
+							FromAgentID: "claude",
+							Targets:     []string{"codex"},
+							Goal:        "单目标parallel",
+							Parallel:    true,
+						})
+						if err != nil {
+							t.Errorf("tpSingleParallel QueueHandoff: %v", err)
+						} else if res.Action.ThenNotify != "claude" {
+							t.Errorf("tpSingleParallel ThenNotify = %q, want claude", res.Action.ThenNotify)
+						}
+					}
+				}
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: req.AgentID + " ok"})
+		},
+	})
+
+	eng = New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:1", "clowder", "")
+	defer eng.Wait()
+
+	for _, id := range []string{tpDefault.ID, tpAccumOverride.ID, tpHuman.ID, tpSingleParallel.ID} {
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: id, Content: "@Claude 开始"}); err != nil {
+			t.Fatalf("PostUserMessage(%s): %v", id, err)
+		}
+	}
+	eng.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if claudeTurns[tpDefault.ID] != 2 {
+		t.Fatalf("tpDefault expected claude to run twice (dispatch + default return), got %d", claudeTurns[tpDefault.ID])
+	}
+	if claudeTurns[tpAccumOverride.ID] != 1 {
+		t.Fatalf("tpAccumOverride expected explicit --then human not to wake claude, got %d", claudeTurns[tpAccumOverride.ID])
+	}
+	if claudeTurns[tpHuman.ID] != 1 {
+		t.Fatalf("tpHuman expected explicit --then human not to wake claude, got %d", claudeTurns[tpHuman.ID])
+	}
+	if claudeTurns[tpSingleParallel.ID] != 2 {
+		t.Fatalf("tpSingleParallel expected claude to run twice, got %d", claudeTurns[tpSingleParallel.ID])
+	}
+
+	defaultMsgs, _ := st.ListMessages(ctx, tpDefault.ID, 0)
+	if summary := findSystemSummary(defaultMsgs); !strings.Contains(summary, "交由 @claude 汇总收口") {
+		t.Fatalf("tpDefault system summary = %q, want 交由 @claude 汇总收口", summary)
+	}
+	humanMsgs, _ := st.ListMessages(ctx, tpHuman.ID, 0)
+	if summary := findSystemSummary(humanMsgs); !strings.Contains(summary, "各方已回复完毕，待人类查看") {
+		t.Fatalf("tpHuman system summary = %q, want 各方已回复完毕，待人类查看", summary)
+	}
+	if got := handoffThenMode("human", true); got != "human" {
+		t.Fatalf("handoffThenMode(human, true) = %q, want human", got)
+	}
+	if got := handoffThenMode("claude", false); got != "default_sender" {
+		t.Fatalf("handoffThenMode(claude, false) = %q, want default_sender", got)
+	}
+	if got := handoffThenMode("claude", true); got != "explicit" {
+		t.Fatalf("handoffThenMode(claude, true) = %q, want explicit", got)
+	}
+	if got := handoffThenMode("", false); got != "none" {
+		t.Fatalf("handoffThenMode('', false) = %q, want none", got)
+	}
 }
