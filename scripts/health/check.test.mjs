@@ -1966,3 +1966,57 @@ test("web state complexity counts useRef alongside useState (aliases, generics, 
   const { next } = computeRatcheted(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
   assert.equal(next.webStates["web/src/RefHeavy.tsx"], undefined);
 });
+
+test("PR template has no substantive text after CI strips comments and headings", () => {
+  const body = fs.readFileSync(new URL("../../.github/PULL_REQUEST_TEMPLATE.md", import.meta.url), "utf8");
+  const lines = body.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/).map((line) => line.trim());
+  assert.equal(lines.filter((line) => line && !line.startsWith("#")).join("\n").length, 0);
+});
+
+test("semantic review compares pinned commits and reports missing history without blocking", (t) => {
+  const repo = makeTempRepo({ "docs/ADR.md": "# ADR\n", "internal/server/routes.go": "package server\n" });
+  t.after(repo.cleanup);
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", ...args,
+  ], { cwd: repo.dir });
+  git("init", "-q", "-b", "isolated");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const missing = scanWorkspace(repo.dir, { reviewBase: "main" });
+  assert.equal(missing.semanticReviewStatus, "unavailable");
+  const res = evaluateRatchet(missing, {});
+  assert.equal(res.passed, true);
+  assert.ok(res.warnings.some((w) => w.rule === "semantic-review-unavailable"));
+  const disabled = scanWorkspace(repo.dir, { reviewBase: "none" });
+  assert.equal(disabled.semanticReviewStatus, "disabled");
+  assert.ok(!evaluateRatchet(disabled, {}).warnings.some((w) => w.rule === "semantic-review-unavailable"));
+
+  const write = (rel, text) => fs.writeFileSync(path.join(repo.dir, rel), text);
+  write("docs/ADR.md", "# Updated\n");
+  write("internal/server/routes.go", 'package server\nconst route = "GET /api/v1/health"\nconst sql = `CREATE TABLE topics (id TEXT);`\n');
+  write("internal/server/routes_test.go", "package server\n");
+  git("add", ".");
+  git("commit", "-qm", "head");
+  git("checkout", "-q", "HEAD~1");
+  write("internal/server/dirty.go", 'package server\nconst route = "POST /api/v1/ping"\n');
+  const delta = scanSemanticReviewDelta(repo.dir, { baseRef: "HEAD", headRef: "isolated" });
+  assert.equal(delta.netBizLoc, 2);
+  assert.equal(delta.changedFileCount, 3);
+  assert.deepEqual(delta.adrDocs, ["docs/ADR.md"]);
+  assert.deepEqual(delta.addedRoutes, ["GET /api/v1/health"]);
+  assert.deepEqual(delta.addedTables, ["topics"]);
+
+  const summary = path.join(repo.dir, "summary.md");
+  const cli = (base, head) => JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL("./review_warn.mjs", import.meta.url)), "--base", base, "--head", head,
+    "--github-summary", "--json",
+  ], { cwd: repo.dir, env: { ...process.env, GITHUB_STEP_SUMMARY: summary }, stdio: "pipe" }));
+  assert.equal(cli("HEAD", "HEAD").status, "clean");
+  assert.equal(cli("HEAD", "isolated").status, "warning");
+  assert.deepEqual(cli("missing", "HEAD"), {
+    status: "unavailable", warning: null, reason: "未能比较（缺少可用 Git 比较基线）",
+  });
+  const md = fs.readFileSync(summary, "utf8");
+  assert.match(md, /docs\/ADR.md/);
+  assert.match(md, /未能比较/);
+});

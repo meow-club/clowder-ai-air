@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import {
   countLines,
   extractHttpRoutes,
+  extractSqliteTableNames,
   isAdrOrRulesDoc,
   isInternalBizGo,
   isNonTestSource,
@@ -41,12 +43,12 @@ function isServerBizGo(rel) {
 }
 
 /**
- * Resolve the comparison base commit via git merge-base against the workspace HEAD.
+ * Resolve the comparison base commit via git merge-base against the requested commit or HEAD.
  * Returns { ref, commit } or null when not in a git repo or no base ref is available.
  */
-export function resolveReviewBase(rootDir, { baseRef = "", env = process.env } = {}) {
+export function resolveReviewBase(rootDir, { baseRef = "", headRef, env = process.env } = {}) {
   if (baseRef === false || baseRef === "none") return null;
-  const head = tryGit(rootDir, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const head = tryGit(rootDir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${headRef ?? "HEAD"}^{commit}`]);
   if (!head || !head.trim()) return null;
 
   const candidates = [];
@@ -64,11 +66,11 @@ export function resolveReviewBase(rootDir, { baseRef = "", env = process.env } =
   for (const cand of candidates) {
     if (!cand || seen.has(cand)) continue;
     seen.add(cand);
-    const resolved = tryGit(rootDir, ["rev-parse", "--verify", "--quiet", `${cand}^{commit}`]);
+    const resolved = tryGit(rootDir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${cand}^{commit}`]);
     if (!resolved || !resolved.trim()) continue;
-    const mb = tryGit(rootDir, ["merge-base", cand, "HEAD"]);
+    const mb = tryGit(rootDir, ["merge-base", resolved.trim(), head.trim()]);
     if (mb && mb.trim()) {
-      return { ref: cand, commit: mb.trim() };
+      return { ref: cand, commit: mb.trim(), ...(headRef != null && { headCommit: head.trim() }) };
     }
   }
   return null;
@@ -169,17 +171,17 @@ function collectHttpRoutesInWorkspace(rootDir, workspaceFiles) {
 }
 
 /**
- * Scan conserved-quantity delta between resolved git merge-base and current workspace
+ * Scan conserved-quantity delta between resolved git merge-base and a specified commit or current workspace
  * (including committed branch changes, staged, unstaged, and untracked files).
  */
 export function scanSemanticReviewDelta(
   rootDir,
-  { baseRef = "", env = process.env, workspaceFiles = null, parseStoreTables = null } = {},
+  { baseRef = "", headRef, env = process.env, workspaceFiles = null, parseStoreTables = extractSqliteTableNames } = {},
 ) {
-  const base = resolveReviewBase(rootDir, { baseRef, env });
+  const base = resolveReviewBase(rootDir, { baseRef, headRef, env });
   if (!base) return null;
 
-  const numstatRaw = tryGit(rootDir, ["diff", "--no-renames", "--numstat", "-z", base.commit]);
+  const numstatRaw = tryGit(rootDir, ["diff", "--no-renames", "--numstat", "-z", base.commit, ...(base.headCommit ? [base.headCommit] : []), "--"]);
   if (numstatRaw === null) return null;
 
   const changedFiles = new Set();
@@ -211,7 +213,7 @@ export function scanSemanticReviewDelta(
     subsystems.set(sub, (subsystems.get(sub) || 0) + net);
   }
 
-  const untrackedRaw = tryGit(rootDir, ["ls-files", "-z", "--others", "--exclude-standard"]);
+  const untrackedRaw = !base.headCommit && tryGit(rootDir, ["ls-files", "-z", "--others", "--exclude-standard"]);
   if (untrackedRaw) {
     for (const rawRel of untrackedRaw.split("\0")) {
       if (!rawRel) continue;
@@ -242,7 +244,9 @@ export function scanSemanticReviewDelta(
   const serverTouched = [...changedFiles].some((p) => isServerBizGo(p));
   if (serverTouched) {
     const baseRoutes = collectHttpRoutesAtBase(rootDir, base.commit);
-    const curRoutes = collectHttpRoutesInWorkspace(rootDir, workspaceFiles);
+    const curRoutes = base.headCommit
+      ? collectHttpRoutesAtBase(rootDir, base.headCommit)
+      : collectHttpRoutesInWorkspace(rootDir, workspaceFiles);
     addedRoutes = [...curRoutes].filter((r) => !baseRoutes.has(r)).sort();
   }
 
@@ -250,7 +254,9 @@ export function scanSemanticReviewDelta(
   const internalGoTouched = [...changedFiles].some((p) => isInternalBizGo(p));
   if (internalGoTouched && typeof parseStoreTables === "function") {
     const baseTables = collectSqliteTablesAtBase(rootDir, base.commit, parseStoreTables);
-    const curTables = collectSqliteTablesInWorkspace(rootDir, workspaceFiles, parseStoreTables);
+    const curTables = base.headCommit
+      ? collectSqliteTablesAtBase(rootDir, base.headCommit, parseStoreTables)
+      : collectSqliteTablesInWorkspace(rootDir, workspaceFiles, parseStoreTables);
     const baseBareNames = new Set([...baseTables].map((k) => k.split("::")[1]));
     const addedEntries = [...curTables].filter((k) => !baseTables.has(k));
     const addedBareCounts = new Map();
@@ -275,6 +281,7 @@ export function scanSemanticReviewDelta(
   return {
     baseRef: base.ref,
     baseCommit: base.commit,
+    ...(base.headCommit && { headCommit: base.headCommit }),
     changedFileCount: changedFiles.size,
     addedBizLoc,
     deletedBizLoc,
@@ -318,7 +325,7 @@ export function evaluateSemanticReviewWarning(delta, thresholds = SEMANTIC_REVIE
 
   return {
     rule: "semantic-review-warn",
-    target: `${delta.baseRef}...WORKTREE`,
+    target: `${delta.baseRef}...${delta.headCommit ?? "WORKTREE"}`,
     actual: delta.netBizLoc,
     limit: thresholds.netBizLoc,
     reasons,
@@ -335,4 +342,31 @@ export function evaluateSemanticReviewWarning(delta, thresholds = SEMANTIC_REVIE
     },
     message: `相对 ${delta.baseRef} 触达语义审校阈值（${reasons.join("；")}${subNote}），建议做独立语义审校（核查补丁链、常驻复杂度与 ADR/安全边界）`,
   };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const args = process.argv.slice(2);
+  const ref = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] ?? "" : undefined;
+  const delta = scanSemanticReviewDelta(process.cwd(), { baseRef: ref("--base"), headRef: ref("--head") });
+  const warning = evaluateSemanticReviewWarning(delta);
+  const result = delta
+    ? { status: warning ? "warning" : "clean", warning }
+    : { status: "unavailable", warning: null, reason: "未能比较（缺少可用 Git 比较基线）" };
+  const message = warning?.message ?? result.reason ?? "status: clean（已比较无预警）";
+  const json = args.includes("--json");
+  console.log(json ? JSON.stringify(result) : message);
+  if (args.includes("--github-summary") || process.env.GITHUB_ACTIONS === "true") {
+    if (result.status !== "clean") {
+      const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+      (json ? console.error : console.log)(`::warning title=语义审校提醒::${escaped}`);
+    }
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      try {
+        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 语义审校提醒\n\n${message}\n\n`);
+      } catch (err) {
+        console.error(err.message);
+      }
+    }
+  }
 }

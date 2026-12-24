@@ -547,7 +547,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const widestTable = storeTables[0] || null;
   const wideTableWarnings = storeTables.filter((t) => t.cols >= WIDE_TABLE_WARN_COLS).length;
   const shouldScanReviewDelta =
-    opts.reviewBase !== false && (opts.reviewBase !== undefined || !opts.files);
+    opts.reviewBase !== false && opts.reviewBase !== "none" && (opts.reviewBase !== undefined || !opts.files);
   const semanticReviewDelta = shouldScanReviewDelta
     ? scanSemanticReviewDelta(rootDir, {
         baseRef: typeof opts.reviewBase === "string" ? opts.reviewBase : "",
@@ -601,6 +601,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     compatSunsets,
     storeTables,
     semanticReviewDelta,
+    semanticReviewStatus: !shouldScanReviewDelta ? "disabled" : semanticReviewDelta ? "compared" : "unavailable",
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
@@ -1037,6 +1038,15 @@ export function evaluateRatchet(scan, ratchet) {
   }
 
   // 8. Non-blocking conserved-quantity semantic review advisory warning (fixed thresholds, never persisted)
+  if (scan.semanticReviewStatus === "unavailable") {
+    warnings.push({
+      rule: "semantic-review-unavailable",
+      target: "git-base",
+      actual: 0,
+      limit: 0,
+      message: "未能执行语义审校比较（缺少可用 Git 比较基线）；请传 --base <ref> 或在完整历史仓库中执行",
+    });
+  }
   const semanticReviewWarn = evaluateSemanticReviewWarning(scan.semanticReviewDelta);
   if (semanticReviewWarn) {
     warnings.push(semanticReviewWarn);
