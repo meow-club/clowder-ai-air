@@ -2231,3 +2231,86 @@ func TestTopicStatusEnumValidation(t *testing.T) {
 		t.Fatalf("expected topic status unchanged at idle, got %q err=%v", after.Status, err)
 	}
 }
+
+func TestTopicTitlesByIDsBatchAndScopeFilter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-titles.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	normal, err := s.CreateTopic(ctx, Topic{Title: "普通公开话题", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friend, err := s.CreateTopic(ctx, Topic{Title: "好友私密标题", ExternalKey: FriendTopicExternalKey("dev-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := s.CreateTopic(ctx, Topic{Title: "群私密标题", ExternalKey: GroupTopicExternalKey("grp-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Blank/duplicate input and missing IDs are ignored cleanly.
+	got, err := s.TopicTitlesByIDs(ctx, []string{"", "   ", normal.ID, normal.ID})
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs: %v", err)
+	}
+	if len(got) != 1 || got[normal.ID] != "普通公开话题" {
+		t.Fatalf("normal topic title mismatch: %+v", got)
+	}
+	// Friend/group topics are outside the allowed scope and absent from the result.
+	got, err = s.TopicTitlesByIDs(ctx, []string{normal.ID, friend.ID, group.ID, "deleted-topic-id"})
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs mixed: %v", err)
+	}
+	if len(got) != 1 || got[normal.ID] != "普通公开话题" {
+		t.Fatalf("friend/group/missing titles must be excluded: %+v", got)
+	}
+	if _, ok := got[friend.ID]; ok {
+		t.Fatal("friend topic title leaked")
+	}
+	if _, ok := got[group.ID]; ok {
+		t.Fatal("group topic title leaked")
+	}
+	// Empty input returns empty map.
+	if empty, err := s.TopicTitlesByIDs(ctx, nil); err != nil || len(empty) != 0 {
+		t.Fatalf("empty input: %+v %v", empty, err)
+	}
+}
+
+// Batching: more IDs than one batch must stay correct (no row dropped or cross-batch mixup).
+func TestTopicTitlesByIDsBatchingAcrossBatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-titles-batch.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	var ids []string
+	want := map[string]string{}
+	for i := 0; i < topicActivityQueryBatchSize+3; i++ {
+		tp, err := s.CreateTopic(ctx, Topic{Title: fmt.Sprintf("批量话题-%d", i), Status: TopicIdle}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, tp.ID)
+		want[tp.ID] = tp.Title
+	}
+	got, err := s.TopicTitlesByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d titles, want %d", len(got), len(want))
+	}
+	for id, title := range want {
+		if got[id] != title {
+			t.Fatalf("title mismatch for %s: %q != %q", id, got[id], title)
+		}
+	}
+}

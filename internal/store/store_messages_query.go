@@ -334,6 +334,62 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 	return out, nil
 }
 
+// TopicTitlesByIDs returns the live title for each requested topic ID that is an ordinary
+// local topic (not a friend or cat-group conversation). Missing/other IDs are absent from the
+// result so callers can treat a missing title as "do not show a stored title". One batched
+// query per 200 IDs; no full topic hydration.
+func (s *Store) TopicTitlesByIDs(ctx context.Context, topicIDs []string) (map[string]string, error) {
+	dedup := make([]string, 0, len(topicIDs))
+	seen := make(map[string]struct{}, len(topicIDs))
+	for _, raw := range topicIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		dedup = append(dedup, tid)
+	}
+	out := make(map[string]string, len(dedup))
+	if len(dedup) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(dedup); start += topicActivityQueryBatchSize {
+		end := min(start+topicActivityQueryBatchSize, len(dedup))
+		batch := dedup[start:end]
+		placeholders := strings.Repeat("?,", len(batch))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(batch)+2)
+		for _, tid := range batch {
+			args = append(args, tid)
+		}
+		args = append(args, topicScopeFilterArgs()...)
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT t.id, COALESCE(t.title, '')
+			FROM topics t
+			WHERE t.id IN (`+placeholders+`)`+nonDMTopicScopeFilter, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, title string
+			if err := rows.Scan(&id, &title); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = title
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 // TopicPublicCompletionActivity summarizes finalized public-message completion activity
 // and live streaming state for a single topic.
 type TopicPublicCompletionActivity struct {

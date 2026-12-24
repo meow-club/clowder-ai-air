@@ -118,6 +118,11 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
+	if !in.SystemGenerated {
+		// One persisted local user public message notifies the memory extractor exactly
+		// once, before any dispatch, steering or no-member early return can drop it.
+		e.recordPublicUserMessage(tp, userMsg)
+	}
 
 	loc := e.resolvedLocale(ctx)
 	e.updateTopicOnUserPost(ctx, tp, userMsg, content, in.Attachments, len(history) == 0, loc)
@@ -308,7 +313,7 @@ func (e *Engine) deliverUserMessageToTargets(
 
 	res := PostResult{Message: userMsg, Routing: routing, QueuedEntry: queuedEntry}
 	if len(plan.immediateTargets) > 0 {
-		if err := e.dispatchLocalUserTargets(in.TopicID, plan.immediateTargets, routing.Mode, userMsg, routing.Critique, plan.prioritizeTargets); err != nil {
+		if err := e.dispatchTargetsWithPriority(in.TopicID, plan.immediateTargets, routing.Mode, userMsg, routing.Critique, "", "", 0, "", plan.prioritizeTargets); err != nil {
 			return res, err
 		}
 	}

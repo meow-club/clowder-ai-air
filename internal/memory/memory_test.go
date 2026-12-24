@@ -1153,6 +1153,48 @@ func TestExtractionCapsFactsAtFourAndPromptsRejectNoise(t *testing.T) {
 	}
 }
 
+func TestHandleTurnAttributesProjectlessLocalUserEventToOrganizer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const fact = "以后所有周报都只写三行"
+	comp := func(_ context.Context, agentID, _, user string) (string, error) {
+		if agentID != "agent-organizer" {
+			t.Errorf("extractor agent = %q, want organizer", agentID)
+		}
+		if !strings.Contains(user, fact) {
+			t.Errorf("extractor input missing user text: %s", user)
+		}
+		return `{"facts":[{"text":"以后所有周报都只写三行","kind":"rule"}]}`, nil
+	}
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-organizer"})
+	must(t, err == nil, "set config: %v", err)
+
+	// A local user public message in a topic with no bound project: AgentID and Project are
+	// both empty (memory_hook emits no agent identity for user input), AssistantText is empty.
+	err = svc.handleTurn(ctx, svc.Store, comp, Event{
+		Kind: "turn", TopicID: "topic-1", AgentID: "", Project: "", Channel: "public",
+		MessageID: "msg-1", UserText: fact, AssistantText: "",
+	})
+	must(t, err == nil, "handleTurn: %v", err)
+
+	// Stored under the organizer's agent scope: visible to the organizer, invisible to others.
+	owner := Actor{Agent: "agent-organizer"}
+	other := Actor{Agent: "agent-other"}
+	items, err := svc.ListItems(ctx, "", ScopeAgent)
+	must(t, err == nil, "list agent scope: %v", err)
+	must(t, len(items) == 1 && items[0].Text == "以后所有周报都只写三行" && items[0].Scope == ScopeAgent && items[0].AgentID == "agent-organizer" && items[0].ProjectID == "",
+		"projectless user event must be owned by organizer: %+v %v", items, err)
+	got := searchIDs(t, svc, owner, Query{Query: "周报", Limit: 10})
+	must(t, len(got) == 1 && got[0] == items[0].ID, "organizer should read own item: %v", got)
+	got = searchIDs(t, svc, other, Query{Query: "周报", Limit: 10})
+	must(t, len(got) == 0, "other agent must not read organizer-owned memory: %v", got)
+	// Another agent identity can never be granted the organizer-owned row via a forged owner.
+	forged := Actor{Agent: "agent-other", Project: ""}
+	got = searchIDs(t, svc, forged, Query{Query: "周报", Limit: 10})
+	must(t, len(got) == 0, "forged actor must not read organizer-owned memory: %v", got)
+}
+
 func TestHandleTurnRejectedAfterDisableOrAgentSwitchDuringExtraction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

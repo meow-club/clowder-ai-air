@@ -67,8 +67,14 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 		return nil
 	}
 	actor, err := normalizeActor(Actor{Agent: ev.AgentID, Project: ev.Project})
-	if err != nil || (actor.Project == "" && actor.Agent == "") {
+	if err != nil {
 		return err
+	}
+	// A local user public message in a topic with no bound project (or an event without an
+	// agent) arrives with both fields empty. Attribute it to the memory organizer agent
+	// instead of silently dropping it; project-bound events keep their existing project owner.
+	if actor.Project == "" && actor.Agent == "" {
+		actor.Agent = cfg.AgentID
 	}
 	ev = sanitizeEvent(ev)
 	extractCtx, cancel := withBudget(ctx, s.extractTimeout)

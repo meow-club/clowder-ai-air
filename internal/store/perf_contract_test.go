@@ -1112,3 +1112,46 @@ func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
 		})
 	}
 }
+
+// TopicTitlesByIDs is a batched lightweight lookup: query count must be O(batch),
+// never one query per topic, and it must hit the topics primary key.
+func TestTopicTitlesByIDsQueryCountAndIndexPlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "titles-batch.db"))
+	if err != nil {
+		t.Fatalf("open orchestrator: %v", err)
+	}
+	defer st.Close()
+	qlog := wrapStoreWithQueryCounter(t, st)
+
+	ids := make([]string, 0, 250)
+	for i := 0; i < 250; i++ {
+		tp, err := st.CreateTopic(ctx, Topic{Title: fmt.Sprintf("T-%03d", i), Status: TopicIdle}, nil)
+		if err != nil {
+			t.Fatalf("create topic %d: %v", i, err)
+		}
+		ids = append(ids, tp.ID)
+	}
+	qlog.reset()
+	got, err := st.TopicTitlesByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs: %v", err)
+	}
+	if len(got) != 250 {
+		t.Fatalf("expected 250 titles, got %d", len(got))
+	}
+	queries := qlog.snapshotRecords()
+	if len(queries) > 2 {
+		t.Fatalf("N+1 regression in TopicTitlesByIDs for 250 topics: %d queries (want <= 2)", len(queries))
+	}
+	for _, rec := range queries {
+		if !strings.Contains(rec.query, "FROM topics t") {
+			continue
+		}
+		plan := explainQueryPlan(t, st, rec.query, rec.args...)
+		if strings.Contains(strings.ToUpper(plan), "SCAN T") && !strings.Contains(plan, "SEARCH T") {
+			t.Fatalf("TopicTitlesByIDs must seek topics by id, not scan:\n%s", plan)
+		}
+	}
+}

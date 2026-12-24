@@ -16,6 +16,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	stdruntime "runtime"
@@ -915,27 +916,30 @@ func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
 	memTestMust(t, err == nil, "save new: %v", err)
 
 	// Same-key saves no longer auto-archive/render a correction dream (PR-5), so seed a
-	// realistic legacy correction run (before = superseded old row, related = newer row)
-	// directly in the temp memory.db to keep the detail/rollback HTTP contract covered.
-	archivedOld, updatedAt := oldMem, oldMem.Updated+1
-	archivedOld.Archived = "superseded"
-	legacyAfter := archivedOld
+	// realistic legacy correction run (before = committed old row, after = its superseded
+	// version, related = the newer row that was saved alongside it) directly in the temp
+	// memory.db to keep the detail/rollback HTTP contract covered. Every field of the
+	// archived row and its payload derives from the single `after` snapshot.
+	after := oldMem
+	after.Archived, after.Version, after.Updated = "superseded", oldMem.Version+1, oldMem.Updated+1
 	relMem := newMem
 	changesJSON, err := json.Marshal([]struct {
 		Before  memory.Memory  `json:"before"`
 		After   memory.Memory  `json:"after"`
 		Related *memory.Memory `json:"related,omitempty"`
 		Action  string         `json:"action"`
-	}{{Before: oldMem, After: legacyAfter, Related: &relMem, Action: "superseded"}})
+	}{{Before: oldMem, After: after, Related: &relMem, Action: "superseded"}})
 	memTestMust(t, err == nil, "marshal legacy changes: %v", err)
+	afterPayload, err := json.Marshal(after)
+	memTestMust(t, err == nil, "marshal legacy after payload: %v", err)
 	rawDB, err := sql.Open("sqlite", filepath.Join(root, "memory.db"))
 	memTestMust(t, err == nil, "open raw memory.db: %v", err)
-	_, err = rawDB.ExecContext(ctx, `UPDATE memories SET archived='superseded', updated=?, version=?, payload=json_set(payload,'$.archived','superseded','$.version',?, '$.updated', ?) WHERE id=?`,
-		updatedAt, archivedOld.Version+1, archivedOld.Version+1, updatedAt, oldMem.ID)
+	defer func() { _ = rawDB.Close() }()
+	_, err = rawDB.ExecContext(ctx, `UPDATE memories SET archived=?, updated=?, version=?, payload=? WHERE id=?`,
+		after.Archived, after.Updated, after.Version, string(afterPayload), oldMem.ID)
 	memTestMust(t, err == nil, "archive legacy old row: %v", err)
 	_, err = rawDB.ExecContext(ctx, `INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('legacy-correction','global','',1700000000001,'correction','冲突消解 1 条',?,0)`, string(changesJSON))
 	memTestMust(t, err == nil, "seed legacy correction run: %v", err)
-	memTestMust(t, rawDB.Close() == nil, "close raw memory.db")
 
 	rec := do("GET", "/api/v1/memory/dreams", nil)
 	memTestMust(t, rec.Code == 200, "list dreams: %d %s", rec.Code, rec.Body.String())
@@ -959,6 +963,13 @@ func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
 	memTestMust(t, rec.Code == 200, "rollback: %d %s", rec.Code, rec.Body.String())
 	var rb memory.DreamRollbackResult
 	memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &rb) == nil && rb.Restored == 1 && rb.Skipped == 0 && rb.RolledBack, "rb: %s", rec.Body.String())
+
+	// After rollback both the restored old row and the newer row are searchable again with
+	// their original texts intact.
+	rec = do("GET", "/api/v1/memory/items?scope=global&q="+url.QueryEscape("旧版本记忆")+"&limit=50", nil)
+	memTestMust(t, rec.Code == 200 && strings.Contains(rec.Body.String(), "旧版本记忆"), "restored old memory missing: %d %s", rec.Code, rec.Body.String())
+	rec = do("GET", "/api/v1/memory/items?scope=global&q="+url.QueryEscape("新版本记忆")+"&limit=50", nil)
+	memTestMust(t, rec.Code == 200 && strings.Contains(rec.Body.String(), "新版本记忆"), "newer memory missing: %d %s", rec.Code, rec.Body.String())
 }
 
 func TestMemoryAutoExtractUsesResolvedLocale(t *testing.T) {

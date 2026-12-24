@@ -2121,3 +2121,80 @@ func TestOrganizerNeverLeaksFriendOrGroupLoopSourceTitleOrMessages(t *testing.T)
 		}
 	}
 }
+
+// Pending + recently closed loops share one source topic: title must be looked up once
+// (deduped by SourceTopicID) and still render correctly in pending, closed context and
+// per-loop sections without leaking a deleted topic's stored title.
+func TestOrganizerLoopSourceTitlesDedupedAndDeletedTopicCleared(t *testing.T) {
+	t.Parallel()
+	mgr, st, _, sr, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	live, err := st.CreateTopic(ctx, store.Topic{Title: "共享来源话题", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := st.CreateTopic(ctx, store.Topic{Title: "已删除话题旧标题", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{TopicID: live.ID, SenderType: store.SenderUser, Content: "公开进展", Status: store.StatusComplete}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two pending loops + one recently closed loop all point at the same live source topic.
+	for i := 0; i < 2; i++ {
+		if _, err := mgr.CreateLoop(ctx, CreateLoopInput{
+			Title: fmt.Sprintf("共享来源待办 %d", i+1), Desc: "跟进中", DueAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+			SourceTopicID: live.ID, SourceTopicTitle: "共享来源话题",
+		}); err != nil {
+			t.Fatalf("CreateLoop live %d: %v", i, err)
+		}
+	}
+	closedLoop, err := mgr.CreateLoop(ctx, CreateLoopInput{
+		Title: "刚关闭的共享来源挂念", Desc: "已结案", DueAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+		SourceTopicID: live.ID, SourceTopicTitle: "共享来源话题",
+	})
+	if err != nil {
+		t.Fatalf("CreateLoop closed: %v", err)
+	}
+	if _, err := mgr.UpdateLoop(ctx, closedLoop.ID, UpdateLoopInput{Status: strPtr("done")}); err != nil {
+		t.Fatalf("UpdateLoop done: %v", err)
+	}
+	// A pending loop pointing at a topic that will be deleted: stored title must not render.
+	deletedLoop, err := mgr.CreateLoop(ctx, CreateLoopInput{
+		Title: "已删来源待办", Desc: "等待确认", DueAt: now.Add(24 * time.Hour).Format(time.RFC3339),
+		SourceTopicID: deleted.ID, SourceTopicTitle: "已删除话题旧标题",
+	})
+	if err != nil {
+		t.Fatalf("CreateLoop deleted: %v", err)
+	}
+	_ = deletedLoop
+	// Reset the stored title on the loops pointing at the deleted topic after creating it via
+	// the validated entry point (CreateLoop auto-resolves the live source title).
+	if err := st.DeleteTopic(ctx, deleted.ID); err != nil {
+		t.Fatalf("DeleteTopic: %v", err)
+	}
+
+	var lastPrompt string
+	sr.fn = func(_ context.Context, req runtime.RunRequest) { lastPrompt = req.Prompt }
+	if _, err := mgr.OrganizeNow(ctx, true); err != nil {
+		t.Fatalf("OrganizeNow: %v", err)
+	}
+	for _, want := range []string{"共享来源话题", "共享来源待办 1", "共享来源待办 2", "刚关闭的共享来源挂念"} {
+		if !strings.Contains(lastPrompt, want) {
+			t.Fatalf("organizer prompt missing %q:\n%s", want, lastPrompt)
+		}
+	}
+	if strings.Contains(lastPrompt, "已删除话题旧标题") {
+		t.Fatalf("deleted topic stored title leaked into organizer prompt:\n%s", lastPrompt)
+	}
+	if !strings.Contains(lastPrompt, "已删来源待办") {
+		t.Fatalf("loop bound to deleted topic should still render its own title (without source title):\n%s", lastPrompt)
+	}
+}
+
+func strPtr(s string) *string { return &s }

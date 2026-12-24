@@ -359,13 +359,6 @@ func (e *Engine) notifyTurnSuccess(agent store.Agent) {
 }
 
 func (e *Engine) notifyTurnRecord(rec TurnRecord) {
-	if rec.TriggerMessageID != "" {
-		// One persisted local user message may fan out to several agents; only the
-		// first completed reply hands that turn to long-term memory extraction.
-		if _, dup := e.turnRecordSeen.LoadOrStore(rec.TriggerMessageID, struct{}{}); dup {
-			return
-		}
-	}
 	e.hooks.mu.RLock()
 	fn := e.hooks.turns.turnRecorder
 	e.hooks.mu.RUnlock()

@@ -440,37 +440,72 @@ func (m *Manager) collectLoopTopicMessages(ctx context.Context, loops []OpenLoop
 	return loopTopicMsgs
 }
 
-// loopSourceTopicTitleAllowed reports whether a loop's stored source topic title may enter
-// the organizer prompt. Friend and cat-group topics are never exposed cross-topic, so their
-// titles (snapshot or live) must not leak into the prompt either.
-func (m *Manager) loopSourceTopicTitleAllowed(ctx context.Context, lp OpenLoop) bool {
-	tid := strings.TrimSpace(lp.SourceTopicID)
-	if tid == "" {
-		return true
+// organizerLoopSelection mirrors the loops that organizerContext renders: every pending
+// (non-done) loop plus the most recently closed ones after the last organize pass (≤20).
+// Only those loops enter the organizer prompt, so only their source topics need a lookup.
+func organizerLoopSelection(loops []OpenLoop, lastOrganizedAt string) []OpenLoop {
+	since, _ := time.Parse(time.RFC3339, lastOrganizedAt)
+	type closedLoop struct {
+		loop OpenLoop
+		at   time.Time
 	}
-	tp, err := m.store.GetTopic(ctx, tid)
-	if err != nil {
-		// Missing topic row: cannot prove the source is a normal topic, so hide its title.
-		return false
+	var closed []closedLoop
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, lp.UpdatedAt); err == nil && !at.Before(since) {
+			closed = append(closed, closedLoop{lp, at})
+		}
 	}
-	return !store.IsFriendTopicExternalKey(tp.ExternalKey) && !store.IsGroupTopicExternalKey(tp.ExternalKey)
+	sort.SliceStable(closed, func(i, j int) bool { return closed[i].at.After(closed[j].at) })
+	selected := make([]OpenLoop, 0, len(loops))
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			selected = append(selected, lp)
+		}
+	}
+	for _, item := range closed[:min(20, len(closed))] {
+		selected = append(selected, item.loop)
+	}
+	return selected
 }
 
-// promptSafeLoops returns a copy of loops with source topic titles stripped whenever the
-// source topic is a friend/group topic (or no longer resolvable).
-func (m *Manager) promptSafeLoops(ctx context.Context, loops []OpenLoop) []OpenLoop {
+// promptSafeLoops returns a copy of loops with source topic titles replaced by the live
+// title of an ordinary local topic (friend/group/deleted topics and lookup failures clear
+// any stored title). The copy is shared by organizerContext and buildOrganizerPrompts so a
+// stored snapshot can never leak a title from a topic outside the allowed scope.
+func (m *Manager) promptSafeLoops(ctx context.Context, loops []OpenLoop, lastOrganizedAt string) []OpenLoop {
 	if len(loops) == 0 {
 		return loops
 	}
+	selected := organizerLoopSelection(loops, lastOrganizedAt)
+	ids := make([]string, 0, len(selected))
+	seen := make(map[string]struct{}, len(selected))
+	for _, lp := range selected {
+		tid := strings.TrimSpace(lp.SourceTopicID)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		ids = append(ids, tid)
+	}
+	trusted, err := m.store.TopicTitlesByIDs(ctx, ids)
 	out := make([]OpenLoop, len(loops))
 	copy(out, loops)
 	for i := range out {
 		if strings.TrimSpace(out[i].SourceTopicTitle) == "" {
 			continue
 		}
-		if !m.loopSourceTopicTitleAllowed(ctx, out[i]) {
-			out[i].SourceTopicTitle = ""
+		// Only a title proven by a successful batch read may render; on error clear all.
+		title := ""
+		if err == nil {
+			title = trusted[strings.TrimSpace(out[i].SourceTopicID)]
 		}
+		out[i].SourceTopicTitle = title
 	}
 	return out
 }
@@ -510,7 +545,7 @@ func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st orga
 	lessonsSnap, _ := store.ReadCommonsLessonsSnapshot(ctx, m.store.Path(), maxLessonRecurring, maxLessonRecent)
 	// Redact source titles that belong to friend/group topics before building prompts
 	// (pending lists, closed-loop context and per-loop sections all render stored titles).
-	promptLoops := m.promptSafeLoops(ctx, st.loops)
+	promptLoops := m.promptSafeLoops(ctx, st.loops, st.cfg.LastOrganizedAt)
 	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, promptLoops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
 	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, promptLoops) + userPrompt
 

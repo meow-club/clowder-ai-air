@@ -313,7 +313,8 @@ func (e *Engine) materializeQueueMessage(ctx context.Context, entry store.QueueE
 
 	if senderType == store.SenderUser {
 		e.resetSpawnQuota(entry.TopicID)
-		if tp, tErr := e.store.GetTopic(ctx, entry.TopicID); tErr == nil {
+		tp, tErr := e.store.GetTopic(ctx, entry.TopicID)
+		if tErr == nil {
 			tp.DMCountUsed = 0
 			tp.NeedsReplyNote = ""
 			if tp.Archived {
@@ -333,6 +334,11 @@ func (e *Engine) materializeQueueMessage(ctx context.Context, entry store.QueueE
 			}
 			if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 				e.publishTopicUpdated(updated)
+			}
+			if entry.CanRecall() {
+				// First-time materialization of a deferred local user message: notify once
+				// here (re-scheduling an already materialized entry returns above and skips).
+				e.recordPublicUserMessage(tp, msg)
 			}
 		}
 		e.CancelEndlessTimer(entry.TopicID)
@@ -488,7 +494,6 @@ func (e *Engine) launchQueueTargets(
 			hopDepth:         item.HopDepth,
 			requireStopEpoch: true,
 			stopEpoch:        stopEpoch,
-			localUserInput:   item.SourceType == store.QueueSourceUser,
 		}); err != nil {
 			continue
 		}

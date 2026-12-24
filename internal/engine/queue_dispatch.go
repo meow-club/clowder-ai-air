@@ -135,7 +135,6 @@ func (e *Engine) enqueuePriorityQueueTarget(topicID, agentID string, entry store
 		routingNote:     entry.RoutingNote,
 		hopDepth:        entry.HopDepth,
 		prioritize:      true,
-		localUserInput:  entry.SourceType == store.QueueSourceUser,
 	})
 }
 

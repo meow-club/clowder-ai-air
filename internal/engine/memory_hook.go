@@ -8,52 +8,67 @@ import (
 
 // TurnRecord captures a completed public agent turn for external observers (e.g. long-term memory).
 type TurnRecord struct {
-	Kind             string
-	TopicID          string
-	AgentID          string
-	Project          string
-	Channel          string
-	MessageID        string
-	TriggerMessageID string
-	UserText         string
-	AssistantText    string
+	Kind          string
+	TopicID       string
+	AgentID       string
+	Project       string
+	Channel       string
+	MessageID     string
+	UserText      string
+	AssistantText string
 }
 
-// localPublicUserTrigger reports whether msg is a real local user public message:
-// persisted SenderUser, public channel, no friend/schedule/external-event metadata.
-// It is a secondary consistency check; the authoritative signal that a turn came
-// from genuine local user input is queuedTask.localUserInput, set only by
-// PostUserMessage and by materializing a QueueSourceUser entry.
-func isLocalPublicUserTrigger(msg store.Message) bool {
-	if msg.ID == "" || msg.SenderType != store.SenderUser || msg.Channel == store.ChannelDM {
+// isLocalPublicUserMessage reports whether msg is a genuine local user public message:
+// persisted SenderUser, public channel, complete, with text, no friend/schedule/external-event
+// metadata. Attachments-only messages are skipped (their contents are never read here).
+func isLocalPublicUserMessage(tp store.Topic, msg store.Message) bool {
+	if msg.ID == "" || msg.SenderType != store.SenderUser {
+		return false
+	}
+	if msg.Channel == store.ChannelDM || msg.Status != store.StatusComplete {
 		return false
 	}
 	if msg.EventMeta != nil || msg.ScheduleMeta != nil {
 		return false
 	}
-	return true
-}
-
-// shouldRecordTurnRecord decides whether a completed turn may be handed to the
-// long-term memory extractor. Only ordinary local topics whose public reply was
-// triggered by a persisted local user public message qualify; friend/group topics,
-// external events, scheduled runs, agent-spawned subtopics and agent-to-agent
-// chain turns must stay out (localUserInput is the authoritative origin flag).
-func shouldRecordTurnRecord(tp store.Topic, channel store.MessageChannel, trigger store.Message, assistantText string, localUserInput bool) bool {
-	if !localUserInput {
-		return false
-	}
-	if channel == store.ChannelDM {
+	if strings.TrimSpace(msg.Content) == "" {
 		return false
 	}
 	if store.IsFriendTopicExternalKey(tp.ExternalKey) || store.IsGroupTopicExternalKey(tp.ExternalKey) {
 		return false
 	}
-	if !isLocalPublicUserTrigger(trigger) {
+	if tp.ExternalKey == store.CompanionTopicExternalKey {
 		return false
 	}
-	if fd, tid := extractFriendTriggerContext(trigger); fd != "" || tid != "" {
+	if fd, tid := extractFriendTriggerContext(msg); fd != "" || tid != "" {
 		return false
 	}
-	return strings.TrimSpace(trigger.Content) != "" || strings.TrimSpace(assistantText) != ""
+	return true
+}
+
+func projectPathOfTopic(tp store.Topic) string {
+	if len(tp.Projects) == 0 {
+		return ""
+	}
+	return tp.Projects[0].Path
+}
+
+// recordPublicUserMessage is the single funnel that hands a freshly persisted local user
+// public message to the long-term memory extractor. Callers are exactly the two places
+// where a local user public message is written: PostUserMessage and first-time queue
+// materialization. Never call it from dispatch, reply finalization, agent spawn, handoff,
+// schedule or event paths.
+func (e *Engine) recordPublicUserMessage(tp store.Topic, msg store.Message) {
+	if !isLocalPublicUserMessage(tp, msg) {
+		return
+	}
+	e.notifyTurnRecord(TurnRecord{
+		Kind:      "turn",
+		TopicID:   tp.ID,
+		AgentID:   "",
+		Project:   projectPathOfTopic(tp),
+		Channel:   "public",
+		MessageID: msg.ID,
+		UserText:  msg.Content,
+	})
 }

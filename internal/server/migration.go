@@ -117,7 +117,7 @@ func (s *Server) startMigration(w http.ResponseWriter, r *http.Request) {
 			"</details>",
 		src.Root, src.Root, src.Root, src.Root,
 	)
-	if _, err = s.engine.PostUserMessage(ctx, engine.PostInput{TopicID: topic.ID, Content: prompt}); err != nil {
+	if _, err = s.engine.PostUserMessage(ctx, engine.PostInput{TopicID: topic.ID, Content: prompt, SystemGenerated: true}); err != nil {
 		writeErr(w, 500, errors.Join(err, s.store.DeleteTopic(context.WithoutCancel(ctx), topic.ID)))
 		return
 	}
