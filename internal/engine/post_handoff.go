@@ -13,9 +13,10 @@ import (
 )
 
 // QueueHandoff records an explicit handoff / parallel action on the sender's currently
-// active public turn so it fires deterministically on turn completion regardless of
-// trailing prose or segment splits (`$CLOWDER_BIN handoff`). Repeated calls in the
-// same turn accumulate into a parallel dispatch while preserving per-target goals and efforts.
+// active public or same-topic DM turn so it fires deterministically on turn completion
+// regardless of trailing prose or segment splits (`$CLOWDER_BIN handoff`). Repeated calls
+// in the same turn accumulate into a parallel dispatch while preserving per-target goals
+// and efforts. Cross-topic DM turns remain isolated and cannot trigger a public handoff.
 func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueHandoffResult, error) {
 	tp, err := e.store.GetTopic(ctx, strings.TrimSpace(in.TopicID))
 	if err != nil {
@@ -112,10 +113,22 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		}
 		return QueueHandoffResult{}, errNotInActiveTurn
 	}
-	if s.activeChannel == store.ChannelDM {
+	if s.activeChannel == store.ChannelDM && s.activeCrossTopicDM {
 		e.mu.Unlock()
-		return QueueHandoffResult{}, errors.New("私聊（dm）回合不能直接触发公屏交接，请先通过 peer send 回复或回到主对话")
+		err := errors.New("跨话题私聊回合不能直接触发本话题公屏交接，请通过 peer send --topic <原话题ID> 回复对方")
+		if i18n.IsEnglish(loc) {
+			err = errors.New("cross-topic DM turns cannot trigger a public handoff in this topic; reply via peer send --topic <originTopicId> instead")
+		}
+		applog.Warn("engine", "handoff.reject",
+			"topic", applog.ShortID(tp.ID),
+			"from", fromID,
+			"channel", string(store.ChannelDM),
+			"crossTopicDM", true,
+			"err", err.Error(),
+		)
+		return QueueHandoffResult{}, err
 	}
+	activeChannel := normalizeChannel(s.activeChannel)
 	wasExisting := s.pendingAction != nil
 	merged, mergedThenExplicit, addedTargets, updatedTargets, mergeErr := mergePendingHandoff(
 		fromID, s.pendingAction, s.pendingThenExplicit, incoming, thenExplicit, loc,
@@ -139,6 +152,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		applog.Info("engine", "handoff.merge",
 			"topic", applog.ShortID(tp.ID),
 			"from", fromID,
+			"channel", string(activeChannel),
 			"action", merged.Action,
 			"added", strings.Join(addedTargets, ","),
 			"updated", strings.Join(updatedTargets, ","),
@@ -150,6 +164,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		applog.Info("engine", "handoff.queue",
 			"topic", applog.ShortID(tp.ID),
 			"from", fromID,
+			"channel", string(activeChannel),
 			"action", merged.Action,
 			"targets", strings.Join(merged.Targets, ","),
 			"then", merged.ThenNotify,

@@ -248,6 +248,7 @@ func (tr *turnRunner) prepare() bool {
 	tr.exhaustedPeers = exhaustedPeers
 	tr.snapshot = BuildDynamicContextSnapshot(agent, tp, allAgents, compCtx, fallbackInstr)
 	tr.spec = spec
+	tr.channel = normalizeChannel(task.replyChannel)
 	tr.requestedSessID = sess.CLISessionID
 	tr.persistedSessID = sess.CLISessionID
 	tr.requestedModel = strings.TrimSpace(agent.Model)
@@ -268,11 +269,6 @@ func (tr *turnRunner) prepare() bool {
 				tr.additionalDirs = append(tr.additionalDirs, validAdd)
 			}
 		}
-	}
-
-	tr.channel = task.replyChannel
-	if tr.channel == "" {
-		tr.channel = store.ChannelPublic
 	}
 	return true
 }
@@ -350,13 +346,15 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 			seenAtStart = m.Seq
 		}
 	}
-	res := buildTurnPromptWithLimitAndLocaleOpts(
+	isDMTurn := tr.channel == store.ChannelDM
+	res := buildTurnPromptForChannel(
 		tr.agent,
 		tr.agentNames,
 		allMsgs,
 		seenIDs,
 		cliSessID != "",
 		task.trigger,
+		tr.channel,
 		task.critique,
 		task.handoffGoal,
 		maxHistoryRunes, maxPerMsgRunes, tr.turnLocale, e.formatExternalEventPromptForLocale,
@@ -373,7 +371,7 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 			res.Prompt = quotaNotice
 		}
 	}
-	if goalPrefix := formatEndlessGoalPrefixForLocale(latestTP, tr.agent, task.trigger, tr.turnLocale); goalPrefix != "" {
+	if goalPrefix := formatEndlessGoalPrefixForTurn(latestTP, tr.agent, isDMTurn, tr.turnLocale); goalPrefix != "" {
 		if strings.TrimSpace(res.Prompt) != "" {
 			res.Prompt = goalPrefix + "\n\n" + res.Prompt
 		} else {
@@ -385,7 +383,7 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 			res.Prompt += "\n\n" + refBlock
 		}
 	}
-	if hint := formatTopicTitleHintForLocale(latestTP, task.trigger, tr.turnLocale); hint != "" {
+	if hint := formatTopicTitleHintForTurn(latestTP, isDMTurn, tr.turnLocale); hint != "" {
 		res.Prompt += "\n\n" + hint
 	}
 	if task.endlessRound > 0 {
@@ -396,14 +394,14 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 			tr.turnLocale,
 		)
 	}
-	if langHint := formatTurnLanguageDirective(tr.turnLocale, task.trigger.Channel == store.ChannelDM); langHint != "" {
+	if langHint := formatTurnLanguageDirective(tr.turnLocale, isDMTurn); langHint != "" {
 		if strings.TrimSpace(res.Prompt) != "" {
 			res.Prompt += "\n\n" + langHint
 		} else {
 			res.Prompt = langHint
 		}
 	}
-	if idAnchor := formatTurnIdentityAnchorForLocale(tr.agent, latestTP, task.trigger, tr.turnLocale); idAnchor != "" {
+	if idAnchor := formatTurnIdentityAnchorForTurn(tr.agent, latestTP, isDMTurn, tr.turnLocale); idAnchor != "" {
 		if strings.TrimSpace(res.Prompt) != "" {
 			res.Prompt += "\n\n" + idAnchor
 		} else {

@@ -88,6 +88,7 @@ type agentSlot struct {
 	handle               runtime.RunHandle
 	handleReady          chan struct{}
 	activeChannel        store.MessageChannel
+	activeCrossTopicDM   bool
 	activeAdapter        string
 	activeAccountID      string
 	activeMsgID          string
@@ -590,6 +591,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	if len(s.queue) == 0 {
 		s.busy = false
 		s.active = nil
+		s.activeCrossTopicDM = false
 		s.activeAdapter = ""
 		s.activeAccountID = ""
 		lastMsgID := s.activeMsgID
@@ -622,6 +624,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.handle = nil
 	s.handleReady = make(chan struct{})
 	s.activeChannel = task.replyChannel
+	s.activeCrossTopicDM = task.replyChannel == store.ChannelDM && task.replyToTopicID != "" && task.replyToTopicID != task.topicID
 	s.activeAdapter = ""
 	s.activeAccountID = ""
 	s.activeMsgID = ""
@@ -675,6 +678,7 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	e.finishLocked(task, status, suppress)
 	s.active = nil
 	s.activeParallel = nil
+	s.activeCrossTopicDM = false
 	s.handle = nil
 	s.activeReturnTo = ""
 	s.activeFriendDeviceID = ""

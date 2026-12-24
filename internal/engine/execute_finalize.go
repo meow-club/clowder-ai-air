@@ -69,7 +69,13 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 		return status, suppressReturn
 	}
 	if tr.channel == store.ChannelDM {
-		tr.mirrorQuietDMReply(msg)
+		if !sig.explicit || !actionTargetsInclude(sig.act, task.replyToAgentID) {
+			tr.mirrorQuietDMReply(msg)
+		}
+		if sig.explicit {
+			e.handlePostCompletionWithReturn(task.topicID, tr.agent, msg, tr.allAgents, "", sig.proposedApproval)
+			return status, suppressReturn
+		}
 		e.settleDMTopicWhenIdle(task.topicID, tr.agent.ID)
 		return status, suppressReturn
 	}
@@ -268,9 +274,9 @@ func (tr *turnRunner) tryDiscardEmptySplitTail(
 		LastContextHash: tr.snapshot.hash,
 	})
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
-	if tr.channel == store.ChannelPublic && sig.act != nil {
+	if (tr.channel == store.ChannelPublic || (tr.channel == store.ChannelDM && sig.explicit)) && sig.act != nil {
 		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": tr.agent.ID, "status": "idle"}})
-		if sig.act.Title != "" {
+		if tr.channel == store.ChannelPublic && sig.act.Title != "" {
 			e.maybeApplyAgentTopicTitle(task.topicID, sig.act.Title)
 		}
 		var prevMsg store.Message
@@ -288,7 +294,12 @@ func (tr *turnRunner) tryDiscardEmptySplitTail(
 			prevMsg.Action = sig.act
 			_ = e.store.UpdateMessage(context.Background(), prevMsg)
 			e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: prevMsg})
-			if task.parallel == nil || sig.explicit {
+			if tr.channel == store.ChannelDM {
+				if !actionTargetsInclude(sig.act, task.replyToAgentID) {
+					tr.mirrorQuietDMReply(prevMsg)
+				}
+				e.handlePostCompletionWithReturn(task.topicID, tr.agent, prevMsg, tr.allAgents, "", sig.proposedApproval)
+			} else if task.parallel == nil || sig.explicit {
 				e.handlePostCompletionWithReturn(task.topicID, tr.agent, prevMsg, tr.allAgents, task.returnToAgentID, sig.proposedApproval)
 			}
 			return true
@@ -298,7 +309,11 @@ func (tr *turnRunner) tryDiscardEmptySplitTail(
 		return true
 	}
 	e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": tr.agent.ID, "status": "idle"}})
-	e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+	if tr.channel == store.ChannelDM {
+		e.settleDMTopicWhenIdle(task.topicID, tr.agent.ID)
+	} else {
+		e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+	}
 	return true
 }
 
@@ -636,6 +651,18 @@ func (tr *turnRunner) persistSessionBinding(msg store.Message, initialSeq int64,
 			LastEffort:   tr.sessLastEffort,
 		})
 	}
+}
+
+func actionTargetsInclude(act *store.ActionIntent, agentID string) bool {
+	if act == nil || strings.TrimSpace(agentID) == "" {
+		return false
+	}
+	for _, t := range act.Targets {
+		if t == agentID {
+			return true
+		}
+	}
+	return false
 }
 
 // mirrorQuietDMReply handles quiet DM turn completion: if the original peer is
