@@ -42,6 +42,7 @@ import {
   subsystemOf,
   topModule,
 } from "./analyzer.mjs";
+import { isFixCommitSubject, summarizeRecentChurn } from "./churn.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -727,8 +728,13 @@ async function main() {
   const serverRoutesByFile = new Map(); // internal/server/*.go -> string[]
   const sqliteTablesByFile = new Map(); // internal/**/*.go -> string[] ("pkg::table")
   const records = [];
-  const churnByFile = new Map(); // path -> { fixCount, totalCount }
-  const last100Start = Math.max(0, n - 100);
+  // Shared churn contract (churn.mjs, same definition as rsi_probe.mjs):
+  // replay the full commit stream once, then index the trailing 100-commit window.
+  const recentChurn = summarizeRecentChurn(commitsRaw.map((c) => ({
+    subject: c.subject || "",
+    files: c.files.map(([, , oldP, newP]) => [oldP, newP]),
+  })), { windowSize: 100 });
+  const churnByFile = new Map([...recentChurn].map(([f, v]) => [f, { fixCount: v.fixCount, totalCount: v.totalCount }]));
 
   for (let idx = 0; idx < n; idx++) {
     const c = commitsRaw[idx];
@@ -775,15 +781,6 @@ async function main() {
         knownWebFiles.delete(oldP);
         webImportsByFile.delete(oldP);
         dupTracker.updateFile(oldP, null);
-        if (churnByFile.has(oldP)) {
-          const prevChurn = churnByFile.get(oldP);
-          const curChurn = churnByFile.get(newP) || { fixCount: 0, totalCount: 0 };
-          churnByFile.set(newP, {
-            fixCount: curChurn.fixCount + prevChurn.fixCount,
-            totalCount: curChurn.totalCount + prevChurn.totalCount,
-          });
-          churnByFile.delete(oldP);
-        }
       } else {
         nextVal = Math.max(0, prevLoc + a - d);
         if (isNonTestSource(newP)) {
@@ -956,7 +953,7 @@ async function main() {
     const testRatio = bizLoc > 0 ? Number(((testLoc / bizLoc) * 100).toFixed(1)) : 0;
 
     const subj = c.subject || "";
-    const isFix = /^(fix|hotfix|bugfix)(\(|:|\s)/i.test(subj) || subj.includes("修复");
+    const isFix = isFixCommitSubject(subj);
     const isRefactor = /^(refactor|chore|cleanup|simplify)(\(|:|\s)/i.test(subj) || (addedCode - deletedCode < -80);
     // Rolling 20-commit rework rate: fraction of commits in the trailing 20-commit window
     // that are fix commits touching any non-test source file also modified within the
@@ -974,17 +971,6 @@ async function main() {
     }
     recentBizFilesWindow.push(touchedBizFiles);
     if (recentBizFilesWindow.length > 20) recentBizFilesWindow.shift();
-    if (idx >= last100Start) {
-      for (const f of touchedBizFiles) {
-        let entry = churnByFile.get(f);
-        if (!entry) {
-          entry = { fixCount: 0, totalCount: 0 };
-          churnByFile.set(f, entry);
-        }
-        entry.totalCount++;
-        if (isFix) entry.fixCount++;
-      }
-    }
     fixWindow.push(isFix ? 1 : 0);
     if (fixWindow.length > 20) fixWindow.shift();
     reworkWindow.push(isRework ? 1 : 0);
@@ -1184,6 +1170,7 @@ async function main() {
     .map(([p, v]) => ({
       path: p,
       fixCount: v.fixCount,
+      reworkCount: recentChurn.get(p)?.reworkCount || 0,
       totalCount: v.totalCount,
       loc: fileLines.get(p) || 0,
     }))
@@ -1389,7 +1376,7 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
       kind: "rework_hotspot",
       path: h.path,
       line: 1,
-      metric: `近 100 提交修复 ${h.fixCount} 次 · 共改 ${h.totalCount} 次`,
+      metric: `近 100 提交修复 ${h.fixCount} 次 · 返修 ${h.reworkCount ?? 0} 次 · 共改 ${h.totalCount} 次`,
       fixCount100: h.fixCount,
       reason: "高频修复聚集非测试文件，建议排查重复根因",
     });
@@ -1419,7 +1406,7 @@ function buildRsiSummary({ repoRoot, fileLines, topBigFiles, topDuplicates, fixH
       kind: "rework_hotspot",
       path: h.path,
       line: 1,
-      metric: `近 100 提交修复 ${h.fixCount} 次 · 共改 ${h.totalCount} 次`,
+      metric: `近 100 提交修复 ${h.fixCount} 次 · 返修 ${h.reworkCount ?? 0} 次 · 共改 ${h.totalCount} 次`,
       fixCount100: h.fixCount,
       reason: "高频修复聚集非测试文件",
     });

@@ -109,7 +109,7 @@ test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
+  for (const f of ["collect.mjs", "churn.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
   execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
@@ -1083,7 +1083,7 @@ test("collect.mjs normalizes bench-history geometric-mean indices and handles mi
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
+  for (const f of ["collect.mjs", "churn.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
 
@@ -1512,7 +1512,7 @@ test("collect.mjs tracks conserved mass, public surface, ADR edits, and title-fr
 
   const scripts = path.join(repo.dir, "scripts/health");
   fs.mkdirSync(scripts, { recursive: true });
-  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
+  for (const f of ["collect.mjs", "churn.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
     fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
   }
   execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
