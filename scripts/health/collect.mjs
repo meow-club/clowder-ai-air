@@ -92,6 +92,11 @@ export const CORE_BENCH_MEM_KEYS = [
 ];
 export const BENCH_MEM_REGRESSION_THRESHOLD = 1.1;
 
+export function hasCoreGoMeasurement(go) {
+  return CORE_BENCH_CPU_KEYS.some((k) => go?.[k]?.ns > 0) ||
+    CORE_BENCH_MEM_KEYS.some((k) => go?.[k]?.bytes > 0);
+}
+
 export function loadNormalizedBenchHistory(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return [];
   let raw;
@@ -104,10 +109,7 @@ export function loadNormalizedBenchHistory(filePath) {
   if (list.length === 0) return [];
 
   // Anchor ratios at the earliest snapshot carrying core Go/Web benchmarks (= 1.00x).
-  const baseGo = list.find((r) => r?.go && (
-    CORE_BENCH_CPU_KEYS.some((k) => r.go[k]?.ns > 0) ||
-    CORE_BENCH_MEM_KEYS.some((k) => r.go[k]?.bytes > 0)
-  ))?.go || null;
+  const baseGo = list.find((r) => hasCoreGoMeasurement(r?.go))?.go || null;
   const baseWeb = list.find((r) => r?.web && (
     r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0 || r.web.streamHeapPeakMB > 0
   ))?.web || null;
@@ -120,7 +122,7 @@ export function loadNormalizedBenchHistory(filePath) {
   return list.map((rec) => {
     const go = rec.go && typeof rec.go === "object" ? rec.go : {};
     const web = rec.web && typeof rec.web === "object" ? rec.web : {};
-    if (CORE_BENCH_CPU_KEYS.some((k) => go[k]?.ns > 0) || CORE_BENCH_MEM_KEYS.some((k) => go[k]?.bytes > 0)) {
+    if (hasCoreGoMeasurement(go)) {
       carriedGo = go;
     }
     if (web.streamScriptMs > 0 || web.bootDomNodes > 0 || web.streamHeapPeakMB > 0) {

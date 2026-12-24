@@ -685,6 +685,7 @@ export function evaluateRatchet(scan, ratchet) {
       if (f.loc > maxAllowed) {
         violations.push({
           rule: "legacy-file-growth",
+          file: f.path,
           target: f.path,
           actual: f.loc,
           limit: maxAllowed,
@@ -699,6 +700,7 @@ export function evaluateRatchet(scan, ratchet) {
     } else if (f.loc > lim.newFileMaxLoc) {
       violations.push({
         rule: "new-file-size",
+        file: f.path,
         target: f.path,
         actual: f.loc,
         limit: lim.newFileMaxLoc,
@@ -720,6 +722,7 @@ export function evaluateRatchet(scan, ratchet) {
       if (fn.loc > maxAllowed) {
         violations.push({
           rule: "legacy-func-growth",
+          file: fn.path,
           target: `${fn.path}:${fn.line}`,
           actual: fn.loc,
           limit: maxAllowed,
@@ -734,6 +737,7 @@ export function evaluateRatchet(scan, ratchet) {
     } else if (fn.loc >= lim.newFuncMaxLoc) {
       violations.push({
         rule: "new-long-func",
+        file: fn.path,
         target: `${fn.path}:${fn.line}`,
         actual: fn.loc,
         limit: lim.newFuncMaxLoc - 1,
@@ -755,6 +759,7 @@ export function evaluateRatchet(scan, ratchet) {
       if (fn.loc > maxAllowed) {
         violations.push({
           rule: "legacy-web-func-growth",
+          file: fn.path,
           target: `${fn.path}:${fn.line}`,
           actual: fn.loc,
           limit: maxAllowed,
@@ -769,6 +774,7 @@ export function evaluateRatchet(scan, ratchet) {
     } else if (fn.loc >= lim.newFuncMaxLoc) {
       violations.push({
         rule: "new-web-long-func",
+        file: fn.path,
         target: `${fn.path}:${fn.line}`,
         actual: fn.loc,
         limit: lim.newFuncMaxLoc - 1,
@@ -792,6 +798,7 @@ export function evaluateRatchet(scan, ratchet) {
       if (total > maxAllowed) {
         violations.push({
           rule: "legacy-web-state-growth",
+          file: c.path,
           target: c.path,
           actual: total,
           limit: maxAllowed,
@@ -806,6 +813,7 @@ export function evaluateRatchet(scan, ratchet) {
     } else if (total >= lim.newComponentMaxStates) {
       violations.push({
         rule: "new-web-state-overload",
+        file: c.path,
         target: c.path,
         actual: total,
         limit: lim.newComponentMaxStates - 1,
@@ -870,6 +878,7 @@ export function evaluateRatchet(scan, ratchet) {
   for (const fv of scan.webFoundationViolations || []) {
     violations.push({
       rule: "web-foundation-reverse-dep",
+      file: fv.fromFile,
       target: fv.fromFile,
       actual: 1,
       limit: 0,
@@ -898,6 +907,7 @@ export function evaluateRatchet(scan, ratchet) {
   if (typeof lim.agentsMdMaxKB === "number" && scan.summary.agentsKB > lim.agentsMdMaxKB) {
     violations.push({
       rule: "agents-md-size",
+      file: "AGENTS.md",
       target: "AGENTS.md",
       actual: scan.summary.agentsKB,
       limit: lim.agentsMdMaxKB,
@@ -944,6 +954,7 @@ export function evaluateRatchet(scan, ratchet) {
     if (!HARD_GO_PERF_RULES.has(issue.rule)) continue;
     violations.push({
       rule: `go-perf:${issue.rule}`,
+      file: issue.path,
       target: `${issue.path}:${issue.line}`,
       actual: 1,
       limit: 0,
@@ -973,6 +984,7 @@ export function evaluateRatchet(scan, ratchet) {
   for (const issue of scan.docLinkIssues || []) {
     violations.push({
       rule: "doc-broken-link",
+      file: issue.file,
       target: `${issue.file}:${issue.line}`,
       actual: 1,
       limit: 0,
@@ -985,6 +997,7 @@ export function evaluateRatchet(scan, ratchet) {
     if (m.status === "invalid") {
       violations.push({
         rule: "compat-sunset-invalid",
+        file: m.file,
         target: `${m.file}:${m.line}`,
         actual: 1,
         limit: 0,
@@ -993,6 +1006,7 @@ export function evaluateRatchet(scan, ratchet) {
     } else if (m.status === "expired") {
       violations.push({
         rule: "compat-sunset-expired",
+        file: m.file,
         target: `${m.file}:${m.line}`,
         actual: Math.abs(m.daysLeft ?? 0),
         limit: 0,

@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { classifyFile, countLines } from "./analyzer.mjs";
 import { DEFAULT_LIMITS, buildHotspotReport, evaluateRatchet, scanWorkspace } from "./check.mjs";
-import { loadNormalizedBenchHistory } from "./collect.mjs";
+import { hasCoreGoMeasurement, loadNormalizedBenchHistory } from "./collect.mjs";
 import { churnLogArgs, recentBusinessChurn } from "./churn.mjs";
 
 const RECENT_FIX_LIMIT = 3;
@@ -57,7 +57,7 @@ function churnEntry(churn, file) {
 }
 
 export function isMeasuredBenchRecord(rec, domain) {
-  if (domain === "Go") return Object.values(rec.go).some((v) => v?.ns > 0 || v?.bytes > 0);
+  if (domain === "Go") return hasCoreGoMeasurement(rec.go);
   const web = rec.web;
   return web.streamScriptMs > 0 || web.bootDomNodes > 0 || web.streamHeapPeakMB > 0;
 }
@@ -176,11 +176,12 @@ export function evaluateRsiProbe({
   // 1. Ratchet hard violations.
   for (const v of result.violations || []) {
     const target = v.target || baseline;
-    if (!violations.has(target)) {
-      violations.set(target, add("ratchet-violation", target, v.rule, [], "修复门禁违规并复测",
-        target, { rules: [], targets: [target], count: 0 }));
+    const file = v.file || target;
+    if (!violations.has(file)) {
+      violations.set(file, add("ratchet-violation", target, v.rule, [], "修复门禁违规并复测",
+        file, { rules: [], targets: [file], count: 0 }));
     }
-    const hit = violations.get(target);
+    const hit = violations.get(file);
     hit.evidence.push(v.message);
     hit.facts.rules.push(v.rule);
     hit.facts.count++;

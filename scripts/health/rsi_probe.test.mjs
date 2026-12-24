@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { buildInitialRatchet, scanWorkspace } from "./check.mjs";
+import { buildInitialRatchet, evaluateRatchet, scanWorkspace } from "./check.mjs";
 import {
   benchLagFromGit, collectRecentFixChurn, compactReport, evaluateRsiProbe, monitorStaleReasons,
 } from "./rsi_probe.mjs";
@@ -326,14 +326,18 @@ test("CLI: skip/error/match, cooldown fallthrough and state untouched without --
   const bench = path.join(cwd, "bench.json");
   const fullHash = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
   const record = { fullHash, ts: Math.floor(Date.now() / 1000), go: { ListTopics300: { ns: 123 } }, web: {} };
-  const checkBench = (status) => {
-    fs.writeFileSync(bench, JSON.stringify({ version: 1, records: [record] }));
+  const checkBench = (status, records = [record]) => {
+    fs.writeFileSync(bench, JSON.stringify({ version: 1, records }));
     return run(status, "--bench-history", bench);
   };
   assert.match(checkBench(0), /Web/);
   record.web.bootDomNodes = 120;
   checkBench(1);
+  const nonCore = { ...record, go: { ClaudeParserLongReply: { ns: 120, bytes: 64 } } };
+  assert.equal(JSON.parse(checkBench(0, [nonCore])).candidate.kind, "monitor-stale");
+  checkBench(1, [record, nonCore]);
   record.ts = 0;
+  assert.match(checkBench(0, [record, nonCore]), /monitor-stale/);
   assert.match(checkBench(0), /monitor-stale/);
   const args = ["--ci-cache", "ci.json"];
   const ci = path.join(cwd, "ci.json");
@@ -455,4 +459,22 @@ test("a non-leading benchmark can deteriorate during cooldown", () => {
   const state = probe({ benchHistory: history(12) }).nextState;
   assert.equal(probe({ benchHistory: history(12), state }), null);
   assert.equal(probe({ benchHistory: history(22), state }).report.candidate.kind, "bench-mem-regression");
+});
+
+test("line-numbered function violations and file churn share one cooldown", t => {
+  const { cwd, commit } = repo(t);
+  const file = "internal/engine/groups.go";
+  fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+  fs.writeFileSync(path.join(cwd, file), "package engine\n");
+  commit("initial");
+  const scan = scanWorkspace(cwd);
+  const ratchet = buildInitialRatchet(scan);
+  scan.goFuncs.set("Large", { key: "Large", displayName: "Large", path: file, line: 38, loc: 1000 });
+  const result = evaluateRatchet(scan, ratchet);
+  const input = { result, ratchet, files: new Map([[file, { loc: 795 }]]), churn: new Map([[file, 4]]) };
+  const { report, nextState } = probe(input);
+  assert.equal(report.candidate.path, file + ":38");
+  assert.equal(report.runnerUpCount, 0);
+  assert.match(report.candidate.evidence.join(" "), /修复 4 次/);
+  assert.equal(probe({ ...input, state: nextState, now: NOW + 86400000 }), null);
 });
