@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,6 +116,12 @@ func TestLocalPublicUserMessageGates(t *testing.T) {
 		{"scheduled sender skipped", plain, store.Message{ID: "sc1", SenderType: store.SenderSchedule, Content: "定时任务", Status: store.StatusComplete}, false},
 		{"event sender skipped", plain, store.Message{ID: "e1", SenderType: store.SenderEvent, Content: "CI 失败", Status: store.StatusComplete}, false},
 		{"DM channel skipped", plain, func() store.Message { m := userMsg("私信"); m.Channel = store.ChannelDM; return m }(), false},
+		{"unknown non-public channel skipped", plain, func() store.Message {
+			m := userMsg("旁路通道")
+			m.Channel = store.MessageChannel("internal")
+			return m
+		}(), false},
+		{"public channel allowed", plain, func() store.Message { m := userMsg("公开通道"); m.Channel = store.ChannelPublic; return m }(), true},
 		{"incomplete status skipped", plain, func() store.Message { m := userMsg("流式"); m.Status = store.StatusStreaming; return m }(), false},
 		{"friend topic skipped", friendTopic, userMsg("好友直发"), false},
 		{"group topic skipped", groupTopic, userMsg("群聊直发"), false},
@@ -142,9 +149,9 @@ func TestTurnRecordFiresOncePerPersistedLocalUserMessageAcrossTargets(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			var replies int
+			var replies atomic.Int32
 			eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
-				replies++
+				replies.Add(1)
 				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "好的"})
 			})
 			_, records := collectTurnRecords(eng)
@@ -153,7 +160,7 @@ func TestTurnRecordFiresOncePerPersistedLocalUserMessageAcrossTargets(t *testing
 			res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: tc.content})
 			memTestMust(t, err == nil, "post: %v", err)
 			eng.Wait()
-			memTestMust(t, replies == tc.want, "expected %d agent replies, got %d", tc.want, replies)
+			memTestMust(t, int(replies.Load()) == tc.want, "expected %d agent replies, got %d", tc.want, replies.Load())
 			rec := waitRecord(t, records, "local user message")
 			memTestMust(t, rec.MessageID == res.Message.ID && rec.UserText == tc.content && rec.AgentID == "" && rec.AssistantText == "",
 				"unexpected record %+v", rec)
@@ -165,26 +172,61 @@ func TestTurnRecordFiresOncePerPersistedLocalUserMessageAcrossTargets(t *testing
 func TestTurnRecordFiresOnceWhenSequentialDispatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	var started atomic.Int32
+	bothStarted := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce atomic.Bool
+	unblock := func() {
+		if releaseOnce.CompareAndSwap(false, true) {
+			close(release)
+		}
+	}
+	t.Cleanup(unblock)
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+		if started.Add(1) == 2 {
+			close(bothStarted)
+		}
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
 	})
 	_, records := collectTurnRecords(eng)
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "顺序派发"}, nil)
 	memTestMust(t, err == nil, "topic: %v", err)
-	// Two separate posts to two agents -> one record each, in order.
-	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 第一条"}); err != nil {
-		t.Fatalf("post 1: %v", err)
+	// One persisted user message fans out to two agents in serial execute mode
+	// (mention.go: resolvePostRouting -> ModeExecute -> dispatchSequentialTargets).
+	content := "#execute @claude @codex 同一条消息顺序派发"
+	res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: content})
+	memTestMust(t, err == nil, "post: %v", err)
+	memTestMust(t, res.Routing.Mode == ModeExecute && len(res.Routing.TargetAgentIDs) == 2 &&
+		res.Routing.TargetAgentIDs[0] == "claude" && res.Routing.TargetAgentIDs[1] == "codex",
+		"expected serial routing to both agents, got %+v", res.Routing)
+
+	rec := waitRecord(t, records, "sequentially dispatched message")
+	memTestMust(t, rec.MessageID == res.Message.ID && rec.UserText == content && rec.AgentID == "" && rec.AssistantText == "",
+		"unexpected record %+v", rec)
+
+	// Serial dispatch must run claude to completion before codex even starts.
+	waitUntil := func(why string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", why)
 	}
+	waitUntil("first agent to start", func() bool { return started.Load() >= 1 })
+	memTestMust(t, started.Load() == 1, "second agent started before first completed: %d", started.Load())
+	unblock()
+	waitUntil("second agent to start", func() bool { return started.Load() >= 2 })
 	eng.Wait()
-	rec1 := waitRecord(t, records, "first message")
-	memTestMust(t, rec1.UserText == "@claude 第一条", "rec1: %+v", rec1)
-	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 第二条"}); err != nil {
-		t.Fatalf("post 2: %v", err)
-	}
-	eng.Wait()
-	rec2 := waitRecord(t, records, "second message")
-	memTestMust(t, rec2.UserText == "@codex 第二条" && rec2.MessageID != rec1.MessageID, "rec2: %+v", rec2)
-	expectNoRecord(t, records, "sequential dispatch must notify once per message")
+	memTestMust(t, started.Load() == 2, "expected both agents to run, got %d", started.Load())
+	expectNoRecord(t, records, "sequential dispatch of one persisted message must notify exactly once")
 }
 
 func TestTurnRecordFiresOnceForSteeredInterjection(t *testing.T) {
@@ -243,48 +285,101 @@ func TestTurnRecordFiresOnceForSteeredInterjection(t *testing.T) {
 func TestTurnRecordFiresWhenNoMemberOrDispatchFailsAfterPersist(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
-		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+
+	t.Run("no available member", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		_, records := collectTurnRecords(eng)
+		for _, id := range []string{"claude", "codex", "gemini"} {
+			if _, err := st.UpdateAgent(ctx, store.Agent{ID: id, Available: false}); err != nil {
+				t.Fatalf("disable %s: %v", id, err)
+			}
+		}
+		tp, err := st.CreateTopic(ctx, store.Topic{Title: "无可用成员"}, nil)
+		memTestMust(t, err == nil, "topic: %v", err)
+		res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "没人干活也记一下"})
+		memTestMust(t, err == nil && len(res.Message.ID) > 0 && len(res.Routing.TargetAgentIDs) == 0, "no-member post: %+v %v", res, err)
+		rec := waitRecord(t, records, "no available member")
+		memTestMust(t, rec.MessageID == res.Message.ID && rec.UserText == "没人干活也记一下", "record: %+v", rec)
+		expectNoRecord(t, records, "no-member post notifies once")
 	})
-	_, records := collectTurnRecords(eng)
-	// Topic mentions an unavailable member -> unavailableMentionError before persisting.
-	tpNoMember, err := st.CreateTopic(ctx, store.Topic{Title: "无可用成员"}, nil)
-	memTestMust(t, err == nil, "topic: %v", err)
-	// A topic where the mentioned member is unavailable but message still persists with zero targets:
-	// mention with no resolvable mention -> routing falls back to no available member when no agents callable.
-	_, _ = st.UpdateAgent(ctx, store.Agent{ID: "claude", Available: false})
-	_, _ = st.UpdateAgent(ctx, store.Agent{ID: "codex", Available: false})
-	_, _ = st.UpdateAgent(ctx, store.Agent{ID: "gemini", Available: false})
-	res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpNoMember.ID, Content: "没人干活也记一下"})
-	memTestMust(t, err == nil && len(res.Message.ID) > 0 && len(res.Routing.TargetAgentIDs) == 0, "no-member post: %+v %v", res, err)
-	rec := waitRecord(t, records, "no available member")
-	memTestMust(t, rec.MessageID == res.Message.ID && rec.UserText == "没人干活也记一下", "record: %+v", rec)
-	expectNoRecord(t, records, "no-member post notifies once")
+
+	t.Run("dispatch fails after persist", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		_, records := collectTurnRecords(eng)
+		tp, err := st.CreateTopic(ctx, store.Topic{Title: "落盘后派发失败"}, nil)
+		memTestMust(t, err == nil, "topic: %v", err)
+		// Fill claude's slot queue to MaxQueueDepth so the post-persist enqueue fails with
+		// ErrQueueFull. The user message is already committed at this point, so it must
+		// still notify exactly once and PostUserMessage must surface the dispatch error.
+		task := queuedTask{topicID: tp.ID, agentID: "claude"}
+		eng.mu.Lock()
+		key := slotKey{topicID: tp.ID, agentID: "claude"}
+		s := &agentSlot{busy: true, queue: make([]queuedTask, MaxQueueDepth)}
+		for i := range s.queue {
+			s.queue[i] = task
+		}
+		eng.slots[key] = s
+		eng.mu.Unlock()
+		res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 落盘后派发失败仍要记一次"})
+		memTestMust(t, err != nil, "expected dispatch error, got nil (res=%+v)", res)
+		memTestMust(t, len(res.Message.ID) > 0 && res.Message.Content == "@claude 落盘后派发失败仍要记一次", "message must be persisted: %+v", res)
+		rec := waitRecord(t, records, "dispatch failure after persist")
+		memTestMust(t, rec.MessageID == res.Message.ID && rec.UserText == "@claude 落盘后派发失败仍要记一次", "record: %+v", rec)
+		expectNoRecord(t, records, "dispatch failure after persist notifies once")
+		// Release the synthetic busy slot so engine.Wait (cleanup) does not race test exit.
+		eng.mu.Lock()
+		s.queue = nil
+		s.busy = false
+		delete(eng.slots, key)
+		eng.mu.Unlock()
+	})
 }
 
 func TestTurnRecordZeroForFailedValidationOrPersist(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
-		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+
+	t.Run("validation fails before persist", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		_, records := collectTurnRecords(eng)
+		tp, err := st.CreateTopic(ctx, store.Topic{Title: "校验失败"}, nil)
+		memTestMust(t, err == nil, "topic: %v", err)
+		// Empty content fails validation before persisting.
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "   "}); err == nil {
+			t.Fatal("expected validation error for empty content")
+		}
+		// Unavailable mention fails before persisting.
+		_, _ = st.UpdateAgent(ctx, store.Agent{ID: "gemini", Available: false})
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@gemini 你在吗？"}); err == nil {
+			t.Fatal("expected unavailable mention error")
+		}
+		// Nonexistent topic -> GetTopic fails before persisting.
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: "no-such-topic", Content: "hello"}); err == nil {
+			t.Fatal("expected topic not found error")
+		}
+		expectNoRecord(t, records, "failed validation must not notify")
 	})
-	_, records := collectTurnRecords(eng)
-	tp, err := st.CreateTopic(ctx, store.Topic{Title: "校验失败"}, nil)
-	memTestMust(t, err == nil, "topic: %v", err)
-	// Empty content fails validation before persisting.
-	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "   "}); err == nil {
-		t.Fatal("expected validation error for empty content")
-	}
-	// Unavailable mention fails before persisting.
-	_, _ = st.UpdateAgent(ctx, store.Agent{ID: "gemini", Available: false})
-	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@gemini 你在吗？"}); err == nil {
-		t.Fatal("expected unavailable mention error")
-	}
-	// Nonexistent topic -> GetTopic fails before persisting.
-	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: "no-such-topic", Content: "hello"}); err == nil {
-		t.Fatal("expected topic not found error")
-	}
-	expectNoRecord(t, records, "failed validation/persistence must not notify")
+
+	t.Run("CreateMessage fails", func(t *testing.T) {
+		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+		})
+		_, records := collectTurnRecords(eng)
+		tp, err := st.CreateTopic(ctx, store.Topic{Title: "落盘失败"}, nil)
+		memTestMust(t, err == nil, "topic: %v", err)
+		// Close the store so CreateMessage's transaction fails after all pre-validations pass.
+		memTestMust(t, st.Close() == nil, "close store")
+		res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 落盘失败不该通知"})
+		memTestMust(t, err != nil, "expected persist error, got nil (res=%+v)", res)
+		memTestMust(t, res.Message.ID == "", "message must not be persisted: %+v", res)
+		expectNoRecord(t, records, "failed persist must not notify")
+	})
 }
 
 func TestTurnRecordQueueEntryLifecycle(t *testing.T) {
@@ -451,6 +546,13 @@ func TestTurnRecordSkipsFriendGroupDMTopics(t *testing.T) {
 	// 5. DM channel message persisted as SenderUser is rejected at the message gate.
 	if isLocalPublicUserMessage(store.Topic{ID: "t"}, store.Message{ID: "dm", SenderType: store.SenderUser, Channel: store.ChannelDM, Content: "私聊", Status: store.StatusComplete}) {
 		t.Fatal("DM channel user message must be rejected")
+	}
+	// 6. Unknown non-public channel also fails closed at the message gate.
+	if isLocalPublicUserMessage(store.Topic{ID: "t"}, store.Message{ID: "m-internal", SenderType: store.SenderUser, Channel: store.MessageChannel("internal"), Content: "旁路通道", Status: store.StatusComplete}) {
+		t.Fatal("unknown non-public channel user message must be rejected")
+	}
+	if !isLocalPublicUserMessage(store.Topic{ID: "t"}, store.Message{ID: "pub", SenderType: store.SenderUser, Channel: store.ChannelPublic, Content: "公开通道", Status: store.StatusComplete}) {
+		t.Fatal("public channel user message must be accepted")
 	}
 }
 

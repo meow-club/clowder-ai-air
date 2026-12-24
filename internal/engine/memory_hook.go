@@ -25,7 +25,9 @@ func isLocalPublicUserMessage(tp store.Topic, msg store.Message) bool {
 	if msg.ID == "" || msg.SenderType != store.SenderUser {
 		return false
 	}
-	if msg.Channel == store.ChannelDM || msg.Status != store.StatusComplete {
+	// Whitelist the local public channels instead of blocklisting DM: any future
+	// non-public channel must fail closed rather than silently feed the extractor.
+	if (msg.Channel != "" && msg.Channel != store.ChannelPublic) || msg.Status != store.StatusComplete {
 		return false
 	}
 	if msg.EventMeta != nil || msg.ScheduleMeta != nil {
