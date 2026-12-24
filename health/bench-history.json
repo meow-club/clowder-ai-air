@@ -14344,6 +14344,121 @@
         }
       },
       "web": {}
+    },
+    {
+      "hash": "3d4ff900",
+      "fullHash": "3d4ff900a36373571a9b4c1da825659f2ca4a5fc",
+      "tag": "",
+      "ts": 1798083861,
+      "msg": "fix(health): 重设 RSI 巡检尺子的信号分层、归并与冷却递补 (#333)",
+      "env": "linux/x64 · CI",
+      "go": {
+        "ACPParserLongReply": {
+          "ns": 11173972,
+          "bytes": 5166044,
+          "allocs": 5798,
+          "mbps": 249.86
+        },
+        "ClaudeParserLongReply": {
+          "ns": 6687008,
+          "bytes": 4850716,
+          "allocs": 5782,
+          "mbps": 383.82
+        },
+        "CodexParserLongReply": {
+          "ns": 10077295,
+          "bytes": 3359524,
+          "allocs": 4070,
+          "mbps": 253.93
+        },
+        "StreamBufferLongTurn": {
+          "ns": 1185176,
+          "bytes": 2501639,
+          "allocs": 1099
+        },
+        "BrokerPublish4WayBurst": {
+          "ns": 522024,
+          "bytes": 368693,
+          "allocs": 4020
+        },
+        "BuildSystemPrompt": {
+          "ns": 42988,
+          "bytes": 114611,
+          "allocs": 153
+        },
+        "BuildTurnPrompt": {
+          "ns": 123606,
+          "bytes": 282702,
+          "allocs": 487
+        },
+        "ListTopics300": {
+          "ns": 3661626,
+          "bytes": 945829,
+          "allocs": 13688
+        },
+        "ListAttentionTopics300": {
+          "ns": 191937,
+          "bytes": 23886,
+          "allocs": 395
+        },
+        "ListMessagesPageHeavyTools": {
+          "ns": 6673645,
+          "bytes": 11078796,
+          "allocs": 1770
+        },
+        "SearchFTS3000Messages": {
+          "ns": 2745980,
+          "bytes": 190751,
+          "allocs": 1426
+        },
+        "UpdateStreamingProgress/ContentOnly_SkipTools": {
+          "ns": 69684,
+          "bytes": 519,
+          "allocs": 11
+        },
+        "UpdateStreamingProgress/With120KBToolEvents": {
+          "ns": 135485,
+          "bytes": 288474,
+          "allocs": 17
+        },
+        "ListWorks200": {
+          "ns": 470058,
+          "bytes": 373135,
+          "allocs": 7672
+        },
+        "BuildSummary3000Calls": {
+          "ns": 18681302,
+          "bytes": 9172371,
+          "allocs": 73476
+        },
+        "HTTPListTopics300": {
+          "ns": 3028019,
+          "bytes": 1611935,
+          "allocs": 13755
+        },
+        "HTTPInbox300": {
+          "ns": 270307,
+          "bytes": 41472,
+          "allocs": 570
+        },
+        "HTTPListMessagesPageHeavyTools": {
+          "ns": 6895323,
+          "bytes": 14427012,
+          "allocs": 953
+        },
+        "SSEStream200Deltas": {
+          "ns": 406033,
+          "bytes": 269201,
+          "allocs": 3876
+        },
+        "StorageUntrackedDirectory/normal": {
+          "ns": 1869178
+        },
+        "StorageUntrackedDirectory/all": {
+          "ns": 2888095
+        }
+      },
+      "web": {}
     }
   ]
 }
