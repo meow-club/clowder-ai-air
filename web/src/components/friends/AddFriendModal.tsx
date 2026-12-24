@@ -154,7 +154,7 @@ export function AddFriendModal({
             className="friends-alias-input"
             value={addNote}
             onChange={(e) => setAddNote(e.target.value)}
-            placeholder={L("验证备注（选填，例如：我是政东）", "Verification note (optional)")}
+            placeholder={L("验证备注（选填，例如：我是小明）", "Verification note (optional)")}
           />
           <input
             className="friends-alias-input"

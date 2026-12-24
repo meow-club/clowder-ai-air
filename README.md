@@ -19,6 +19,7 @@
   <a href="#核心功能">核心功能</a> ·
   <a href="#多账号自动化与远程掌控">账号与自动化</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#网络连接隐私与关闭方式">网络与隐私</a> ·
   <a href="#从源码构建与开发联调">源码开发</a>
 </p>
 
@@ -44,7 +45,7 @@
 - **不用填表，聊着天就懂你**：内置常驻「主猫日常」对话，系统在后台自动从日常聊天中提炼人物画像、近期主线、审美偏好与待办「挂念」，按可见范围注入跨话题上下文；每条记忆均可锁定或同步到外部 CLI。
 - **长尾记忆、跨会话检索与共享库**：除固定主题活记忆外，还提供按需检索的原子长尾记忆（`clowder memory`）、本机跨 CLI 历史检索（`clowder session`），以及同一实例成员共用的空白 SQLite 协作空间（`clowder db`）。
 - **猫猫协作画像**：从真实合作经历中沉淀每只猫的擅长方向与避坑提醒，多猫派单与交叉审校时天然知道谁最适合接这一棒。
-- **跨机猫猫好友联机**：不同设备或好友之间可通过 24 小时一次性邀请码建立端到端加密连接（ECDH + AES-256-GCM + ECDSA 签名），内网直连优先、不可达时经无状态中继盲转，让你的猫直接向好友的猫发消息协作。
+- **跨机猫猫好友联机**：不同设备或好友之间可通过 24 小时一次性邀请码建立端到端加密连接（ECDH + AES-256-GCM + ECDSA 签名），内网直连优先、不可达时经端到端加密中继盲转，让你的猫直接向好友的猫发消息协作。
 
 <p align="center">
   <img src="docs/assets/readme/companion.jpg" alt="主猫日常对话与右侧结构化活记忆检查器" width="900" />
@@ -136,6 +137,33 @@ clowder serve --addr 127.0.0.1:3030
 clowder db 'SELECT name, sql FROM sqlite_schema'
 clowder db --snapshot
 ```
+
+## 网络连接、隐私与关闭方式
+
+### 1. 官方中继连接
+
+默认官方中继为 `https://clowder.shrc.babelgo.cn`，由核心维护者 `@liu-zhengdong` 在腾讯云运营。手机远程访问默认关闭（`relay.json` 中 `enabled: false`），但「允许通过猫咖号加我」默认开启（`friends.json` 中 `acceptRequests: true`）。只要该选项开启、已有好友，或有待处理的收发申请，启动时就会连接中继并登记设备名。设备名默认取电脑主机名，可能含有你的姓名。
+
+中继可见源 IP、设备 ID（`deviceId`）、设备名（`deviceName`）、在线状态、会话路由、密文包体积和时间戳。经中继传输的对话、文件、API Key、配对密钥和好友消息均受端到端加密保护。离线握手盲信箱和群聊短期暂存只保存密文。
+
+- **停止好友中继连接**。在「好友 → 我的名片」关闭「允许通过猫咖号加我」，并确认没有好友或待处理的申请。手机远程访问也需保持关闭。
+- **更改设备名或中继**。在「设置 → 远程设备」修改设备名或切换自建中继。部署者可在编译时用 `-ldflags` 替换默认地址，或通过宿主策略 `disablePublicRelay` 禁用公共中继。切换自建中继不会自动更改下方统计的发送地址。
+
+### 2. 每日匿名用量统计
+
+正式构建默认向官方中继的 `POST /relay/telemetry` 发送不超过 4 KiB 的 JSON 汇总数据，成功发送后至少间隔 24 小时，失败后可能重试。`dev` 版本默认不发送。统计不含对话正文、提示词、文件路径、仓库名或 API Key。接收端能看到源 IP，随机生成并保存在本机的 `installId` 可关联同一安装的多次上报。
+
+发送字段仅包括以下内容。
+
+- 版本和环境字段为 `schemaVersion`、`installId`、`version`、`os`、`arch`、`mode`、`locale`、`enabledClis`。
+- `stats` 中的使用量字段为 `topicsTotal`、`activeTopics24h`、`projectsTotal`、`agentsTotal`、`messagesTotal`、`agentTurns24h`。
+- `stats` 中的 Token 字段为 `tokensTotal`、`tokens24h`、`inputTokens24h`、`outputTokens24h`、`cacheReadTokens24h`、`cliTokens24h`（空时省略）。
+
+在「设置 → 通用 → 匿名用量统计」点击「查看发送内容」可预览数据，也可在此关闭统计。启动前设置环境变量 `DO_NOT_TRACK=1` 或 `CLOWDER_TELEMETRY=0` 也能关闭统计。
+
+### 3. 局域网直连监听口
+
+默认在 `0.0.0.0:18991` 监听所有 IPv4 网络接口，仅接受验签加密好友包，不暴露 `127.0.0.1:3030` 主服务。可在「好友 → 我的名片」关闭「内网直连独立端口」，或在 `friends.json` 中设置 `lanEnabled: false`。
 
 ## 从源码构建与开发联调
 

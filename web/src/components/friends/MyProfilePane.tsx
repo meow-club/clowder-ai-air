@@ -57,7 +57,7 @@ function MyProfileCardSection({
           <div className="friends-row-label">{L("对外显示名", "Display Name")}</div>
           <div className="friends-row-sub-text">{L("好友清单和跨机来信中显示的称呼", "Shown in friends' contact list and messages")}</div>
         </div>
-        <input className="friends-inline-input" value={displayNameDraft} onChange={(e) => onDisplayNameDraftChange(e.target.value)} onBlur={onCommitDisplayName} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder={L("例如：政东 · Mac Mini", "e.g. Alex · Mac Mini")} />
+        <input className="friends-inline-input" value={displayNameDraft} onChange={(e) => onDisplayNameDraftChange(e.target.value)} onBlur={onCommitDisplayName} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder={L("例如：小明 · Mac Mini", "e.g. Alex · Mac Mini")} />
       </div>
 
       <div className={`friends-row-item${highlightExposedCats ? " is-highlight" : ""}`}>

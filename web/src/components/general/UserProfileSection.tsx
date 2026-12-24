@@ -95,7 +95,7 @@ export function UserProfileSection() {
               value={nameDraft}
               maxLength={48}
               disabled={saving}
-              placeholder={L("例如：政东 · Mac Mini", "e.g. Alex · Mac Mini")}
+              placeholder={L("例如：小明 · Mac Mini", "e.g. Alex · Mac Mini")}
               onChange={(e) => setNameDraft(e.target.value)}
               onBlur={() => void commitName()}
               onKeyDown={(e) => {
