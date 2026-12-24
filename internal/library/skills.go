@@ -307,6 +307,7 @@ func removeSkillEntry(dst string) error {
 		return err
 	}
 	if info.IsDir() && !procutil.IsLink(dst) {
+		// With only .magpie-library, skillCopyMatchesHash already returns false and re-enabling recopies the skill.
 		marker := filepath.Join(dst, skillCopyMarker)
 		if _, err := os.Lstat(marker); err == nil {
 			if err := procutil.WriteFileAtomic(marker, []byte("removing\n"), 0644); err != nil {

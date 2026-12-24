@@ -168,7 +168,8 @@ func TestReenableInterruptedSkillCopy(t *testing.T) {
 	}
 }
 
-func TestRetryProjectSkillRemoval(t *testing.T) {
+func interruptedProjectRemoval(t *testing.T) (*Manager, string, func(bool)) {
+	t.Helper()
 	m, _ := interruptedCopyFixture(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0755); err != nil {
@@ -208,12 +209,39 @@ func TestRetryProjectSkillRemoval(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err = m.Sync()
+	return m, dst, check
+}
+
+func TestRetryProjectSkillRemoval(t *testing.T) {
+	m, dst, check := interruptedProjectRemoval(t)
+	r, err := m.Sync()
 	if err != nil || len(r.Problems) != 0 {
 		t.Fatal(err, r.Problems)
 	}
 	check(false)
 	if _, e := os.Stat(dst); !os.IsNotExist(e) {
 		t.Fatal("project copy remains", e)
+	}
+}
+
+func TestProjectRemovalRetryPreservesUserReplacement(t *testing.T) {
+	m, dst, check := interruptedProjectRemoval(t)
+	if err := os.RemoveAll(dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		t.Fatal(err)
+	}
+	userFile := filepath.Join(dst, "SKILL.md")
+	const content = "user-owned replacement"
+	if err := os.WriteFile(userFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := m.Sync(); err != nil || len(r.Problems) != 0 {
+		t.Fatal(err, r.Problems)
+	}
+	check(false)
+	if got, err := os.ReadFile(userFile); err != nil || string(got) != content {
+		t.Fatalf("replacement lost: %q, %v", got, err)
 	}
 }

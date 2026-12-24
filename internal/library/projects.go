@@ -444,6 +444,9 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		if err != nil {
 			continue
 		}
+		if !m.isManagedSkillEntry(resolved, filepath.Base(filepath.FromSlash(oldRel))) {
+			continue
+		}
 		if err := removeSkillEntry(resolved); err != nil {
 			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: oldRel, Error: err.Error()})
 			retained = append(retained, oldRel)
