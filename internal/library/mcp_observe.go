@@ -49,7 +49,7 @@ func (obs mcpObservations) record(s MCPServer, incomplete bool, ids []string, pa
 		}
 	}
 	o.ParseIncomplete = o.ParseIncomplete || incomplete
-	o.active = o.active || (!incomplete && (!o.InLibrary || !routed))
+	o.active = o.active || (!incomplete && (!o.InLibrary || o.Disabled || !routed))
 	diff := o.InLibrary && (incomplete || o.LibraryHash != mcpConfigFingerprint(normalizeForCompare(s), false))
 	o.matched = o.matched || !diff
 	o.different = o.different || diff

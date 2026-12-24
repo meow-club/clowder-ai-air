@@ -55,10 +55,32 @@ command = "node"
 		t.Fatal(want)
 	}
 	lib.MCPRouter = true
-	_, _, _, rows = m.discoverMCPState(lib, targets)
-	for _, o := range rows {
-		if slices.Contains(o.States, "library_enabled_but_absent") {
-			t.Errorf("routed: %+v", o)
-		}
+	for _, tc := range []struct {
+		name, mode, agentMode string
+		direct                bool
+	}{
+		{"router", "", "", false},
+		{"server direct", RouteModeDirect, "", true},
+		{"agent direct", "", AgentRouterModeDirect, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range lib.MCP {
+				if lib.MCP[i].Name == "healthy" {
+					lib.MCP[i].RouteMode = tc.mode
+				}
+			}
+			lib.MCPRouterAgents = map[string]string{"codex": tc.agentMode}
+			_, _, _, rows := m.discoverMCPState(lib, targets)
+			active := map[string]bool{}
+			for _, o := range rows {
+				if tc.agentMode == "" && slices.Contains(o.States, "library_enabled_but_absent") {
+					t.Errorf("routed: %+v", o)
+				}
+				active[o.Name] = slices.Contains(o.States, "external_still_enabled")
+			}
+			if !active["foo-memory"] || active["healthy"] != tc.direct || active["other"] {
+				t.Errorf("unexpected external activity: %v", active)
+			}
+		})
 	}
 }

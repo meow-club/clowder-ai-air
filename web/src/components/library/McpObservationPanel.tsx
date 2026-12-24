@@ -15,7 +15,7 @@ export function McpObservationPanel({ observations }: { observations?: LibraryMc
       </div>
       <div className="lib-card">
         {rows.map(({ row, tags }) => (
-          <div className="lib-row is-stacked lib-set is-on" key={row.name}>
+          <div className="lib-row is-stacked lib-mcp-row lib-set" key={row.name}>
             <div className="lib-row-main">
               <span className="lib-glyph"><Terminal size={14} /></span>
               <div className="lib-who">
