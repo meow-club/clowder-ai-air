@@ -93,7 +93,10 @@ func newUnmanagedMCPProblem(scope, kind string, agents []string, c unmanagedMCPC
 func (m *Manager) syncMCP(lib *Library, targets []*Target, res *SyncResult) {
 	for _, s := range lib.MCP {
 		if s.isContextBuiltin() && strings.EqualFold(strings.TrimSpace(s.RouteMode), RouteModeRouter) {
-			res.Problems = append(res.Problems, Problem{Kind: "mcp", Item: s.Name, Error: "??????????????????????????????"})
+			res.Problems = append(res.Problems, Problem{
+				Kind: "mcp", Item: s.Name, Code: ProblemCodeMCPDirectRequired,
+				Error: fmt.Sprintf("MCP server %q requires direct session context and will stay in direct mode", s.Name),
+			})
 		}
 	}
 	if lib.Applied == nil {

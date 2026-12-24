@@ -15,9 +15,10 @@ const (
 	RouteModeRouter = "router"
 	RouteModeDirect = "direct"
 
-	ProblemCodeSkillUnmanaged = "skill_unmanaged"
-	ProblemCodeMCPUnmanaged   = "mcp_unmanaged"
-	ErrCodeSkillExists        = "skill_exists"
+	ProblemCodeSkillUnmanaged    = "skill_unmanaged"
+	ProblemCodeMCPUnmanaged      = "mcp_unmanaged"
+	ProblemCodeMCPDirectRequired = "mcp_direct_required"
+	ErrCodeSkillExists           = "skill_exists"
 
 	SkillResolveActionTakeover = "takeover"
 	SkillResolveActionStop     = "stop"

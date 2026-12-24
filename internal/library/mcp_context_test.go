@@ -55,7 +55,10 @@ func TestContextBuiltinLegacySync(t *testing.T) {
 	}
 	found := false
 	for _, p := range res.Problems {
-		if p.Kind == "mcp" && p.Item == s.Name {
+		if p.Kind == "mcp" && p.Item == s.Name && p.Code == ProblemCodeMCPDirectRequired {
+			if !strings.Contains(p.Error, s.Name) || !strings.Contains(p.Error, "direct") {
+				t.Fatalf("missing direct mode warning: %+v", p)
+			}
 			found = true
 		}
 	}
