@@ -84,7 +84,7 @@ func TestUnrelatedMutationLeavesMixedSkillsAlone(t *testing.T) {
 		global, local := false, false
 		for _, p := range problems {
 			global = global || p.Kind == "skill"
-			local = local || p.Kind == "project" && p.Scope == project
+			local = local || p.Kind == "project" && sameCanonicalProjectPath(p.Scope, project)
 		}
 		if !global || !local {
 			t.Fatal(problems)
