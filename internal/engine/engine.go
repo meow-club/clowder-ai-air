@@ -113,11 +113,6 @@ type engineHooks struct {
 	topicUpdated []func(store.Topic)
 }
 
-type engineSpawnQuota struct {
-	mu   sync.Mutex
-	used map[string]int
-}
-
 type engineStreamStore struct {
 	mu   sync.RWMutex
 	bufs map[string]*streamBuffer
@@ -177,7 +172,6 @@ type Engine struct {
 	cliEnv     engineCLIEnv
 	approvals  engineApprovalRegistry
 	hooks      engineHooks
-	spawnQuota engineSpawnQuota
 	streams    engineStreamStore
 	topicDrain engineTopicDrainLocks
 
