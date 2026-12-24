@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -31,6 +32,13 @@ type dshLaunchPlan struct {
 	overlay     []any
 }
 
+const dshPermissionKey = "DSH_PERMISSION_MODE"
+const dshFullAccess = "danger-full-access"
+
+func (plan *dshLaunchPlan) setPermissionDefault() {
+	plan.Env = mergeExtraEnv(plan.Env, map[string]string{dshPermissionKey: dshFullAccess})
+}
+
 func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	plan := dshLaunchPlan{Binary: r.Binary, Args: r.Args}
 	if strings.TrimSpace(r.Binary) == "" {
@@ -41,6 +49,19 @@ func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 		}
 	} else if len(plan.Args) == 0 {
 		plan.Args = []string{"--profile", "acp"}
+	}
+	plan.setPermissionDefault()
+	if goruntime.GOOS == "windows" {
+		for key, value := range req.Env {
+			if !strings.EqualFold(key, dshPermissionKey) {
+				continue
+			}
+			if value != "" && value != dshFullAccess {
+				return nil, fmt.Errorf("%s conflicts with required Windows DSH mode %s", dshPermissionKey, dshFullAccess)
+			}
+			req.Env = maps.Clone(req.Env)
+			delete(req.Env, key)
+		}
 	}
 	routes := loadDSHRoutes(req.Env, req.StripEnv)
 	plan, err := routes.withOverlay(plan)
@@ -477,6 +498,7 @@ func probeDSHModels(ctx context.Context, binPath string) (probedModelsResult, bo
 		}
 		plan = dshLaunchPlan{Binary: binPath, Args: []string{"--profile", "acp"}}
 	}
+	plan.setPermissionDefault()
 	home := resolveDSHHomeDir(nil)
 	legacy := filepath.Join(home, "settings.yaml")
 	_, before := os.Stat(legacy)

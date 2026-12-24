@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +52,9 @@ func TestDSHBridgePaths(t *testing.T) {
 	}
 	if dshScope(plan) != scope {
 		t.Fatal("CLI scope")
+	}
+	if dshScope(dshLaunchPlan{Binary: filepath.Join(root, "node_modules", ".bin", "dsh.cmd")}) != scope {
+		t.Fatal("local npm shim")
 	}
 	plan.Args = []string{filepath.Join(scope, "dsh", "dist", "cli.js")}
 	if dshScope(plan) != scope {
@@ -111,8 +115,11 @@ func TestDSHBridgeHelper(t *testing.T) {
 }
 
 func TestDSHBridgeSteer(t *testing.T) {
-	for _, mode := range []string{"ok", "no_active_turn", "turn_mismatch", "provider_rejected", "hello", "startup"} {
+	for _, mode := range []string{"ok", "no_active_turn", "turn_mismatch", "provider_rejected", "hello", "startup", "scope", "patch"} {
 		t.Run(mode, func(t *testing.T) {
+			if runtime.GOOS != "windows" && (mode == "scope" || mode == "patch") {
+				t.Skip("Windows only")
+			}
 			root := t.TempDir()
 			for _, key := range []string{"LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"} {
 				t.Setenv(key, root)
@@ -127,7 +134,24 @@ func TestDSHBridgeSteer(t *testing.T) {
 			plan := dshLaunchPlan{Binary: bin, DisplayPath: filepath.Join(root, "runtime", "cli", "bin", "dsh"), IsDesktop: true, Args: []string{"-test.run=^TestDSHBridgeHelper$", "--", "--profile", "acp"}}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
+			if mode == "scope" {
+				plan.IsDesktop = false
+			}
+			if mode == "patch" {
+				for _, k := range []string{"LOCALAPPDATA", "TMP", "TEMP"} {
+					t.Setenv(k, filepath.Join(root, "app.asar"))
+				}
+			}
 			h, err := runDSH(ctx, RunRequest{Cwd: root, Prompt: "initial", Env: map[string]string{"GO_TEST_DSH_BRIDGE": mode}}, &ACPRunner{Binary: bin, Args: plan.Args}, plan)
+			if runtime.GOOS == "windows" && (mode == "hello" || mode == "startup" || mode == "scope" || mode == "patch") {
+				if err == nil || h != nil {
+					t.Fatalf("unexpected launch: %v", err)
+				}
+				if _, e := os.Stat(filepath.Join(root, "prompt.log")); !errors.Is(e, os.ErrNotExist) {
+					t.Fatalf("prompt: %v", e)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,5 +187,16 @@ func TestDSHBridgeSteer(t *testing.T) {
 			for range h.Events() {
 			}
 		})
+	}
+}
+
+func TestDSHWindowsPermissionConflict(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows only")
+	}
+	env := map[string]string{"dsh_permission_MODE": "workspace-write"}
+	_, err := (&DeepSeekRunner{Binary: "unused"}).Run(t.Context(), RunRequest{Env: env})
+	if err == nil || !strings.Contains(err.Error(), "DSH_PERMISSION_MODE") || env["dsh_permission_MODE"] != "workspace-write" {
+		t.Fatal(err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -36,7 +37,7 @@ func dshScope(plan dshLaunchPlan) string {
 		entry = resolved
 	}
 	dir := filepath.Dir(entry)
-	for _, scope := range []string{filepath.Join(dir, "..", ".."), filepath.Join(dir, "node_modules", "@deepseek-ai"), filepath.Join(dir, "..", "lib", "node_modules", "@deepseek-ai")} {
+	for _, scope := range []string{filepath.Join(dir, "..", ".."), filepath.Join(dir, "node_modules", "@deepseek-ai"), filepath.Join(dir, "..", "@deepseek-ai"), filepath.Join(dir, "..", "lib", "node_modules", "@deepseek-ai")} {
 		if filepath.Base(scope) != "@deepseek-ai" {
 			continue
 		}
@@ -66,7 +67,7 @@ func writeDSHPatch(dir, scope string, overlay []any) (string, error) {
 	}
 	entries := []any{
 		map[string]any{"id": "acp", "disabled": true},
-		map[string]any{"insert": []any{map[string]any{"id": "clowder-dsh-turn", "name": dshFileURL(module), "inject": []string{"acpAppStartup"}, "config": map[string]string{"nativeScope": scope}}}},
+		map[string]any{"insert": []any{map[string]any{"id": "clowder-dsh-turn", "name": dshFileURL(module), "inject": []string{"acpAppStartup", "permissionPresets", "sandboxPolicy"}, "config": map[string]string{"nativeScope": scope}}}},
 	}
 	if len(overlay) > 0 {
 		entries = append(entries, map[string]any{"insert": overlay})
@@ -151,9 +152,20 @@ func cacheDSHFile(path string, data []byte) error {
 }
 
 func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunchPlan) (RunHandle, error) {
+	fallback := func(cause error) (RunHandle, error) {
+		if runtime.GOOS == "windows" {
+			return nil, fmt.Errorf("DSH permission bridge unavailable: %w", cause)
+		}
+		applog.Warn("runtime", "dsh.bridge_failed", "err", cause)
+		h, err := base.Run(ctx, req)
+		if err != nil {
+			return nil, errors.Join(cause, err)
+		}
+		return h, nil
+	}
 	scope := dshScope(plan)
 	if scope == "" {
-		return base.Run(ctx, req)
+		return fallback(errors.New("DSH ACP package not found"))
 	}
 	root, err := os.UserCacheDir()
 	var patch string
@@ -170,8 +182,7 @@ func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunch
 		}
 	}
 	if err != nil {
-		applog.Warn("runtime", "dsh.patch_failed", "err", err)
-		return base.Run(ctx, req)
+		return fallback(err)
 	}
 	patched := *base
 	patched.ResolveLaunch = func() (string, []string, map[string]string, error) {
@@ -183,13 +194,6 @@ func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunch
 	}
 	patched.ProbeBridgeSteer = true
 	// Never replay a session or prompt after initialization.
-	patched.onStartupFailure = func(cause error) (RunHandle, error) {
-		applog.Warn("runtime", "dsh.bridge_failed", "err", cause)
-		h, err := base.Run(ctx, req)
-		if err != nil {
-			return nil, errors.Join(cause, err)
-		}
-		return h, nil
-	}
+	patched.onStartupFailure = fallback
 	return patched.Run(ctx, req)
 }

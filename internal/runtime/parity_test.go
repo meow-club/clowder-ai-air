@@ -26,6 +26,9 @@ func TestAllBuiltinHarnessesRuntimeParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if s.ID == "deepseek" {
+				bin = mockDSHBinary(t)
+			}
 			reflect.ValueOf(r).Elem().FieldByName("Binary").SetString(bin)
 			dir := t.TempDir()
 			path := filepath.Join(dir, "args")
@@ -69,6 +72,12 @@ func TestAllBuiltinHarnessesRuntimeParity(t *testing.T) {
 	}
 }
 func runParityHelper(mode string) {
+	if mode == "dsh-env" {
+		if err := os.WriteFile(os.Getenv("PARITY_FILE"), []byte(os.Getenv("DSH_PERMISSION_MODE")), 0600); err != nil {
+			panic(err)
+		}
+		return
+	}
 	if strings.HasPrefix(mode, "pi-recovery-") {
 		runPiRecoveryHelper(strings.TrimPrefix(mode, "pi-recovery-"))
 		return

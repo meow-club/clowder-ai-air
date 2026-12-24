@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import { PassThrough, Readable, Writable } from 'node:stream'
 
 export const name = 'clowder-dsh-turn'
-export const inject = ['acpAppStartup']
+export const inject = ['acpAppStartup', 'permissionPresets', 'sandboxPolicy']
 
 function textOf(content) {
   return [content].flat().filter(b => b?.type === 'text').map(b => b.text).join('').replace(/\r\n/g, '\n')
@@ -82,5 +82,17 @@ export async function apply(ctx, { nativeScope, provider = "deepseek-official", 
   })
   output.on('close', () => { finish(); incoming.end() })
   ctx.effect(() => () => { finish(); reader.close(); output.close(); incoming.end() }, 'clowder-dsh.stdio')
+  installSessionPermissions(ctx)
   await ctx.plugin(acp, { stream, provider, model })
+}
+
+export function installSessionPermissions(ctx) {
+  // Run after DSH's prepended preset initializer, including on resume.
+  ctx.on('agent/created', ({ agent: { session } }) => {
+    const mode = process.platform === 'win32' ? 'danger-full-access' : process.env.DSH_PERMISSION_MODE
+    ctx.permissionPresets.set(session, mode)
+    if (ctx.sandboxPolicy.resolve({ session }).mode !== mode) {
+      throw new Error('DSH session permission mode mismatch')
+    }
+  })
 }
