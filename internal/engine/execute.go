@@ -47,6 +47,7 @@ type turnRunner struct {
 	stripEnv               []string
 	baseTriggerAttachments []runtime.Attachment
 	retryDelays            []time.Duration
+	rateLimitRetryDelays   []time.Duration
 
 	executedAccount  string
 	accountBindErr   error
@@ -253,6 +254,7 @@ func (tr *turnRunner) prepare() bool {
 	tr.persistedSessID = sess.CLISessionID
 	tr.requestedModel = strings.TrimSpace(agent.Model)
 	tr.retryDelays = e.getTransientRetryDelays()
+	tr.rateLimitRetryDelays = e.getRateLimitRetryDelays()
 
 	tr.promptRes, tr.seenAtStart = tr.preparePrompt(tr.requestedSessID)
 
@@ -596,6 +598,12 @@ func (tr *turnRunner) runAttempts() {
 		"resume", tr.requestedSessID != "",
 		"account", tr.executedAccount,
 	)
+
+	if tr.cwdErr == nil && tr.accountBindErr == nil {
+		if !tr.waitAccountLaunchStagger() {
+			return
+		}
+	}
 
 	for {
 		if tr.cwdErr != nil {
