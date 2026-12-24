@@ -186,7 +186,7 @@ function SkillsToolbar({
             disabled={busy}
             onClick={() => onSetSkillMode("link")}
           >
-            {syncing === "mode:link" ? <SyncFeedback /> : L("软链", "Symlink")}
+            {L("软链", "Symlink")} {syncing === "mode:link" && <SyncFeedback />}
           </button>
           <button
             type="button"
@@ -194,7 +194,7 @@ function SkillsToolbar({
             disabled={busy}
             onClick={() => onSetSkillMode("copy")}
           >
-            {syncing === "mode:copy" ? <SyncFeedback /> : L("复制", "Copy")}
+            {L("复制", "Copy")} {syncing === "mode:copy" && <SyncFeedback />}
           </button>
         </div>
         <button type="button" className="btn btn-sm" onClick={onToggleAdding}>
@@ -256,7 +256,7 @@ function SkillRow({
               >
                 {sk.name}
               </button>
-              {sk.source && <span className="lib-tag">{sk.source}</span>}
+              {sk.source && <span className="lib-tag" title={sk.source}>{sk.source}</span>}
               {diffGroup && (
                 <span className="lib-tag is-warn">
                   {L(`${diffGroup.agents.length} 端有差异`, `${diffGroup.agents.length} agent diff`)}
@@ -397,7 +397,6 @@ function SkillListSection({
   onChangeAgents: (name: string, next: string[], all?: boolean) => void;
 }) {
   const { L } = useI18n();
-  const agentProblems = data.problems?.filter((p) => p.agents?.length);
   if (filteredSkills.length === 0) {
     return (
       <div className="lib-empty">
@@ -419,7 +418,7 @@ function SkillListSection({
           skillTargets={skillTargets}
           diffGroup={diffGroupsByName.get(sk.name)}
           targetById={targetById}
-          failedAgents={collectFailedSkillAgents(agentProblems, data.targets, sk.name)}
+          failedAgents={collectFailedSkillAgents(data.problems, data.targets, sk.name)}
           backupRoot={backupRoot}
           busy={busy}
           setBusy={setBusy}

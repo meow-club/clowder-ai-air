@@ -319,8 +319,7 @@ func (m *Manager) TakeoverSkill(name string, agents []string) ([]SkillBackup, Sy
 
 	copyMode := lib.SkillMode == "copy"
 	backupRoot := m.backupRootDir()
-	m.roundHashes = make(map[string]string)
-	defer func() { m.roundHashes = nil }()
+	defer m.beginRoundHashes()()
 	var backups []SkillBackup
 	takeoverProblems := map[string]Problem{}
 	for _, g := range selected {

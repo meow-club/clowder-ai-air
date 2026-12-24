@@ -446,6 +446,18 @@
   gap: 2px;
 }
 
+.lib-row.lib-skill-row {
+  flex-wrap: nowrap;
+}
+
+.lib-skill-row .lib-tag[title] {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lib-name-line {
   display: flex;
   align-items: center;

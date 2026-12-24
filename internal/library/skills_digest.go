@@ -48,6 +48,7 @@ func newSkillDigestCache() *skillDigestCache {
 // content digest itself is complete is tracked separately by skillDigestResult.incomplete.
 func computeSkillTreeStamp(root string) skillTreeStamp {
 	// Allow for coarse modification times (e.g. one-second HFS+ timestamps).
+	// Rehash recent writes even on fast repeated syncs to avoid stale copies.
 	cutoff := time.Now().Add(-time.Second)
 	unsafeReuse := false
 	h := sha256.New()
@@ -88,14 +89,9 @@ func computeSkillTreeStamp(root string) skillTreeStamp {
 		if !info.ModTime().Before(cutoff) {
 			unsafeReuse = true
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if link, linked := skillLink(p, info.Mode()); linked {
 			unsafeReuse = true
-			// Follow the link so edits to an internal symlink target invalidate the cache.
-			if link, isLink := procutil.ReadLink(p); isLink {
-				_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
-			} else {
-				incomplete = true
-			}
+			_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
 			if target, terr := os.Stat(p); terr == nil {
 				_, _ = fmt.Fprintf(h, "t\x00%s\x00%o\x00%d\x00%d\n", relSlash, target.Mode(), target.Size(), target.ModTime().UnixNano())
 			} else {
@@ -161,7 +157,7 @@ func computeSkillDirDigest(root string) skillDigestResult {
 		if shouldSkipSkillEntry(base, false) {
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if _, linked := skillLink(p, d.Type()); linked {
 			incomplete = true
 			return nil
 		}

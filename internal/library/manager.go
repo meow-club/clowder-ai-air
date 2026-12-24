@@ -215,10 +215,17 @@ func (m *Manager) syncLocked(lib *Library, targets []*Target) SyncResult {
 
 type syncOptions struct{ skipSkills, refresh bool }
 
+func (m *Manager) beginRoundHashes() func() {
+	if m.roundHashes != nil {
+		return func() {}
+	}
+	m.roundHashes = make(map[string]string)
+	return func() { m.roundHashes = nil }
+}
+
 func (m *Manager) syncWithOptions(lib *Library, targets []*Target, opts syncOptions) SyncResult {
-	if !opts.skipSkills && m.roundHashes == nil {
-		m.roundHashes = make(map[string]string)
-		defer func() { m.roundHashes = nil }()
+	if !opts.skipSkills {
+		defer m.beginRoundHashes()()
 	}
 	if opts.refresh {
 		clear(m.copyHashes)

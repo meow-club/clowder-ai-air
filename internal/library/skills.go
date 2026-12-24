@@ -198,20 +198,25 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 			return
 		}
 	}
+	var retained []string
 	for name := range owned {
 		if desired[name] {
 			continue
 		}
 		dst := filepath.Join(t.SkillsDir, name)
 		if m.isManagedSkillEntry(dst, name) {
-			if err := removeSkillEntry(dst); err != nil {
-				res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
+			if err := withdrawSkill(dst); err != nil {
+				retained = append(retained, name)
+				res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Agents: nonNilStrings(g.memberIDs()), Error: err.Error()})
 			} else {
 				res.Changed++
 			}
 		}
 	}
 	placed := m.placeDesiredSkills(g, desired, copyMode, res)
+	if len(retained) > 0 {
+		placed = uniqueSortedStrings(append(placed, retained...))
+	}
 	for _, member := range g.members {
 		ap := lib.Applied[member.ID]
 		ap.Skills = append([]string(nil), placed...)
@@ -290,6 +295,26 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 		}
 	}
 	return false
+}
+
+// Keep the ownership marker until all payload files have been removed.
+// Otherwise a locked file can leave an unmanaged directory that Sync cannot retry.
+func withdrawSkill(dst string) error {
+	if !procutil.IsLink(dst) {
+		entries, err := os.ReadDir(dst)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Name() == skillCopyMarker || entry.Name() == legacyMagpieCopyMark {
+				continue
+			}
+			if err := procutil.RemoveAll(filepath.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return removeSkillEntry(dst)
 }
 
 func removeSkillEntry(dst string) error {
@@ -414,9 +439,16 @@ func shouldSkipSkillEntry(name string, isDir bool) bool {
 	return false
 }
 
-func hashDir(root string) (string, error) {
-	h := sha256.New()
-	var files []string
+func skillLink(path string, mode os.FileMode) (string, bool) {
+	if mode&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		return "", false
+	}
+	return procutil.ReadLink(path)
+}
+
+// walkSkillContents gives hashing and copying the same logical tree, including
+// linked directories. Only active ancestors count as cycles, so aliases are valid.
+func walkSkillContents(root string, visit func(string, fs.DirEntry) error) error {
 	// Descend through directory links under their logical relative names.
 	ancestors := map[string]bool{}
 	var walk func(string) error
@@ -451,22 +483,35 @@ func hashDir(root string) (string, error) {
 				}
 				return nil
 			}
-			if !d.IsDir() {
-				if d.Type()&os.ModeSymlink != 0 {
-					info, err := os.Stat(p)
-					if err != nil {
+			if _, linked := skillLink(p, d.Type()); linked {
+				info, err := os.Stat(p)
+				if err != nil {
+					return err
+				}
+				d = fs.FileInfoToDirEntry(info)
+				if info.IsDir() {
+					if err := visit(p, d); err != nil {
 						return err
 					}
-					if info.IsDir() {
-						return walk(p)
-					}
+					return walk(p)
 				}
-				files = append(files, p)
 			}
-			return nil
+			return visit(p, d)
 		})
 	}
-	if err := walk(root); err != nil {
+	return walk(root)
+}
+
+func hashDir(root string) (string, error) {
+	h := sha256.New()
+	var files []string
+	err := walkSkillContents(root, func(p string, d fs.DirEntry) error {
+		if !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
 		return "", err
 	}
 	sort.Strings(files)
@@ -487,23 +532,10 @@ func copyDirContents(src, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name := d.Name()
-		if p != src && shouldSkipSkillEntry(name, d.IsDir()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	return walkSkillContents(src, func(p string, d fs.DirEntry) error {
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
-		}
-		if rel == "." {
-			return nil
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
@@ -512,22 +544,6 @@ func copyDirContents(src, dst string) error {
 		info, err := d.Info()
 		if err != nil {
 			return err
-		}
-		// Resolve symlinks inside skill dirs cleanly
-		if info.Mode()&os.ModeSymlink != 0 {
-			realSrc, rerr := procutil.EvalPath(p)
-			if rerr != nil {
-				return nil
-			}
-			rfi, serr := os.Stat(realSrc)
-			if serr != nil {
-				return nil
-			}
-			if rfi.IsDir() {
-				return copyDirContents(realSrc, target)
-			}
-			p = realSrc
-			info = rfi
 		}
 		return copyFile(p, target, info.Mode().Perm())
 	})
