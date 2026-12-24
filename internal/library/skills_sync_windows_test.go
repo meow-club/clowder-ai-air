@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,5 +108,112 @@ func TestRetryLockedSkillRemoval(t *testing.T) {
 	check(false)
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Fatal("residue", err)
+	}
+}
+
+func interruptedCopyFixture(t *testing.T) (*Manager, string) {
+	t.Helper()
+	m, home := setupTestEnv(t)
+	src := filepath.Join(t.TempDir(), "demo")
+	writeTestSkillDir(t, src, "---\nname: demo\ndescription: demo\n---\n", map[string]string{"scripts/run.js": "run()"})
+	if _, err := m.SetSkillMode("copy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.ImportSkills(context.Background(), src, []string{"claude"}, false); err != nil {
+		t.Fatal(err)
+	}
+	return m, home
+}
+
+func lockSkillScript(t *testing.T, dst string) *os.File {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dst, "scripts", "run.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+func TestReenableInterruptedSkillCopy(t *testing.T) {
+	m, home := interruptedCopyFixture(t)
+	dst := filepath.Join(home, ".claude", "skills", "demo")
+	h, err := hashDir(m.skillPath("demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := lockSkillScript(t, dst)
+	r, err := m.SetSkillAgents("demo", nil, false)
+	if err != nil || len(r.Problems) != 1 {
+		t.Fatal(err, r.Problems)
+	}
+	if _, e := os.Stat(filepath.Join(dst, "SKILL.md")); !os.IsNotExist(e) {
+		t.Fatalf("expected partial deletion: %v", e)
+	}
+	if _, e := os.Stat(filepath.Join(dst, skillCopyMarker)); e != nil {
+		t.Fatal(e)
+	}
+	if skillCopyMatchesHash(h, dst) {
+		t.Error("partial copy still marked complete")
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err = m.SetSkillAgents("demo", []string{"claude"}, false)
+	if err != nil || len(r.Problems) != 0 {
+		t.Fatal(err, r.Problems)
+	}
+	if got, e := hashDir(dst); e != nil || got != h || !skillCopyMatchesHash(h, dst) {
+		t.Fatalf("incomplete restored copy: %s, want %s, err %v", got, h, e)
+	}
+}
+
+func TestRetryProjectSkillRemoval(t *testing.T) {
+	m, _ := interruptedCopyFixture(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const rel = ".agents/skills/demo"
+	dst := filepath.Join(dir, rel)
+	if _, err := m.SetProjectSkill(dir, "demo", []string{"agy"}); err != nil {
+		t.Fatal(err)
+	}
+	f := lockSkillScript(t, dst)
+	r, err := m.SetProjectSkill(dir, "demo", nil)
+	if err != nil || len(r.Problems) != 1 || r.Problems[0].Kind != "project" || r.Problems[0].Item != rel || !sameCanonicalProjectPath(r.Problems[0].Scope, dir) {
+		t.Fatal(err, r.Problems)
+	}
+	check := func(want bool) {
+		t.Helper()
+		lib, _, err := m.loadLocked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lib.Projects) != 1 || slices.Contains(lib.Projects[0].Placed, rel) != want {
+			t.Fatal(lib.Projects)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, ".git", "info", "exclude"))
+		if err != nil && !(os.IsNotExist(err) && !want) {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "/"+rel) != want {
+			t.Fatal(string(b))
+		}
+	}
+	check(true)
+	if r, e := m.SetInstructionAgents(nil); e != nil || len(r.Problems) != 1 || r.Problems[0].Item != rel {
+		t.Fatal(e, r.Problems)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err = m.Sync()
+	if err != nil || len(r.Problems) != 0 {
+		t.Fatal(err, r.Problems)
+	}
+	check(false)
+	if _, e := os.Stat(dst); !os.IsNotExist(e) {
+		t.Fatal("project copy remains", e)
 	}
 }

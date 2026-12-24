@@ -205,7 +205,7 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 		}
 		dst := filepath.Join(t.SkillsDir, name)
 		if m.isManagedSkillEntry(dst, name) {
-			if err := withdrawSkill(dst); err != nil {
+			if err := removeSkillEntry(dst); err != nil {
 				retained = append(retained, name)
 				res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Agents: nonNilStrings(g.memberIDs()), Error: err.Error()})
 			} else {
@@ -297,10 +297,24 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 	return false
 }
 
-// Keep the ownership marker until all payload files have been removed.
-// Otherwise a locked file can leave an unmanaged directory that Sync cannot retry.
-func withdrawSkill(dst string) error {
-	if !procutil.IsLink(dst) {
+// A partial removal must remain owned for retries, but never match a complete copy.
+func removeSkillEntry(dst string) error {
+	info, err := os.Lstat(dst)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && !procutil.IsLink(dst) {
+		marker := filepath.Join(dst, skillCopyMarker)
+		if _, err := os.Lstat(marker); err == nil {
+			if err := procutil.WriteFileAtomic(marker, []byte("removing\n"), 0644); err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		entries, err := os.ReadDir(dst)
 		if err != nil {
 			return err
@@ -314,10 +328,6 @@ func withdrawSkill(dst string) error {
 			}
 		}
 	}
-	return removeSkillEntry(dst)
-}
-
-func removeSkillEntry(dst string) error {
 	return procutil.RemoveAll(dst)
 }
 

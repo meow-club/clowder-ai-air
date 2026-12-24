@@ -431,6 +431,7 @@ type wantProjectSkill struct {
 
 func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 	wanted := collectWantedProjectSkills(lib, p)
+	var retained []string
 
 	for _, oldRel := range p.Placed {
 		if _, still := wanted[oldRel]; still {
@@ -443,7 +444,10 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		if err != nil {
 			continue
 		}
-		if err := procutil.RemoveAll(resolved); err == nil {
+		if err := removeSkillEntry(resolved); err != nil {
+			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: oldRel, Error: err.Error()})
+			retained = append(retained, oldRel)
+		} else {
 			res.Changed++
 		}
 	}
@@ -453,7 +457,7 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		madeSet[d] = true
 	}
 	nextPlaced := m.placeProjectSkills(p.Dir, wanted, madeSet, res)
-	p.Placed = nextPlaced
+	p.Placed = uniqueSortedStrings(append(nextPlaced, retained...))
 	p.MadeDirs = tidyEmptyProjectSkillDirs(p.Dir, madeSet)
 }
 
