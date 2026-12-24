@@ -526,6 +526,12 @@ func cloneView(src View) View {
 			out.DiscoveredMCP[i] = d
 		}
 	}
+	out.McpObservations = slices.Clone(src.McpObservations)
+	for i := range out.McpObservations {
+		o := &out.McpObservations[i]
+		o.States = slices.Clone(o.States)
+		o.Agents = slices.Clone(o.Agents)
+	}
 	if src.DiscoveredMCPGroups != nil {
 		out.DiscoveredMCPGroups = make([]DiscoveredMCPGroup, len(src.DiscoveredMCPGroups))
 		for i, g := range src.DiscoveredMCPGroups {

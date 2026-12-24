@@ -394,7 +394,20 @@ export interface LibrarySyncResult {
   problems?: LibraryProblem[];
 }
 
+export interface LibraryMcpObservation {
+  name: string;
+  inLibrary: boolean;
+  disabled: boolean;
+  local?: boolean;
+  states: string[];
+  agents?: string[];
+  libraryHash?: string;
+  configPath?: string;
+  parseIncomplete?: boolean;
+}
+
 export interface LibraryViewData {
+  mcpObservations?: LibraryMcpObservation[];
   dir: string;
   skillMode: "link" | "copy" | string;
   targets: LibraryTargetInfo[];

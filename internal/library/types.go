@@ -446,6 +446,7 @@ type View struct {
 	MCP                   []MCPServer            `json:"mcp"`
 	MCPRouter             MCPRouterView          `json:"mcpRouter"`
 	DiscoveredMCP         []DiscoveredMCP        `json:"discoveredMcp,omitempty"`
+	McpObservations       []MCPObservation       `json:"mcpObservations,omitempty"`
 	DiscoveredMCPGroups   []DiscoveredMCPGroup   `json:"discoveredMcpGroups,omitempty"`
 	BuiltinMCPResiduals   []BuiltinMCPResidual   `json:"builtinMcpResiduals,omitempty"`
 	Skills                []SkillView            `json:"skills"`
@@ -487,4 +488,17 @@ func (s InstrSet) Gives(agentID string) bool {
 // Remote reports whether the MCP server connects via HTTP or SSE URL.
 func (s MCPServer) Remote() bool {
 	return s.Transport == "http" || s.Transport == "sse"
+}
+
+// MCPObservation reports configuration evidence, never runtime availability.
+type MCPObservation struct {
+	Name            string   `json:"name"`
+	InLibrary       bool     `json:"inLibrary"`
+	Disabled        bool     `json:"disabled"`
+	Local           bool     `json:"local,omitempty"`
+	States          []string `json:"states"`
+	Agents          []string `json:"agents,omitempty"`
+	LibraryHash     string   `json:"libraryHash,omitempty"`
+	ConfigPath      string   `json:"configPath,omitempty"`
+	ParseIncomplete bool     `json:"parseIncomplete,omitempty"`
 }

@@ -399,7 +399,7 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
-	discoveredMCP, discoveredGroups, builtinResiduals := m.discoverMCPState(lib, allTargets)
+	discoveredMCP, discoveredGroups, builtinResiduals, observations := m.discoverMCPState(lib, allTargets)
 	discoveredSkillGroups := m.discoverSkillGroups(lib, allTargets)
 
 	return View{
@@ -414,6 +414,7 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 		MCP:                   buildMCPViews(lib),
 		MCPRouter:             buildRouterView(lib, allTargets, routerStatsFn),
 		DiscoveredMCP:         discoveredMCP,
+		McpObservations:       observations,
 		DiscoveredMCPGroups:   discoveredGroups,
 		BuiltinMCPResiduals:   builtinResiduals,
 		Skills:                m.buildSkillViews(lib),

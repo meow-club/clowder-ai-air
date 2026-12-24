@@ -116,12 +116,13 @@ func (m *Manager) isStaleClowderBin(cmd string) bool {
 	return false
 }
 
-func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]DiscoveredMCP, []DiscoveredMCPGroup, []BuiltinMCPResidual) {
+func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]DiscoveredMCP, []DiscoveredMCPGroup, []BuiltinMCPResidual, []MCPObservation) {
 	libByName := make(map[string]MCPServer, len(lib.MCP))
 	for _, s := range lib.MCP {
 		libByName[s.Name] = m.bindContextBuiltin(s)
 	}
 
+	obs := newMCPObservations(libByName)
 	var discovered []DiscoveredMCP
 	residualMap := map[string]*BuiltinMCPResidual{}
 	extByName := map[string][]discoveredEntry{}
@@ -130,6 +131,12 @@ func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]Discovere
 
 	for _, g := range groupMCPTargets(targets) {
 		t := g.primary
+		ids := make([]string, 0, len(g.members))
+		for _, member := range g.members {
+			ids = append(ids, member.ID)
+		}
+		routed := lib.MCPRouter && EffectiveAgentRouterMode(lib, t.ID, ids...) != AgentRouterModeDirect
+		obs.expectDirect(ids, routed, libByName)
 		allPaths := append([]string{t.MCPPath}, t.MCPAlso...)
 		for _, p := range allPaths {
 			found := m.readAgentMCPServersCached(p, t.MCPFormat)
@@ -142,10 +149,9 @@ func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]Discovere
 					continue
 				}
 
-				if libSrv, inLib := libByName[srv.Name]; inLib {
-					normLib := normalizeForCompare(libSrv)
-					normExt := normalizeForCompare(srv)
-					if item.ParseIncomplete || mcpConfigFingerprint(normLib, false) != mcpConfigFingerprint(normExt, item.ParseIncomplete) {
+				o, diff := obs.record(srv, item.ParseIncomplete, ids, p, routed && libByName[srv.Name].EffectiveRouteMode() == RouteModeRouter)
+				if o.InLibrary {
+					if diff {
 						libDiffByName[srv.Name] = append(libDiffByName[srv.Name], discoveredEntry{
 							AgentID:         t.ID,
 							AgentName:       t.Name,
@@ -231,7 +237,7 @@ func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]Discovere
 		return groups[i].Name < groups[j].Name
 	})
 
-	return discovered, groups, residuals
+	return discovered, groups, residuals, buildMCPObservations(obs)
 }
 
 type discoveredEntry struct {
