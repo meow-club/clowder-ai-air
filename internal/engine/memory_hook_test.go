@@ -373,11 +373,22 @@ func TestTurnRecordZeroForFailedValidationOrPersist(t *testing.T) {
 		_, records := collectTurnRecords(eng)
 		tp, err := st.CreateTopic(ctx, store.Topic{Title: "落盘失败"}, nil)
 		memTestMust(t, err == nil, "topic: %v", err)
-		// Close the store so CreateMessage's transaction fails after all pre-validations pass.
-		memTestMust(t, st.Close() == nil, "close store")
+		// Install a BEFORE INSERT trigger so GetTopic succeeds and CreateMessage itself aborts.
+		execRawSQL(t, st.Path(), `
+CREATE TRIGGER block_user_insert
+BEFORE INSERT ON messages
+WHEN NEW.sender_type = 'user'
+BEGIN
+    SELECT RAISE(ABORT, 'simulated user insert failure');
+END;`)
 		res, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 落盘失败不该通知"})
 		memTestMust(t, err != nil, "expected persist error, got nil (res=%+v)", res)
+		memTestMust(t, strings.Contains(err.Error(), "simulated user insert failure"),
+			"expected CreateMessage insert failure, got: %v (res=%+v)", err, res)
 		memTestMust(t, res.Message.ID == "", "message must not be persisted: %+v", res)
+		stored, listErr := st.ListMessages(ctx, tp.ID, 0)
+		memTestMust(t, listErr == nil, "list messages: %v", listErr)
+		memTestMust(t, len(stored) == 0, "synthetic user message must not persist: %+v", stored)
 		expectNoRecord(t, records, "failed persist must not notify")
 	})
 }
