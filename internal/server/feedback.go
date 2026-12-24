@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	feedbackRepo               = "meow-club/clowder-ai-air"
+	feedbackRepo               = "zts212653/clowder-ai"
 	feedbackGitHubHost         = "github.com"
 	feedbackRecordsLimit       = 50
 	feedbackGHSubmitTimeout    = 60 * time.Second
@@ -527,7 +527,7 @@ func parseFeedbackIssueOutput(raw string) (int, string, error) {
 		return 0, "", errors.New("invalid issue url")
 	}
 	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
-	if len(parts) != 4 || parts[0] != "meow-club" || parts[1] != "clowder-ai-air" || parts[2] != "issues" {
+	if len(parts) != 4 || parts[0] != "zts212653" || parts[1] != "clowder-ai" || parts[2] != "issues" {
 		return 0, "", errors.New("invalid issue url")
 	}
 	if parts[3] == "" || len(parts[3]) > 18 {

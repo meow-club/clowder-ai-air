@@ -12,7 +12,7 @@ var (
 	version     = "dev"
 	commit      = "none"
 	buildDate   = ""
-	releaseRepo = "meow-club/clowder-ai-air"
+	releaseRepo = "zts212653/clowder-ai"
 )
 
 func formatVersionString() string {

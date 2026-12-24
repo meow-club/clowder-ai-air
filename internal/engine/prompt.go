@@ -13,7 +13,7 @@ import (
 
 const (
 	// DefaultOfficialRepo is the GitHub slug referenced in system prompts for official feedback.
-	DefaultOfficialRepo          = "meow-club/clowder-ai-air"
+	DefaultOfficialRepo          = "zts212653/clowder-ai"
 	maxHistoryRunes              = 20000
 	maxPerMsgRunes               = 4000
 	maxCommonsSchemaChars        = 3000

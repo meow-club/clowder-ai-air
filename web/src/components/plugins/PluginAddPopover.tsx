@@ -62,7 +62,7 @@ function PluginAddForm({
           className="plg-input"
           value={sourceInput}
           onChange={(e) => setSourceInput(e.target.value)}
-          placeholder={L("如 meow-club/clowder-ai-air-plugin", "e.g., meow-club/clowder-ai-air-plugin")}
+          placeholder={L("如 zts212653/clowder-ai-plugins", "e.g., zts212653/clowder-ai-plugins")}
           disabled={installing}
         />
         <button

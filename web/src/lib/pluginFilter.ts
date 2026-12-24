@@ -27,7 +27,7 @@ function knownKindLabel(kind: string): string | undefined {
 }
 
 const KNOWN_KIND_ORDER = ["cli-harness", "extension", "event-bridge", "usage-probe", "tool"];
-const OFFICIAL_REPO_SUBSTR = "meow-club/clowder-ai-air-plugin";
+const OFFICIAL_REPO_SUBSTR = "zts212653/clowder-ai-plugins";
 
 export function normalizePluginKind(raw?: string): string {
   const k = (raw ?? "").trim().toLowerCase();

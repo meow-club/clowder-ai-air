@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **仓库已正式迁移（Repository Migrated）**：猫咖 v2 已正式转正并迁移至主仓库 [**zts212653/clowder-ai**](https://github.com/zts212653/clowder-ai)（官方插件仓同步迁至 [**zts212653/clowder-ai-plugins**](https://github.com/zts212653/clowder-ai-plugins)）。本仓库 `v2.0.51` 为最终迁移过渡版本，升级至此版本后应用内自动更新与插件源将自动切向新仓，后续全部开发、发版与 Issue/PR 请前往新仓库。
+
 <p align="center">
   <img src="docs/assets/readme/logo.png" width="72" alt="猫咖 · Clowder" />
 </p>

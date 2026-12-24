@@ -150,7 +150,7 @@ test("prefilled GitHub URL encodes safely and keeps title when body exceeds the 
     os: "darwin",
   });
   assert.equal(short.bodyIncluded, true);
-  assert.ok(short.url.startsWith("https://github.com/meow-club/clowder-ai-air/issues/new?title="));
+  assert.ok(short.url.startsWith("https://github.com/zts212653/clowder-ai/issues/new?title="));
   assert.ok(short.url.length <= 4096);
   const parsed = new URL(short.url);
   assert.equal(parsed.searchParams.get("title"), "崩溃 & 复现?");

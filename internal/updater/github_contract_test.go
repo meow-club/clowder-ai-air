@@ -10,17 +10,17 @@ import (
 )
 
 // realGitHubReleasePayload mirrors a complete, sanitized response from
-// GET https://api.github.com/repos/meow-club/clowder-ai-air/releases/latest
+// GET https://api.github.com/repos/zts212653/clowder-ai/releases/latest
 // preserving every upstream JSON key and native JSON type (numeric id/size/
 // download_count, object author/uploader, boolean draft/prerelease/immutable).
 //
 // Keeping the full upstream shape here ensures any future field added to
 // Release or Asset with a conflicting Go type fails unit tests immediately.
 const realGitHubReleasePayload = `{
-  "url": "https://api.github.com/repos/meow-club/clowder-ai-air/releases/234567890123",
-  "assets_url": "https://api.github.com/repos/meow-club/clowder-ai-air/releases/234567890123/assets",
-  "upload_url": "https://uploads.github.com/repos/meow-club/clowder-ai-air/releases/234567890123/assets{?name,label}",
-  "html_url": "https://github.com/meow-club/clowder-ai-air/releases/tag/v2.0.48",
+  "url": "https://api.github.com/repos/zts212653/clowder-ai/releases/234567890123",
+  "assets_url": "https://api.github.com/repos/zts212653/clowder-ai/releases/234567890123/assets",
+  "upload_url": "https://uploads.github.com/repos/zts212653/clowder-ai/releases/234567890123/assets{?name,label}",
+  "html_url": "https://github.com/zts212653/clowder-ai/releases/tag/v2.0.48",
   "id": 234567890123,
   "author": {
     "login": "release-bot",
@@ -39,12 +39,12 @@ const realGitHubReleasePayload = `{
   "created_at": "2026-12-22T01:18:00Z",
   "updated_at": "2026-12-22T01:20:00Z",
   "published_at": "2026-12-22T01:19:46Z",
-  "tarball_url": "https://api.github.com/repos/meow-club/clowder-ai-air/tarball/v2.0.48",
-  "zipball_url": "https://api.github.com/repos/meow-club/clowder-ai-air/zipball/v2.0.48",
+  "tarball_url": "https://api.github.com/repos/zts212653/clowder-ai/tarball/v2.0.48",
+  "zipball_url": "https://api.github.com/repos/zts212653/clowder-ai/zipball/v2.0.48",
   "body": "### 修复\n- 修复公开自动更新解析 GitHub Release ID 的兼容问题。",
   "assets": [
     {
-      "url": "https://api.github.com/repos/meow-club/clowder-ai-air/releases/assets/987654321001",
+      "url": "https://api.github.com/repos/zts212653/clowder-ai/releases/assets/987654321001",
       "id": 987654321001,
       "node_id": "RA_kwDORasset0001",
       "name": "checksums.txt",
@@ -61,10 +61,10 @@ const realGitHubReleasePayload = `{
       "download_count": 42,
       "created_at": "2026-12-22T01:19:10Z",
       "updated_at": "2026-12-22T01:19:12Z",
-      "browser_download_url": "https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.48/checksums.txt"
+      "browser_download_url": "https://github.com/zts212653/clowder-ai/releases/download/v2.0.48/checksums.txt"
     },
     {
-      "url": "https://api.github.com/repos/meow-club/clowder-ai-air/releases/assets/987654321002",
+      "url": "https://api.github.com/repos/zts212653/clowder-ai/releases/assets/987654321002",
       "id": 987654321002,
       "node_id": "RA_kwDORasset0002",
       "name": "Clowder-AI_v2.0.48_darwin_arm64.dmg",
@@ -81,10 +81,10 @@ const realGitHubReleasePayload = `{
       "download_count": 19,
       "created_at": "2026-12-22T01:19:15Z",
       "updated_at": "2026-12-22T01:19:20Z",
-      "browser_download_url": "https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.48/Clowder-AI_v2.0.48_darwin_arm64.dmg"
+      "browser_download_url": "https://github.com/zts212653/clowder-ai/releases/download/v2.0.48/Clowder-AI_v2.0.48_darwin_arm64.dmg"
     },
     {
-      "url": "https://api.github.com/repos/meow-club/clowder-ai-air/releases/assets/987654321003",
+      "url": "https://api.github.com/repos/zts212653/clowder-ai/releases/assets/987654321003",
       "id": 987654321003,
       "node_id": "RA_kwDORasset0003",
       "name": "Clowder-AI_v2.0.48_windows_amd64.zip",
@@ -101,7 +101,7 @@ const realGitHubReleasePayload = `{
       "download_count": 27,
       "created_at": "2026-12-22T01:19:21Z",
       "updated_at": "2026-12-22T01:19:26Z",
-      "browser_download_url": "https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.48/Clowder-AI_v2.0.48_windows_amd64.zip"
+      "browser_download_url": "https://github.com/zts212653/clowder-ai/releases/download/v2.0.48/Clowder-AI_v2.0.48_windows_amd64.zip"
     }
   ]
 }`
@@ -110,7 +110,7 @@ const realGitHubNullableReleasePayload = `{
   "id": 234567890124,
   "tag_name": "v2.0.49-beta.1",
   "name": null,
-  "html_url": "https://github.com/meow-club/clowder-ai-air/releases/tag/v2.0.49-beta.1",
+  "html_url": "https://github.com/zts212653/clowder-ai/releases/tag/v2.0.49-beta.1",
   "body": null,
   "published_at": null,
   "draft": false,
@@ -124,7 +124,7 @@ const realGitHubNullableReleasePayload = `{
       "uploader": null,
       "size": 31457280,
       "download_count": 0,
-      "browser_download_url": "https://github.com/meow-club/clowder-ai-air/releases/download/v2.0.49-beta.1/Clowder-AI_v2.0.49-beta.1_darwin_arm64.dmg"
+      "browser_download_url": "https://github.com/zts212653/clowder-ai/releases/download/v2.0.49-beta.1/Clowder-AI_v2.0.49-beta.1_darwin_arm64.dmg"
     }
   ]
 }`
@@ -135,9 +135,9 @@ func TestGitHubReleasePrimaryUpdateContract(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/repos/meow-club/clowder-ai-air/releases/latest":
+		case "/repos/zts212653/clowder-ai/releases/latest":
 			_, _ = w.Write([]byte(realGitHubReleasePayload))
-		case "/repos/meow-club/clowder-ai-air/releases":
+		case "/repos/zts212653/clowder-ai/releases":
 			_, _ = w.Write([]byte("[" + realGitHubNullableReleasePayload + "," + realGitHubReleasePayload + "]"))
 		default:
 			http.NotFound(w, r)
