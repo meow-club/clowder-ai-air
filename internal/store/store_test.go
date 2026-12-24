@@ -1954,6 +1954,66 @@ func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
 	}
 }
 
+func TestListRecentPublicMessagesSinceExcludesFriendAndGroupTopics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "recent-public-exclude.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	normal, err := s.CreateTopic(ctx, Topic{Title: "普通话题", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friendTopic, err := s.CreateTopic(ctx, Topic{Title: "好友私聊", ExternalKey: FriendTopicExternalKey("friend-dev-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupTopic, err := s.CreateTopic(ctx, Topic{Title: "猫猫群", ExternalKey: GroupTopicExternalKey("group-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(topicID, content string, sender SenderType) Message {
+		t.Helper()
+		time.Sleep(time.Millisecond)
+		m, err := s.CreateMessage(ctx, Message{TopicID: topicID, SenderType: sender, Content: content, Status: StatusComplete})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	w1 := create(normal.ID, "本地用户公开发言一", SenderUser)
+	_ = create(friendTopic.ID, "好友私聊内容", SenderUser)
+	_ = create(friendTopic.ID, "好友私聊回复", SenderAgent)
+	_ = create(groupTopic.ID, "猫猫群内容", SenderUser)
+	_ = create(groupTopic.ID, "猫猫群回复", SenderAgent)
+	w2 := create(normal.ID, "本地用户公开发言二", SenderUser)
+
+	// Non-zero since: friend/group topics excluded from incremental scans.
+	incremental, err := s.ListRecentPublicMessagesSince(ctx, w1.CreatedAt, 10)
+	if err != nil {
+		t.Fatalf("incremental: %v", err)
+	}
+	if len(incremental) != 1 || incremental[0].MessageID != w2.ID {
+		t.Fatalf("incremental scan leaked non-normal topics or dropped normal one: %+v", incremental)
+	}
+	// Zero since: latest lookback also excludes friend/group topics.
+	latest, err := s.ListRecentPublicMessagesSince(ctx, time.Time{}, 10)
+	if err != nil {
+		t.Fatalf("latest: %v", err)
+	}
+	if len(latest) != 2 || latest[0].MessageID != w1.ID || latest[1].MessageID != w2.ID {
+		t.Fatalf("latest lookback must only include normal topic messages, got %+v", latest)
+	}
+	for _, item := range append(append([]RecentCrossTopicMessage{}, incremental...), latest...) {
+		if item.TopicID == friendTopic.ID || item.TopicID == groupTopic.ID {
+			t.Fatalf("friend/group message leaked into cross-topic read: %+v", item)
+		}
+	}
+}
+
 func TestGetTopicPublicCompletionActivity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

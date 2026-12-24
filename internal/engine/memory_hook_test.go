@@ -57,6 +57,108 @@ func TestTurnRecorderCallbackAndClear(t *testing.T) {
 	memTestMust(t, time.Since(start) < 2*time.Second && (<-full).Kind == "sentinel", "full channel blocked or dropped sentinel")
 	eng.SetTurnRecorder(nil)
 }
+
+func TestShouldRecordTurnRecordGatesFriendGroupDMScheduleEventAndSystemTurns(t *testing.T) {
+	t.Parallel()
+	plain := store.Topic{ID: "t1", Title: "普通话题"}
+	friendTopic := store.Topic{ID: "t2", ExternalKey: store.FriendTopicExternalKey("dev-1")}
+	groupTopic := store.Topic{ID: "t3", ExternalKey: store.GroupTopicExternalKey("group-1")}
+	localUser := store.Message{ID: "m1", SenderType: store.SenderUser, Content: "以后发布前都先跑一遍 race 单测"}
+	cases := []struct {
+		name      string
+		tp        store.Topic
+		channel   store.MessageChannel
+		trigger   store.Message
+		assistant string
+		want      bool
+	}{
+		{"local user public trigger", plain, store.ChannelPublic, localUser, "明白，已记住。", true},
+		{"empty channel defaults public", plain, "", localUser, "好的", true},
+		{"channel DM never recorded", plain, store.ChannelDM, localUser, "私聊回复", false},
+		{"friend topic never recorded", friendTopic, store.ChannelPublic, localUser, "好友回复", false},
+		{"group topic never recorded", groupTopic, store.ChannelPublic, localUser, "群回复", false},
+		{"agent chain trigger skipped", plain, store.ChannelPublic, store.Message{ID: "a1", SenderType: store.SenderAgent, Content: "Agent 交接"}, "收到交接", false},
+		{"system continuation skipped", plain, store.ChannelPublic, store.Message{ID: "s1", SenderType: store.SenderSystem, Content: "重启自动续接"}, "续接完成", false},
+		{"scheduled trigger skipped", plain, store.ChannelPublic, store.Message{ID: "sc1", SenderType: store.SenderSchedule, ScheduleMeta: &store.ScheduleMeta{ScheduleID: "sch"}, Content: "定时任务"}, "定时完成", false},
+		{"event trigger skipped", plain, store.ChannelPublic, store.Message{ID: "e1", SenderType: store.SenderEvent, EventMeta: &store.EventMeta{EventType: "ci.failed"}, Content: "CI 失败"}, "收到", false},
+		{"friend event meta on user message skipped", plain, store.ChannelPublic, store.Message{ID: "u1", SenderType: store.SenderUser, Content: "转发", EventMeta: &store.EventMeta{EventType: FriendEventType}}, "好的", false},
+		{"user with schedule meta skipped", plain, store.ChannelPublic, store.Message{ID: "u2", SenderType: store.SenderUser, Content: "x", ScheduleMeta: &store.ScheduleMeta{}}, "好的", false},
+		{"empty trigger id skipped", plain, store.ChannelPublic, store.Message{SenderType: store.SenderUser, Content: "聊天"}, "好的", false},
+		{"dm channel trigger with user sender skipped", plain, store.ChannelPublic, store.Message{ID: "u3", SenderType: store.SenderUser, Channel: store.ChannelDM, Content: "私信"}, "好的", false},
+	}
+	for _, tc := range cases {
+		if got := shouldRecordTurnRecord(tc.tp, tc.channel, tc.trigger, tc.assistant); got != tc.want {
+			t.Fatalf("%s: shouldRecordTurnRecord = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestShouldRecordTurnRecordSkipsFriendEventMetaMarshalPath(t *testing.T) {
+	t.Parallel()
+	// A persisted friend message carries EventMeta and must be rejected both by sender type and by
+	// the explicit friend-trigger extractor even if a caller mislabels it as a user message.
+	trigger := store.Message{
+		ID:         "friend-meta",
+		SenderType: store.SenderUser,
+		Content:    "好友消息",
+		EventMeta:  &store.EventMeta{EventType: FriendEventType, SourceID: "friend:peer1234567890", TopicKey: "ft_1|via=lan|cat=小糯"},
+	}
+	if shouldRecordTurnRecord(store.Topic{ID: "t"}, store.ChannelPublic, trigger, "回复") {
+		t.Fatal("friend event meta must never be recorded as a local user turn")
+	}
+	trigger.SenderType = store.SenderEvent
+	if fd, tid := extractFriendTriggerContext(trigger); fd == "" || tid == "" {
+		t.Fatalf("fixture should carry friend trigger context, got %q %q", fd, tid)
+	}
+}
+
+func TestTurnRecordOnlyFiresForLocalUserPublicTrigger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "好的，已记录"})
+	})
+	records := make(chan TurnRecord, 16)
+	eng.SetTurnRecorder(func(rec TurnRecord) { records <- rec })
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "普通话题"}, nil)
+	memTestMust(t, err == nil, "topic: %v", err)
+	// 1. Local user public message -> 1 record.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 以后都用中文汇报"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+	select {
+	case rec := <-records:
+		memTestMust(t, rec.TopicID == tp.ID && strings.Contains(rec.UserText, "以后都用中文汇报"), "unexpected record %+v", rec)
+	case <-time.After(time.Second):
+		t.Fatal("expected turn record for local user public message")
+	}
+	// 2. Scheduled trigger in same topic -> must not record.
+	_, _, err = eng.TriggerSchedule(ctx, store.Schedule{
+		ID: "sch-1", Name: "定时巡检", Prompt: "定时唤醒检查仓库状态", AgentIDs: []string{"claude"}, Enabled: true, TopicMode: store.ScheduleTopicReuse, TopicID: tp.ID,
+	}, false, time.Now(), "")
+	memTestMust(t, err == nil, "trigger schedule: %v", err)
+	eng.Wait()
+	// 3. Friend topic user message (should never record even if trigger persisted).
+	friendTP, err := st.CreateTopic(ctx, store.Topic{Title: "好友话题", ExternalKey: store.FriendTopicExternalKey("friend-dev-x")}, nil)
+	memTestMust(t, err == nil, "friend topic: %v", err)
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: friendTP.ID, SenderType: store.SenderUser, Content: "好友直发", Status: store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("friend message: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: friendTP.ID, SenderType: store.SenderAgent, AgentID: "claude", Content: "好友回复", Status: store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("friend reply: %v", err)
+	}
+	select {
+	case rec := <-records:
+		t.Fatalf("unexpected record for non-local-user turn: %+v", rec)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
 func TestSystemPromptIncludesBuiltinMemoryCommands(t *testing.T) {
 	t.Parallel()
 	self := store.Agent{ID: "agent-1", Name: "cat", Adapter: "mock"}

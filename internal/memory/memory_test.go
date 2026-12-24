@@ -195,12 +195,13 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	must(t, dup1.ID == dup2.ID && dup2.Version > dup1.Version, "dedup %+v %+v", dup1, dup2)
 	keyOld := save(t, svc, actor, Input{Text: "部署端口: 8081", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
 	keyNew := save(t, svc, actor, Input{Text: "部署端口: 8082", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
-	runs, _ = svc.ListDreams(ctx)
-	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条", "key correction %+v %+v %+v", keyOld, keyNew, runs)
-	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
-	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack, "correction rollback %v %+v", err, rbRes)
-	active = lst("8081")
-	must(t, len(active) == 1 && active[0].ID == keyOld.ID, "correction rollback %+v", active)
+	// Same-key differing text must not auto-overwrite/archive or auto-record a correction.
+	must(t, keyOld.ID != keyNew.ID && keyOld.Archived == "" && keyNew.Archived == "", "same-key saves must stay as two active rows %+v %+v", keyOld, keyNew)
+	beforeDream, _ := svc.ListDreams(ctx)
+	for _, r := range beforeDream {
+		must(t, r.Reason != "correction", "save must not record correction dream %+v", r)
+	}
+	must(t, len(lst("8081")) == 1 && lst("8081")[0].ID == keyOld.ID && len(lst("8082")) == 1 && lst("8082")[0].ID == keyNew.ID, "both same-key values stay searchable %+v %+v", lst("8081"), lst("8082"))
 	semOld := save(t, svc, actor, Input{Text: "生产数据库是 PostgreSQL 15", Scope: ScopeProject})
 	semNew := save(t, svc, actor, Input{Text: "线上库采用 PostgreSQL 15 版本", Scope: ScopeProject})
 	mu.Lock()
@@ -454,12 +455,8 @@ func TestSearchCJKKeepsVisibilityAndArchiveIsolation(t *testing.T) {
 	oldRule := save(t, svc, a, Input{Text: "数据库 迁移 规则旧版", Kind: KindRule, Scope: ScopeProject, Key: "db.migration"})
 	newRule := save(t, svc, a, Input{Text: "数据库 迁移 规则新版", Kind: KindRule, Scope: ScopeProject, Key: "db.migration"})
 	got = searchIDs(t, svc, a, Query{Query: "数据库 迁移", Limit: 10})
-	hasOld, hasNew := false, false
-	for _, id := range got {
-		hasOld = hasOld || id == oldRule.ID
-		hasNew = hasNew || id == newRule.ID
-	}
-	must(t, !hasOld && hasNew && containsID(got, projMem.ID) && containsID(got, agentMem.ID), "archived rule visible %v old=%v new=%v", got, oldRule.ID, newRule.ID)
+	// Same-key differing text stays as two active rows until a reviewed merge draft decides.
+	must(t, containsID(got, oldRule.ID) && containsID(got, newRule.ID) && containsID(got, projMem.ID) && containsID(got, agentMem.ID), "same-key rows must both stay visibly active %v old=%v new=%v", got, oldRule.ID, newRule.ID)
 
 	must(t, svc.Forget(ctx, a, projMem.ID) == nil, "forget project memory")
 	got = searchIDs(t, svc, a, Query{Query: "数据库 迁移", Limit: 10})
@@ -907,9 +904,22 @@ func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
 	svc := openSvc(t, t.TempDir())
 	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj")}
 
-	// 1. Key correction records Related snapshot, preview, and reason.
+	// 1. Legacy key-correction dream still renders Related snapshot, preview, and restores.
+	//    Saving two same-key rows no longer records a correction automatically (PR-5).
 	oldRule := save(t, svc, actor, Input{Text: "旧规则：发布前跑全量测试", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
 	newRule := save(t, svc, actor, Input{Text: "新规则：发布前跑单测和静态门禁", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
+	legacyOld := oldRule
+	legacyAfter := oldRule
+	legacyAfter.Archived = "superseded"
+	rel := newRule
+	legacyChanges, _ := json.Marshal([]dreamChange{{Before: legacyOld, After: legacyAfter, Related: &rel, Action: "superseded"}})
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		if err := svc.put(ctx, tx, &legacyAfter); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('leg-key','project',?,1700000000001,'correction','冲突消解 1 条',?,0)", actor.Project, string(legacyChanges))
+		return err
+	}) == nil, "seed legacy key correction run")
 	runs, err := svc.ListDreams(ctx)
 	must(t, err == nil && len(runs) == 1, "list dreams %v %+v", err, runs)
 	r := runs[0]
@@ -1094,4 +1104,79 @@ func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
 	items, err = svc.ListItems(ctx, "全量相关门禁", ScopeProject)
 	must(t, err == nil && len(items) == 1 && items[0].Kind == KindEpisode && items[0].Text == "发布前必须实跑全量相关门禁",
 		"explicit episode not saved: %+v %v", items, err)
+}
+
+func TestExtractionCapsFactsAndRejectsPRFlowNoise(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// maxFacts is capped at 4 (down from 12) and prompts explicitly reject PR/stage/approval noise.
+	must(t, maxFacts == 4, "maxFacts should be 4, got %d", maxFacts)
+	must(t, strings.Contains(extractSystemZh, "PR 流水") && strings.Contains(extractSystemZh, "阶段汇报") && strings.Contains(extractSystemZh, "临时审批等待"),
+		"zh prompt must reject PR logs, stage reports and approval waits: %s", extractSystemZh)
+	lowEn := strings.ToLower(extractSystemEn)
+	must(t, strings.Contains(lowEn, "pr logs") && strings.Contains(lowEn, "stage reports") && strings.Contains(lowEn, "approval"),
+		"en prompt must reject PR logs, stage reports and approval waits: %s", extractSystemEn)
+	svc := openSvc(t, t.TempDir())
+	a, err := parseAnalysis(`{"facts":[
+		{"text":"事实一","kind":"fact"},
+		{"text":"事实二","kind":"rule","key":"k2"},
+		{"text":"事实三","kind":"preference"},
+		{"text":"事实四","kind":"reference"},
+		{"text":"事实五","kind":"episode"}
+	]}`)
+	must(t, err == nil && len(a.Facts) == 4 && a.Facts[3].Text == "事实四", "maxFacts cap not applied: %+v %v", a.Facts, err)
+
+	var reply string
+	comp := func(context.Context, string, string, string) (string, error) { return reply, nil }
+	svc = openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config: %v", err)
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-pr")}
+	reply = `{"facts":[
+		{"text":"PR #1 已提","kind":"episode"},
+		{"text":"阶段汇报二","kind":"fact"},
+		{"text":"等待审批三","kind":"fact"},
+		{"text":"真正长期规则四","kind":"rule","key":"release.rule"},
+		{"text":"超过上限的第五条","kind":"fact"}
+	]}`
+	err = svc.handleTurn(ctx, svc.Store, comp, Event{
+		Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project,
+		Channel: "public", UserText: "把全量相关门禁跑完再合", AssistantText: "PR #1 已提，等审批",
+	})
+	must(t, err == nil, "handleTurn: %v", err)
+	items, err := svc.ListItems(ctx, "", ScopeProject)
+	must(t, err == nil && len(items) == 4, "cap after extraction should keep exactly %d facts, got %d: %v", maxFacts, len(items), err)
+	for _, it := range items {
+		must(t, it.Text != "超过上限的第五条", "fifth fact must be dropped by maxFacts: %+v", items)
+	}
+}
+
+func TestHandleTurnRejectedAfterDisableOrAgentSwitchDuringExtraction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var svc *Service
+	completer := func(context.Context, string, string, string) (string, error) {
+		// Simulate config changing while the model call is in flight.
+		_, _ = svc.SetConfig(ctx, Config{Enabled: false, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+		return `{"facts":[{"text":"停用后在途写入","kind":"fact"}]}`, nil
+	}
+	svc = openSvc(t, t.TempDir(), WithCompleter(completer))
+	_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config enable: %v", err)
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-off")}
+	ev := Event{Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project, Channel: "public", UserText: "记住部署端口 9090", AssistantText: "好的"}
+	must(t, svc.handleTurn(ctx, svc.Store, completer, ev) == nil, "handleTurn disabled path")
+	items, err := svc.ListItems(ctx, "", ScopeProject)
+	must(t, err == nil && len(items) == 0, "in-flight write must be dropped after disable: %+v %v", items, err)
+
+	// Switch to another agent while extraction is in flight -> also dropped.
+	switchCompleter := func(context.Context, string, string, string) (string, error) {
+		_, _ = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-b"})
+		return `{"facts":[{"text":"换猫后在途写入","kind":"fact"}]}`, nil
+	}
+	_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config agent-a: %v", err)
+	must(t, svc.handleTurn(ctx, svc.Store, switchCompleter, ev) == nil, "handleTurn switched path")
+	items, err = svc.ListItems(ctx, "", ScopeProject)
+	must(t, err == nil && len(items) == 0, "in-flight write must be dropped after agent switch: %+v %v", items, err)
 }

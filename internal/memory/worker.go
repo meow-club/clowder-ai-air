@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -73,12 +74,36 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 	ev = sanitizeEvent(ev)
 	extractCtx, cancel := withBudget(ctx, s.extractTimeout)
 	defer cancel()
-	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, s.resolvedLocale(ctx), ev)
+	loc := s.resolvedLocale(ctx)
+	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, loc, ev)
 	if err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	scope, owner := scopeOf(actor)
 	return st.write(ctx, func(tx *sql.Tx) error {
+		// Re-check inside the write transaction (same tx conn) so disabling the
+		// service or switching its agent while the model call is in flight cannot
+		// commit stale extraction results.
+		var raw string
+		err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		cur := DefaultConfig()
+		if err == nil {
+			var stored Config
+			if jsonErr := json.Unmarshal([]byte(raw), &stored); jsonErr == nil {
+				if norm, normErr := normalizeConfig(stored, false); normErr == nil {
+					cur = norm
+				}
+			}
+		}
+		if !cur.Enabled || cur.AgentID != cfg.AgentID {
+			return nil
+		}
 		for _, f := range analysis.Facts {
 			if _, err := st.saveTx(ctx, tx, actor, Memory{Scope: scope, Owner: owner, Kind: f.Kind, Text: f.Text, Key: f.Key}); err != nil && !errors.Is(err, ErrInvalid) {
 				return err

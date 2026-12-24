@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 	"os"
@@ -223,32 +222,10 @@ func (s *Store) saveTx(ctx context.Context, tx *sql.Tx, a Actor, m Memory) (Memo
 		old.Updated = s.now().UnixMilli()
 		return old, s.put(ctx, tx, &old)
 	}
-	if m.Key != "" {
-		olds, err = queryMemories(ctx, tx, "SELECT payload FROM memories WHERE scope=? AND owner=? AND kind=? AND archived='' AND json_extract(payload,'$.key')=?", m.Scope, m.Owner, m.Kind, m.Key)
-		if err != nil {
-			return Memory{}, err
-		}
-		if len(olds) > 0 {
-			m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
-			related := m
-			hydrate(&related)
-			related.Version = m.Version + 1
-			changes := make([]dreamChange, 0, len(olds))
-			for _, old := range olds {
-				before := old
-				old.Archived, old.Updated = "superseded", s.now().UnixMilli()
-				if err := s.put(ctx, tx, &old); err != nil {
-					return Memory{}, err
-				}
-				rel := related
-				changes = append(changes, dreamChange{Before: before, After: old, Related: &rel, Action: "superseded"})
-			}
-			if _, err := s.recordDream(ctx, tx, m.Scope, m.Owner, "correction", fmt.Sprintf("冲突消解 %d 条", len(changes)), changes); err != nil {
-				return Memory{}, err
-			}
-			return m, s.put(ctx, tx, &m)
-		}
-	}
+	// A differing text under the same stable key is kept as a second active row.
+	// Overwriting/archiving the older row (and writing a correction history entry)
+	// is deferred to the user-reviewed merge draft flow; only exact-text dedup above
+	// collapses rows here.
 	m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
 	return m, s.put(ctx, tx, &m)
 }

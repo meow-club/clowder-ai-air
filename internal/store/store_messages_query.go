@@ -272,6 +272,13 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 	if limit <= 0 {
 		limit = 40
 	}
+	// Long-term memory / companion cross-topic reads must never ingest friend or
+	// group conversation topics (their contents belong to DM-like scopes).
+	const topicScopeFilter = ` AND COALESCE(t.external_key, '') NOT LIKE ? AND COALESCE(t.external_key, '') NOT LIKE ?`
+	scopeArgs := []any{
+		FriendTopicExternalKeyPrefix + "%",
+		GroupTopicExternalKeyPrefix + "%",
+	}
 	var rows *sql.Rows
 	var err error
 	reverseResult := false
@@ -285,9 +292,9 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''
+			  AND TRIM(m.content) != ''`+topicScopeFilter+`
 			ORDER BY effective_ts DESC, m.id DESC
-			LIMIT ?`, limit)
+			LIMIT ?`, append(scopeArgs, limit)...)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
@@ -297,10 +304,10 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''
+			  AND TRIM(m.content) != ''`+topicScopeFilter+`
 			  AND `+publicMessageEffectiveTSExpr+` > ?
 			ORDER BY effective_ts ASC, m.id ASC
-			LIMIT ?`, formatSortableTimestamp(since), limit)
+			LIMIT ?`, append(scopeArgs, formatSortableTimestamp(since), limit)...)
 	}
 	if err != nil {
 		return nil, err

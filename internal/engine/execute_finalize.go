@@ -477,16 +477,18 @@ func (tr *turnRunner) applyFinalStatus(
 				replyTo := strings.TrimSpace(tr.task.trigger.SenderName)
 				tr.e.notifyGroupReply(context.Background(), tr.task.topicID, tr.agent, replyTo, *msg)
 			}
-			tr.e.notifyTurnRecord(TurnRecord{
-				Kind:          "turn",
-				TopicID:       tr.task.topicID,
-				AgentID:       tr.agent.ID,
-				Project:       tr.cwd,
-				Channel:       string(tr.channel),
-				MessageID:     msg.ID,
-				UserText:      tr.task.trigger.Content,
-				AssistantText: msg.Content,
-			})
+			if shouldRecordTurnRecord(tr.tp, tr.channel, tr.task.trigger, msg.Content) {
+				tr.e.notifyTurnRecord(TurnRecord{
+					Kind:          "turn",
+					TopicID:       tr.task.topicID,
+					AgentID:       tr.agent.ID,
+					Project:       tr.cwd,
+					Channel:       string(tr.channel),
+					MessageID:     msg.ID,
+					UserText:      tr.task.trigger.Content,
+					AssistantText: msg.Content,
+				})
+			}
 		}
 		actName := ""
 		if act != nil {
