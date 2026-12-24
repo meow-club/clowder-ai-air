@@ -1106,10 +1106,12 @@ func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
 		"explicit episode not saved: %+v %v", items, err)
 }
 
-func TestExtractionCapsFactsAndRejectsPRFlowNoise(t *testing.T) {
+func TestExtractionCapsFactsAtFourAndPromptsRejectNoise(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// maxFacts is capped at 4 (down from 12) and prompts explicitly reject PR/stage/approval noise.
+	// Whether an automatic relay turn even reaches extraction is enforced by the engine write-source
+	// gate; here we only verify the prompt contract and the extraction cap.
 	must(t, maxFacts == 4, "maxFacts should be 4, got %d", maxFacts)
 	must(t, strings.Contains(extractSystemZh, "PR 流水") && strings.Contains(extractSystemZh, "阶段汇报") && strings.Contains(extractSystemZh, "临时审批等待"),
 		"zh prompt must reject PR logs, stage reports and approval waits: %s", extractSystemZh)

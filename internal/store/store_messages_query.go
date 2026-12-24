@@ -25,6 +25,19 @@ type RecentCrossTopicMessage struct {
 
 const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.created_at)`
 
+// nonDMTopicScopeFilter rejects friend and cat-group conversation topics from
+// cross-topic reads (long-term memory ingestion / companion organizer) whose
+// contents belong to DM-like scopes. Shared by all such queries so the scope
+// rule has one source of truth.
+const nonDMTopicScopeFilter = ` AND COALESCE(t.external_key, '') NOT LIKE ? AND COALESCE(t.external_key, '') NOT LIKE ?`
+
+func topicScopeFilterArgs() []any {
+	return []any{
+		FriendTopicExternalKeyPrefix + "%",
+		GroupTopicExternalKeyPrefix + "%",
+	}
+}
+
 // MessagePageOptions configures SQL-level pagination and channel filtering for topic messages.
 type MessagePageOptions struct {
 	AfterSeq      int64
@@ -274,11 +287,6 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 	}
 	// Long-term memory / companion cross-topic reads must never ingest friend or
 	// group conversation topics (their contents belong to DM-like scopes).
-	const topicScopeFilter = ` AND COALESCE(t.external_key, '') NOT LIKE ? AND COALESCE(t.external_key, '') NOT LIKE ?`
-	scopeArgs := []any{
-		FriendTopicExternalKeyPrefix + "%",
-		GroupTopicExternalKeyPrefix + "%",
-	}
 	var rows *sql.Rows
 	var err error
 	reverseResult := false
@@ -292,9 +300,9 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''`+topicScopeFilter+`
+			  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 			ORDER BY effective_ts DESC, m.id DESC
-			LIMIT ?`, append(scopeArgs, limit)...)
+			LIMIT ?`, append(topicScopeFilterArgs(), limit)...)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
@@ -304,10 +312,10 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''`+topicScopeFilter+`
+			  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 			  AND `+publicMessageEffectiveTSExpr+` > ?
 			ORDER BY effective_ts ASC, m.id ASC
-			LIMIT ?`, append(scopeArgs, formatSortableTimestamp(since), limit)...)
+			LIMIT ?`, append(topicScopeFilterArgs(), formatSortableTimestamp(since), limit)...)
 	}
 	if err != nil {
 		return nil, err
@@ -433,9 +441,9 @@ func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID st
 		  AND (m.channel = '' OR m.channel = 'public')
 		  AND m.status != 'streaming'
 		  AND m.sender_type IN ('user', 'agent')
-		  AND TRIM(m.content) != ''
+		  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 		ORDER BY effective_ts DESC, m.seq DESC
-		LIMIT ?`, topicID, limit)
+		LIMIT ?`, append([]any{topicID}, append(topicScopeFilterArgs(), limit)...)...)
 	if err != nil {
 		return nil, err
 	}

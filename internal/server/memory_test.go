@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
@@ -908,10 +909,33 @@ func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
 	}
 
 	svc := srv.memoryService()
-	_, err = svc.Save(ctx, memory.Actor{}, memory.Input{Text: "旧版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
+	oldMem, err := svc.Save(ctx, memory.Actor{}, memory.Input{Text: "旧版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
 	memTestMust(t, err == nil, "save old: %v", err)
-	_, err = svc.Save(ctx, memory.Actor{}, memory.Input{Text: "新版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
+	newMem, err := svc.Save(ctx, memory.Actor{}, memory.Input{Text: "新版本记忆", Kind: memory.KindRule, Scope: memory.ScopeGlobal, Key: "ui.rule"})
 	memTestMust(t, err == nil, "save new: %v", err)
+
+	// Same-key saves no longer auto-archive/render a correction dream (PR-5), so seed a
+	// realistic legacy correction run (before = superseded old row, related = newer row)
+	// directly in the temp memory.db to keep the detail/rollback HTTP contract covered.
+	archivedOld, updatedAt := oldMem, oldMem.Updated+1
+	archivedOld.Archived = "superseded"
+	legacyAfter := archivedOld
+	relMem := newMem
+	changesJSON, err := json.Marshal([]struct {
+		Before  memory.Memory  `json:"before"`
+		After   memory.Memory  `json:"after"`
+		Related *memory.Memory `json:"related,omitempty"`
+		Action  string         `json:"action"`
+	}{{Before: oldMem, After: legacyAfter, Related: &relMem, Action: "superseded"}})
+	memTestMust(t, err == nil, "marshal legacy changes: %v", err)
+	rawDB, err := sql.Open("sqlite", filepath.Join(root, "memory.db"))
+	memTestMust(t, err == nil, "open raw memory.db: %v", err)
+	_, err = rawDB.ExecContext(ctx, `UPDATE memories SET archived='superseded', updated=?, version=?, payload=json_set(payload,'$.archived','superseded','$.version',?, '$.updated', ?) WHERE id=?`,
+		updatedAt, archivedOld.Version+1, archivedOld.Version+1, updatedAt, oldMem.ID)
+	memTestMust(t, err == nil, "archive legacy old row: %v", err)
+	_, err = rawDB.ExecContext(ctx, `INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('legacy-correction','global','',1700000000001,'correction','冲突消解 1 条',?,0)`, string(changesJSON))
+	memTestMust(t, err == nil, "seed legacy correction run: %v", err)
+	memTestMust(t, rawDB.Close() == nil, "close raw memory.db")
 
 	rec := do("GET", "/api/v1/memory/dreams", nil)
 	memTestMust(t, rec.Code == 200, "list dreams: %d %s", rec.Code, rec.Body.String())

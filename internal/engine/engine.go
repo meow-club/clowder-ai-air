@@ -165,10 +165,11 @@ type engineSlotCoord struct {
 }
 
 type Engine struct {
-	fastNotices sync.Map // [agent ID, CLI session ID]
-	store       *store.Store
-	runners     *runtime.Registry
-	broker      *Broker
+	fastNotices    sync.Map // [agent ID, CLI session ID]
+	turnRecordSeen sync.Map // [trigger message ID] dedupes multi-agent replies to one local user message
+	store          *store.Store
+	runners        *runtime.Registry
+	broker         *Broker
 
 	cliEnv     engineCLIEnv
 	approvals  engineApprovalRegistry

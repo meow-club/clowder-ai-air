@@ -38,6 +38,10 @@ type queuedTask struct {
 	requireStopEpoch    bool
 	stopEpoch           uint64
 	done                chan store.MessageStatus
+	// localUserInput marks tasks dispatched straight from a persisted local user
+	// public message (PostUserMessage or its materialized queue entry). Agent-spawned
+	// subtopics, handoffs, schedules, ingress events and system continuations stay false.
+	localUserInput bool
 }
 
 type parallelGroup struct {
@@ -212,6 +216,69 @@ func (e *Engine) dispatchTargetsWithOptions(
 			routingNote:     routingNote,
 			hopDepth:        hopDepth,
 			prioritize:      prioritizeIDs[agentID],
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dispatchLocalUserTargets dispatches a persisted local user public message to its
+// targets, tagging each queued task so the memory hook can recognize a genuine user
+// turn. Every other dispatch path (agent spawn, handoff, schedule, ingress, summary)
+// never uses this, so they cannot masquerade as user input.
+func (e *Engine) dispatchLocalUserTargets(
+	topicID string,
+	targets []string,
+	mode RoutingMode,
+	trigger store.Message,
+	critique bool,
+	prioritizeIDs map[string]bool,
+) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	loc := e.resolvedLocale(context.Background())
+	e.updateTopicStatus(
+		topicID,
+		store.TopicWorking,
+		i18n.Pick(
+			loc,
+			fmt.Sprintf("%s 干活中", strings.Join(targets, "、")),
+			fmt.Sprintf("%s working", strings.Join(targets, ", ")),
+		),
+	)
+	if mode == ModeExecute && len(targets) > 1 {
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			for _, agentID := range targets {
+				done := make(chan store.MessageStatus, 1)
+				if err := e.enqueue(queuedTask{
+					topicID:        topicID,
+					agentID:        agentID,
+					trigger:        trigger,
+					critique:       critique,
+					prioritize:     prioritizeIDs[agentID],
+					done:           done,
+					localUserInput: true,
+				}); err != nil {
+					e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
+					continue
+				}
+				<-done
+			}
+		}()
+		return nil
+	}
+	for _, agentID := range targets {
+		if err := e.enqueue(queuedTask{
+			topicID:        topicID,
+			agentID:        agentID,
+			trigger:        trigger,
+			critique:       critique,
+			prioritize:     prioritizeIDs[agentID],
+			localUserInput: true,
 		}); err != nil {
 			return err
 		}

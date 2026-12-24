@@ -2055,3 +2055,69 @@ func TestLegacyHypothesesTitleUpgradeAndCustomPreserved(t *testing.T) {
 		}
 	}
 }
+
+func TestOrganizerNeverLeaksFriendOrGroupLoopSourceTitleOrMessages(t *testing.T) {
+	t.Parallel()
+	mgr, st, _, sr, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	normal, err := st.CreateTopic(ctx, store.Topic{Title: "普通公开话题", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friendTopic, err := st.CreateTopic(ctx, store.Topic{Title: "好友私密标题", ExternalKey: store.FriendTopicExternalKey("friend-dev-1"), Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupTopic, err := st.CreateTopic(ctx, store.Topic{Title: "群私密标题", ExternalKey: store.GroupTopicExternalKey("group-1"), Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Friend/group topics have settled conversation content that must never reach the prompt.
+	if _, err := st.CreateMessage(ctx, store.Message{TopicID: friendTopic.ID, SenderType: store.SenderUser, Content: "好友私聊正文泄漏测试", Status: store.StatusComplete}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{TopicID: groupTopic.ID, SenderType: store.SenderUser, Content: "群聊正文泄漏测试", Status: store.StatusComplete}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{TopicID: normal.ID, SenderType: store.SenderUser, Content: "普通话题公开正文", Status: store.StatusComplete}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, src := range []struct{ id, title string }{
+		{normal.ID, "普通公开话题"},
+		{friendTopic.ID, "好友私密标题"},
+		{groupTopic.ID, "群私密标题"},
+	} {
+		if _, err := mgr.CreateLoop(ctx, CreateLoopInput{
+			Title:            fmt.Sprintf("跟进事项 %d", i+1),
+			Desc:             "等待确认",
+			DueAt:            now.Add(24 * time.Hour).Format(time.RFC3339),
+			SourceTopicID:    src.id,
+			SourceTopicTitle: src.title,
+		}); err != nil {
+			t.Fatalf("CreateLoop(%s): %v", src.title, err)
+		}
+	}
+
+	var lastPrompt string
+	sr.fn = func(_ context.Context, req runtime.RunRequest) { lastPrompt = req.Prompt }
+	if _, err := mgr.OrganizeNow(ctx, false); err != nil {
+		t.Fatalf("OrganizeNow: %v", err)
+	}
+
+	for _, leaked := range []string{"好友私密标题", "群私密标题", "好友私聊正文泄漏测试", "群聊正文泄漏测试"} {
+		if strings.Contains(lastPrompt, leaked) {
+			t.Fatalf("organizer prompt leaked friend/group content %q:\n%s", leaked, lastPrompt)
+		}
+	}
+	for _, want := range []string{"普通公开话题", "普通话题公开正文"} {
+		if !strings.Contains(lastPrompt, want) {
+			t.Fatalf("organizer prompt dropped normal public evidence %q:\n%s", want, lastPrompt)
+		}
+	}
+}

@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -87,19 +86,9 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 		// Re-check inside the write transaction (same tx conn) so disabling the
 		// service or switching its agent while the model call is in flight cannot
 		// commit stale extraction results.
-		var raw string
-		err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
-		if err != nil && err != sql.ErrNoRows {
+		cur, err := readConfigFrom(ctx, tx)
+		if err != nil {
 			return err
-		}
-		cur := DefaultConfig()
-		if err == nil {
-			var stored Config
-			if jsonErr := json.Unmarshal([]byte(raw), &stored); jsonErr == nil {
-				if norm, normErr := normalizeConfig(stored, false); normErr == nil {
-					cur = norm
-				}
-			}
 		}
 		if !cur.Enabled || cur.AgentID != cfg.AgentID {
 			return nil

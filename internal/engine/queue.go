@@ -488,6 +488,7 @@ func (e *Engine) launchQueueTargets(
 			hopDepth:         item.HopDepth,
 			requireStopEpoch: true,
 			stopEpoch:        stopEpoch,
+			localUserInput:   item.SourceType == store.QueueSourceUser,
 		}); err != nil {
 			continue
 		}

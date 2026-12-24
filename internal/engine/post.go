@@ -308,7 +308,7 @@ func (e *Engine) deliverUserMessageToTargets(
 
 	res := PostResult{Message: userMsg, Routing: routing, QueuedEntry: queuedEntry}
 	if len(plan.immediateTargets) > 0 {
-		if err := e.dispatchTargetsWithPriority(in.TopicID, plan.immediateTargets, routing.Mode, userMsg, routing.Critique, "", "", 0, "", plan.prioritizeTargets); err != nil {
+		if err := e.dispatchLocalUserTargets(in.TopicID, plan.immediateTargets, routing.Mode, userMsg, routing.Critique, plan.prioritizeTargets); err != nil {
 			return res, err
 		}
 	}

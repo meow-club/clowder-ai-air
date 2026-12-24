@@ -74,6 +74,11 @@ type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// rowQuerier is the subset needed by config reading, satisfied by both *sql.DB and *sql.Tx.
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 func queryMemories(ctx context.Context, q querier, sql string, args ...any) ([]Memory, error) {
 	rows, err := q.QueryContext(ctx, sql, args...)
 	if err != nil {
@@ -114,9 +119,12 @@ func normalizeConfig(c Config, strict bool) (Config, error) {
 	}
 	return c, nil
 }
-func (s *Store) config(ctx context.Context) (Config, error) {
+
+// readConfigFrom loads the current config through the given row querier so both the
+// standalone store and an in-flight write transaction share one parsing/normalizing contract.
+func readConfigFrom(ctx context.Context, q rowQuerier) (Config, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
+	err := q.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
 	if err == sql.ErrNoRows {
 		return DefaultConfig(), nil
 	}
@@ -128,6 +136,10 @@ func (s *Store) config(ctx context.Context) (Config, error) {
 		return DefaultConfig(), nil
 	}
 	return normalizeConfig(c, false)
+}
+
+func (s *Store) config(ctx context.Context) (Config, error) {
+	return readConfigFrom(ctx, s.db)
 }
 func (s *Store) setConfig(ctx context.Context, c Config) (Config, error) {
 	c, err := normalizeConfig(c, true)

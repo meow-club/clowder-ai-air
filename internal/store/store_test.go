@@ -2012,6 +2012,17 @@ func TestListRecentPublicMessagesSinceExcludesFriendAndGroupTopics(t *testing.T)
 			t.Fatalf("friend/group message leaked into cross-topic read: %+v", item)
 		}
 	}
+	// Targeted per-topic lookup (companion pending follow-ups) must enforce the same
+	// friend/group exclusion as the cross-topic scan.
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, friendTopic.ID, 2); err != nil || len(got) != 0 {
+		t.Fatalf("friend topic must yield no loop-topic messages, got %+v err=%v", got, err)
+	}
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, groupTopic.ID, 2); err != nil || len(got) != 0 {
+		t.Fatalf("group topic must yield no loop-topic messages, got %+v err=%v", got, err)
+	}
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, normal.ID, 2); err != nil || len(got) != 2 || got[0].MessageID != w1.ID || got[1].MessageID != w2.ID {
+		t.Fatalf("normal topic must still yield its latest messages, got %+v err=%v", got, err)
+	}
 }
 
 func TestGetTopicPublicCompletionActivity(t *testing.T) {

@@ -440,6 +440,41 @@ func (m *Manager) collectLoopTopicMessages(ctx context.Context, loops []OpenLoop
 	return loopTopicMsgs
 }
 
+// loopSourceTopicTitleAllowed reports whether a loop's stored source topic title may enter
+// the organizer prompt. Friend and cat-group topics are never exposed cross-topic, so their
+// titles (snapshot or live) must not leak into the prompt either.
+func (m *Manager) loopSourceTopicTitleAllowed(ctx context.Context, lp OpenLoop) bool {
+	tid := strings.TrimSpace(lp.SourceTopicID)
+	if tid == "" {
+		return true
+	}
+	tp, err := m.store.GetTopic(ctx, tid)
+	if err != nil {
+		// Missing topic row: cannot prove the source is a normal topic, so hide its title.
+		return false
+	}
+	return !store.IsFriendTopicExternalKey(tp.ExternalKey) && !store.IsGroupTopicExternalKey(tp.ExternalKey)
+}
+
+// promptSafeLoops returns a copy of loops with source topic titles stripped whenever the
+// source topic is a friend/group topic (or no longer resolvable).
+func (m *Manager) promptSafeLoops(ctx context.Context, loops []OpenLoop) []OpenLoop {
+	if len(loops) == 0 {
+		return loops
+	}
+	out := make([]OpenLoop, len(loops))
+	copy(out, loops)
+	for i := range out {
+		if strings.TrimSpace(out[i].SourceTopicTitle) == "" {
+			continue
+		}
+		if !m.loopSourceTopicTitleAllowed(ctx, out[i]) {
+			out[i].SourceTopicTitle = ""
+		}
+	}
+	return out
+}
+
 func summarizeOrganizeInputs(deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) (int, time.Time) {
 	topicSeen := map[string]bool{}
 	var latestEffective time.Time
@@ -473,8 +508,11 @@ func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st orga
 
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
 	lessonsSnap, _ := store.ReadCommonsLessonsSnapshot(ctx, m.store.Path(), maxLessonRecurring, maxLessonRecent)
-	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, st.loops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
-	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, st.loops) + userPrompt
+	// Redact source titles that belong to friend/group topics before building prompts
+	// (pending lists, closed-loop context and per-loop sections all render stored titles).
+	promptLoops := m.promptSafeLoops(ctx, st.loops)
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, promptLoops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
+	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, promptLoops) + userPrompt
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
 	defer cancel()
