@@ -18,7 +18,7 @@ import (
 
 func (m *Manager) SetInstructionAgents(agents []string) (SyncResult, error) {
 	cleaned := uniqueSortedStrings(agents)
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		lib.Instructions.Agents = cleaned
 		return nil
 	})
@@ -37,7 +37,7 @@ func (m *Manager) CreateInstructionSet(name, text string, agents []string, on bo
 	}
 	id := generateShortID()
 	var created InstrSet
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		for _, s := range lib.Instructions.Sets {
 			if s.ID == id {
 				id = generateShortID()
@@ -82,7 +82,7 @@ func (m *Manager) UpdateInstructionSet(id string, in UpdateInstrSetInput) (SyncR
 	if strings.TrimSpace(id) == "" {
 		id = DefaultSetID
 	}
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.Instructions.Sets {
 			if s.ID == id {
@@ -128,7 +128,7 @@ func (m *Manager) DeleteInstructionSet(id string) (SyncResult, error) {
 	if err := validateInstrSetID(id); err != nil {
 		return SyncResult{}, err
 	}
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.Instructions.Sets {
 			if s.ID == id {
@@ -155,7 +155,7 @@ func (m *Manager) RestoreBuiltinInstructionSet(id string) (InstrSet, SyncResult,
 	}
 	localized := tpl.ForLocale(m.resolvedLocale())
 	var restored InstrSet
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		_ = m.backupFile(m.setFilePath(tpl.ID))
 		if err := m.writeSetText(tpl.ID, localized.DefaultText); err != nil {
 			return err
@@ -203,7 +203,7 @@ func (m *Manager) UpsertManagedInstructionSet(id, name, text string, agents []st
 	if err := store.CheckMaxBytes("text", text, store.MaxContentBytes); err != nil {
 		return SyncResult{}, err
 	}
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		if err := m.writeSetText(id, text); err != nil {
 			return err
 		}
@@ -245,7 +245,7 @@ func (m *Manager) RemoveManagedInstructionSet(id string) (SyncResult, error) {
 	if err := validateInstrSetID(id); err != nil {
 		return SyncResult{}, err
 	}
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.Instructions.Sets {
 			if s.ID == id {
@@ -322,7 +322,7 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 		return SyncResult{}, err
 	}
 
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		for i, existing := range lib.MCP {
 			if existing.Name == srv.Name {
 				if builtin {
@@ -349,7 +349,7 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 
 func (m *Manager) SetMCPAgents(name string, agents []string, all bool) (SyncResult, error) {
 	cleaned := resourceAgents(agents, all)
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		for i := range lib.MCP {
 			if lib.MCP[i].Name == name {
 				lib.MCP[i].AllAgents = all
@@ -370,7 +370,7 @@ func (m *Manager) SetMCPAgents(name string, agents []string, all bool) (SyncResu
 }
 
 func (m *Manager) ToggleMCP(name string, enabled bool) (SyncResult, error) {
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		for i := range lib.MCP {
 			if lib.MCP[i].Name != name {
 				continue
@@ -399,7 +399,7 @@ func (m *Manager) ToggleMCP(name string, enabled bool) (SyncResult, error) {
 }
 
 func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.MCP {
 			if s.Name == name {
@@ -428,7 +428,7 @@ func (m *Manager) DeleteMCP(name string) (SyncResult, error) {
 
 func (m *Manager) SetSkillAgents(name string, agents []string, all bool) (SyncResult, error) {
 	cleaned := resourceAgents(agents, all)
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{}, func(lib *Library) error {
 		for i := range lib.Skills {
 			if lib.Skills[i].Name == name {
 				lib.Skills[i].AllAgents = all
@@ -444,14 +444,14 @@ func (m *Manager) SetSkillMode(mode string) (SyncResult, error) {
 	if mode != "link" && mode != "copy" {
 		return SyncResult{}, fmt.Errorf("invalid skill mode %q (expected link or copy)", mode)
 	}
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{}, func(lib *Library) error {
 		lib.SkillMode = mode
 		return nil
 	})
 }
 
 func (m *Manager) DeleteSkill(name string, noBackup bool) (SyncResult, error) {
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{}, func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.Skills {
 			if s.Name == name {
@@ -532,7 +532,7 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 		return nil, SyncResult{}, errors.New("cannot register home directory as a project")
 	}
 	var proj *Project
-	res, err := m.mutateAndSync(func(lib *Library) error {
+	res, err := m.mutateAndSync(syncOptions{}, func(lib *Library) error {
 		for _, p := range lib.Projects {
 			if sameCanonicalProjectPath(p.Dir, abs) {
 				proj = p
@@ -594,7 +594,7 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 		return SyncResult{}, err
 	}
 	cleanedAgents := uniqueSortedStrings(agents)
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		p := findOrAddProject(lib, abs)
 		p.Instr = instr
 		p.InstrAgents = cleanedAgents
@@ -611,7 +611,7 @@ func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncR
 		return SyncResult{}, err
 	}
 	cleanedAgents := uniqueSortedStrings(agents)
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{}, func(lib *Library) error {
 		p := findOrAddProject(lib, abs)
 		if p.Skills == nil {
 			p.Skills = map[string][]string{}
@@ -631,7 +631,7 @@ func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncRe
 		return SyncResult{}, err
 	}
 	cleanedAgents := uniqueSortedStrings(agents)
-	return m.mutateAndSync(func(lib *Library) error {
+	return m.mutateAndSync(syncOptions{skipSkills: true}, func(lib *Library) error {
 		p := findOrAddProject(lib, abs)
 		if p.Servers == nil {
 			p.Servers = map[string][]string{}

@@ -238,6 +238,7 @@ jobs:
             const [added, deleted, ...path] = record.split('\t')
             const rel = path.join('\t')
             if (/(^|\/)[^/]*_darwin[^/]*$/.test(rel) ||
+                /^internal\/(library|procutil)\//.test(rel) ||
                 /^build\/desktop\/darwin\//.test(rel) ||
                 /^cmd\/clowder-desktop\/.*\.(m|h)$/.test(rel) ||
                 (/^cmd\/clowder-desktop\/[^/]*\.go$/.test(rel) && !rel.includes('_windows'))) {
@@ -396,4 +397,5 @@ jobs:
         run: |
           go vet ./cmd/clowder ./cmd/clowder-desktop ./internal/...
           go build ./cmd/clowder ./cmd/clowder-desktop
+          go test -race ./internal/library ./internal/procutil
           go test -parallel 4 ./cmd/clowder-desktop ./internal/accounts ./internal/browser ./internal/handoff ./internal/i18n ./internal/netproxy ./internal/updater

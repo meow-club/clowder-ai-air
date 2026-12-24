@@ -1,5 +1,6 @@
 import { librarySelection } from "../../lib/librarySelection";
-import type { CSSProperties } from "react";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
+import { createContext, useContext, type CSSProperties } from "react";
 import antigravityIcon from "../../assets/agent-icons/antigravity-color.svg";
 import claudeIcon from "../../assets/agent-icons/claudecode-color.svg";
 import codebuddyIcon from "../../assets/agent-icons/codebuddy-color.svg";
@@ -166,6 +167,13 @@ export function groupTwinTargets(targets: LibraryTargetInfo[]): TargetGroup[] {
   return groups;
 }
 
+export const LibrarySyncTarget = createContext("");
+
+export function SyncFeedback() {
+  const { L } = useI18n();
+  return <span role="status" className="lib-sync-feedback"><RefreshSpinner active size={13} />{L("同步中…", "Syncing…")}</span>;
+}
+
 export function AgentHandChips({
   targets,
   selected,
@@ -175,6 +183,7 @@ export function AgentHandChips({
   showAll = true,
   allAgents,
   instructions = false,
+  syncTarget,
   failedAgents,
 }: {
   targets: LibraryTargetInfo[];
@@ -185,9 +194,11 @@ export function AgentHandChips({
   showAll?: boolean;
   allAgents?: boolean;
   instructions?: boolean;
+  syncTarget?: string;
   failedAgents?: Set<string>;
 }) {
   const { L } = useI18n();
+  const syncing = useContext(LibrarySyncTarget) === syncTarget;
   const safeTargets = targets ?? [];
   const safeSelected = selected ?? [];
   const groups = groupTwinTargets(safeTargets);
@@ -262,6 +273,7 @@ export function AgentHandChips({
           </button>
         );
       })}
+      {syncing && <SyncFeedback />}
     </div>
   );
 }

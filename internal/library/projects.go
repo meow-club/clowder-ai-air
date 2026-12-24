@@ -263,13 +263,16 @@ func insideProject(projectDir, target string) bool {
 	return err == nil
 }
 
-func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
+func (m *Manager) syncProjects(lib *Library, res *SyncResult, opts syncOptions) {
 	for _, p := range lib.Projects {
-		m.syncProject(lib, p, res)
+		m.syncProjectWithOptions(lib, p, res, opts)
 	}
 }
 
 func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
+	m.syncProjectWithOptions(lib, p, res, syncOptions{})
+}
+func (m *Manager) syncProjectWithOptions(lib *Library, p *Project, res *SyncResult, opts syncOptions) {
 	if _, err := procutil.ValidateLocalDir(p.Dir, procutil.LocalDirOptions{Stat: libraryPathStat}); err != nil {
 		msg := "project directory does not exist"
 		if errors.Is(err, procutil.ErrPathUNCOrDevice) {
@@ -284,7 +287,13 @@ func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
 	}
 
 	m.syncProjectInstructions(p, res)
-	m.syncProjectSkills(lib, p, res)
+	if !opts.skipSkills {
+		start := len(res.Problems)
+		m.syncProjectSkills(lib, p, res)
+		for i := start; i < len(res.Problems); i++ {
+			res.Problems[i].projectSkill = true
+		}
+	}
 	m.syncProjectMCP(lib, p, res)
 
 	// Collect all clowder-owned paths to keep out of git via .git/info/exclude

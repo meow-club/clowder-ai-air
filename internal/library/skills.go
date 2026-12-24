@@ -231,17 +231,16 @@ func (m *Manager) placeDesiredSkills(g *skillDirGroup, desired map[string]bool, 
 	for _, name := range names {
 		src := m.skillPath(name)
 		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
-			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: "skill folder missing from library"})
+			res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Agents: nonNilStrings(agents), Error: "skill folder missing from library"})
 			continue
 		}
 		changed, err := m.placeSkill(src, filepath.Join(t.SkillsDir, name), name, copyMode)
 		if err != nil {
-			prob := Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()}
+			prob := Problem{Scope: t.ID, Kind: "skill", Item: name, Agents: nonNilStrings(agents), Error: err.Error()}
 			var uerr *unmanagedSkillError
 			if errors.As(err, &uerr) {
 				prob.Code = ProblemCodeSkillUnmanaged
 				prob.Path = uerr.Path
-				prob.Agents = nonNilStrings(agents)
 			}
 			res.Problems = append(res.Problems, prob)
 			continue
@@ -316,7 +315,7 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 			if curTarget != "" && procutil.SamePath(curTarget, src) {
 				return false, nil
 			}
-			_ = procutil.Remove(dst)
+			// The common link path below replaces a stale target.
 		} else if !asCopy && fi.IsDir() && !isLink {
 			// In link mode, encountering a managed copy (e.g. from a prior Windows fallback):
 			// probe creating a sibling link first so users can switch back to links once allowed;
@@ -334,51 +333,38 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 				return true, nil
 			}
 			asCopy = true
-			if skillCopyMatchesHash(src, dst) {
-				return false, nil
-			}
-			if err := removeSkillEntry(dst); err != nil {
-				return false, err
-			}
-		} else if asCopy && fi.IsDir() && !isLink {
-			if skillCopyMatchesHash(src, dst) {
-				return false, nil
-			}
-			if err := removeSkillEntry(dst); err != nil {
-				return false, err
-			}
-		} else {
+		}
+	}
+	if !asCopy {
+		if exists {
 			if err := removeSkillEntry(dst); err != nil {
 				return false, err
 			}
 		}
-	}
-
-	if !asCopy {
-		if err := linkSkillDirFn(src, dst); err != nil {
-			// Fall back to copy if symlink and NTFS junction both fail (e.g. non-NTFS or UNC).
-			asCopy = true
-		} else {
+		if err := linkSkillDirFn(src, dst); err == nil {
 			return true, nil
 		}
+		exists = false
 	}
-
-	if err := copyDirContents(src, dst); err != nil {
+	wantHash, err := m.copyHash(src)
+	if err != nil {
 		return false, err
 	}
-	h, _ := hashDir(src)
-	marker := fmt.Sprintf("copied from %s\nhash %s\n", src, h)
-	if err := os.WriteFile(filepath.Join(dst, skillCopyMarker), []byte(marker), 0o644); err != nil {
+	if exists {
+		if _, link := procutil.ReadLink(dst); !link && fi.IsDir() && skillCopyMatchesHash(wantHash, dst) {
+			return false, nil
+		}
+		if err := removeSkillEntry(dst); err != nil {
+			return false, err
+		}
+	}
+	if err := writeSkillCopy(src, dst, wantHash); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func skillCopyMatchesHash(src, dst string) bool {
-	wantHash, err := hashDir(src)
-	if err != nil || wantHash == "" {
-		return false
-	}
+func skillCopyMatchesHash(wantHash, dst string) bool {
 	curMark, rerr := os.ReadFile(filepath.Join(dst, skillCopyMarker))
 	return rerr == nil && strings.Contains(string(curMark), "hash "+wantHash)
 }
@@ -431,31 +417,67 @@ func shouldSkipSkillEntry(name string, isDir bool) bool {
 func hashDir(root string) (string, error) {
 	h := sha256.New()
 	var files []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	// Descend through directory links under their logical relative names.
+	ancestors := map[string]bool{}
+	var walk func(string) error
+	walk = func(dir string) error {
+		real, err := procutil.EvalPath(dir)
 		if err != nil {
 			return err
 		}
-		if p != root && shouldSkipSkillEntry(d.Name(), d.IsDir()) {
-			if d.IsDir() {
-				return filepath.SkipDir
+		key := procutil.PathKey(real)
+		if ancestors[key] {
+			return fmt.Errorf("cyclic skill directory link: %s", dir)
+		}
+		ancestors[key] = true
+		defer delete(ancestors, key)
+		return filepath.WalkDir(real, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if p == real {
+				return nil
+			}
+			if real != dir {
+				rel, err := filepath.Rel(real, p)
+				if err != nil {
+					return err
+				}
+				p = filepath.Join(dir, rel)
+			}
+			if shouldSkipSkillEntry(d.Name(), d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.IsDir() {
+				if d.Type()&os.ModeSymlink != 0 {
+					info, err := os.Stat(p)
+					if err != nil {
+						return err
+					}
+					if info.IsDir() {
+						return walk(p)
+					}
+				}
+				files = append(files, p)
 			}
 			return nil
-		}
-		if !d.IsDir() {
-			files = append(files, p)
-		}
-		return nil
-	})
-	if err != nil {
+		})
+	}
+	if err := walk(root); err != nil {
 		return "", err
 	}
 	sort.Strings(files)
 	for _, p := range files {
 		rel, _ := filepath.Rel(root, p)
 		_, _ = io.WriteString(h, rel+"\x00")
-		if b, rerr := os.ReadFile(p); rerr == nil {
-			h.Write(b)
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return "", rerr
 		}
+		h.Write(b)
 		_, _ = io.WriteString(h, "\x00")
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8]), nil

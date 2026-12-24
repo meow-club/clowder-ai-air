@@ -148,18 +148,24 @@ func removeAllForce(path string) error {
 
 // stageSkillEntry prepares a managed skill link (symlink or Windows NTFS junction)
 // or copy in a sibling path next to dst.
-func stageSkillEntry(src, staged string, asCopy bool) error {
+func (m *Manager) stageSkillEntry(src, staged string, asCopy bool) error {
 	if !asCopy {
 		if err := linkSkillDirFn(src, staged); err == nil {
 			return nil
 		}
 		// Fall back to copy if both symlink and NTFS junction fail.
 	}
+	h, err := m.copyHash(src)
+	if err != nil {
+		return err
+	}
+	return writeSkillCopy(src, staged, h)
+}
+func writeSkillCopy(src, staged, h string) error {
 	if err := copyDirContents(src, staged); err != nil {
 		_ = removeAllForce(staged)
 		return err
 	}
-	h, _ := hashDir(src)
 	marker := fmt.Sprintf("copied from %s\nhash %s\n", src, h)
 	if err := os.WriteFile(filepath.Join(staged, skillCopyMarker), []byte(marker), 0o644); err != nil {
 		_ = removeAllForce(staged)

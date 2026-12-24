@@ -32,6 +32,8 @@ interface ProjectResourceBlockProps {
   label: string;
   emptyText: string;
   names: string[];
+  skillProject?: string;
+  problems?: LibraryViewData["problems"];
   targets: LibraryViewData["targets"];
   selectedByName: Record<string, string[]>;
   busy: boolean;
@@ -44,27 +46,51 @@ function ProjectResourceBlock({
   names,
   targets,
   selectedByName,
+  skillProject,
+  problems,
   busy,
   onChangeItem,
 }: ProjectResourceBlockProps) {
+  const { L } = useI18n();
+  const errors = new Map<string, string>();
+  if (skillProject) {
+    for (const p of problems ?? []) {
+      if (p.kind === "project" && p.scope === skillProject && p.item?.includes("/skills/")) {
+        errors.set(p.item.slice(p.item.lastIndexOf("/") + 1), p.error);
+      }
+    }
+  }
   return (
     <div className="lib-detail-block">
       <span className="lib-lab">{label}</span>
       {names.length > 0 ? (
         <div className="lib-subcard">
-          {names.map((name) => (
-            <div key={name} className="lib-row is-compact">
-              <div className="lib-who">
-                <div className="lib-name">{name}</div>
+          {names.map((name) => {
+            const error = errors.get(name);
+            return (
+              <div key={name} className="lib-row is-compact">
+                <div className="lib-who">
+                  <div className="lib-name">{name}</div>
+                  {error && (
+                    <div className="lib-sub lib-skill-error">
+                      {error}{" "}
+                      <button type="button" className="btn btn-sm" disabled={busy}
+                        onClick={() => onChangeItem(name, selectedByName[name] ?? [])}>
+                        {L("重试", "Retry")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <AgentHandChips
+                  targets={targets}
+                  syncTarget={skillProject && `project:${skillProject}/${name}`}
+                  selected={selectedByName[name] ?? []}
+                  disabled={busy}
+                  onChange={(next) => onChangeItem(name, next)}
+                />
               </div>
-              <AgentHandChips
-                targets={targets}
-                selected={selectedByName[name] ?? []}
-                disabled={busy}
-                onChange={(next) => onChangeItem(name, next)}
-              />
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="lib-aside">{emptyText}</div>
@@ -129,10 +155,12 @@ function ProjectRowDetail({
         emptyText={L("先在 Skills 页导入技能，即可按项目分发。", "Import skills in the Skills tab first to assign them per project.")}
         names={data.skills.map((sk) => sk.name)}
         targets={projSkillTargets}
+        skillProject={p.dir}
+        problems={data.problems}
         selectedByName={p.skills}
         busy={busy}
         onChangeItem={(name, next) =>
-          void runMutation(() => api.setLibraryProjectSkill(p.dir, name, next))
+          void runMutation(() => api.setLibraryProjectSkill(p.dir, name, next), undefined, { syncTarget: `project:${p.dir}/${name}` })
         }
       />
 

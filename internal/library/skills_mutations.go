@@ -319,6 +319,8 @@ func (m *Manager) TakeoverSkill(name string, agents []string) ([]SkillBackup, Sy
 
 	copyMode := lib.SkillMode == "copy"
 	backupRoot := m.backupRootDir()
+	m.roundHashes = make(map[string]string)
+	defer func() { m.roundHashes = nil }()
 	var backups []SkillBackup
 	takeoverProblems := map[string]Problem{}
 	for _, g := range selected {
@@ -418,7 +420,7 @@ func (m *Manager) takeoverSkillGroup(g *skillDirGroup, name, src, backupRoot str
 	}
 
 	staged := filepath.Join(filepath.Dir(dst), ".clowder-stage-"+name+"-"+generateShortID())
-	if err := stageSkillEntry(src, staged, copyMode); err != nil {
+	if err := m.stageSkillEntry(src, staged, copyMode); err != nil {
 		p := newUnmanagedProblem(g, name, dst, fmt.Sprintf("stage managed skill failed: %v", err))
 		return nil, &p
 	}
