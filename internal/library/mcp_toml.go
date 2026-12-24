@@ -305,8 +305,8 @@ func renderTOMLStdioLines(format mcpFormat, s MCPServer) []string {
 			}
 			plain[k] = v
 		}
-		if s.Local && (s.Name == "clowder-memory" || s.Name == "clowder-artifacts") {
-			for _, key := range []string{"CLOWDER_AGENT_ID", "CLOWDER_API_URL", "CLOWDER_DATA_PATH", "CLOWDER_TOPIC_ID"} {
+		if s.isContextBuiltin() {
+			for key := range builtinAutoInjectedEnvKeys {
 				delete(plain, key)
 				if !slices.Contains(envVars, key) {
 					envVars = append(envVars, key)

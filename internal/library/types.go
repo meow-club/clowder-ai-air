@@ -72,6 +72,7 @@ type InstrSet struct {
 
 // MCPServer defines one MCP server managed by the library.
 type MCPServer struct {
+	hostBin        string            // Runtime trust anchor from Manager, never from library.json.
 	AllAgents      bool              `json:"allAgents,omitempty"`
 	Name           string            `json:"name"`
 	PluginID       string            `json:"pluginId,omitempty"`
