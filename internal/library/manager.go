@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -26,7 +27,7 @@ type Manager struct {
 	homeDir        string // user home dir (overridable in tests)
 	magpieDir      string // default ~/.config/magpie (overridable in tests)
 	usePATH        bool   // whether DetectTargets checks PATH (false in isolated tests)
-	clowderBin     string
+	clowderBin     atomic.Pointer[string]
 	onRouterChange func()
 	routerStatsFn  func() map[string]MCPRouterServerInfo
 	removeAllFn    func(string) error
@@ -45,9 +46,18 @@ type Manager struct {
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
 func (m *Manager) SetClowderBin(bin string) {
 	m.mu.Lock()
-	m.clowderBin = strings.TrimSpace(bin)
+	bin = strings.TrimSpace(bin)
+	m.clowderBin.Store(&bin)
 	m.writeSeq++
 	m.mu.Unlock()
+}
+
+// Discovery also reads the host path outside the metadata lock.
+func (m *Manager) hostPath() string {
+	if p := m.clowderBin.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // SetRouterHooks registers callbacks so the MCP router runtime stays synchronized with library mutations
@@ -165,7 +175,11 @@ func (m *Manager) loadLocked() (*Library, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	return cloneLibrary(lib), isFresh, nil
+	lib = cloneLibrary(lib)
+	for i, s := range lib.MCP {
+		lib.MCP[i] = m.bindContextBuiltin(s)
+	}
+	return lib, isFresh, nil
 }
 
 func (m *Manager) materializeFreshBuiltinsLocked(lib *Library, isFresh bool) error {

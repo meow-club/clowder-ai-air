@@ -323,6 +323,10 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 	}
 
 	res, err := m.mutateAndSync(func(lib *Library) error {
+		srv = m.bindContextBuiltin(srv)
+		if srv.RouteMode == RouteModeRouter && srv.isContextBuiltin() {
+			return fmt.Errorf("MCP server %q requires direct session context", srv.Name)
+		}
 		for i, existing := range lib.MCP {
 			if existing.Name == srv.Name {
 				if builtin {

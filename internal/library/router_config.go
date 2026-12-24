@@ -77,7 +77,7 @@ func IsRouterSelfServer(s MCPServer) bool {
 // EffectiveRouteMode returns whether a library MCP server is routed or kept direct.
 // `clowder-browser` defaults to direct when unset so each agent session keeps its own browser tab pool.
 func (s MCPServer) EffectiveRouteMode() string {
-	if IsRouterSelfServer(s) {
+	if IsRouterSelfServer(s) || s.isContextBuiltin() {
 		return RouteModeDirect
 	}
 	switch strings.ToLower(strings.TrimSpace(s.RouteMode)) {
@@ -111,8 +111,8 @@ func EffectiveAgentRouterMode(lib *Library, id string, twins ...string) string {
 }
 
 func (m *Manager) resolvedClowderBin() string {
-	if strings.TrimSpace(m.clowderBin) != "" {
-		return strings.TrimSpace(m.clowderBin)
+	if bin := m.hostPath(); bin != "" {
+		return bin
 	}
 	exe, err := os.Executable()
 	if err != nil || strings.TrimSpace(exe) == "" {
@@ -161,6 +161,9 @@ func (m *Manager) SetMCPRouterServerMode(name, mode string) (SyncResult, error) 
 			}
 			if norm == RouteModeRouter && IsRouterSelfServer(lib.MCP[i]) {
 				return fmt.Errorf("MCP server %q cannot be routed into itself", name)
+			}
+			if norm == RouteModeRouter && lib.MCP[i].isContextBuiltin() {
+				return fmt.Errorf("MCP server %q requires direct session context", name)
 			}
 			lib.MCP[i].RouteMode = norm
 			return nil
@@ -236,6 +239,7 @@ func (m *Manager) RouterSnapshot() (RouterSnapshot, error) {
 	loc := m.resolvedLocale()
 	m.mu.RLock()
 	lib, _, err := m.loadReadOnlyLocked(loc)
+	hostBin := m.hostPath()
 	m.mu.RUnlock()
 	if err != nil {
 		return RouterSnapshot{}, err
@@ -257,6 +261,7 @@ func (m *Manager) RouterSnapshot() (RouterSnapshot, error) {
 	srvs := make([]MCPServer, len(lib.MCP))
 	for i, srv := range lib.MCP {
 		srvs[i] = cloneMCPServer(srv)
+		srvs[i].hostBin = hostBin
 	}
 	return RouterSnapshot{
 		Enabled:    lib.MCPRouter,
