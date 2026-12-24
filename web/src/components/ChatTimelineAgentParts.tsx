@@ -464,6 +464,7 @@ export function AgentMessageAttachmentsAndErrors(props: AgentMessageExtrasProps)
       {m.action && (
         <HandoffNotice
           action={m.action}
+          messageStatus={m.status}
           agentMap={props.agentMap}
           topicId={props.topicId}
           agents={props.mentionAgents ?? props.agents}

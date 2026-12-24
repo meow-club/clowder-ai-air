@@ -1,4 +1,4 @@
-import type { ActionIntent, QueueEntry } from "./api.ts";
+import type { ActionIntent, Message, QueueEntry } from "./api.ts";
 
 export function stripHandoffMarkdown(raw: string): string {
   return raw
@@ -39,6 +39,10 @@ export function hasHandoffGoal(goal?: string): boolean {
 export function hasHandoffDetail(action: Pick<ActionIntent, "goal" | "dispatches">): boolean {
   if (hasHandoffGoal(action.goal)) return true;
   return Boolean(action.dispatches?.some((d) => hasHandoffGoal(d.goal) || Boolean(d.effort?.trim())));
+}
+
+export function isHandoffNotDispatched(status?: Message["status"]): boolean {
+  return status === "error" || status === "interrupted";
 }
 
 export function formatHandoffCopyText(

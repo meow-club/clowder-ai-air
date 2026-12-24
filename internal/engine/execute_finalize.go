@@ -62,7 +62,10 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	tr.persistSessionBinding(msg, initialSeq, didSplit, allSegMsgIDs)
 	tr.publishMessageDoneAndIdle(msg)
 
-	if tr.handleNonCompleteFinalStatus(msg, sig.cancelTopicNote, totalRetries) {
+	if tr.handleNonCompleteFinalStatus(msg, sig, totalRetries) {
+		if sig.explicit {
+			suppressReturn = sig.proposedApproval || sig.pingReason != ""
+		}
 		return status, suppressReturn
 	}
 	if tr.channel == store.ChannelDM {
@@ -115,9 +118,13 @@ func (tr *turnRunner) publishMessageDoneAndIdle(msg store.Message) {
 	}
 }
 
-func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, cancelTopicNote string, totalRetries int) bool {
+func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, sig turnSlotSignals, totalRetries int) bool {
 	e := tr.e
 	task := tr.task
+	nonComplete := msg.Status != store.StatusComplete || tr.ctx.Err() != nil
+	if nonComplete && sig.explicit && sig.act != nil && len(sig.act.Targets) > 0 {
+		tr.reportDiscardedHandoff(msg, sig.act)
+	}
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
 		errNote := formatTopicErrorNote(tr.agent.DisplayName, tr.errPhase, tr.finalCls, tr.errText, totalRetries)
@@ -140,15 +147,85 @@ func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, cancelTopi
 		}
 		return true
 	}
-	if msg.Status == store.StatusInterrupted && cancelTopicNote != "" && tr.channel != store.ChannelDM {
+	if msg.Status == store.StatusInterrupted && sig.cancelTopicNote != "" && tr.channel != store.ChannelDM {
 		ctxBg := context.Background()
 		if curTopic, tErr := e.store.GetTopic(ctxBg, task.topicID); tErr == nil && !curTopic.Archived {
-			if updated, uErr := e.store.UpdateTopicStatus(ctxBg, task.topicID, store.TopicNeedsReply, cancelTopicNote, cancelTopicNote); uErr == nil {
+			if updated, uErr := e.store.UpdateTopicStatus(ctxBg, task.topicID, store.TopicNeedsReply, sig.cancelTopicNote, sig.cancelTopicNote); uErr == nil {
 				e.publishTopicUpdated(updated)
 			}
 		}
 	}
-	return msg.Status != store.StatusComplete || tr.ctx.Err() != nil
+	return nonComplete
+}
+
+func (tr *turnRunner) reportDiscardedHandoff(msg store.Message, act *store.ActionIntent) {
+	reason := strings.TrimSpace(msg.ErrorText)
+	if msg.Status == store.StatusError {
+		if errText := strings.TrimSpace(tr.errText); errText != "" {
+			reason = errText
+		}
+		if reason == "" {
+			reason = "error"
+		}
+	} else if reason == "" {
+		reason = "interrupted"
+	}
+
+	applog.Warn("engine", "handoff.discarded",
+		"topic", applog.ShortID(tr.task.topicID),
+		"from", tr.agent.ID,
+		"action", act.Action,
+		"targets", strings.Join(act.Targets, ","),
+		"then", act.ThenNotify,
+		"status", string(msg.Status),
+		"reason", reason,
+	)
+
+	if tr.channel == store.ChannelDM {
+		return
+	}
+	ctxBg := context.Background()
+	curTopic, tErr := tr.e.store.GetTopic(ctxBg, tr.task.topicID)
+	if tErr != nil || curTopic.Archived {
+		return
+	}
+
+	nameByID := make(map[string]string, len(tr.allAgents))
+	for _, a := range tr.allAgents {
+		if dn := strings.TrimSpace(a.DisplayName); dn != "" {
+			nameByID[a.ID] = dn
+		}
+	}
+	labels := make([]string, 0, len(act.Targets))
+	for _, id := range act.Targets {
+		if dn, ok := nameByID[id]; ok {
+			labels = append(labels, "@"+dn)
+		} else {
+			labels = append(labels, "@"+id)
+		}
+	}
+	sep := i18n.Pick(tr.turnLocale, "、", ", ")
+	targetText := strings.Join(labels, sep)
+	fromName := strings.TrimSpace(tr.agent.DisplayName)
+	if fromName == "" {
+		fromName = tr.agent.ID
+	}
+
+	var notice string
+	if msg.Status == store.StatusError {
+		notice = i18n.Pick(
+			tr.turnLocale,
+			fmt.Sprintf("%s 本轮执行失败，已登记的交接（%s）未发出", fromName, targetText),
+			fmt.Sprintf("%s turn failed; queued handoff (%s) was not dispatched", fromName, targetText),
+		)
+	} else {
+		notice = i18n.Pick(
+			tr.turnLocale,
+			fmt.Sprintf("%s 本轮已中断，已登记的交接（%s）未发出", fromName, targetText),
+			fmt.Sprintf("%s turn interrupted; queued handoff (%s) was not dispatched", fromName, targetText),
+		)
+	}
+	tr.e.publishSystemNotice(tr.task.topicID, notice)
 }
 
 // tryDiscardEmptySplitTail cleans up an empty trailing segment created when a

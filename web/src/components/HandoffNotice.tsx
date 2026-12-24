@@ -1,7 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronRight, Copy, CornerUpLeft } from "lucide-react";
-import type { ActionIntent, Agent } from "../lib/api";
-import { formatHandoffCopyText, hasHandoffDetail, hasHandoffGoal, resolveVisibleThenNotify } from "../lib/handoffDisplay";
+import type { ActionIntent, Agent, Message } from "../lib/api";
+import {
+  formatHandoffCopyText,
+  hasHandoffDetail,
+  hasHandoffGoal,
+  isHandoffNotDispatched,
+  resolveVisibleThenNotify,
+} from "../lib/handoffDisplay";
 import { useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { formatEffortBadge, resolveEffortTier } from "../lib/topicEffort";
@@ -11,11 +17,12 @@ import "./HandoffNotice.css";
 
 interface Props extends Omit<MarkdownContentProps, "content"> {
   action: ActionIntent;
+  messageStatus?: Message["status"];
   agentMap: Map<string, Agent>;
   onToggle?: () => void;
 }
 
-export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props) {
+export function HandoffNotice({ action, messageStatus, agentMap, onToggle, ...markdown }: Props) {
   const { L } = useI18n();
   const panelId = useId();
   const head = useRef<HTMLDivElement>(null);
@@ -31,6 +38,7 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
   const effortLabel = effort ? formatEffortBadge(effort) : "";
   if (!targets?.length || (action.action !== "handoff" && action.action !== "parallel")) return null;
   const hasDetail = hasHandoffDetail(action);
+  const notDispatched = isHandoffNotDispatched(messageStatus);
   const back = resolveVisibleThenNotify(action.thenNotify);
   const name = (id: string) => agentMap.get(id)?.displayName || id;
   const member = (id: string) => (
@@ -40,11 +48,18 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
       <span className="handoff-name">{name(id)}</span>
     </span>
   );
+  const actionLabel = notDispatched
+    ? (action.action === "parallel"
+      ? L("交接未发出 · 并行交给", "Handoff not sent · parallel to")
+      : L("交接未发出 · 交给", "Handoff not sent · to"))
+    : (action.action === "parallel"
+      ? L("已并行交给", "Handed off in parallel to")
+      : L("已交给", "Handed off to"));
   const route = (
     <>
       <span className="handoff-action">
         {hasDetail ? <ChevronRight size={13} className="handoff-chev" /> : <ArrowRight size={12} className="handoff-chev" />}
-        {action.action === "parallel" ? L("已并行交给", "Handed off in parallel to") : L("已交给", "Handed off to")}
+        {actionLabel}
       </span>
       {targets.slice(0, 3).map(member)}
       {targets.length > 3 && (
@@ -65,7 +80,7 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
       )}
     </>
   );
-  if (!hasDetail) return <div className="handoff-static">{route}</div>;
+  if (!hasDetail) return <div className={`handoff-static${notDispatched ? " is-not-dispatched" : ""}`}>{route}</div>;
 
   function toggle() {
     onToggle?.();
@@ -80,7 +95,7 @@ export function HandoffNotice({ action, agentMap, onToggle, ...markdown }: Props
   }
 
   return (
-    <div className={`handoff-wrap${open ? " is-open" : ""}`}>
+    <div className={`handoff-wrap${open ? " is-open" : ""}${notDispatched ? " is-not-dispatched" : ""}`}>
       <div className="handoff-head" ref={head}>
         <button type="button" className="handoff-trigger" aria-expanded={open} aria-controls={panelId}
           title={open ? L("收起交接详情", "Collapse handoff details") : L("查看交接详情", "View handoff details")}

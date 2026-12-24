@@ -182,3 +182,13 @@
 .handoff-dispatch-empty {
   color: var(--ink-3);
 }
+
+.handoff-wrap.is-not-dispatched .handoff-action,
+.handoff-static.is-not-dispatched .handoff-action {
+  color: var(--amber);
+}
+
+.handoff-wrap.is-not-dispatched .handoff-member,
+.handoff-static.is-not-dispatched .handoff-member {
+  opacity: 0.78;
+}

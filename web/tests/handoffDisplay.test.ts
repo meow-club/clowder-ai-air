@@ -6,6 +6,7 @@ import {
   formatTooltipExcerpt,
   hasHandoffGoal,
   hasHandoffDetail,
+  isHandoffNotDispatched,
   formatHandoffCopyText,
   resolveVisibleThenNotify,
 } from "../src/lib/handoffDisplay.ts";
@@ -66,4 +67,12 @@ test("multi-dispatch actions expose expandable details and formatted copy text",
     "- @砚砚 [high]: 实现后端接口\n- @米米: 补齐前端页面\n- @beta",
   );
   assert.equal(formatHandoffCopyText({ goal: "共享目标" }, (id) => id), "共享目标");
+});
+
+test("non-complete message statuses mark handoffs as not dispatched", () => {
+  assert.equal(isHandoffNotDispatched("error"), true);
+  assert.equal(isHandoffNotDispatched("interrupted"), true);
+  assert.equal(isHandoffNotDispatched("complete"), false);
+  assert.equal(isHandoffNotDispatched("streaming"), false);
+  assert.equal(isHandoffNotDispatched(undefined), false);
 });
