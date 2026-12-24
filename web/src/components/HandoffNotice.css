@@ -159,3 +159,26 @@
 .handoff-all-label {
   white-space: nowrap;
 }
+
+.handoff-dispatch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.handoff-dispatch-item + .handoff-dispatch-item {
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.handoff-dispatch-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.handoff-dispatch-empty {
+  color: var(--ink-3);
+}

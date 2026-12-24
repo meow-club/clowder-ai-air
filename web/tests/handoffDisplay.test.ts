@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { queuePreview, buildHandoffPreview, formatTooltipExcerpt, hasHandoffGoal, resolveVisibleThenNotify } from "../src/lib/handoffDisplay.ts";
+import {
+  queuePreview,
+  buildHandoffPreview,
+  formatTooltipExcerpt,
+  hasHandoffGoal,
+  hasHandoffDetail,
+  formatHandoffCopyText,
+  resolveVisibleThenNotify,
+} from "../src/lib/handoffDisplay.ts";
 
 test("empty goals are static and even short instructions can expand", () => {
   for (const goal of [undefined, "", " \n "]) assert.equal(hasHandoffGoal(goal), false);
@@ -36,4 +44,26 @@ test("queue summary keeps short user text and attachment labels, cleans handoffs
     assert.equal(result.text, "Review a.ts " + "x".repeat(200));
     assert.equal(result.title, result.text.slice(0, 159) + "…");
   }
+});
+
+test("multi-dispatch actions expose expandable details and formatted copy text", () => {
+  const action = {
+    goal: "",
+    dispatches: [
+      { target: "codex", goal: "实现后端接口", effort: "high" },
+      { target: "gemini", goal: "补齐前端页面" },
+      { target: "beta", goal: "" },
+    ],
+  };
+  assert.equal(hasHandoffDetail({ goal: "" }), false);
+  assert.equal(hasHandoffDetail({ goal: "", dispatches: [{ target: "codex", goal: "" }] }), false);
+  assert.equal(hasHandoffDetail({ goal: "", dispatches: [{ target: "codex", effort: "high" }] }), true);
+  assert.equal(hasHandoffDetail(action), true);
+
+  const names: Record<string, string> = { codex: "砚砚", gemini: "米米" };
+  assert.equal(
+    formatHandoffCopyText(action, (id) => names[id] ?? id),
+    "- @砚砚 [high]: 实现后端接口\n- @米米: 补齐前端页面\n- @beta",
+  );
+  assert.equal(formatHandoffCopyText({ goal: "共享目标" }, (id) => id), "共享目标");
 });

@@ -97,6 +97,7 @@ func (tr *turnRunner) consumeSlotSignals() turnSlotSignals {
 		cancelTopicNote:  tr.slot.cancelTopicNote,
 	}
 	tr.slot.pendingAction = nil
+	tr.slot.pendingThenExplicit = false
 	tr.slot.cancelReason = ""
 	tr.slot.cancelTopicNote = ""
 	return sig

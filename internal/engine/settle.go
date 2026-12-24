@@ -150,7 +150,7 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 				then = "human"
 			}
 			applog.Info("engine", "handoff", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", strings.Join(reply.Action.Targets, ","), "mode", "parallel", "hop", reply.HopDepth+1)
-			_ = e.dispatchTargetsWithOptions(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, reply.Action.Effort, "", reply.HopDepth+1, then, nil)
+			_ = e.dispatchTargetsWithDispatches(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, reply.Action.Effort, "", reply.HopDepth+1, then, nil, reply.Action.Dispatches)
 			return
 		}
 	}

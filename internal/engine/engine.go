@@ -82,8 +82,10 @@ type QueueHandoffInput struct {
 }
 
 type QueueHandoffResult struct {
-	FromAgentID string             `json:"fromAgentId"`
-	Action      store.ActionIntent `json:"action"`
+	FromAgentID    string             `json:"fromAgentId"`
+	Action         store.ActionIntent `json:"action"`
+	AddedTargets   []string           `json:"addedTargets,omitempty"`
+	UpdatedTargets []string           `json:"updatedTargets,omitempty"`
 }
 
 type TurnAccountBinding struct {

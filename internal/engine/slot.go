@@ -98,6 +98,7 @@ type agentSlot struct {
 	dmSentTargets        map[slotKey]bool
 	pingReason           string
 	pendingAction        *store.ActionIntent
+	pendingThenExplicit  bool
 	proposedApproval     bool
 	cancelReason         string
 	cancelTopicNote      string
@@ -193,11 +194,35 @@ func (e *Engine) dispatchTargetsWithOptions(
 	thenNotify string,
 	prioritizeIDs map[string]bool,
 ) error {
+	return e.dispatchTargetsWithDispatches(topicID, targets, mode, trigger, critique, handoffGoal, effortOverride, routingNote, hopDepth, thenNotify, prioritizeIDs, nil)
+}
+
+func (e *Engine) dispatchTargetsWithDispatches(
+	topicID string,
+	targets []string,
+	mode RoutingMode,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	effortOverride string,
+	routingNote string,
+	hopDepth int,
+	thenNotify string,
+	prioritizeIDs map[string]bool,
+	dispatches []store.ActionDispatch,
+) error {
 	if len(targets) == 0 {
 		return nil
 	}
 
 	effortOverride = strings.TrimSpace(effortOverride)
+	var dispatchByTarget map[string]store.ActionDispatch
+	if len(dispatches) > 0 {
+		dispatchByTarget = make(map[string]store.ActionDispatch, len(dispatches))
+		for _, d := range dispatches {
+			dispatchByTarget[d.Target] = d
+		}
+	}
 	loc := e.resolvedLocale(context.Background())
 	e.updateTopicStatus(
 		topicID,
@@ -217,7 +242,7 @@ func (e *Engine) dispatchTargetsWithOptions(
 	if len(targets) > 1 && thenNotify != "" {
 		unique := dedupeTargetIDs(targets)
 		if len(unique) > 1 {
-			e.dispatchParallelGroupTargets(topicID, unique, trigger, critique, handoffGoal, effortOverride, routingNote, hopDepth, thenNotify, prioritizeIDs)
+			e.dispatchParallelGroupTargets(topicID, unique, trigger, critique, handoffGoal, effortOverride, routingNote, hopDepth, thenNotify, prioritizeIDs, dispatchByTarget)
 			return nil
 		}
 		targets = unique
@@ -228,13 +253,18 @@ func (e *Engine) dispatchTargetsWithOptions(
 		singleReturnTo = thenNotify
 	}
 	for _, agentID := range targets {
+		goal, effort := handoffGoal, effortOverride
+		if d, ok := dispatchByTarget[agentID]; ok {
+			goal = d.Goal
+			effort = strings.TrimSpace(d.Effort)
+		}
 		if err := e.enqueue(queuedTask{
 			topicID:         topicID,
 			agentID:         agentID,
 			trigger:         trigger,
 			critique:        critique,
-			handoffGoal:     handoffGoal,
-			effortOverride:  effortOverride,
+			handoffGoal:     goal,
+			effortOverride:  effort,
 			returnToAgentID: singleReturnTo,
 			routingNote:     routingNote,
 			hopDepth:        hopDepth,
@@ -301,6 +331,7 @@ func (e *Engine) dispatchParallelGroupTargets(
 	hopDepth int,
 	thenNotify string,
 	prioritizeIDs map[string]bool,
+	dispatchByTarget map[string]store.ActionDispatch,
 ) {
 	e.mu.Lock()
 	g := &parallelGroup{
@@ -313,13 +344,18 @@ func (e *Engine) dispatchParallelGroupTargets(
 	}
 	e.mu.Unlock()
 	for _, id := range targets {
+		goal, effort := handoffGoal, effortOverride
+		if d, ok := dispatchByTarget[id]; ok {
+			goal = d.Goal
+			effort = strings.TrimSpace(d.Effort)
+		}
 		task := queuedTask{
 			topicID:        topicID,
 			agentID:        id,
 			trigger:        trigger,
 			critique:       critique,
-			handoffGoal:    handoffGoal,
-			effortOverride: effortOverride,
+			handoffGoal:    goal,
+			effortOverride: effort,
 			routingNote:    routingNote,
 			hopDepth:       hopDepth,
 			prioritize:     prioritizeIDs[id],
@@ -559,6 +595,7 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.dmSentTargets = map[slotKey]bool{}
 	s.pingReason = ""
 	s.pendingAction = nil
+	s.pendingThenExplicit = false
 	s.proposedApproval = false
 	s.cancelReason = ""
 	s.cancelTopicNote = ""
@@ -608,6 +645,7 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	s.dmSentTargets = nil
 	s.pingReason = ""
 	s.pendingAction = nil
+	s.pendingThenExplicit = false
 	s.proposedApproval = false
 	s.lastEventAt = time.Time{}
 	s.lastActivity = ""
