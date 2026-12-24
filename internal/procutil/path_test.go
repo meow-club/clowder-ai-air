@@ -7,22 +7,22 @@ func TestPathHelpersCrossPlatform(t *testing.T) {
 		t.Fatal("expected Windows paths with different drive/letter case and slashes to match")
 	}
 	for _, variant := range []string{
-		`C:\Users\CPCli\repo`,
-		`C:\Users\CPCli\repo\`,
-		`c:\users\cpcli\repo`,
-		`c:/users/cpcli/repo/`,
-		`C:\Users\CPCli\other\..\repo\.`,
-		`C:\Users\CPCli\repo.`,
-		`C:\Users\CPCli\repo...`,
-		`C:\Users\CPCli\repo . . `,
-		`C:\Users\CPCli.\repo.`,
-		`C:\Users\CPCli \repo `,
-		`c:/users/cpcli./repo../`,
-		`C:\Users\CPCli\repo.\sub.\..`,
-		`C:\Users\CPCli\repo\...`,
+		`C:\Users\Dev\repo`,
+		`C:\Users\Dev\repo\`,
+		`c:\users\dev\repo`,
+		`c:/users/dev/repo/`,
+		`C:\Users\Dev\other\..\repo\.`,
+		`C:\Users\Dev\repo.`,
+		`C:\Users\Dev\repo...`,
+		`C:\Users\Dev\repo . . `,
+		`C:\Users\Dev.\repo.`,
+		`C:\Users\Dev \repo `,
+		`c:/users/dev./repo../`,
+		`C:\Users\Dev\repo.\sub.\..`,
+		`C:\Users\Dev\repo\...`,
 	} {
-		if got := PathKeyForOS(variant, "windows"); got != `c:\users\cpcli\repo` {
-			t.Fatalf("PathKeyForOS(%q, windows) = %q, want %q", variant, got, `c:\users\cpcli\repo`)
+		if got := PathKeyForOS(variant, "windows"); got != `c:\users\dev\repo` {
+			t.Fatalf("PathKeyForOS(%q, windows) = %q, want %q", variant, got, `c:\users\dev\repo`)
 		}
 	}
 	for _, rootVariant := range []string{`C:\`, `c:/`, `C:\.`, `C:\...`, `C:\Users\..`, `C:\Users\..\..`} {
