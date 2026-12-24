@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { classifyFile, countLines } from "./analyzer.mjs";
 import { DEFAULT_LIMITS, buildHotspotReport, evaluateRatchet, scanWorkspace } from "./check.mjs";
 import { loadNormalizedBenchHistory } from "./collect.mjs";
-import { summarizeRecentChurn } from "./churn.mjs";
+import { churnLogArgs, recentBusinessChurn } from "./churn.mjs";
 
 const RECENT_FIX_LIMIT = 3;
 const SMALL_FILE_LOC = 200;
@@ -37,44 +37,16 @@ function fingerprintOf(kind, key) {
   return createHash("sha256").update(kind + ":" + key).digest("hex").slice(0, 20);
 }
 
-/** Parse `git log --first-parent -100 --name-status -M -z --format=%x00%x01%s` output. */
-export function parseChurnLog(log) {
-  return log.split("\0\x01").slice(1).map((commit) => {
-    const [subject, ...fields] = commit.split("\0");
-    const files = [];
-    for (let i = 0; i < fields.length && fields[i];) {
-      const status = fields[i++].trim();
-      const oldPath = fields[i++];
-      const newPath = status.startsWith("R") ? fields[i++] : oldPath;
-      files.push([oldPath, status === "D" ? null : newPath]);
-    }
-    return { subject, files };
-  });
-}
-
 /**
  * Replay `git log --first-parent -100` through the shared churn model.
  * Returns Map<path, { fixCount, totalCount, reworkCount }> for live business files.
  */
 export function collectRecentFixChurn(root, { logOverride } = {}) {
-  let log;
-  if (typeof logOverride === "string") log = logOverride;
-  else {
-    try {
-      log = git(root, "log", "--first-parent", "-100", "--name-status", "-M", "-z", "--format=%x00%x01%s");
-    } catch {
-      return new Map();
-    }
+  const summary = recentBusinessChurn(logOverride ?? git(root, ...churnLogArgs), classifyFile);
+  for (const file of summary.keys()) {
+    if (!fs.existsSync(path.join(root, file))) summary.delete(file);
   }
-  const chronological = [...parseChurnLog(log)].reverse();
-  const summary = summarizeRecentChurn(chronological, { windowSize: 100 });
-  const out = new Map();
-  for (const [file, entry] of summary) {
-    if (!classifyFile(file).cat.endsWith("_biz")) continue;
-    if (!fs.existsSync(path.join(root, file))) continue;
-    out.set(file, entry);
-  }
-  return out;
+  return summary;
 }
 
 function churnEntry(churn, file) {
@@ -84,58 +56,46 @@ function churnEntry(churn, file) {
   return { fixCount: Number(value.fixCount) || 0, reworkCount: Number(value.reworkCount) || 0 };
 }
 
-/** A normalized bench record counts as measured when it actually carries Go/Web data. */
-export function isMeasuredBenchRecord(rec) {
-  const go = rec?.go && typeof rec.go === "object" ? rec.go : {};
-  const web = rec?.web && typeof rec.web === "object" ? rec.web : {};
-  const goMeasured = Object.keys(go).some((k) => go[k]?.ns > 0 || go[k]?.bytes > 0);
-  const webMeasured = web.streamScriptMs > 0 || web.bootDomNodes > 0 || web.streamHeapPeakMB > 0;
-  return goMeasured || webMeasured;
+export function isMeasuredBenchRecord(rec, domain) {
+  if (domain === "Go") return Object.values(rec.go).some((v) => v?.ns > 0 || v?.bytes > 0);
+  const web = rec.web;
+  return web.streamScriptMs > 0 || web.bootDomNodes > 0 || web.streamHeapPeakMB > 0;
 }
 
-/**
- * Stale/missing monitor data must never look healthy.
- * benchMeta: { status: 'missing'|'unparsable'|'not-array'|'empty'|'ok', latest?, lag? }
- * ciMeta: { empty?, latestAt? }
- */
-export function monitorStaleReasons({ now = Date.now(), benchMeta = null, ciMeta = null, benchLag = null } = {}) {
-  const reasons = [];
-  const nowMs = Number.isFinite(now) ? now : Date.now();
-  if (benchMeta) {
-    if (benchMeta.status === "missing") reasons.push("基准历史文件缺失");
-    else if (benchMeta.status === "unparsable") reasons.push("基准历史文件无法解析");
-    else if (benchMeta.status === "not-array") reasons.push("基准历史文件结构无效（缺少 records 数组）");
-    else if (benchMeta.status === "empty") reasons.push("基准历史为空，缺少可用样本");
-    const latest = benchMeta.latest;
-    if (latest) {
-      const ts = Number(latest.ts) || 0;
-      if (!(ts > 0)) reasons.push("基准样本缺少时间戳");
-      else if (nowMs - ts * 1000 > STALE_DAYS * 86400000) {
-        reasons.push(`基准样本过旧（距今 ${((nowMs - ts * 1000) / 86400000).toFixed(1)} 天）`);
-      }
-    }
-    if (Number.isFinite(benchLag) && benchLag > STALE_COMMITS) {
-      reasons.push(`基准样本落后当前 HEAD ${benchLag} 个提交`);
-    }
+function monitorStatus({ now = Date.now(), benchMeta, ciMeta }) {
+  const reasons = [], evidence = [], notes = [];
+  function stale(id, message) {
+    reasons.push(id);
+    evidence.push(message);
   }
-  if (ciMeta) {
-    if (ciMeta.empty) reasons.push("CI 缓存为空，无可用样本");
-    else if (Number.isFinite(ciMeta.latestAt) && ciMeta.latestAt > 0 && nowMs - ciMeta.latestAt > STALE_DAYS * 86400000) {
-      reasons.push(`CI 样本过旧（距今 ${((nowMs - ciMeta.latestAt) / 86400000).toFixed(1)} 天）`);
-    }
+  function age(source, at) {
+    const days = (now - at) / 86400000;
+    if (!Number.isFinite(at) || at <= 0) stale(source + ":time", source + " 样本时间戳无效");
+    else if (days > STALE_DAYS) stale(source + ":age", source + " 样本过旧（距今 " + days.toFixed(1) + " 天）");
   }
-  return reasons;
+  const errors = {
+    missing: "基准历史文件缺失", unparsable: "基准历史文件无法解析",
+    "not-array": "基准历史记录结构无效", empty: "基准历史为空，缺少可用样本",
+  };
+  if (benchMeta && benchMeta.status !== "ok") stale("bench:" + benchMeta.status, errors[benchMeta.status]);
+  for (const { domain, record, lag } of benchMeta?.samples || []) {
+    if (!record) {
+      stale(domain + ":missing", domain + " 缺少有效基准测量");
+      continue;
+    }
+    age(domain, record.ts * 1000);
+    const note = domain + " 基准落后当前 HEAD " + lag + " 个提交";
+    if (lag === null) stale(domain + ":hash", domain + " 基准提交无法定位");
+    else if (lag > STALE_COMMITS) stale(domain + ":lag", note);
+    else if (lag > 0) notes.push(note);
+  }
+  if (ciMeta?.empty) stale("ci:empty", "CI 缓存为空，无可用样本");
+  else if (ciMeta) age("CI", ciMeta.latestAt);
+  return { reasons, evidence, notes };
 }
 
-function factsFor(kind, hit) {
-  const f = hit.facts || {};
-  if (kind === "ratchet-violation") return { rules: f.rules || [], targets: f.targets || [], count: f.count || 0 };
-  if (kind === "bench-mem-regression") return { keys: f.keys || [], worst: f.worst || null, deltaPct: f.deltaPct || 0 };
-  if (kind === "rework-hotspot") return { fixCount: f.fixCount || 0, reworkCount: f.reworkCount || 0, left: f.left ?? null };
-  if (kind === "collection-integrity") return { badCount: f.badCount || 0, latestAt: f.latestAt || null };
-  if (kind === "monitor-stale") return { reasons: f.reasons || [] };
-  if (kind === "ratchet-tighten") return { improvements: f.improvements || [] };
-  return {};
+export function monitorStaleReasons(input) {
+  return monitorStatus(input).evidence;
 }
 
 /** Native domain deterioration predicates; deliberately no synthetic score. */
@@ -144,8 +104,10 @@ function isDeteriorated(kind, previous, hit) {
   if (!prev) return false;
   const cur = hit.facts || {};
   if (kind === "bench-mem-regression") {
-    if ((cur.keys || []).some((k) => !(prev.keys || []).includes(k))) return true;
-    return Number(cur.deltaPct) > (Number(prev.deltaPct) || 0) + SAME_FLOAT_EPS;
+    return Object.entries(cur.deltas).some(([key, delta]) => {
+      const prior = prev.deltas?.[key] ?? (prev.keys?.includes(key) ? prev.deltaPct : undefined);
+      return prior === undefined || delta > prior + SAME_FLOAT_EPS;
+    });
   }
   if (kind === "rework-hotspot") {
     if ((Number(cur.reworkCount) || 0) > (Number(prev.reworkCount) || 0)) return true;
@@ -197,22 +159,31 @@ const baseline = "scripts/health/ratchet.json";
 export function evaluateRsiProbe({
   head, cache = {}, benchHistory = [], files, ratchet, result, churn,
   hotspots = new Set(), maxHeadroom = 15, now = Date.now(),
-  benchMeta = null, ciMeta = null, benchLag = null, state = {}, cooldown = 0,
+  benchMeta = null, ciMeta = null, state = {}, cooldown = 0,
 }) {
   const candidates = [];
+  const violations = new Map();
   const add = (kind, file, reason, evidence, nextStep, key = file, facts = {}, verify = null) => {
-    candidates.push({
+    const candidate = {
       kind, key, layer: LAYER[kind] ?? 9, fingerprint: fingerprintOf(kind, key),
       path: file, reason, evidence, verify: verify || ["node scripts/health/check.mjs"],
       nextStep, facts,
-    });
+    };
+    candidates.push(candidate);
+    return candidate;
   };
 
   // 1. Ratchet hard violations.
   for (const v of result.violations || []) {
     const target = v.target || baseline;
-    add("ratchet-violation", target, v.rule, [v.message], "修复门禁违规并复测",
-      v.rule + ":" + target, { rules: [v.rule], targets: [target], count: 1 });
+    if (!violations.has(target)) {
+      violations.set(target, add("ratchet-violation", target, v.rule, [], "修复门禁违规并复测",
+        target, { rules: [], targets: [target], count: 0 }));
+    }
+    const hit = violations.get(target);
+    hit.evidence.push(v.message);
+    hit.facts.rules.push(v.rule);
+    hit.facts.count++;
   }
 
   // 2. Core benchmark memory regressions.
@@ -224,21 +195,21 @@ export function evaluateRsiProbe({
       `核心基准 ${worst.key} 内存分配回归 +${worst.deltaPct.toFixed(1)}%（单项最差）`,
       memRegressions.map((r) => `${r.key}: ${r.baseBytes} -> ${r.curBytes} B/op (${r.ratio.toFixed(2)}x, +${r.deltaPct.toFixed(1)}%)`),
       "定位堆分配增涨提交并运行 make bench 复核", `bench-mem:${worst.key}`,
-      { keys: memRegressions.map((r) => r.key), worst: worst.key, deltaPct: worst.deltaPct });
+      { deltas: Object.fromEntries(memRegressions.map((r) => [r.key, r.deltaPct])), worst: worst.key, deltaPct: worst.deltaPct });
   }
 
   // 3. Monitor integrity: stale/missing data must never look healthy; collection integrity.
-  const staleReasons = monitorStaleReasons({ now, benchMeta, ciMeta, benchLag });
-  if (staleReasons.length > 0) {
+  const monitor = monitorStatus({ now, benchMeta, ciMeta });
+  if (monitor.reasons.length > 0) {
     add("monitor-stale", "scripts/health/collect.mjs",
       "巡检数据缺失或过旧，本次结果不能当作健康结论",
-      staleReasons, "检查 CI/基准采样链路并重跑采集", "monitor", { reasons: staleReasons });
+      monitor.evidence, "检查 CI/基准采样链路并重跑采集", "monitor", { reasons: monitor.reasons });
   }
   const recentRuns = Object.values(cache || {})
     .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)).slice(0, 20);
   const badRuns = recentRuns.filter((r) => (!r.conclusion || r.conclusion === "success") && !(r.webSec > 0 && r.goSec > 0));
   if (badRuns.length) {
-    const latestAt = Math.max(...recentRuns.map((r) => Date.parse(r.at) || 0), 0);
+    const latestAt = Math.max(...badRuns.map((r) => Date.parse(r.at) || 0), 0);
     add("collection-integrity", "scripts/health/collect.mjs", "近期 CI 测试耗时缺测或为零",
       badRuns.map((r) => "Run " + r.runId + " Go=" + r.goSec + " Web=" + r.webSec),
       "核对 Actions 步骤与采集规则", "collection",
@@ -248,7 +219,6 @@ export function evaluateRsiProbe({
   // 4. Per-file signals merged into one object: rework-hotspot (+ headroom/complexity
   //    as supporting evidence). Static full files without rework never become candidates.
   const hotspotFiles = new Set(hotspots || []);
-  const fileEntries = new Map();
   for (const [file, info] of files) {
     const loc = info?.loc ?? 0;
     const exempt = Object.hasOwn(ratchet.files, file);
@@ -259,18 +229,18 @@ export function evaluateRsiProbe({
     const tight = !file.endsWith(".css") && left >= 0 && left <= maxHeadroom;
     const isHotspot = hotspotFiles.has(file);
     const qualifiesRework = fixCount >= RECENT_FIX_LIMIT && (loc >= SMALL_FILE_LOC || isHotspot || tight);
-    if (!qualifiesRework) continue;
-    const entry = fileEntries.get(file) || { file, loc, left, exempt, fixCount, reworkCount, signals: [] };
+    if (!qualifiesRework && !violations.has(file)) continue;
+    const entry = { file, loc, left, exempt, fixCount, reworkCount, signals: [] };
     entry.signals = [tight ? "headroom-tight" : null, isHotspot ? "complexity" : null].filter(Boolean);
-    fileEntries.set(file, entry);
-  }
-  for (const entry of fileEntries.values()) {
-    const file = entry.file;
     const merged = entry.signals.length > 1;
     const evidence = [`近 100 提交修复 ${entry.fixCount} 次 · 返修 ${entry.reworkCount} 次 · 余量 ${entry.left} 行`];
     if (entry.loc < SMALL_FILE_LOC) evidence.push(`小文件 ${entry.loc} 行`);
     if (entry.signals.includes("headroom-tight")) evidence.push(`接近上限（余量 ${entry.left} 行）`);
     if (entry.signals.includes("complexity")) evidence.push("复杂度 Top 热点文件");
+    if (violations.has(file)) {
+      violations.get(file).evidence.push(...evidence);
+      continue;
+    }
     add("rework-hotspot", file,
       merged ? "同一文件高频返修且余量紧张/复杂度偏高" : "同一文件多次修复",
       evidence, "复查修复记录、回归用例与职责拆分", file,
@@ -321,34 +291,15 @@ export function evaluateRsiProbe({
   }
   if (!selected) return null;
 
-  const nextReported = {};
-  const rawReported = isObject(state?.reported) ? state.reported : {};
-  for (const [fp, d] of reported) {
-    const raw = rawReported[fp];
-    // Preserve v1 bare-number timestamps as numbers so an unmigrated out queue/state stays readable;
-    // promote only entries that get (re-)written this round.
-    if (typeof raw === "number") {
-      if (fp === selected.fingerprint) {
-        nextReported[fp] = { at: nowMs, kind: selected.kind, key: selected.key, facts: factsFor(selected.kind, selected) };
-      } else {
-        nextReported[fp] = raw;
-      }
-    } else {
-      nextReported[fp] = {
-        at: d.at, kind: d.kind || "", key: d.key || "", ...(d.facts ? { facts: d.facts } : {}),
-      };
-    }
-  }
-  // The selected candidate may hold a bare-number entry from a v1 state: overwrite it with
-  // fresh at/kind/facts so deterioration facts never get dropped on re-report.
+  const nextReported = { ...state.reported };
   nextReported[selected.fingerprint] = {
-    at: nowMs, kind: selected.kind, key: selected.key, facts: factsFor(selected.kind, selected),
+    at: nowMs, kind: selected.kind, key: selected.key, facts: selected.facts,
   };
   const nextState = { ...(isObject(state) ? state : {}), schemaVersion: 2, reported: nextReported };
 
   const candidate = {
     kind: selected.kind, fingerprint: selected.fingerprint, path: selected.path,
-    reason: selected.reason, evidence: selected.evidence, verify: selected.verify,
+    reason: selected.reason, evidence: [...selected.evidence, ...monitor.notes], verify: selected.verify,
     nextStep: selected.nextStep,
   };
   return {
@@ -383,7 +334,7 @@ export function benchLagFromGit(root, benchHistory) {
   const hash = newest?.fullHash || newest?.hash;
   if (!hash) return null;
   try {
-    const out = git(root, "rev-list", "--count", `${hash}..HEAD`);
+    const out = git(root, "rev-list", "--first-parent", "--count", `${hash}..HEAD`);
     const n = Number(String(out).trim());
     return Number.isFinite(n) && n >= 0 ? n : null;
   } catch {
@@ -406,18 +357,22 @@ export function collectCiMeta(cache) {
  * Probe the bench-history file independently: collect.mjs' loader silently returns []
  * on missing/corrupt files by design, but the probe must surface that as monitor-stale.
  */
-export function collectBenchHistoryMeta(benchPath) {
+export function collectBenchHistoryMeta(benchPath, root) {
   const meta = { history: [] };
-  if (!benchPath) return meta;
+  if (!benchPath) return null;
   if (!fs.existsSync(benchPath)) return { ...meta, status: "missing" };
   let raw = null;
   let parseFailed = false;
   try { raw = read(benchPath); } catch { parseFailed = true; }
   if (parseFailed) return { ...meta, status: "unparsable" };
-  if (!isObject(raw) || !Array.isArray(raw.records)) return { ...meta, status: "not-array" };
+  if (!isObject(raw) || !Array.isArray(raw.records) || !raw.records.every(isObject)) return { ...meta, status: "not-array" };
   const history = loadNormalizedBenchHistory(benchPath);
   if (history.length === 0) return { ...meta, status: "empty" };
-  return { status: "ok", latest: history[history.length - 1], history };
+  const samples = ["Go", "Web"].map((domain) => {
+    const record = history.findLast((r) => isMeasuredBenchRecord(r, domain));
+    return { domain, record, lag: record ? benchLagFromGit(root, [record]) : null };
+  });
+  return { status: "ok", samples, history };
 }
 
 export function runProbe(root, defaultRatchet, args) {
@@ -447,9 +402,9 @@ export function runProbe(root, defaultRatchet, args) {
     !validSeconds(r.goSec) || !validSeconds(r.webSec) ||
     ("conclusion" in r && (typeof r.conclusion !== "string" || !r.conclusion)))) throw Error("Invalid CI cache");
 
-  const benchMeta = collectBenchHistoryMeta(opts["bench-history"]);
-  const benchHistory = benchMeta.history || [];
-  const ciMeta = collectCiMeta(cache);
+  const benchMeta = collectBenchHistoryMeta(opts["bench-history"], root);
+  const benchHistory = benchMeta?.history || [];
+  const ciMeta = opts["ci-cache"] ? collectCiMeta(cache) : null;
   const state = opts.state && fs.existsSync(opts.state) ? read(opts.state) : {};
   if (!isObject(state) || ("reported" in state && !isObject(state.reported))) throw Error("Invalid probe state");
 
@@ -464,12 +419,11 @@ export function runProbe(root, defaultRatchet, args) {
     }
   }
 
-  const benchLag = benchLagFromGit(root, benchHistory);
   const evaluated = evaluateRsiProbe({
     head: git(root, "rev-parse", "--short", "HEAD").trim(),
     cache, benchHistory, files, ratchet, result: evaluateRatchet(scan, ratchet), churn, maxHeadroom,
     hotspots: new Set(buildHotspotReport(scan).hotspots.map((h) => h.path)),
-    now: Date.now(), benchMeta, ciMeta, benchLag, state, cooldown,
+    now: Date.now(), benchMeta, ciMeta, state, cooldown,
   });
   if (!evaluated) return 1;
   const output = compactReport(evaluated.report, limit);

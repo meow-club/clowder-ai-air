@@ -42,7 +42,7 @@ import {
   subsystemOf,
   topModule,
 } from "./analyzer.mjs";
-import { isFixCommitSubject, summarizeRecentChurn } from "./churn.mjs";
+import { isFixCommitSubject, churnLogArgs, recentBusinessChurn } from "./churn.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -728,13 +728,8 @@ async function main() {
   const serverRoutesByFile = new Map(); // internal/server/*.go -> string[]
   const sqliteTablesByFile = new Map(); // internal/**/*.go -> string[] ("pkg::table")
   const records = [];
-  // Shared churn contract (churn.mjs, same definition as rsi_probe.mjs):
-  // replay the full commit stream once, then index the trailing 100-commit window.
-  const recentChurn = summarizeRecentChurn(commitsRaw.map((c) => ({
-    subject: c.subject || "",
-    files: c.files.map(([, , oldP, newP]) => [oldP, newP]),
-  })), { windowSize: 100 });
-  const churnByFile = new Map([...recentChurn].map(([f, v]) => [f, { fixCount: v.fixCount, totalCount: v.totalCount }]));
+  // numstat alone cannot distinguish deletion from editing a file down to zero lines.
+  const recentChurn = recentBusinessChurn(execText("git", churnLogArgs), classifyFile);
 
   for (let idx = 0; idx < n; idx++) {
     const c = commitsRaw[idx];
@@ -1165,12 +1160,12 @@ async function main() {
 
   const topDuplicates = dupTracker.getTopPairs({ top: 15 });
 
-  const fixHotspots = [...churnByFile.entries()]
+  const fixHotspots = [...recentChurn.entries()]
     .filter(([p, v]) => v.fixCount > 0 && fileLines.has(p))
     .map(([p, v]) => ({
       path: p,
       fixCount: v.fixCount,
-      reworkCount: recentChurn.get(p)?.reworkCount || 0,
+      reworkCount: v.reworkCount,
       totalCount: v.totalCount,
       loc: fileLines.get(p) || 0,
     }))

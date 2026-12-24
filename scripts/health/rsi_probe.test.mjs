@@ -11,7 +11,7 @@ import {
 } from "./rsi_probe.mjs";
 import { isFixCommitSubject, summarizeRecentChurn } from "./churn.mjs";
 
-const row = { runId: 50610216706, goSec: 171, webSec: 0, totalSec: 171, at: "2026-12-20T09:58:49Z" };
+const row = { runId: 50610216706, goSec: 171, webSec: 0, totalSec: 171, at: new Date().toISOString() };
 const cache = { "354fa070edc45f80ec1326de966d2dee8da156f6": row };
 const NOW = 1798100000000;
 const fp = (kind, key) => createHash("sha256").update(kind + ":" + key).digest("hex").slice(0, 20);
@@ -114,12 +114,13 @@ test("monitor staleness signals missing/corrupt/empty/old data and commit lag, b
   assert.match(corrupt[0], /无法解析/);
   const empty = monitorStaleReasons({ now: NOW, benchMeta: { status: "empty" } });
   assert.match(empty[0], /为空/);
-  const old = monitorStaleReasons({ now: NOW, benchMeta: { status: "ok", latest: { ts: Math.floor((NOW - 9 * 86400000) / 1000) } } });
+  const sample = (lag, days = 0) => ({ status: "ok", samples: [{ domain: "Go", record: { ts: (NOW - days * 86400000) / 1000 }, lag }] });
+  const old = monitorStaleReasons({ now: NOW, benchMeta: sample(0, 9) });
   assert.match(old[0], /过旧/);
   const oldCi = monitorStaleReasons({ now: NOW, ciMeta: { empty: false, latestAt: NOW - 9 * 86400000 } });
   assert.match(oldCi[0], /CI 样本过旧/);
-  assert.deepEqual(monitorStaleReasons({ now: NOW, benchMeta: { status: "ok", latest: { ts: Math.floor(NOW / 1000) } }, benchLag: 4 }), []);
-  const lag = monitorStaleReasons({ now: NOW, benchMeta: { status: "ok", latest: { ts: Math.floor(NOW / 1000) } }, benchLag: 9 });
+  assert.deepEqual(monitorStaleReasons({ now: NOW, benchMeta: sample(4) }), []);
+  const lag = monitorStaleReasons({ now: NOW, benchMeta: sample(9) });
   assert.match(lag[0], /落后当前 HEAD 9 个提交/);
   // empty CI cache is stale, non-empty is not
   assert.match(monitorStaleReasons({ now: NOW, ciMeta: { empty: true } })[0], /为空/);
@@ -181,7 +182,7 @@ test("monitor-stale outranks rework-hotspot and tracks a new stale reason", () =
   // a brand new stale reason (unparsable) re-opens monitor-stale during cooldown
   const reopened = evaluateRsiProbe({ ...base, state: stale.nextState, benchMeta: { status: "unparsable" } });
   assert.equal(reopened.report.candidate.kind, "monitor-stale");
-  assert.ok(reopened.nextState.reported[fp("monitor-stale", "monitor")].facts.reasons.includes("基准历史文件无法解析"));
+  assert.ok(reopened.nextState.reported[fp("monitor-stale", "monitor")].facts.reasons.includes("bench:unparsable"));
 });
 
 test("v1 bare-number state is tolerated and deterioration updates facts", () => {
@@ -295,6 +296,7 @@ test("first-parent fixes follow renames and exclude tests and removed files", t 
   commit("chore: delete");
   const churn = collectRecentFixChurn(cwd);
   assert.equal(churn.get("new.go").fixCount, 2);
+  assert.equal(churn.has("old_test.go"), false);
   assert.equal(churn.has("gone.go"), false);
   assert.equal(churn.has("ordinary.go"), false);
   assert.equal(churn.get("ordinary.go"), undefined);
@@ -321,6 +323,18 @@ test("CLI: skip/error/match, cooldown fallthrough and state untouched without --
   run(2, "--ratchet");
   fs.writeFileSync(path.join(dir, "ratchet.json"), JSON.stringify(buildInitialRatchet(scanWorkspace(cwd))));
   run(1);
+  const bench = path.join(cwd, "bench.json");
+  const fullHash = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  const record = { fullHash, ts: Math.floor(Date.now() / 1000), go: { ListTopics300: { ns: 123 } }, web: {} };
+  const checkBench = (status) => {
+    fs.writeFileSync(bench, JSON.stringify({ version: 1, records: [record] }));
+    return run(status, "--bench-history", bench);
+  };
+  assert.match(checkBench(0), /Web/);
+  record.web.bootDomNodes = 120;
+  checkBench(1);
+  record.ts = 0;
+  assert.match(checkBench(0), /monitor-stale/);
   const args = ["--ci-cache", "ci.json"];
   const ci = path.join(cwd, "ci.json");
   run(2, ...args);
@@ -389,4 +403,56 @@ test("benchLagFromGit reports distance from latest bench hash to HEAD", t => {
   assert.equal(benchLagFromGit(cwd, [{ fullHash: first }]), 2);
   assert.equal(benchLagFromGit(cwd, []), null);
   assert.equal(benchLagFromGit(cwd, [{ fullHash: "deadbeef" }]), null);
+});
+
+test("rename on fix retains touch, deletion resets lifetime, window includes exactly 20 commits", () => {
+  const change = (from, to) => ({ subject: "fix: edit", files: [[from, to]] });
+  const first = change("a.go", "a.go");
+  const rename = change("a.go", "b.go");
+  for (const distance of [1, 20, 21]) {
+    const gap = Array(distance - 1).fill({ subject: "docs: unrelated", files: [] });
+    const summary = summarizeRecentChurn([first, ...gap, rename]);
+    assert.equal(summary.get("b.go").reworkCount, distance <= 20 ? 1 : 0);
+  }
+  assert.deepEqual([...summarizeRecentChurn([first, change("a.go", null), first])],
+    [["a.go", { fixCount: 1, totalCount: 1, reworkCount: 0 }]]);
+});
+
+const probe = (input) => evaluateRsiProbe({
+  now: NOW, cooldown: 7 * 86400000, files: new Map(), result: {}, ...input,
+});
+
+test("one file produces one alert even if several rules and churn apply", () => {
+  const input = {
+    files: new Map([["a.go", { loc: 820 }]]), churn: new Map([["a.go", 4]]),
+    ratchet: { files: {}, limits: {} },
+    result: { violations: ["growth", "complexity"].map(rule => ({ rule, target: "a.go", message: rule })) },
+  };
+  const { report, nextState } = probe(input);
+  assert.equal(report.runnerUpCount, 0);
+  assert.equal(report.candidate.kind, "ratchet-violation");
+  assert.deepEqual(report.candidate.evidence.slice(0, 2), ["growth", "complexity"]);
+  assert.match(report.candidate.evidence[2], /4/);
+  assert.equal(probe({ ...input, state: nextState }), null);
+});
+
+test("aging data and fresh successful runs do not reopen unchanged alerts", () => {
+  const ciMeta = { latestAt: NOW - 9 * 86400000 };
+  const stale = probe({ ciMeta });
+  assert.equal(probe({ ciMeta, state: stale.nextState, now: NOW + 86400000 }), null);
+  assert.equal(probe({ ciMeta: { latestAt: 0 } }).report.candidate.kind, "monitor-stale");
+  const bad = { ...row, at: new Date(NOW - 1000).toISOString() };
+  const state = probe({ cache: { bad } }).nextState;
+  const good = { ...row, runId: row.runId + 1, webSec: 10, at: new Date(NOW).toISOString() };
+  assert.equal(probe({ cache: { bad, good }, state }), null);
+});
+
+test("a non-leading benchmark can deteriorate during cooldown", () => {
+  const history = (second) => [{ memRegressions: [40, second].map((deltaPct, i) => ({
+    key: ["ListTopics300", "ListMessages"][i], baseBytes: 100, curBytes: 100 + deltaPct,
+    ratio: 1 + deltaPct / 100, deltaPct,
+  })) }];
+  const state = probe({ benchHistory: history(12) }).nextState;
+  assert.equal(probe({ benchHistory: history(12), state }), null);
+  assert.equal(probe({ benchHistory: history(22), state }).report.candidate.kind, "bench-mem-regression");
 });
