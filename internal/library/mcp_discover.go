@@ -35,6 +35,28 @@ var builtinAutoInjectedEnvKeys = map[string]bool{
 	"CLOWDER_TOPIC_ID":  true,
 }
 
+func (s MCPServer) isContextBuiltin() bool {
+	if len(s.Args) != 2 || s.Args[0] != "mcp" || (s.Args[1] != "memory" && s.Args[1] != "artifacts") {
+		return false
+	}
+	if transport, err := parseTransport(s); err != nil || transport != "stdio" || !filepath.IsAbs(s.Command) {
+		return false
+	}
+	host := s.hostBin
+	if host == "" {
+		host, _ = os.Executable()
+	}
+	return procutil.SamePath(s.Command, host)
+}
+
+func (m *Manager) bindContextBuiltin(s MCPServer) MCPServer {
+	s.hostBin = m.hostPath()
+	if s.isContextBuiltin() {
+		s.Local = true
+	}
+	return s
+}
+
 func isBuiltinMCPName(name string) bool {
 	_, ok := builtinMCPSubcommands[name]
 	return ok
@@ -55,6 +77,9 @@ func (m *Manager) isBuiltinMCPResidual(srv MCPServer) bool {
 	if srv.Args[0] != "mcp" || srv.Args[1] != expectedSub {
 		return false
 	}
+	if expectedSub == "memory" || expectedSub == "artifacts" {
+		return m.bindContextBuiltin(srv).isContextBuiltin()
+	}
 	return m.isClowderExecutable(srv.Command)
 }
 
@@ -64,8 +89,8 @@ func (m *Manager) isClowderExecutable(cmd string) bool {
 	case "clowder", "clowder-ai-air", "clowder-l":
 		return true
 	}
-	if m != nil && strings.TrimSpace(m.clowderBin) != "" {
-		curBase := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(m.clowderBin)), ".exe"))
+	if m != nil && strings.TrimSpace(m.hostPath()) != "" {
+		curBase := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(m.hostPath())), ".exe"))
 		if curBase != "" && base == curBase {
 			return true
 		}
@@ -94,7 +119,7 @@ func (m *Manager) isStaleClowderBin(cmd string) bool {
 func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]DiscoveredMCP, []DiscoveredMCPGroup, []BuiltinMCPResidual) {
 	libByName := make(map[string]MCPServer, len(lib.MCP))
 	for _, s := range lib.MCP {
-		libByName[s.Name] = s
+		libByName[s.Name] = m.bindContextBuiltin(s)
 	}
 
 	var discovered []DiscoveredMCP
@@ -109,7 +134,7 @@ func (m *Manager) discoverMCPState(lib *Library, targets []*Target) ([]Discovere
 		for _, p := range allPaths {
 			found := m.readAgentMCPServersCached(p, t.MCPFormat)
 			for _, item := range found {
-				srv := item.Server
+				srv := m.bindContextBuiltin(item.Server)
 				if strings.EqualFold(srv.Name, RouterEntryName) {
 					continue
 				}
@@ -298,16 +323,9 @@ func buildVariant(fp string, srv MCPServer, parseIncomplete bool) DiscoveredMCPV
 func normalizeForCompare(srv MCPServer) MCPServer {
 	cp := cloneMCPServer(srv)
 	cp.Transport = normalizeTransport(cp)
-	if cp.Local && (cp.Name == "clowder-memory" || cp.Name == "clowder-artifacts") && len(cp.Env) > 0 {
+	if srv.isContextBuiltin() {
 		for k := range builtinAutoInjectedEnvKeys {
 			delete(cp.Env, k)
-		}
-	}
-	if (cp.Name == "clowder-memory" || cp.Name == "clowder-artifacts") && len(cp.Env) > 0 {
-		for k, v := range cp.Env {
-			if builtinAutoInjectedEnvKeys[k] && v == "${"+k+"}" {
-				delete(cp.Env, k)
-			}
 		}
 	}
 	return cp

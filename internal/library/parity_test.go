@@ -30,6 +30,10 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 		DisablePATH: true,
 	})
 
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	sampleDesired := map[string]MCPServer{
 		"demo": {
 			Name:      "demo",
@@ -37,11 +41,11 @@ func TestAllBuiltinHarnessesLibraryParity(t *testing.T) {
 			Command:   "echo",
 			Args:      []string{"hi"},
 		},
-		"clowder-artifacts": {Name: "clowder-artifacts", Transport: "stdio", Command: "clowder", Args: []string{"mcp", "artifacts"}, Local: true},
-		"clowder-memory": {Local: true,
+		"clowder-artifacts": {Name: "clowder-artifacts", Transport: "stdio", Command: exe, Args: []string{"mcp", "artifacts"}, Local: true},
+		"clowder-memory": {
 			Name:      "clowder-memory",
 			Transport: "stdio",
-			Command:   "clowder",
+			Command:   exe,
 			Args:      []string{"mcp", "memory"},
 		},
 	}

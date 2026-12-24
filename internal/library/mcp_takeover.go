@@ -182,7 +182,7 @@ func (m *Manager) takeoverDiscoveredMCPLocked(name, sourceAgentID, variantID str
 					continue
 				}
 				if variantID != "" {
-					fp := mcpConfigFingerprint(normalizeForCompare(item.Server), item.ParseIncomplete)
+					fp := mcpConfigFingerprint(normalizeForCompare(m.bindContextBuiltin(item.Server)), item.ParseIncomplete)
 					if fp != variantID {
 						continue
 					}
