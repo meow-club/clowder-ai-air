@@ -7,7 +7,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
   api,
@@ -17,7 +17,7 @@ import {
   type LibraryViewData,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentHandChips } from "./LibraryAgentIcons";
+import { AgentHandChips, LibrarySyncTarget, SyncFeedback } from "./LibraryAgentIcons";
 import { SearchField } from "../../ui/SearchField";
 import { SelectField } from "../../ui/SelectField";
 import { SkillImportPanel } from "./SkillImportPanel";
@@ -149,6 +149,7 @@ function SkillsToolbar({
   onSetSkillMode: (mode: "link" | "copy") => void;
   onToggleAdding: () => void;
 }) {
+  const syncing = useContext(LibrarySyncTarget);
   const { L } = useI18n();
   return (
     <div className="lib-toolbar">
@@ -185,7 +186,7 @@ function SkillsToolbar({
             disabled={busy}
             onClick={() => onSetSkillMode("link")}
           >
-            {L("软链", "Symlink")}
+            {L("软链", "Symlink")} {syncing === "mode:link" && <SyncFeedback />}
           </button>
           <button
             type="button"
@@ -193,7 +194,7 @@ function SkillsToolbar({
             disabled={busy}
             onClick={() => onSetSkillMode("copy")}
           >
-            {L("复制", "Copy")}
+            {L("复制", "Copy")} {syncing === "mode:copy" && <SyncFeedback />}
           </button>
         </div>
         <button type="button" className="btn btn-sm" onClick={onToggleAdding}>
@@ -255,7 +256,7 @@ function SkillRow({
               >
                 {sk.name}
               </button>
-              {sk.source && <span className="lib-tag">{sk.source}</span>}
+              {sk.source && <span className="lib-tag" title={sk.source}>{sk.source}</span>}
               {diffGroup && (
                 <span className="lib-tag is-warn">
                   {L(`${diffGroup.agents.length} 端有差异`, `${diffGroup.agents.length} agent diff`)}
@@ -315,6 +316,7 @@ function SkillRow({
             targets={skillTargets}
             selected={sk.agents}
             allAgents={Boolean(sk.allAgents)}
+            syncTarget={`skill:${sk.name}`}
             failedAgents={failedAgents}
             disabled={busy}
             onChange={(next, all) => onChangeAgents(sk.name, next, all)}
@@ -515,6 +517,7 @@ export function SkillsTab({
             mode === "link"
               ? L("已切换为软链分发", "Switched to symlink distribution")
               : L("已切换为复制分发", "Switched to copy distribution"),
+            { syncTarget: `mode:${mode}` },
           )
         }
         onToggleAdding={() => {
@@ -571,10 +574,11 @@ export function SkillsTab({
                 `已重试接管「${name}」（${retryAgents.length} 端）`,
                 `Retried takeover for "${name}" (${retryAgents.length})`,
               ),
+              { syncTarget: `skill:${name}` },
             );
             return;
           }
-          void runMutation(() => api.syncLibrary(), L("已重试同步", "Retry sync complete"));
+          void runMutation(() => api.syncLibrary(), L("已重试同步", "Retry sync complete"), { syncTarget: `skill:${name}` });
         }}
         onDelete={(name) =>
           void runMutation(
@@ -583,7 +587,7 @@ export function SkillsTab({
           )
         }
         onChangeAgents={(name, next, all) =>
-          void runMutation(() => api.setLibrarySkillAgents(name, next, all))
+          void runMutation(() => api.setLibrarySkillAgents(name, next, all), undefined, { syncTarget: `skill:${name}` })
         }
       />
 

@@ -140,13 +140,14 @@ type Applied struct {
 
 // Problem reports a non-fatal sync warning or error for one agent/project item.
 type Problem struct {
-	Scope  string   `json:"scope"` // agent ID or project dir
-	Kind   string   `json:"kind"`  // instructions | mcp | skill | project
-	Item   string   `json:"item,omitempty"`
-	Code   string   `json:"code,omitempty"`
-	Path   string   `json:"path,omitempty"`
-	Agents []string `json:"agents,omitempty"`
-	Error  string   `json:"error"`
+	projectSkill bool
+	Scope        string   `json:"scope"` // agent ID or project dir
+	Kind         string   `json:"kind"`  // instructions | mcp | skill | project
+	Item         string   `json:"item,omitempty"`
+	Code         string   `json:"code,omitempty"`
+	Path         string   `json:"path,omitempty"`
+	Agents       []string `json:"agents,omitempty"`
+	Error        string   `json:"error"`
 }
 
 // SkillBackup records one backup created during skill takeover or replacement.

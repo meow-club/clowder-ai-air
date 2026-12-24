@@ -263,13 +263,16 @@ func insideProject(projectDir, target string) bool {
 	return err == nil
 }
 
-func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
+func (m *Manager) syncProjects(lib *Library, res *SyncResult, opts syncOptions) {
 	for _, p := range lib.Projects {
-		m.syncProject(lib, p, res)
+		m.syncProjectWithOptions(lib, p, res, opts)
 	}
 }
 
 func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
+	m.syncProjectWithOptions(lib, p, res, syncOptions{})
+}
+func (m *Manager) syncProjectWithOptions(lib *Library, p *Project, res *SyncResult, opts syncOptions) {
 	if _, err := procutil.ValidateLocalDir(p.Dir, procutil.LocalDirOptions{Stat: libraryPathStat}); err != nil {
 		msg := "project directory does not exist"
 		if errors.Is(err, procutil.ErrPathUNCOrDevice) {
@@ -284,7 +287,13 @@ func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
 	}
 
 	m.syncProjectInstructions(p, res)
-	m.syncProjectSkills(lib, p, res)
+	if !opts.skipSkills {
+		start := len(res.Problems)
+		m.syncProjectSkills(lib, p, res)
+		for i := start; i < len(res.Problems); i++ {
+			res.Problems[i].projectSkill = true
+		}
+	}
 	m.syncProjectMCP(lib, p, res)
 
 	// Collect all clowder-owned paths to keep out of git via .git/info/exclude
@@ -422,6 +431,7 @@ type wantProjectSkill struct {
 
 func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 	wanted := collectWantedProjectSkills(lib, p)
+	var retained []string
 
 	for _, oldRel := range p.Placed {
 		if _, still := wanted[oldRel]; still {
@@ -434,7 +444,13 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		if err != nil {
 			continue
 		}
-		if err := procutil.RemoveAll(resolved); err == nil {
+		if !m.isManagedSkillEntry(resolved, filepath.Base(filepath.FromSlash(oldRel))) {
+			continue
+		}
+		if err := removeSkillEntry(resolved); err != nil {
+			res.Problems = append(res.Problems, Problem{Scope: p.Dir, Kind: "project", Item: oldRel, Error: err.Error()})
+			retained = append(retained, oldRel)
+		} else {
 			res.Changed++
 		}
 	}
@@ -444,7 +460,7 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		madeSet[d] = true
 	}
 	nextPlaced := m.placeProjectSkills(p.Dir, wanted, madeSet, res)
-	p.Placed = nextPlaced
+	p.Placed = uniqueSortedStrings(append(nextPlaced, retained...))
 	p.MadeDirs = tidyEmptyProjectSkillDirs(p.Dir, madeSet)
 }
 

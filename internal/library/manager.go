@@ -39,8 +39,11 @@ type Manager struct {
 	mcpFileCache     *statCache[[]parsedMCPServer]
 	skillMetaCache   *statCache[skillMetaEntry]
 	skillDigestCache *skillDigestCache
-	instrFileCache   *statCache[string]
-	viewFlight       viewFlightGroup
+	// Protected by mu. roundHashes lives only during one sync.
+	roundHashes    map[string]string
+	copyHashes     map[string]copyHashEntry
+	instrFileCache *statCache[string]
+	viewFlight     viewFlightGroup
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
@@ -221,21 +224,46 @@ func (m *Manager) saveLocked(lib *Library) error {
 }
 
 func (m *Manager) syncLocked(lib *Library, targets []*Target) SyncResult {
+	return m.syncWithOptions(lib, targets, syncOptions{})
+}
+
+type syncOptions struct{ skipSkills, refresh bool }
+
+func (m *Manager) beginRoundHashes() func() {
+	if m.roundHashes != nil {
+		return func() {}
+	}
+	m.roundHashes = make(map[string]string)
+	return func() { m.roundHashes = nil }
+}
+
+func (m *Manager) syncWithOptions(lib *Library, targets []*Target, opts syncOptions) SyncResult {
+	if !opts.skipSkills {
+		defer m.beginRoundHashes()()
+	}
+	if opts.refresh {
+		clear(m.copyHashes)
+	}
 	res := SyncResult{SyncedAt: time.Now().UTC()}
 	m.syncInstructions(lib, targets, &res)
 	m.syncMCP(lib, targets, &res)
-	m.syncSkills(lib, targets, &res)
-	m.syncProjects(lib, &res)
+	if !opts.skipSkills {
+		m.syncSkills(lib, targets, &res)
+	}
+	m.syncProjects(lib, &res, opts)
+	if opts.skipSkills {
+		for _, p := range m.problems {
+			if p.Kind == "skill" || p.projectSkill {
+				res.Problems = append(res.Problems, p)
+			}
+		}
+	}
 	m.problems = res.Problems
 	m.writeSeq++
 	return res
 }
 
-func (m *Manager) mutateAndSync(fn func(lib *Library) error) (SyncResult, error) {
-	return m.mutateAndSyncWithRefresh(false, fn)
-}
-
-func (m *Manager) mutateAndSyncWithRefresh(refreshTargets bool, fn func(lib *Library) error) (SyncResult, error) {
+func (m *Manager) mutateAndSync(opts syncOptions, fn func(lib *Library) error) (SyncResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -253,12 +281,12 @@ func (m *Manager) mutateAndSyncWithRefresh(refreshTargets bool, fn func(lib *Lib
 		return SyncResult{}, err
 	}
 	var targets []*Target
-	if refreshTargets {
+	if opts.refresh {
 		targets = m.targetsFresh()
 	} else {
 		targets = m.targets()
 	}
-	res := m.syncLocked(lib, targets)
+	res := m.syncWithOptions(lib, targets, opts)
 	if err := m.saveLocked(lib); err != nil {
 		return res, err
 	}
@@ -343,7 +371,7 @@ func (m *Manager) SyncIfMissingForAllAgents() (ids []string, res SyncResult, err
 
 // Sync synchronizes the entire library to all installed agents and configured projects.
 func (m *Manager) Sync() (SyncResult, error) {
-	return m.mutateAndSyncWithRefresh(true, func(_ *Library) error { return nil })
+	return m.mutateAndSync(syncOptions{refresh: true}, func(_ *Library) error { return nil })
 }
 
 // View returns the complete read-only snapshot for Web UI and CLI.

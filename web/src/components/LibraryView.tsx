@@ -19,7 +19,7 @@ import {
 import { useI18n } from "../lib/i18n";
 import { toast } from "../lib/toast";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
-import { groupTwinTargets } from "./library/LibraryAgentIcons";
+import { LibrarySyncTarget, groupTwinTargets } from "./library/LibraryAgentIcons";
 import { InstructionsTab } from "./library/InstructionsTab";
 import { LibrarySyncBanner } from "./library/LibrarySyncBanner";
 import { MagpieImportModal, type MagpieModalState } from "./library/MagpieImportModal";
@@ -71,7 +71,7 @@ function useLibrarySync({
 }: {
   hasCached: boolean;
   setData: (view: LibraryViewData) => void;
-  setBusy: (busy: boolean) => void;
+  setBusy: (busy: boolean | string) => void;
   setNotice: (notice: LibraryNotice | null) => void;
   onSummaryChange?: (count: number) => void;
   syncPrunedDismissed: (problems: LibraryProblem[]) => void;
@@ -137,7 +137,7 @@ function useLibrarySync({
 
   const runMutation: RunLibraryMutation = useCallback(
     async (fn, okText, opts) => {
-      setBusy(true);
+      setBusy(opts?.syncTarget ?? true);
       setNotice(null);
       try {
         const res = await fn();
@@ -416,7 +416,8 @@ export function LibraryView({
   const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
   const [tab, setTab] = useState<LibraryTab>("instructions");
   const [data, setData] = useState<LibraryViewData | null>(cachedView);
-  const [busy, setBusy] = useState(false);
+  const [operation, setBusy] = useState<boolean | string>(false);
+  const busy = Boolean(operation);
   const bannerRef = useRef<HTMLElement | null>(null);
 
   const setNotice = useCallback((next: LibraryNotice | null) => {
@@ -465,6 +466,7 @@ export function LibraryView({
         onSyncNow={() => void runMutation(() => api.syncLibrary(), L("全量同步完成", "Full sync complete"))}
       />
 
+      <LibrarySyncTarget.Provider value={typeof operation === "string" ? operation : ""}>
       <div className="lib-body">
         <div className="lib-inner">
           {data && data.targets.length === 0 && (
@@ -508,6 +510,8 @@ export function LibraryView({
           />
         </div>
       </div>
+
+      </LibrarySyncTarget.Provider>
 
       <MagpieImportModal
         magpieModal={magpieModal}

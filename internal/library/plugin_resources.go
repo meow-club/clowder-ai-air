@@ -74,7 +74,7 @@ func (m *Manager) SyncPluginResources(desired PluginBundledResources) (SyncResul
 		m.mu.Unlock()
 		return SyncResult{}, err
 	}
-	res := m.syncLocked(lib, m.targets())
+	res := m.syncWithOptions(lib, m.targets(), syncOptions{skipSkills: !skillsChanged})
 	if err := m.saveLocked(lib); err != nil {
 		m.mu.Unlock()
 		return res, err

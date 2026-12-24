@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
@@ -22,8 +23,9 @@ type skillDigestResult struct {
 }
 
 type skillTreeStamp struct {
-	stamp      string
-	incomplete bool
+	unsafeReuse bool
+	stamp       string
+	incomplete  bool
 }
 
 type skillDigestCacheEntry struct {
@@ -45,6 +47,10 @@ func newSkillDigestCache() *skillDigestCache {
 // every entry (including symlinks and oversized trees) without truncating: whether the
 // content digest itself is complete is tracked separately by skillDigestResult.incomplete.
 func computeSkillTreeStamp(root string) skillTreeStamp {
+	// Allow for coarse modification times (e.g. one-second HFS+ timestamps).
+	// Rehash recent writes even on fast repeated syncs to avoid stale copies.
+	cutoff := time.Now().Add(-time.Second)
+	unsafeReuse := false
 	h := sha256.New()
 	incomplete := false
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -80,13 +86,12 @@ func computeSkillTreeStamp(root string) skillTreeStamp {
 			return nil
 		}
 		_, _ = fmt.Fprintf(h, "f\x00%s\x00%o\x00%d\x00%d\n", relSlash, info.Mode(), info.Size(), info.ModTime().UnixNano())
-		if d.Type()&os.ModeSymlink != 0 {
-			// Follow the link so edits to an internal symlink target invalidate the cache.
-			if link, isLink := procutil.ReadLink(p); isLink {
-				_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
-			} else {
-				incomplete = true
-			}
+		if !info.ModTime().Before(cutoff) {
+			unsafeReuse = true
+		}
+		if link, linked := skillLink(p, info.Mode()); linked {
+			unsafeReuse = true
+			_, _ = fmt.Fprintf(h, "l\x00%s\x00%s\n", relSlash, link)
 			if target, terr := os.Stat(p); terr == nil {
 				_, _ = fmt.Fprintf(h, "t\x00%s\x00%o\x00%d\x00%d\n", relSlash, target.Mode(), target.Size(), target.ModTime().UnixNano())
 			} else {
@@ -96,8 +101,9 @@ func computeSkillTreeStamp(root string) skillTreeStamp {
 		return nil
 	})
 	return skillTreeStamp{
-		stamp:      hex.EncodeToString(h.Sum(nil)[:8]),
-		incomplete: incomplete,
+		unsafeReuse: unsafeReuse,
+		stamp:       hex.EncodeToString(h.Sum(nil)[:8]),
+		incomplete:  incomplete,
 	}
 }
 
@@ -151,7 +157,7 @@ func computeSkillDirDigest(root string) skillDigestResult {
 		if shouldSkipSkillEntry(base, false) {
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if _, linked := skillLink(p, d.Type()); linked {
 			incomplete = true
 			return nil
 		}
@@ -204,4 +210,41 @@ func computeSkillDirDigest(root string) skillDigestResult {
 		totalBytes: total,
 		incomplete: incomplete,
 	}
+}
+
+type copyHashEntry struct{ stamp, hash string }
+
+// copyHash is called under the manager write lock, only for physical copies.
+// Discovery digests can truncate large trees and cannot validate a copy.
+func (m *Manager) copyHash(src string) (string, error) {
+	root := resolveSkillDirPath(src)
+	key := procutil.PathKey(root)
+	if h, ok := m.roundHashes[key]; ok {
+		return h, nil
+	}
+	stamp := computeSkillTreeStamp(root)
+	old := m.copyHashes[key]
+	reusable := !stamp.incomplete && !stamp.unsafeReuse
+	h := old.hash
+	if !reusable || old.stamp != stamp.stamp || h == "" {
+		delete(m.copyHashes, key)
+		var err error
+		h, err = hashDir(root)
+		if err != nil {
+			return "", err
+		}
+		if reusable {
+			if m.copyHashes == nil {
+				m.copyHashes = make(map[string]copyHashEntry)
+			}
+			if len(m.copyHashes) >= maxStatCacheEntries {
+				clear(m.copyHashes)
+			}
+			m.copyHashes[key] = copyHashEntry{stamp.stamp, h}
+		}
+	}
+	if m.roundHashes != nil {
+		m.roundHashes[key] = h
+	}
+	return h, nil
 }

@@ -288,3 +288,17 @@
   border-color: color-mix(in srgb, var(--green) 35%, transparent);
   font-weight: 600;
 }
+
+.lib-sync-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.lib-sub.lib-skill-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
